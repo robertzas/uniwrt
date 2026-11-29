@@ -12,7 +12,7 @@ Professional, modern and fast: dense but calm. It should feel like a premium pro
 - SolidJS 2.0 release candidate with `@solidjs/web` (D-045); move to GA releases as they age in
 - Vite, strict TypeScript
 - Tailwind CSS v4 with design tokens as CSS variables
-- Kobalte 2 (accessible headless primitives; patched, D-045), @solidjs/router 2 (config routes, plain `<a>` links)
+- Kobalte 2 (accessible headless primitives; unpatched since 2.0.0, D-158), @solidjs/router 2 (config routes, plain `<a>` links)
 - @tanstack/solid-query 6 for server state, plus WebSocket deltas
 - Lucide icons through `ui/Icon` (the framework-free `lucide` data)
 - uPlot for time series; d3-force (in a Web Worker) with Canvas for the topology

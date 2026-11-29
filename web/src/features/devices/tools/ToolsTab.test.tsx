@@ -361,7 +361,9 @@ describe("the Tools tab", () => {
     expect(within(busiest as HTMLElement).getByText("as 198.51.100.7:51515")).toBeTruthy();
     expect(within(busiest as HTMLElement).getByText("10 KB")).toBeTruthy();
     conntrack = { connections: [], count: 812, max: 15360, truncated: false, listed: false };
-    await user.click(within(card).getByRole("button", { name: "Refresh" }));
+    // Kobalte 2 unmounts the panel left a task after the switch: refresh the one shown.
+    const panel = tracking.closest<HTMLElement>('[role="tabpanel"]') as HTMLElement;
+    await user.click(within(panel).getByRole("button", { name: "Refresh" }));
     await within(card).findByText(/Tracking 812 connections\. This kernel counts them/);
   });
 
