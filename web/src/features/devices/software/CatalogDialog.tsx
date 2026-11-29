@@ -1,5 +1,5 @@
 import { LoaderCircle, RefreshCw } from "lucide";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { AvailablePackage } from "../../../api/gen/AvailablePackage";
 import type { InstalledPackage } from "../../../api/gen/InstalledPackage";
 import type { NodeId } from "../../../api/gen/NodeId";
@@ -36,7 +36,7 @@ export function createCatalogReader(node: () => NodeId) {
     const ask = ++latest;
     setState((now) => ({ catalog: now.catalog, reading: true }));
     try {
-      const catalog = await api.nodes.packageCatalog(node());
+      const catalog = await api.nodes.packageCatalog(untrack(node));
       if (ask === latest) setState({ catalog, reading: false });
     } catch (err) {
       if (ask === latest) {
@@ -72,10 +72,11 @@ export function CatalogDialog(props: {
 
   createEffect(
     () => props.open,
-    (open) => {
-      const now = props.reader.state();
-      if (open && !now.catalog && !now.reading) void props.reader.read();
-    },
+    (open) =>
+      untrack(() => {
+        const now = props.reader.state();
+        if (open && !now.catalog && !now.reading) void props.reader.read();
+      }),
   );
 
   const rows = createMemo(() => {

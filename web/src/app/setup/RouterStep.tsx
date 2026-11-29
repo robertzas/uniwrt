@@ -1,5 +1,5 @@
 import { CircleCheck, Router, Search, TriangleAlert } from "lucide";
-import { createEffect, createSignal, Match, onSettled, Show, Switch } from "solid-js";
+import { createEffect, createSignal, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { AdoptBody } from "../../api/gen/AdoptBody";
 import type { Job } from "../../api/gen/Job";
 import type { JobId } from "../../api/gen/JobId";
@@ -152,12 +152,14 @@ export function RouterStep(props: {
   // Once adopted: on to the import, or management, which the next steps need.
   createEffect(
     () => adoption()?.state,
-    (state) => {
-      const node = adoption()?.node;
-      if (state !== "succeeded" || node === null || node === undefined) return;
-      if (configured() && fate() === "keep") props.onImport();
-      else if (manageId() === undefined) void manage(node);
-    },
+    // What follows the adoption is decided as it succeeds, from the choices made by then.
+    (state) =>
+      untrack(() => {
+        const node = adoption()?.node;
+        if (state !== "succeeded" || node === null || node === undefined) return;
+        if (configured() && fate() === "keep") props.onImport();
+        else if (manageId() === undefined) void manage(node);
+      }),
   );
 
   const progress = () => managing() ?? adoption();

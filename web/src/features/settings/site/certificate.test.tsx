@@ -1,5 +1,6 @@
 import { render, screen, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
+import { Loading } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TlsInfo } from "../../../api/gen/TlsInfo";
 import { CertificateCard } from "./CertificateCard";
@@ -25,7 +26,9 @@ describe("Settings › Site › HTTPS certificate", () => {
   it("offers the CA with its fingerprint, the names covered and the expiry", async () => {
     render(() => (
       <QueryClientProvider client={new QueryClient()}>
-        <CertificateCard />
+        <Loading>
+          <CertificateCard />
+        </Loading>
       </QueryClientProvider>
     ));
     const card = await screen.findByRole("region", { name: "HTTPS certificate" });

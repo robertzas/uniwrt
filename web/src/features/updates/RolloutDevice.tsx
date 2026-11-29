@@ -1,5 +1,5 @@
 import { LoaderCircle, TriangleAlert } from "lucide";
-import { createEffect, For, Show } from "solid-js";
+import { createEffect, For, Show, untrack } from "solid-js";
 import type { UpgradeChoice } from "../../api/gen/UpgradeChoice";
 import type { UpgradePlan } from "../../api/gen/UpgradePlan";
 import { api, errorText } from "../../lib/api";
@@ -50,16 +50,21 @@ export function RolloutDevice(props: {
       props.selected && managed() ? planKey(props.row.firmware.node, props.choice) : undefined,
     (key) => {
       if (!key) return;
-      const node = props.row.firmware.node;
+      // The key names the device and the choice: plan the ones it was made of.
+      const { node, choice, onPlan } = untrack(() => ({
+        node: props.row.firmware.node,
+        choice: props.choice,
+        onPlan: props.onPlan,
+      }));
       const controller = new AbortController();
-      props.onPlan(key, {});
+      onPlan(key, {});
       api.firmware
-        .plan(node, props.choice, controller.signal)
+        .plan(node, choice, controller.signal)
         .then((plan) => {
-          props.onPlan(key, { plan });
+          onPlan(key, { plan });
         })
         .catch((err) => {
-          if (!controller.signal.aborted) props.onPlan(key, { error: errorText(err) });
+          if (!controller.signal.aborted) onPlan(key, { error: errorText(err) });
         });
       return () => controller.abort();
     },

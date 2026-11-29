@@ -1,5 +1,5 @@
 import { useNavigate } from "@solidjs/router";
-import { createSignal, For, Match, Show, Switch, untrack, useContext } from "solid-js";
+import { createSignal, For, Match, Show, Switch, snapshot, untrack, useContext } from "solid-js";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import type { Preset } from "../../api/gen/Preset";
 import type { SiteView } from "../../api/gen/SiteView";
@@ -38,7 +38,7 @@ export function WanWizard(props: {
     props.site.secrets.some((s) => s.path === "wan/password" && s.set),
   );
   const form = createWanForm({
-    current: untrack(() => props.site.config.wan),
+    current: untrack(() => snapshot(props.site.config.wan)),
     storedPassword,
     presets: () => props.presets,
     jobs,

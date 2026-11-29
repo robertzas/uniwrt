@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show, untrack } from "solid-js";
 import type { Ddns } from "../../../api/gen/Ddns";
 import type { DdnsSource } from "../../../api/gen/DdnsSource";
 import type { SiteView } from "../../../api/gen/SiteView";
@@ -40,8 +40,8 @@ export function DdnsEditor(props: {
   ddns: Ddns | undefined;
   onClose: () => void;
 }) {
-  const isNew = props.ddns === undefined;
-  const [draft, setDraft] = createSignal<DdnsDraft>(ddnsDraft(props.ddns));
+  const isNew = untrack(() => props.ddns === undefined);
+  const [draft, setDraft] = createSignal<DdnsDraft>(untrack(() => ddnsDraft(props.ddns)));
   const [errors, setErrors] = createSignal<DdnsErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();

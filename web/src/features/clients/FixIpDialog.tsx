@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show, untrack } from "solid-js";
 import type { Client } from "../../api/gen/Client";
 import type { ReservationSuggestion } from "../../api/gen/ReservationSuggestion";
 import { ApiError, api, errorText } from "../../lib/api";
@@ -26,12 +26,15 @@ export function ipv4Of(client: Client): string | undefined {
  * Mounted while open.
  */
 export function FixIpDialog(props: { client: Client; onClose: () => void }) {
-  const ip = ipv4Of(props.client);
+  // Mounted while open: it suggests for the client as the dialog opened on it.
+  const { ip, mac, host } = untrack(() => ({
+    ip: ipv4Of(props.client),
+    mac: props.client.mac,
+    host: hostnameOf(props.client.alias ?? props.client.hostname ?? null),
+  }));
   const [found, setFound] = createSignal<{ suggestion: ReservationSuggestion; network: string }>();
   const [address, setAddress] = createSignal("");
-  const [name, setName] = createSignal(
-    hostnameOf(props.client.alias ?? props.client.hostname ?? null),
-  );
+  const [name, setName] = createSignal(host);
   const [nameError, setNameError] = createSignal<string>();
   const [failure, setFailure] = createSignal<string>();
   const [issues, setIssues] = createSignal<string[]>([]);
@@ -39,7 +42,7 @@ export function FixIpDialog(props: { client: Client; onClose: () => void }) {
   const [saved, setSaved] = createSignal<number>();
 
   if (ip) {
-    Promise.all([api.ipam.reservation(ip, props.client.mac), api.site.get()])
+    Promise.all([api.ipam.reservation(ip, mac), api.site.get()])
       .then(([suggestion, site]) => {
         const network = site.config.networks.find((n) => n.id === suggestion.network);
         setFound({ suggestion, network: network?.name ?? suggestion.network });

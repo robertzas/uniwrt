@@ -50,11 +50,14 @@ export function SoftwareCard(props: { node: Node; facts: NodeFacts | null; admin
   const [jobs, addJobs] = createJobsView(live);
   const seen = new Set<number>();
   const ended = createMemo(() => endedCount(Object.values(jobs.byId), props.node.id, seen));
-  const listing = useQuery(() => ({
-    queryKey: ["node-packages", props.node.id, ended()],
-    queryFn: ({ signal }) => api.nodes.packages(props.node.id, signal),
-    placeholderData: keepPreviousData,
-  }));
+  const listing = useQuery(() => {
+    const node = props.node.id;
+    return {
+      queryKey: ["node-packages", node, ended()],
+      queryFn: ({ signal }) => api.nodes.packages(node, signal),
+      placeholderData: keepPreviousData,
+    };
+  });
   const reader = createCatalogReader(() => props.node.id);
   const [shown, setShown] = createSignal<Shown>("explicit");
   const [query, setQuery] = createSignal("");
@@ -83,28 +86,30 @@ export function SoftwareCard(props: { node: Node; facts: NodeFacts | null; admin
   // The packages changed: what the feeds offered is stale, and so is what was chosen of it.
   createEffect(ended, () => reader.forget(), { defer: true });
   createEffect(
-    () => listing.data?.packages,
-    (packages) => {
-      if (packages) setChanges((now) => pruned(now, packages));
+    () => listing.data?.packages.map((pkg) => pkg.name),
+    (names) => {
+      if (names) setChanges((now) => pruned(now, names));
     },
   );
 
   createEffect(
     () => ownJob()?.state,
-    (state) => {
-      const own = untrack(ownJob);
-      if (!own || state === undefined || state === "running") return;
-      if (state === "succeeded") {
-        setChanges(NO_CHANGES);
-        showToast({ title: t.done(props.node.name), tone: "ok" });
-      } else {
-        showToast({
-          title: t.failed(props.node.name),
-          description: own.error?.message,
-          tone: "crit",
-        });
-      }
-    },
+    // The toast tells of the job as it ended: read once, when its state changes.
+    (state) =>
+      untrack(() => {
+        const own = ownJob();
+        if (!own || state === undefined || state === "running") return;
+        if (state === "succeeded") {
+          setChanges(NO_CHANGES);
+          showToast({ title: t.done(props.node.name), tone: "ok" });
+        } else {
+          showToast({
+            title: t.failed(props.node.name),
+            description: own.error?.message,
+            tone: "crit",
+          });
+        }
+      }),
   );
 
   const toggle = (kind: ChangeKind, name: string, on: boolean) =>

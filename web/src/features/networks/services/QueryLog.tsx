@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/solid-query";
 import { RefreshCw } from "lucide";
-import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack } from "solid-js";
 import type { Blocking } from "../../../api/gen/Blocking";
 import type { DnsClientStats } from "../../../api/gen/DnsClientStats";
 import type { DnsOutcome } from "../../../api/gen/DnsOutcome";
@@ -52,10 +52,12 @@ export function QueryLog(props: {
   onClose: () => void;
 }) {
   const id = createUniqueId();
-  const [client, setClient] = createSignal(props.initial.client ?? "");
-  const [outcome, setOutcome] = createSignal<DnsOutcome | "">(props.initial.outcome ?? "");
-  const [typed, setTyped] = createSignal(props.initial.domain ?? "");
-  const [domain, setDomain] = createSignal(props.initial.domain ?? "");
+  // The filter starts from the one it was opened with.
+  const initial = untrack(() => ({ ...props.initial }));
+  const [client, setClient] = createSignal(initial.client ?? "");
+  const [outcome, setOutcome] = createSignal<DnsOutcome | "">(initial.outcome ?? "");
+  const [typed, setTyped] = createSignal(initial.domain ?? "");
+  const [domain, setDomain] = createSignal(initial.domain ?? "");
   let typing: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(typing));
   const type = (text: string) => {
@@ -70,13 +72,16 @@ export function QueryLog(props: {
     domain: domain() || undefined,
   }));
   const key = () => JSON.stringify(filter());
-  const first = useQuery(() => ({
-    queryKey: ["dns-queries", key()],
-    queryFn: ({ signal }) => api.services.dnsQueries(filter(), null, PAGE, signal),
-    staleTime: Number.POSITIVE_INFINITY,
-    refetchOnWindowFocus: false,
-    placeholderData: keepPreviousData,
-  }));
+  const first = useQuery(() => {
+    const asked = filter();
+    return {
+      queryKey: ["dns-queries", key()],
+      queryFn: ({ signal }) => api.services.dnsQueries(asked, null, PAGE, signal),
+      staleTime: Number.POSITIVE_INFINITY,
+      refetchOnWindowFocus: false,
+      placeholderData: keepPreviousData,
+    };
+  });
   const [older, setOlder] = createSignal<Older>();
   const current = () => {
     const now = older();

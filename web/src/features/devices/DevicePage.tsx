@@ -115,12 +115,15 @@ function createGatewayLeases(live: Live, id: () => number): () => readonly Lease
   const gateway = createMemo(
     () => live.fleet.nodes.find((node) => node.role === "gateway" && node.id !== id())?.id,
   );
-  const query = useQuery(() => ({
-    queryKey: ["node", gateway()],
-    queryFn: ({ signal }) => api.nodes.get(gateway() ?? 0, signal),
-    enabled: gateway() !== undefined,
-    refetchInterval: 60_000,
-  }));
+  const query = useQuery(() => {
+    const id = gateway();
+    return {
+      queryKey: ["node", id],
+      queryFn: ({ signal }) => api.nodes.get(id ?? 0, signal),
+      enabled: id !== undefined,
+      refetchInterval: 60_000,
+    };
+  });
   return () => (query.isSuccess ? (query.data?.facts?.leases ?? []) : []);
 }
 

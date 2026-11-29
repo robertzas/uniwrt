@@ -1,6 +1,15 @@
 import { useSearchParams } from "@solidjs/router";
 import { Download, Lock, RotateCw } from "lucide";
-import { createEffect, createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onSettled,
+  Show,
+  untrack,
+  useContext,
+} from "solid-js";
 import type { DriftTarget } from "../../../api/gen/DriftTarget";
 import type { ImportPreview } from "../../../api/gen/ImportPreview";
 import { ApiError, api, errorText } from "../../../lib/api";
@@ -130,7 +139,7 @@ function Flow(props: { scope: DriftTarget | undefined; name: string }) {
     () => (props.scope ? `${props.scope.node}/${props.scope.package}` : ""),
     () => {
       setPreview(undefined);
-      load();
+      untrack(load);
     },
   );
   onSettled(() => () => controller?.abort());

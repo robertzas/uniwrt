@@ -1,5 +1,13 @@
 import { useSearchParams } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, onSettled, Show, useContext } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  onSettled,
+  Show,
+  untrack,
+  useContext,
+} from "solid-js";
 import { LiveContext } from "../../lib/live";
 import { SessionContext } from "../../lib/session";
 import { strings } from "../../lib/strings";
@@ -49,8 +57,9 @@ export function AlertsPage() {
   const history = createMemo(() =>
     parseHistory({ min: params.min, node: params.node, range: params.range }),
   );
+  // The alert a link names starts expanded; the page keeps what is opened or closed after.
   const [expanded, setExpanded] = createSignal<ReadonlySet<number>>(
-    new Set([idParam(params.alert)].filter((id): id is number => id !== null)),
+    untrack(() => new Set([idParam(params.alert)].filter((id): id is number => id !== null))),
   );
   const [now, setNow] = createSignal(Date.now());
 

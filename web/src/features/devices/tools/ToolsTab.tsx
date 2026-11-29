@@ -36,8 +36,8 @@ export function ToolsTab(props: { node: Node; facts: NodeFacts | null }) {
       query.state.data?.some((run) => run.state === "running") ? RUNNING_POLL_MS : IDLE_POLL_MS,
   }));
   const tools = useQuery(() => ({
-    queryKey: ["diag-tools", props.node.id],
-    queryFn: ({ signal }) => api.diag.tools(props.node.id, signal),
+    queryKey: ["diag-tools", props.node.id] as const,
+    queryFn: ({ queryKey, signal }) => api.diag.tools(queryKey[1], signal),
     retry: false,
   }));
   const mine = createMemo(() => (runs.data ?? []).filter((run) => run.node === props.node.id));

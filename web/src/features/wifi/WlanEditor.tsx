@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show, untrack } from "solid-js";
 import type { NodeScope } from "../../api/gen/NodeScope";
 import type { SiteView } from "../../api/gen/SiteView";
 import type { Wlan } from "../../api/gen/Wlan";
@@ -62,12 +62,12 @@ export function WlanEditor(props: {
   nodes: readonly { id: number; name: string }[];
   onClose: () => void;
 }) {
-  const isNew = props.wlan === undefined;
+  // The editor mounts per open: its draft starts from the WLAN (or preset) it opened on.
+  const opened = untrack(() => props.wlan ?? presetWlan("main", props.view.config));
+  const isNew = untrack(() => props.wlan === undefined);
   const [preset, setPreset] = createSignal<Preset>("main");
-  const [current, setCurrent] = createSignal<Wlan>(
-    props.wlan ?? presetWlan("main", props.view.config),
-  );
-  const [draft, setDraft] = createSignal<WlanDraft>(draftOf(current()));
+  const [current, setCurrent] = createSignal<Wlan>(opened);
+  const [draft, setDraft] = createSignal<WlanDraft>(untrack(() => draftOf(opened)));
   const [errors, setErrors] = createSignal<DraftErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();

@@ -189,7 +189,7 @@ function Row(props: {
             </span>
           }
         >
-          {(ip) => ip()}
+          {(ip) => <>{ip()}</>}
         </Show>
       </div>
       <div class="flex w-56 min-w-0 items-center gap-1.5 text-xs">

@@ -138,7 +138,7 @@ describe("package changes", () => {
   });
 
   it("drops what the packages read again make moot", () => {
-    const now = [installed("tcpdump"), installed("curl")];
+    const now = ["tcpdump", "curl"];
     expect(
       pruned({ install: ["tcpdump", "nano"], remove: ["htop", "curl"], upgrade: ["htop"] }, now),
     ).toEqual({ install: ["nano"], remove: ["curl"], upgrade: [] });

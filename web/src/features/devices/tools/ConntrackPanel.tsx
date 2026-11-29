@@ -157,8 +157,8 @@ function Notice(props: { table: ConntrackTable }) {
  */
 export function ConntrackPanel(props: { node: NodeId; clients: ClientIndex }) {
   const query = useQuery(() => ({
-    queryKey: ["diag-table", props.node, "conntrack"],
-    queryFn: ({ signal }) => api.diag.conntrack(props.node, signal),
+    queryKey: ["diag-table", props.node, "conntrack"] as const,
+    queryFn: ({ queryKey, signal }) => api.diag.conntrack(queryKey[1], signal),
     retry: false,
     refetchOnWindowFocus: false,
   }));

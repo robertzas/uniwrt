@@ -43,11 +43,8 @@ export function toggled(
  * `changes` against the packages read again: an install of what is now installed, and a removal or
  * an upgrade of what no longer is, are dropped.
  */
-export function pruned(
-  changes: PackageChanges,
-  installed: readonly InstalledPackage[],
-): PackageChanges {
-  const names = new Set(installed.map((pkg) => pkg.name));
+export function pruned(changes: PackageChanges, installed: readonly string[]): PackageChanges {
+  const names = new Set(installed);
   return {
     install: changes.install.filter((name) => !names.has(name)),
     remove: changes.remove.filter((name) => names.has(name)),

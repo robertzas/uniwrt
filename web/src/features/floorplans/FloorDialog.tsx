@@ -1,4 +1,4 @@
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createSignal, Show, untrack } from "solid-js";
 import type { Floor } from "../../api/gen/Floor";
 import type { LengthUnit } from "../../api/gen/LengthUnit";
 import { api, errorText } from "../../lib/api";
@@ -46,7 +46,7 @@ export function FloorDialog(props: {
       if (floor === undefined) return;
       const shown = floor?.scale?.unit ?? "m";
       setName(floor?.name ?? "");
-      setLevel(String(floor?.level ?? nextLevel(props.floors)));
+      setLevel(String(floor?.level ?? untrack(() => nextLevel(props.floors))));
       setUnit(shown);
       setHeight(String(Math.round(fromMeters(floor?.height_m ?? 3, shown) * 10) / 10));
       setPlan(undefined);

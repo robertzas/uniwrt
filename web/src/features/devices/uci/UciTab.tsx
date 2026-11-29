@@ -39,8 +39,8 @@ export function UciTab(props: { node: Node }) {
   const session = useContext(SessionContext);
   const head = () => live.config.head?.id;
   const uci = useQuery(() => ({
-    queryKey: ["uci", props.node.id, head()],
-    queryFn: ({ signal }) => api.nodes.uci(props.node.id, signal),
+    queryKey: ["uci", props.node.id, head()] as const,
+    queryFn: ({ queryKey, signal }) => api.nodes.uci(queryKey[1], signal),
     retry: false,
     staleTime: Number.POSITIVE_INFINITY,
   }));

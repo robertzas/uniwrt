@@ -115,7 +115,11 @@ export function UpgradeDialog(props: {
       if (!wanted) return;
       const controller = new AbortController();
       api.firmware
-        .plan(props.node, JSON.parse(wanted) as PlanBody, controller.signal)
+        .plan(
+          untrack(() => props.node),
+          JSON.parse(wanted) as PlanBody,
+          controller.signal,
+        )
         .then((found) => {
           setPlan(found);
         })

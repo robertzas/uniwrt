@@ -1,5 +1,14 @@
 import { RotateCw, Router, Undo2, Upload } from "lucide";
-import { createEffect, createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onSettled,
+  Show,
+  untrack,
+  useContext,
+} from "solid-js";
 import type { ApplyPlan } from "../../api/gen/ApplyPlan";
 import type { Job } from "../../api/gen/Job";
 import type { JobId } from "../../api/gen/JobId";
@@ -89,9 +98,12 @@ function Review() {
     Object.values(jobs.byId).find((job) => job.kind === "apply" && job.state === "running"),
   );
   // An apply started elsewhere stays shown once it ends, until "Review again".
-  createEffect(running, (found) => {
-    if (found && shown() === undefined) setShown(found.id);
-  });
+  createEffect(
+    () => running()?.id,
+    (id) => {
+      if (id !== undefined && untrack(shown) === undefined) setShown(id);
+    },
+  );
   const job = createMemo((): Job | undefined => {
     const id = shown();
     return (id === undefined ? undefined : jobs.byId[id]) ?? running();

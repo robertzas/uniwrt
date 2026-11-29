@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { createEffect, createMemo, createSignal } from "solid-js";
 import type { Metric } from "../../api/gen/Metric";
 import type { MetricSeries } from "../../api/gen/MetricSeries";
 import type { MetricsResponse } from "../../api/gen/MetricsResponse";
@@ -116,11 +116,14 @@ const EMPTY_LISTING_MS = 15_000;
 /**
  * The series kept, for every entity or for `under` and those below it: read on mount, then every
  * few minutes (series come and go slowly), or every 15 s while there are none yet or their number
- * still changes. Empty when the first read fails.
+ * still changes. Empty when the first read fails. Another `under` starts over.
  */
-export function createSeriesListing(under?: string): () => SeriesInfo[] | undefined {
+export function createSeriesListing(
+  under: () => string | undefined = () => undefined,
+): () => SeriesInfo[] | undefined {
   const [listing, setListing] = createSignal<SeriesInfo[]>();
-  onSettled(() => {
+  createEffect(under, (under) => {
+    setListing(undefined);
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let loaded = false;

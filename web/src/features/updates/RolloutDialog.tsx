@@ -1,5 +1,5 @@
 import { Rocket } from "lucide";
-import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Show, snapshot, untrack } from "solid-js";
 import type { Rollout } from "../../api/gen/Rollout";
 import type { RolloutBody } from "../../api/gen/RolloutBody";
 import type { UpgradeChoice } from "../../api/gen/UpgradeChoice";
@@ -42,7 +42,7 @@ export function RolloutDialog(props: {
   onStarted: (rollout: Rollout) => void;
 }) {
   const managed = (row: FirmwareRow) => row.node?.mode === "managed";
-  const initial = untrack(() => props.rows);
+  const initial = untrack(() => snapshot(props.rows));
   const [selected, setSelected] = createSignal<ReadonlySet<number>>(
     new Set(
       initial

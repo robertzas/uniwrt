@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Ruler } from "lucide";
-import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import type { Floor } from "../../api/gen/Floor";
 import type { LengthUnit } from "../../api/gen/LengthUnit";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
@@ -166,7 +166,7 @@ export function FloorEditor(props: {
     (scaling) => {
       if (!scaling) return;
       setLength("");
-      setUnit(props.floor.scale?.unit ?? "m");
+      setUnit(untrack(() => props.floor.scale?.unit ?? "m"));
       setScaleError(undefined);
     },
   );
@@ -174,10 +174,11 @@ export function FloorEditor(props: {
   // walls traces its plan for suggestions.
   createEffect(
     () => props.mode.kind === "walls",
-    (drawing) => {
-      if (drawing) props.walls.open();
-      else props.walls.end();
-    },
+    (drawing) =>
+      untrack(() => {
+        if (drawing) props.walls.open();
+        else props.walls.end();
+      }),
   );
   onSettled(() => {
     const onKey = (event: KeyboardEvent) => {

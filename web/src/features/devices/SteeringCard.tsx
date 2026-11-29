@@ -1,4 +1,4 @@
-import { For, Show, useContext } from "solid-js";
+import { createMemo, For, Show, useContext } from "solid-js";
 import type { LeaseFacts } from "../../api/gen/LeaseFacts";
 import { describeEvent, type Names } from "../../lib/events";
 import { formatDateTime } from "../../lib/format";
@@ -38,7 +38,7 @@ export function SteeringCard(props: { node: number; leases: readonly LeaseFacts[
         <ul class="flex flex-col gap-1 px-4 pb-4 text-sm">
           <For each={steering().slice(0, SHOWN)}>
             {(event) => {
-              const described = describeEvent(event, names);
+              const described = createMemo(() => describeEvent(event, names));
               return (
                 <li class="flex items-baseline gap-3">
                   <span
@@ -52,18 +52,18 @@ export function SteeringCard(props: { node: number; leases: readonly LeaseFacts[
                     {formatDateTime(event.at)}
                   </span>
                   <span class="min-w-0">
-                    <Show when={event.client} fallback={described.title}>
+                    <Show when={event.client} fallback={described().title}>
                       {(mac) => (
                         <a
                           href={`/clients/${encodeURIComponent(mac())}`}
                           class="hover:text-accent hover:underline"
                         >
-                          {described.title}
+                          {described().title}
                         </a>
                       )}
                     </Show>
-                    <Show when={described.detail}>
-                      <span class="text-fg-muted"> · {described.detail}</span>
+                    <Show when={described().detail}>
+                      <span class="text-fg-muted"> · {described().detail}</span>
                     </Show>
                   </span>
                 </li>

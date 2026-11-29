@@ -233,12 +233,12 @@ function Row(props: {
             <span class="font-mono">{props.device.mac}</span>
             {" · "}
             <Show when={port()} fallback={t.seen(relative(props.device.last_seen, props.now))}>
-              {(name) =>
-                `${t.port.on(name())} · ${t.port.seen(relative(props.device.last_seen, props.now))}`
-              }
+              {(name) => (
+                <>{`${t.port.on(name())} · ${t.port.seen(relative(props.device.last_seen, props.now))}`}</>
+              )}
             </Show>
             <Show when={props.device.role}>
-              {(role) => ` · ${t.builtFor(strings.devices.role[role()])}`}
+              {(role) => <> · {t.builtFor(strings.devices.role[role()])}</>}
             </Show>
           </p>
         </div>
@@ -300,7 +300,7 @@ function Approval(props: { approval: ZtpApproval; now: number; onWithdraw: () =>
         {a().node === null
           ? t.approvals.expires(relative(a().expires_at, props.now))
           : t.approvals.awaiting}
-        <Show when={a().created_by}>{(user) => ` · ${t.approvals.by(user())}`}</Show>
+        <Show when={a().created_by}>{(user) => <> · {t.approvals.by(user())}</>}</Show>
       </span>
       <Button size="sm" variant="ghost" class="ml-auto" onClick={props.onWithdraw}>
         {t.approvals.withdraw}

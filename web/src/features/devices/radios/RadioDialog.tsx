@@ -1,4 +1,4 @@
-import { createSignal, createUniqueId, For, Show } from "solid-js";
+import { createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { Node } from "../../../api/gen/Node";
 import type { NodeFacts } from "../../../api/gen/NodeFacts";
 import type { RadioFacts } from "../../../api/gen/RadioFacts";
@@ -44,7 +44,7 @@ export function RadioDialog(props: {
 }) {
   const ids = { channel: createUniqueId(), width: createUniqueId(), power: createUniqueId() };
   const stored = () => overrideOf(props.config, props.node.id, props.radio.name);
-  const [draft, setDraft] = createSignal<RadioDraft>(radioDraft(stored()));
+  const [draft, setDraft] = createSignal<RadioDraft>(untrack(() => radioDraft(stored())));
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const phy = () => phyBandOf(props.facts, props.radio);

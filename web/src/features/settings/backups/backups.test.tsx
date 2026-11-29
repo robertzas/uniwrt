@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from "@solidjs/testing-library";
 import type { JSX } from "@solidjs/web";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
+import { Loading } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ControllerBackupStatus } from "../../../api/gen/ControllerBackupStatus";
 import type { RestoreState } from "../../../api/gen/RestoreState";
@@ -96,7 +97,11 @@ afterEach(() => {
 
 function withQueries(ui: () => JSX.Element) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(() => <QueryClientProvider client={client}>{ui()}</QueryClientProvider>);
+  return render(() => (
+    <QueryClientProvider client={client}>
+      <Loading>{ui()}</Loading>
+    </QueryClientProvider>
+  ));
 }
 
 describe("BackupsTab", () => {

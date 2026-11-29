@@ -97,7 +97,7 @@ export function AdoptionPortCard(props: {
           fallback={
             <p class="text-sm">
               <Show when={stored()} fallback={<span class="text-fg-muted">{t.off}</span>}>
-                {(port) => t.current(port().port, port().address)}
+                {(port) => <>{t.current(port().port, port().address)}</>}
               </Show>
             </p>
           }

@@ -1,5 +1,5 @@
 import { Plus, Trash2 } from "lucide";
-import { createSignal, createUniqueId, For, Show } from "solid-js";
+import { createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { WanMonitorView } from "../../../api/gen/WanMonitorView";
 import { api, errorText } from "../../../lib/api";
 import { strings } from "../../../lib/strings";
@@ -34,8 +34,11 @@ export function TargetsDialog(props: {
   onClose: () => void;
   onSaved: (view: WanMonitorView) => void;
 }) {
-  const [enabled, setEnabled] = createSignal(props.view.settings.enabled);
-  const [drafts, setDrafts] = createSignal<TargetDraft[]>(props.view.settings.targets.map(draftOf));
+  // Mounted per open: the drafts start from the settings it opened on.
+  const [enabled, setEnabled] = createSignal(untrack(() => props.view.settings.enabled));
+  const [drafts, setDrafts] = createSignal<TargetDraft[]>(
+    untrack(() => props.view.settings.targets.map(draftOf)),
+  );
   const [errors, setErrors] = createSignal<TargetErrors[]>([]);
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);

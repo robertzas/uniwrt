@@ -1,5 +1,5 @@
 import { CircleAlert } from "lucide";
-import { createSignal, createUniqueId, For, Show } from "solid-js";
+import { createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { EventLevel } from "../../api/gen/EventLevel";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import type { RuleView } from "../../api/gen/RuleView";
@@ -42,7 +42,7 @@ export function RuleEditor(props: {
 }) {
   const id = createUniqueId();
   // The dialog mounts per rule, so its draft starts from the rule it was opened for.
-  const [draft, setDraft] = createSignal<Draft>(draftOf(props.rule));
+  const [draft, setDraft] = createSignal<Draft>(untrack(() => draftOf(props.rule)));
   const [errors, setErrors] = createSignal<DraftErrors>({});
   const [failure, setFailure] = createSignal<string | undefined>();
   const [saving, setSaving] = createSignal(false);

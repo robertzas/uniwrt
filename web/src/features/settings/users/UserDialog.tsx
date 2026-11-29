@@ -1,4 +1,4 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, Show, untrack } from "solid-js";
 import type { Account } from "../../../api/gen/Account";
 import type { UserInfo } from "../../../api/gen/UserInfo";
 import type { UserPatch } from "../../../api/gen/UserPatch";
@@ -28,7 +28,7 @@ export function UserDialog(props: {
   onSaved: (user: UserInfo, changed: boolean) => void;
 }) {
   const [username, setUsername] = createSignal("");
-  const [role, setRole] = createSignal<UserRole>(props.user?.role ?? "viewer");
+  const [role, setRole] = createSignal<UserRole>(untrack(() => props.user?.role ?? "viewer"));
   const [password, setPassword] = createSignal("");
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal<string>();

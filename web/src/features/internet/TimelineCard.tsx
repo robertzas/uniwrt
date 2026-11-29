@@ -16,16 +16,19 @@ const WEEK_MS = 7 * 24 * 3600 * 1000;
  */
 export function TimelineCard(props: { nodeName: (id: number) => string; now: number }) {
   const from = () => props.now - WEEK_MS;
-  const events = useQuery(() => ({
-    queryKey: ["wan-events", Math.floor(props.now / 60_000)],
-    queryFn: ({ signal }) =>
-      api.events.page(
-        { categories: ["wan"], min: null, nodes: [], clients: [], from: from(), to: null },
-        null,
-        200,
-        signal,
-      ),
-  }));
+  const events = useQuery(() => {
+    const since = from();
+    return {
+      queryKey: ["wan-events", Math.floor(props.now / 60_000)],
+      queryFn: ({ signal }) =>
+        api.events.page(
+          { categories: ["wan"], min: null, nodes: [], clients: [], from: since, to: null },
+          null,
+          200,
+          signal,
+        ),
+    };
+  });
   const list = () => events.data?.events ?? [];
   const parts = createMemo(() => stretches(list(), from(), props.now));
   const names: Names = {
@@ -71,16 +74,16 @@ export function TimelineCard(props: { nodeName: (id: number) => string; now: num
         <ul class="flex flex-col gap-1 text-sm">
           <For each={list().slice(0, 8)}>
             {(event) => {
-              const described = describeEvent(event, names);
+              const described = createMemo(() => describeEvent(event, names));
               return (
                 <li class="flex gap-3">
                   <span class="w-36 shrink-0 text-fg-subtle tabular-nums">
                     {formatDateTime(event.at)}
                   </span>
                   <span class="min-w-0">
-                    {described.title}
-                    <Show when={described.detail}>
-                      <span class="text-fg-muted"> · {described.detail}</span>
+                    {described().title}
+                    <Show when={described().detail}>
+                      <span class="text-fg-muted"> · {described().detail}</span>
                     </Show>
                   </span>
                 </li>

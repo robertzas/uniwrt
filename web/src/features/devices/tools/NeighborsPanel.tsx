@@ -80,8 +80,8 @@ const columns: Column<Row>[] = [
 /** The neighbor cache (ARP and NDP), each entry linked to the client it is. */
 export function NeighborsPanel(props: { node: NodeId; clients: ClientIndex }) {
   const query = useQuery(() => ({
-    queryKey: ["diag-table", props.node, "neighbors"],
-    queryFn: ({ signal }) => api.diag.neighbors(props.node, signal),
+    queryKey: ["diag-table", props.node, "neighbors"] as const,
+    queryFn: ({ queryKey, signal }) => api.diag.neighbors(queryKey[1], signal),
     retry: false,
     refetchOnWindowFocus: false,
   }));

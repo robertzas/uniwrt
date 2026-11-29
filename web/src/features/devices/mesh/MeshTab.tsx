@@ -226,7 +226,9 @@ function LinksCard(props: { links: readonly MeshLink[]; labelOf: Labeler; graph:
                       </td>
                       <td class={`${CELL} tabular-nums`}>
                         <Show when={link().edge.drops.at(-1)} keyed fallback={t.links.noDrops}>
-                          {(last) => td.dropCount(link().edge.drops.length, formatTime(last))}
+                          {(last) => (
+                            <>{td.dropCount(link().edge.drops.length, formatTime(last))}</>
+                          )}
                         </Show>
                       </td>
                       <td class="py-2">

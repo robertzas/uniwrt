@@ -88,6 +88,7 @@ export function TableView<D>(props: {
       {props.notice}
       <Show
         when={props.query.data}
+        keyed
         fallback={
           <Show when={!props.query.isError}>
             <p role="status" class="px-4 pb-4 text-fg-subtle text-sm">
@@ -96,7 +97,7 @@ export function TableView<D>(props: {
           </Show>
         }
       >
-        {(data) => props.children(data())}
+        {(data) => props.children(data)}
       </Show>
     </div>
   );

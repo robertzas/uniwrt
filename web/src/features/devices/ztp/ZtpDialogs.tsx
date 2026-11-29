@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Fingerprint } from "lucide";
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createSignal, Show, untrack } from "solid-js";
 import type { Job } from "../../../api/gen/Job";
 import type { NodeRole } from "../../../api/gen/NodeRole";
 import type { PendingDevice } from "../../../api/gen/PendingDevice";
@@ -113,7 +113,7 @@ export function ZtpAdoptDialog(props: {
     () => props.device?.mac,
     () => {
       setName("");
-      setRole(port() ? "ap" : "image");
+      setRole(untrack(port) ? "ap" : "image");
       setPassword("");
       setError(undefined);
     },

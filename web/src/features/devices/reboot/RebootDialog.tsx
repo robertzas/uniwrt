@@ -1,5 +1,5 @@
 import { RotateCw } from "lucide";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { Job } from "../../../api/gen/Job";
 import type { JobId } from "../../../api/gen/JobId";
 import type { NodeSummary } from "../../../api/gen/NodeSummary";
@@ -46,14 +46,16 @@ export function RebootDialog(props: {
 
   createEffect(
     () => props.open,
-    (open) => {
-      if (!open) return;
-      const one = single();
-      setPicked(one ? (canReboot(one) ? [one.id] : []) : defaultPick(props.nodes));
-      setError(undefined);
-      const own = started();
-      if (own !== undefined && props.jobs.byId[own]?.state !== "running") setStarted(undefined);
-    },
+    // Each opening starts from the devices as they are then.
+    (open) =>
+      untrack(() => {
+        if (!open) return;
+        const one = single();
+        setPicked(one ? (canReboot(one) ? [one.id] : []) : defaultPick(props.nodes));
+        setError(undefined);
+        const own = started();
+        if (own !== undefined && props.jobs.byId[own]?.state !== "running") setStarted(undefined);
+      }),
   );
 
   createEffect(
@@ -61,12 +63,14 @@ export function RebootDialog(props: {
       const own = started();
       return own === undefined ? undefined : props.jobs.byId[own]?.state;
     },
-    (state) => {
-      const own = props.jobs.byId[started() ?? -1];
-      if (!own || state === undefined || state === "running") return;
-      if (state === "succeeded") showToast({ title: r.done(own.nodes.length), tone: "ok" });
-      else showToast({ title: r.failed, description: own.error?.message, tone: "crit" });
-    },
+    // The toast tells of the job as it ended: read once, when its state changes.
+    (state) =>
+      untrack(() => {
+        const own = props.jobs.byId[started() ?? -1];
+        if (!own || state === undefined || state === "running") return;
+        if (state === "succeeded") showToast({ title: r.done(own.nodes.length), tone: "ok" });
+        else showToast({ title: r.failed, description: own.error?.message, tone: "crit" });
+      }),
   );
 
   const start = async () => {

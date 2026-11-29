@@ -3,12 +3,16 @@ import "@testing-library/jest-dom/vitest";
 import { toaster } from "@kobalte/core/toast";
 import { cleanup, configure } from "@solidjs/testing-library";
 import { afterEach } from "vitest";
+import { takeDiagnostics } from "./diagnostics";
 
 // Kobalte keeps toasts in a global store and its region shows three at most: one test's
 // toasts would hide the next one's.
 afterEach(() => {
   cleanup();
   toaster.clear();
+  // Solid's dev diagnostics fail the test that caused them (D-158).
+  const found = takeDiagnostics();
+  if (found.length > 0) throw new Error(`Solid's dev diagnostics (D-158):\n${found.join("\n")}`);
 });
 
 // On a busy CI runner a lazy route can take over a second to load: `find*` and `waitFor` wait up

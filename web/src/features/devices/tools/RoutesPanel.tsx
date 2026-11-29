@@ -115,8 +115,8 @@ const columns: Column<Row>[] = [
 /** The device's routes, of one table (`main` at first) or all of them, in the kernel's order. */
 export function RoutesPanel(props: { node: NodeId }) {
   const query = useQuery(() => ({
-    queryKey: ["diag-table", props.node, "routes"],
-    queryFn: ({ signal }) => api.diag.routes(props.node, signal),
+    queryKey: ["diag-table", props.node, "routes"] as const,
+    queryFn: ({ queryKey, signal }) => api.diag.routes(queryKey[1], signal),
     retry: false,
     refetchOnWindowFocus: false,
   }));

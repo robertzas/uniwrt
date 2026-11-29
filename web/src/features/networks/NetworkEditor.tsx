@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { Network } from "../../api/gen/Network";
 import type { Purpose } from "../../api/gen/Purpose";
 import type { SiteView } from "../../api/gen/SiteView";
@@ -40,7 +40,7 @@ export function NetworkEditor(props: {
   nodeName: (id: number) => string;
   onClose: () => void;
 }) {
-  const [draft, setDraft] = createSignal<NetworkDraft>(draftOf(props.network));
+  const [draft, setDraft] = createSignal<NetworkDraft>(untrack(() => draftOf(props.network)));
   const [errors, setErrors] = createSignal<DraftErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();

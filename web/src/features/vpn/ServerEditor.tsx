@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show, snapshot, untrack } from "solid-js";
 import type { SiteView } from "../../api/gen/SiteView";
 import type { WireGuard } from "../../api/gen/WireGuard";
 import { ApiError, errorText } from "../../lib/api";
@@ -29,10 +29,11 @@ const t = strings.vpn.wireguard.server;
  * DNS. The first save makes the server's keypair. Removing it deletes every peer.
  */
 export function ServerEditor(props: { view: SiteView; onClose: () => void }) {
-  const current = props.view.config.vpn.wireguard;
+  // The server as the editor opened on it: a save's new head doesn't reset the form.
+  const current = untrack(() => snapshot(props.view.config.vpn.wireguard));
   const isNew = current === null;
   const ddns = () => props.view.config.services.ddns;
-  const [draft, setDraft] = createSignal<ServerDraft>(serverDraft(current, ddns()));
+  const [draft, setDraft] = createSignal<ServerDraft>(untrack(() => serverDraft(current, ddns())));
   const [errors, setErrors] = createSignal<ServerErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();

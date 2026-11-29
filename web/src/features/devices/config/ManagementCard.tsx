@@ -1,5 +1,5 @@
 import { Eye, ShieldCheck } from "lucide";
-import { createEffect, createMemo, createSignal, Show, useContext } from "solid-js";
+import { createEffect, createMemo, createSignal, Show, untrack, useContext } from "solid-js";
 import type { Job } from "../../../api/gen/Job";
 import type { JobId } from "../../../api/gen/JobId";
 import type { Node } from "../../../api/gen/Node";
@@ -46,15 +46,17 @@ export function ManagementCard(props: { node: Node; admin: boolean }) {
       const own = started();
       return own === undefined ? undefined : jobs.byId[own]?.state;
     },
-    (state) => {
-      const own = jobs.byId[started() ?? -1];
-      if (!own || state === undefined || state === "running") return;
-      if (state === "succeeded") {
-        showToast({ title: own.kind === "manage" ? m.done.on : m.done.off, tone: "ok" });
-      } else {
-        showToast({ title: m.failed, description: own.error?.message, tone: "crit" });
-      }
-    },
+    // The toast tells of the job as it ended: read once, when its state changes.
+    (state) =>
+      untrack(() => {
+        const own = jobs.byId[started() ?? -1];
+        if (!own || state === undefined || state === "running") return;
+        if (state === "succeeded") {
+          showToast({ title: own.kind === "manage" ? m.done.on : m.done.off, tone: "ok" });
+        } else {
+          showToast({ title: m.failed, description: own.error?.message, tone: "crit" });
+        }
+      }),
   );
 
   const toggle = async () => {

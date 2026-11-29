@@ -96,7 +96,7 @@ function RadioCard(props: {
           </a>
           <p class="truncate text-fg-muted text-xs">
             {r().radio}
-            <Show when={tuning()}>{(text) => ` · ${text()}`}</Show>
+            <Show when={tuning()}>{(text) => <> · {text()}</>}</Show>
           </p>
         </div>
         <Show when={r().up} fallback={<Badge tone="neutral">{t.down}</Badge>}>

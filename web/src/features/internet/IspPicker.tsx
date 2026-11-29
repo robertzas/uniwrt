@@ -1,5 +1,5 @@
 import { Search } from "lucide";
-import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { Preset } from "../../api/gen/Preset";
 import { strings } from "../../lib/strings";
 import { Badge, type Tone } from "../../ui/Badge";
@@ -25,8 +25,9 @@ export function IspPicker(props: {
 }) {
   const countries = createMemo(() => countriesOf(props.presets));
   const known = (code: string | null) => countries().some((c) => c.code === code);
+  // The list starts at the site's country; the picker keeps whichever is chosen after.
   const [country, setCountry] = createSignal<string | null>(
-    known(props.country) ? props.country : null,
+    untrack(() => (known(props.country) ? props.country : null)),
   );
   const [search, setSearch] = createSignal("");
   const list = createMemo(() => offered(props.presets, country(), search()));

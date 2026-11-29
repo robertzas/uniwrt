@@ -1,6 +1,6 @@
 import { useNavigate } from "@solidjs/router";
 import { Download, FileDown, FileUp, RotateCw } from "lucide";
-import { createEffect, createSignal, For, onSettled, Show, useContext } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show, untrack, useContext } from "solid-js";
 import type { RevisionMeta } from "../../../api/gen/RevisionMeta";
 import { api } from "../../../lib/api";
 import { LiveContext } from "../../../lib/live";
@@ -63,7 +63,7 @@ export function RevisionsTab(props: {
   createEffect(
     () => live.config.head?.id,
     (head) => {
-      const known = revisions();
+      const known = untrack(revisions);
       if (head !== undefined && known !== undefined && known[0]?.id !== head) {
         load(controller.signal);
       }

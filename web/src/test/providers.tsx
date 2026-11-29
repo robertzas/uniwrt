@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { untrack } from "solid-js";
+import { Loading, untrack } from "solid-js";
 import type { NodeSummary } from "../api/gen/NodeSummary";
 import { createLive, LiveContext } from "../lib/live";
 import { type Session, SessionContext } from "../lib/session";
@@ -20,7 +20,10 @@ export function sendFleet(ws: FakeWebSocket, nodes: NodeSummary[]) {
   ws.receive({ type: "fleet_snapshot", topic: "fleet", nodes });
 }
 
-/** What the signed-in app provides: a session (an admin's by default) and the live data over `socket`. */
+/**
+ * What the signed-in app provides: a session (an admin's by default), the live data over `socket`,
+ * and the loading boundary `App` puts above it.
+ */
 export function SignedInProviders(props: {
   socket: LiveSocket;
   role?: "admin" | "viewer";
@@ -38,7 +41,9 @@ export function SignedInProviders(props: {
   const live = createLive(untrack(() => props.socket));
   return (
     <SessionContext value={session}>
-      <LiveContext value={live}>{props.children}</LiveContext>
+      <LiveContext value={live}>
+        <Loading>{props.children}</Loading>
+      </LiveContext>
     </SessionContext>
   );
 }

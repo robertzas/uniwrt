@@ -1,4 +1,4 @@
-import { createSignal, For, Show, untrack } from "solid-js";
+import { createSignal, For, Show, snapshot, untrack } from "solid-js";
 import type { SiteView } from "../../api/gen/SiteView";
 import { ApiError, errorText } from "../../lib/api";
 import { saveSite } from "../../lib/site";
@@ -31,7 +31,7 @@ const t = strings.vpn.tailscale.editor;
  */
 export function TailscaleEditor(props: { view: SiteView; onClose: () => void }) {
   // The document as the editor opened on it: a save's new head doesn't reset the form.
-  const opened = untrack(() => props.view.config);
+  const opened = untrack(() => snapshot(props.view.config));
   const current = opened.vpn.tailscale;
   const isNew = current === null;
   const networks = () => routable(opened.networks);

@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { ChevronRight, Lock } from "lucide";
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show, untrack } from "solid-js";
 import { strings } from "../lib/strings";
 import { Icon } from "./Icon";
 import {
@@ -122,7 +122,10 @@ function Section(props: { section: UciSectionDiff }) {
  * starts open when small, unless `open` says otherwise.
  */
 export function PackageDiff(props: { diff: UciDiff; open?: boolean; badge?: JSX.Element }) {
-  const [open, setOpen] = createSignal(props.open ?? props.diff.sections.length <= OPEN_UP_TO);
+  // Opened or closed by hand after it starts.
+  const [open, setOpen] = createSignal(
+    untrack(() => props.open ?? props.diff.sections.length <= OPEN_UP_TO),
+  );
   const c = () => diffCounts(props.diff);
   return (
     <div class="overflow-hidden rounded-control border border-edge">

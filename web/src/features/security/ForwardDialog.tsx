@@ -1,4 +1,4 @@
-import { createSignal, createUniqueId, For, Show } from "solid-js";
+import { createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { ForwardProto } from "../../api/gen/ForwardProto";
 import type { PortForward } from "../../api/gen/PortForward";
 import type { SiteView } from "../../api/gen/SiteView";
@@ -40,7 +40,7 @@ export function ForwardDialog(props: {
   hosts: readonly HostChoice[];
   onClose: () => void;
 }) {
-  const [draft, setDraft] = createSignal<ForwardDraft>(forwardDraft(props.forward));
+  const [draft, setDraft] = createSignal<ForwardDraft>(untrack(() => forwardDraft(props.forward)));
   const [errors, setErrors] = createSignal<ForwardErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();

@@ -27,7 +27,7 @@ export function DeviceCharts(props: { id: number; facts: NodeFacts }) {
   const [range, setRange] = createSignal<Preset>("24h");
   const [picked, setPicked] = createSignal<string>();
   const node = () => `node:${props.id}`;
-  const listing = createSeriesListing(node());
+  const listing = createSeriesListing(node);
   const below = (kind: "dev" | "radio") =>
     (listing() ?? [])
       .map((info) => info.entity)

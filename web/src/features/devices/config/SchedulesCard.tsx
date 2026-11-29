@@ -85,25 +85,28 @@ function SchedulesForm(props: {
   const timer = setInterval(() => setNow(new Date()), 60_000);
   onCleanup(() => clearInterval(timer));
 
-  const events = useQuery(() => ({
-    queryKey: ["events", "schedules", props.node.id],
-    queryFn: ({ signal }) =>
-      api.events.page(
-        {
-          categories: [],
-          kinds: KIND_FILTER,
-          min: null,
-          nodes: [props.node.id],
-          clients: [],
-          from: Date.now() - RECENT_MS,
-          to: null,
-        },
-        null,
-        20,
-        signal,
-      ),
-    refetchInterval: 60_000,
-  }));
+  const events = useQuery(() => {
+    const node = props.node.id;
+    return {
+      queryKey: ["events", "schedules", node],
+      queryFn: ({ signal }) =>
+        api.events.page(
+          {
+            categories: [],
+            kinds: KIND_FILTER,
+            min: null,
+            nodes: [node],
+            clients: [],
+            from: Date.now() - RECENT_MS,
+            to: null,
+          },
+          null,
+          20,
+          signal,
+        ),
+      refetchInterval: 60_000,
+    };
+  });
   /** The newest event of `kinds` among the recent ones (newest first). */
   const latest = (...kinds: string[]): EventRecord | undefined =>
     (events.data?.events ?? []).find((event) => kinds.includes(event.what.kind));
@@ -191,7 +194,7 @@ function SchedulesForm(props: {
           <Show when={draft().reboot === "site"}>
             <p class="text-fg-muted text-xs">
               <Show when={schedules().reboot} fallback={t.siteNone}>
-                {(site) => t.siteTime(timeText(site()))}
+                {(site) => <>{t.siteTime(timeText(site()))}</>}
               </Show>
             </p>
           </Show>

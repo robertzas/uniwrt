@@ -1,6 +1,16 @@
 import { useNavigate } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
-import { createMemo, createSignal, For, Match, Show, Switch, untrack, useContext } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  Show,
+  Switch,
+  snapshot,
+  untrack,
+  useContext,
+} from "solid-js";
 import type { Band } from "../../api/gen/Band";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import type { Preset } from "../../api/gen/Preset";
@@ -130,7 +140,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
   const live = useContext(LiveContext);
   const navigate = useNavigate();
   const [jobs, addJobs] = createJobsView(live);
-  const config = untrack(() => props.site.config);
+  const config = untrack(() => snapshot(props.site.config));
   const storedPassword = untrack(() =>
     props.site.secrets.some((s) => s.path === "wan/password" && s.set),
   );
@@ -157,8 +167,8 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
 
   // The router's radios, read until its first facts are in.
   const detail = useQuery(() => ({
-    queryKey: ["setup-gateway", gateway()?.id],
-    queryFn: ({ signal }) => api.nodes.get(gateway()?.id ?? 0, signal),
+    queryKey: ["setup-gateway", gateway()?.id] as const,
+    queryFn: ({ queryKey, signal }) => api.nodes.get(queryKey[1] ?? 0, signal),
     enabled: gateway() !== undefined,
     refetchInterval: (query) => (query.state.data?.facts ? false : 2000),
   }));

@@ -225,14 +225,14 @@ function VirtualBody<T>(props: BodyProps<T>) {
     setItems(instance.getVirtualItems());
     setTotal(instance.getTotalSize());
   };
+  // The rows' keys as the virtualizer last saw them: it asks for them outside tracking, so the
+  // effect below hands it each new list (the first is read once, as the virtualizer starts).
+  let keys: readonly string[] = untrack(() => props.rows.map((row) => props.table.rowKey(row)));
   const virtualizer = new Virtualizer<HTMLElement, HTMLTableRowElement>({
-    count: untrack(() => props.rows.length),
-    getScrollElement: () => body()?.closest<HTMLElement>(".overflow-auto") ?? null,
+    count: keys.length,
+    getScrollElement: () => untrack(body)?.closest<HTMLElement>(".overflow-auto") ?? null,
     estimateSize: () => 36,
-    getItemKey: (index) => {
-      const row = props.rows[index];
-      return row === undefined ? index : props.table.rowKey(row);
-    },
+    getItemKey: (index) => keys[index] ?? index,
     overscan: 10,
     observeElementRect,
     observeElementOffset,
@@ -248,9 +248,11 @@ function VirtualBody<T>(props: BodyProps<T>) {
     return cleanup;
   });
   createEffect(
-    () => props.rows.length,
-    (count) => {
-      virtualizer.setOptions({ ...virtualizer.options, count });
+    () => props.rows.map((row) => props.table.rowKey(row)),
+    (next) => {
+      if (next.length === keys.length && next.every((key, i) => key === keys[i])) return;
+      keys = next;
+      virtualizer.setOptions({ ...virtualizer.options, count: next.length });
       virtualizer._willUpdate();
       sync(virtualizer);
     },

@@ -8,6 +8,7 @@ import {
   Errored,
   onSettled,
   Show,
+  untrack,
 } from "solid-js";
 import type { HelpPanelProps } from "../features/help/HelpPanel";
 import { currentSkin } from "../lib/appearance";
@@ -78,7 +79,7 @@ export function Shell(props: { children?: JSX.Element }) {
     () => location.pathname + location.search,
     () => {
       setHelpAsked(undefined);
-      if (helpPage()) setHelpOpen(false);
+      if (untrack(helpPage)) setHelpOpen(false);
     },
     { defer: true },
   );

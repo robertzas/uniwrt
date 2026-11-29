@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show, untrack } from "solid-js";
 import type { SiteView } from "../../api/gen/SiteView";
 import type { VpnPeer } from "../../api/gen/VpnPeer";
 import type { WireGuard } from "../../api/gen/WireGuard";
@@ -41,9 +41,9 @@ export function PeerEditor(props: {
   onShow: (peer: VpnPeer) => void;
   onClose: () => void;
 }) {
-  const isNew = props.peer === undefined;
+  const isNew = untrack(() => props.peer === undefined);
   const server = () => props.server;
-  const [draft, setDraft] = createSignal<PeerDraft>(peerDraft(props.peer, server()));
+  const [draft, setDraft] = createSignal<PeerDraft>(untrack(() => peerDraft(props.peer, server())));
   const [errors, setErrors] = createSignal<PeerErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();

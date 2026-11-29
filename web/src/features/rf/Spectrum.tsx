@@ -237,7 +237,7 @@ export function Spectrum(props: {
               <span>
                 <span class="font-medium text-fg">{networkName(n(), props.nodeName)}</span>
                 {` · ${strings.rf.radios.channel(n().bss.channel)} · ${n().bss.width} MHz · ${formatDbm(n().bss.signal_dbm)}`}
-                <Show when={n().vendor}>{(v) => ` · ${v()}`}</Show>
+                <Show when={n().vendor}>{(v) => <> · {v()}</>}</Show>
               </span>
             )}
           </Show>

@@ -1,6 +1,6 @@
 import { useLocation } from "@solidjs/router";
 import { LoaderCircle, Upload } from "lucide";
-import { createEffect, createMemo, Show, useContext } from "solid-js";
+import { createEffect, createMemo, Show, untrack, useContext } from "solid-js";
 import type { JobId } from "../api/gen/JobId";
 import { pendingNodes } from "../lib/config";
 import { createJobsView } from "../lib/jobs";
@@ -39,7 +39,7 @@ export function PendingChanges() {
       for (const job of list) {
         if (job.state === "running") {
           watching.add(job.id);
-        } else if (watching.delete(job.id) && location.pathname !== "/changes") {
+        } else if (watching.delete(job.id) && untrack(() => location.pathname) !== "/changes") {
           showToast(
             job.state === "succeeded"
               ? { title: t.progress.done.ok(job.revision ?? 0), tone: "ok" }

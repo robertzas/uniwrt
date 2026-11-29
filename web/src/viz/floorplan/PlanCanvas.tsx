@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Maximize, Minus, Plus } from "lucide";
-import { createEffect, createSignal, onSettled } from "solid-js";
+import { createEffect, createSignal, onSettled, untrack } from "solid-js";
 import { strings } from "../../lib/strings";
 import { Icon } from "../../ui/Icon";
 
@@ -93,9 +93,7 @@ export function PlanCanvas(props: {
 
   createEffect(
     () => `${props.src}|${props.width}|${props.height}`,
-    () => {
-      fitView();
-    },
+    () => untrack(fitView),
   );
   createEffect(
     () => view().zoom,

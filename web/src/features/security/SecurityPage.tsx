@@ -40,8 +40,8 @@ export function SecurityPage() {
   const gateway = () => live.fleet.nodes.find((node) => node.role === "gateway");
   // The same query as the device and networks pages', so they share the gateway's facts.
   const gatewayDetail = useQuery(() => ({
-    queryKey: ["node", gateway()?.id],
-    queryFn: ({ signal }) => api.nodes.get(gateway()?.id ?? 0, signal),
+    queryKey: ["node", gateway()?.id] as const,
+    queryFn: ({ queryKey, signal }) => api.nodes.get(queryKey[1] ?? 0, signal),
     enabled: gateway() !== undefined,
     refetchInterval: 60_000,
   }));

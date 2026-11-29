@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/solid-query";
 import { Archive, ArchiveRestore, Download } from "lucide";
-import { createEffect, createMemo, createSignal, For, Show, useContext } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show, untrack, useContext } from "solid-js";
 import type { Backup } from "../../../api/gen/Backup";
 import type { Job } from "../../../api/gen/Job";
 import type { JobId } from "../../../api/gen/JobId";
@@ -32,11 +32,14 @@ export function BackupsCard(props: { node: Node; admin: boolean }) {
   const [jobs, addJobs] = createJobsView(live);
   const seen = new Set<number>();
   const ended = createMemo(() => endedCount(Object.values(jobs.byId), props.node.id, seen));
-  const backups = useQuery(() => ({
-    queryKey: ["backups", props.node.id, ended()],
-    queryFn: ({ signal }) => api.nodes.backups.list(props.node.id, signal),
-    placeholderData: keepPreviousData,
-  }));
+  const backups = useQuery(() => {
+    const node = props.node.id;
+    return {
+      queryKey: ["backups", node, ended()],
+      queryFn: ({ signal }) => api.nodes.backups.list(node, signal),
+      placeholderData: keepPreviousData,
+    };
+  });
   const [sending, setSending] = createSignal(false);
   const [started, setStarted] = createSignal<JobId>();
   const [restoring, setRestoring] = createSignal<Backup>();
@@ -58,21 +61,23 @@ export function BackupsCard(props: { node: Node; admin: boolean }) {
       const own = started();
       return own === undefined ? undefined : jobs.byId[own]?.state;
     },
-    (state) => {
-      const own = jobs.byId[started() ?? -1];
-      if (!own || state === undefined || state === "running") return;
-      const name = props.node.name;
-      const backup = own.kind === "backup";
-      if (state === "succeeded") {
-        showToast({ title: backup ? b.backedUp(name) : b.restored(name), tone: "ok" });
-      } else {
-        showToast({
-          title: backup ? b.backUpFailed(name) : b.restoreFailed(name),
-          description: own.error?.message,
-          tone: "crit",
-        });
-      }
-    },
+    // The toast tells of the job as it ended: read once, when its state changes.
+    (state) =>
+      untrack(() => {
+        const own = jobs.byId[started() ?? -1];
+        if (!own || state === undefined || state === "running") return;
+        const name = props.node.name;
+        const backup = own.kind === "backup";
+        if (state === "succeeded") {
+          showToast({ title: backup ? b.backedUp(name) : b.restored(name), tone: "ok" });
+        } else {
+          showToast({
+            title: backup ? b.backUpFailed(name) : b.restoreFailed(name),
+            description: own.error?.message,
+            tone: "crit",
+          });
+        }
+      }),
   );
 
   const start = async (request: () => Promise<Job>) => {

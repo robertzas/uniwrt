@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/solid-query";
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { Band } from "../../../api/gen/Band";
 import type { BandModel } from "../../../api/gen/BandModel";
 import type { Floor } from "../../../api/gen/Floor";
@@ -83,7 +83,7 @@ export function createCoverage(props: {
   createEffect(
     () => footprintKey(),
     (wanted) => {
-      if (!wanted || mask()?.key === wanted.key) return;
+      if (!wanted || untrack(mask)?.key === wanted.key) return;
       let live = true;
       void loadFootprint(wanted.src, wanted.cols, wanted.rows, wanted.close).then((found) => {
         if (live) setMask({ key: wanted.key, mask: found });

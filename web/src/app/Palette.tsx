@@ -1,5 +1,5 @@
 import { useNavigate } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, useContext } from "solid-js";
+import { createEffect, createMemo, createSignal, untrack, useContext } from "solid-js";
 import type { Client } from "../api/gen/Client";
 import { api } from "../lib/api";
 import type { HelpChapter, HelpTopic } from "../lib/help";
@@ -41,7 +41,7 @@ export function Palette(props: PaletteProps) {
   createEffect(
     () => props.open,
     (open) => {
-      if (!open || guide().length > 0) return;
+      if (!open || untrack(guide).length > 0) return;
       import("../features/help/guide").then((m) => m.guideIndex()).then(setGuide, () => {});
     },
   );

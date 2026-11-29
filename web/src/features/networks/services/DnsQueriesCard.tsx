@@ -46,8 +46,8 @@ export function DnsQueriesCard(props: {
 }) {
   const [range, setRange] = createSignal<DnsRange>("24h");
   const stats = useQuery(() => ({
-    queryKey: ["dns-stats", range()],
-    queryFn: ({ signal }) => api.services.dnsStats(range(), signal),
+    queryKey: ["dns-stats", range()] as const,
+    queryFn: ({ queryKey, signal }) => api.services.dnsStats(queryKey[1], signal),
     refetchInterval: POLL_MS,
     placeholderData: keepPreviousData,
   }));

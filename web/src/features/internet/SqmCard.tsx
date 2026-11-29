@@ -1,5 +1,5 @@
 import { Gauge } from "lucide";
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import type { Sqm } from "../../api/gen/Sqm";
 import { errorText } from "../../lib/api";
 import { formatRate } from "../../lib/format";
@@ -50,7 +50,11 @@ export function SqmCard(props: {
   createEffect(
     () => props.take,
     (take) => {
-      if (take > 0 && props.suggested) edit(props.suggested);
+      if (take === 0) return;
+      // The suggestion and the saved settings as they are when it is taken.
+      untrack(() => {
+        if (props.suggested) edit(props.suggested);
+      });
     },
   );
   const change = (next: Partial<SqmDraft>) => {
