@@ -1,10 +1,18 @@
 import type { Band } from "../../api/gen/Band";
 import type { ManagedPackage } from "../../api/gen/ManagedPackage";
+import type { Network } from "../../api/gen/Network";
 import type { NodeId } from "../../api/gen/NodeId";
 import type { SiteConfig } from "../../api/gen/SiteConfig";
 import type { WanConfig } from "../../api/gen/WanConfig";
+import {
+  type DraftErrors,
+  draftOf,
+  type NetworkDraft,
+  networkOf,
+  withNetwork,
+} from "../../features/networks/draft";
 import { isCountry } from "../../lib/countries";
-import { cidr, formatIpv4, ipv4, isHost, isPrivate, subnetText } from "../../lib/ipv4";
+import { type Cidr, cidr, formatIpv4, ipv4, isHost, isPrivate, subnetText } from "../../lib/ipv4";
 import { withNode } from "../../lib/site";
 import { strings } from "../../lib/strings";
 
@@ -25,71 +33,192 @@ export const CORE_PACKAGES: readonly ManagedPackage[] = [
 
 /** The WLAN the wizard makes. */
 export const WLAN_ID = "home";
-/** The DHCP pool's host numbers in the main network, a /24. */
-const POOL = { start: 100, end: 249 } as const;
+/** The address plan's bounds for the main network's prefix (D-159). */
+const PREFIX = { min: 16, max: 30 } as const;
 
-/** The address plan as typed: the site's space and the router's address in the main network. */
-export interface AddressDraft {
-  space: string;
-  router: string;
+/** The site's network without a VLAN, or a blank one where a site has none (validation needs one). */
+export function mainOf(config: SiteConfig): Network {
+  return (
+    config.networks.find((n) => n.purpose === "default") ?? {
+      id: "lan",
+      name: "Default",
+      purpose: "default",
+      vlan: null,
+      ipv4: {
+        address: "10.0.0.1/24",
+        dhcp: {
+          start: "10.0.0.100",
+          end: "10.0.0.249",
+          lease_time_s: 43200,
+          reservations: [],
+          options: { dns: [], ntp: [], domain: null, boot: null, custom: [] },
+        },
+      },
+      ipv6: "delegated",
+      ipv6_clients: "slaac_stateless",
+      isolation: false,
+      mdns: true,
+      igmp_snooping: false,
+    }
+  );
 }
 
-export type AddressErrors = Partial<Record<keyof AddressDraft, string>>;
+/** The Networks step as typed: the site's space and the main network in the editor's form. */
+export interface NetworksDraft {
+  space: string;
+  /** The last space that checked out: the main network moves along when the space moves. */
+  anchor: string;
+  main: NetworkDraft;
+  /** The pool follows the main network's address until the pool itself is edited. */
+  autoPool: boolean;
+}
 
-export function addressDraftOf(config: SiteConfig): AddressDraft {
-  const main = config.networks.find((n) => n.purpose === "default");
+export function networksDraftOf(config: SiteConfig): NetworksDraft {
+  const main = draftOf(mainOf(config));
+  const pool = defaultPool(main.address);
   return {
     space: config.addressing.ipv4,
-    router: main?.ipv4?.address.split("/")[0] ?? "",
+    anchor: config.addressing.ipv4,
+    main,
+    autoPool: pool?.start === main.start && pool.end === main.end,
   };
 }
 
-export function checkAddresses(draft: AddressDraft): AddressErrors {
-  const errors: AddressErrors = {};
-  const space = cidr(draft.space);
-  if (!space) errors.space = e.space;
-  else if (space.len < 8 || space.len > 24) errors.space = e.spaceSize;
-  else if (!isPrivate(space.network)) errors.space = e.spacePrivate;
-  const router = ipv4(draft.router.trim());
-  if (router === undefined) {
-    errors.router = e.router;
-  } else if (space && !errors.space) {
-    const host = router % 256;
-    if (router < space.network || router > space.broadcast) {
-      errors.router = e.routerOutside(subnetText(space));
-    } else if (host === 0 || host === 255) {
-      errors.router = e.routerHost;
-    } else if (host >= POOL.start && host <= POOL.end) {
-      errors.router = e.routerInPool(POOL.start, POOL.end);
+/** What is wrong with the site's space, if anything. */
+function spaceError(text: string): string | undefined {
+  const space = cidr(text);
+  if (!space) return e.space;
+  if (space.len < 8 || space.len > 24) return e.spaceSize;
+  if (!isPrivate(space.network)) return e.spacePrivate;
+  return undefined;
+}
+
+function validSpace(text: string): Cidr | undefined {
+  return spaceError(text) === undefined ? cidr(text) : undefined;
+}
+
+function within(inner: Cidr, outer: Cidr): boolean {
+  return inner.network >= outer.network && inner.broadcast <= outer.broadcast;
+}
+
+/**
+ * The pool a main network at `address` starts with: from .100 to six before the end on a /24
+ * or wider (.100–.249 on a /24), the upper half on a smaller one, never across the router.
+ */
+export function defaultPool(address: string): { start: string; end: string } | undefined {
+  const net = cidr(address);
+  if (!net || net.len < PREFIX.min || net.len > PREFIX.max || !isHost(net, net.addr)) {
+    return undefined;
+  }
+  const router = net.addr;
+  let start: number;
+  let end: number;
+  if (net.len <= 24) {
+    start = net.network + 100;
+    end = net.broadcast - 6;
+    if (router >= start && router <= end) {
+      if (end - router >= router - start) start = router + 1;
+      else end = router - 1;
+    }
+  } else {
+    const half = (net.broadcast - net.network + 1) / 2;
+    start = net.network + half;
+    end = net.broadcast - 1;
+    if (router >= start) {
+      start = net.network + 1;
+      end = net.network + half - 1;
     }
   }
-  return errors;
+  return { start: formatIpv4(start), end: formatIpv4(end) };
 }
 
-/** The main network of a checked draft: a /24 around the router, with its DHCP pool. */
-export function mainNetwork(draft: AddressDraft): {
-  space: string;
-  address: string;
-  subnet: string;
-  start: string;
-  end: string;
-} {
-  const router = ipv4(draft.router.trim()) ?? 0;
-  const base = router - (router % 256);
-  const space = cidr(draft.space);
+/** The draft with the main network's fields edited; its pool follows its address while automatic. */
+export function withMain(draft: NetworksDraft, next: Partial<NetworkDraft>): NetworksDraft {
+  const autoPool = draft.autoPool && next.start === undefined && next.end === undefined;
+  let main = { ...draft.main, ...next };
+  const pool = autoPool && next.address !== undefined ? defaultPool(next.address) : undefined;
+  if (pool) main = { ...main, ...pool };
+  return { ...draft, main, autoPool };
+}
+
+/**
+ * The draft with another space: a main network that sat inside the last good space and is
+ * outside the new one moves with it, at the same place, its pool too.
+ */
+export function withSpace(draft: NetworksDraft, space: string): NetworksDraft {
+  const to = validSpace(space);
+  if (!to) return { ...draft, space };
+  const next = { ...draft, space, anchor: space };
+  const from = validSpace(draft.anchor);
+  const lan = cidr(draft.main.address);
+  if (!from || !lan || within(lan, to) || !within(lan, from)) return next;
+  if (lan.broadcast - from.network > to.broadcast - to.network) return next;
+  const shift = (text: string) => {
+    const ip = ipv4(text);
+    return ip === undefined || ip < from.network || ip > from.broadcast
+      ? text
+      : formatIpv4(ip - from.network + to.network);
+  };
+  const address = `${shift(formatIpv4(lan.addr))}/${lan.len}`;
+  const pool = draft.autoPool ? defaultPool(address) : undefined;
   return {
-    space: space ? subnetText(space) : draft.space.trim(),
-    address: `${formatIpv4(router)}/24`,
-    subnet: `${formatIpv4(base)}/24`,
-    start: formatIpv4(base + POOL.start),
-    end: formatIpv4(base + POOL.end),
+    ...next,
+    main: {
+      ...draft.main,
+      address,
+      start: pool?.start ?? shift(draft.main.start),
+      end: pool?.end ?? shift(draft.main.end),
+    },
   };
 }
 
-/** Whether a host at `from` has to move to reach the main network `draft` describes. */
-export function moves(from: string, draft: AddressDraft): boolean {
+/**
+ * The main network to save, or what is wrong with the step: the editor's checks, a private
+ * space, and the network at a prefix from /16 to /30 inside it. `config` is the latest saved
+ * site: its other networks and the mesh's backhaul VLAN.
+ */
+export function checkNetworks(
+  draft: NetworksDraft,
+  config: SiteConfig,
+): { network?: Network; errors: DraftErrors } {
+  const others = config.networks.filter((n) => n.id !== draft.main.id);
+  const backhaul = config.mesh.enabled ? config.mesh.wired_vlan : undefined;
+  const { network, errors } = networkOf({ ...draft.main, ipv4: true }, others, false, backhaul);
+  const bad = spaceError(draft.space);
+  if (bad) errors.space = bad;
+  const lan = cidr(draft.main.address);
+  if (lan && !errors.address) {
+    const space = validSpace(draft.space);
+    if (lan.len < PREFIX.min || lan.len > PREFIX.max) errors.address = e.mainSize;
+    else if (space && !within(lan, space)) errors.address = e.mainOutside(subnetText(space));
+  }
+  return Object.keys(errors).length > 0 ? { errors } : { network, errors };
+}
+
+/** The Networks step's save: the site's space and its main network. */
+export function withNetworks(config: SiteConfig, space: string, main: Network): SiteConfig {
+  const range = cidr(space);
+  const next = withNetwork(config, main);
+  return range ? { ...next, addressing: { ...next.addressing, ipv4: subnetText(range) } } : next;
+}
+
+/** The router's address in the main network `address`, and its subnet. */
+export function routerOf(address: string): { router: string; subnet: string } | undefined {
+  const lan = cidr(address);
+  return lan ? { router: formatIpv4(lan.addr), subnet: subnetText(lan) } : undefined;
+}
+
+/** Whether the router, at `from` now, takes another address with the main network `address`. */
+export function moves(from: string, address: string): boolean {
   const now = ipv4(from);
-  const lan = cidr(mainNetwork(draft).address);
+  const lan = cidr(address);
+  return now === undefined || !lan || now !== lan.addr;
+}
+
+/** Whether the main network `address` renumbers the one the router at `from` serves now. */
+export function renumbers(from: string, address: string): boolean {
+  const now = ipv4(from);
+  const lan = cidr(address);
   return now === undefined || !lan || !isHost(lan, now);
 }
 
@@ -161,37 +290,6 @@ export function withWan(config: SiteConfig, wan: WanConfig): SiteConfig {
 }
 
 /**
- * The Addresses step's save: the site's space, and the main network around the router with
- * its pool; reservations left outside it are dropped.
- */
-export function withAddresses(config: SiteConfig, draft: AddressDraft): SiteConfig {
-  const lan = mainNetwork(draft);
-  const inLan = cidr(lan.address);
-  const main = config.networks.find((n) => n.purpose === "default");
-  const networks = config.networks.map((network) =>
-    network !== main || !network.ipv4
-      ? network
-      : {
-          ...network,
-          ipv4: {
-            ...network.ipv4,
-            address: lan.address,
-            dhcp: network.ipv4.dhcp && {
-              ...network.ipv4.dhcp,
-              start: lan.start,
-              end: lan.end,
-              reservations: network.ipv4.dhcp.reservations.filter((r) => {
-                const ip = ipv4(r.ip);
-                return ip !== undefined && inLan !== undefined && isHost(inLan, ip);
-              }),
-            },
-          },
-        },
-  );
-  return { ...config, addressing: { ...config.addressing, ipv4: lan.space }, networks };
-}
-
-/**
  * The Wi-Fi step's save: the wizard's WLAN on `bands` in the main network and the country, or,
  * with Wi-Fi left out, no WLAN of the wizard's (one saved on an earlier pass goes).
  */
@@ -202,7 +300,7 @@ export function withWifi(
 ): SiteConfig {
   const others = config.wlans.filter((wlan) => wlan.id !== WLAN_ID);
   if (!wifi?.enabled) return { ...config, wlans: others };
-  const main = config.networks.find((n) => n.purpose === "default");
+  const main = mainOf(config);
   const known = config.wlans.find((wlan) => wlan.id === WLAN_ID);
   return {
     ...config,
@@ -213,7 +311,7 @@ export function withWifi(
         id: WLAN_ID,
         ssid: wifi.ssid,
         enabled: true,
-        network: main?.id ?? "lan",
+        network: main.id,
         security: known?.security ?? ("wpa2_wpa3" as const),
         band_security: known?.band_security ?? {},
         // The save sets the secret; its reference is the server's to make.

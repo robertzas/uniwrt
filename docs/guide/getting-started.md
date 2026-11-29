@@ -58,7 +58,7 @@ uniwrt then opens the first-run wizard, **Set up your internet router**.
 
 ![The first-run wizard, which has found a factory-default OpenWrt router at 192.168.1.1](https://robertzas.github.io/uniwrt/guide/images/first-run.png)
 
-The first-run wizard turns an OpenWrt router into your gateway: internet, addresses and Wi-Fi, reviewed before anything changes. It has five steps: **Router**, **Internet**, **Addresses**, **Wi-Fi** and **Review**. The same wizard sets up any new gateway, not only at first run: one you adopt later from **Devices**, or one in observe mode.
+The first-run wizard turns an OpenWrt router into your gateway: internet, networks and Wi-Fi, reviewed before anything changes. It has five steps: **Router**, **Internet**, **Networks**, **Wi-Fi** and **Review**. The same wizard sets up any new gateway, not only at first run: one you adopt later from **Devices**, or one in observe mode.
 
 Each step's **Continue** saves your choices as a revision of the site, but nothing applies them: the router changes only when you press **Apply** at the review. So leaving the wizard is safe at any step. Press **Skip for now** to leave. When you come back, the wizard opens where you left it, with what you saved. Until an apply has reached the gateway, uniwrt offers the way back:
 
@@ -102,14 +102,15 @@ Pick your internet provider from the list, or press **Enter the settings myself*
 
 **Test connection** is optional: it tries the settings on the router and rolls them back. Without a test, the apply connects to the internet last and undoes only the internet settings if they don't work. See [Internet](internet.md) for the settings themselves.
 
-### Addresses
+### Networks
 
 The site carves its networks out of one private range.
 
-1. Enter the **Address space**, a private range such as `10.0.0.0/16`.
-2. Enter the **Router address**, the gateway's address in the main network (usually the first).
+1. Enter the **Address space**, a private range such as `10.0.0.0/16`. When the main network sat in the old range, it moves along to the same place in the new one.
+2. Under **Main network**, set the **Gateway address** with the network's prefix, anywhere from a /16 to a /30 inside the space: `10.0.0.1/24`, say, or `10.0.0.1/22` for a bigger network. The DHCP pool follows the address until you change the pool yourself. The rest is the network editor's: the lease time, the DNS and NTP servers and the domain the pool hands out, network boot, IPv6, isolation and reservations (see [Networks](networks.md)).
+3. Under **Other networks**, press **Add a network** for a guest, IoT, management or other VLAN network, and **Edit** to change one. Opening the editor saves the step first, so the suggested VLAN and subnet fit what you chose.
 
-The step shows the **Main network**, its **DHCP pool** and the **Local domain**. It also tells you whether the router keeps its address or moves. When it moves, the router answers at both addresses during the apply, wired devices are asked to renew their address, and the old address goes once the controller has arrived in the new network. Guest, IoT and other networks come later, on the [Networks](networks.md) page.
+The step tells you whether the router keeps its address or moves. When it moves, the router answers at both addresses during the apply, wired devices are asked to renew their address, and the old address goes once the controller has arrived in the new network.
 
 ### Wi-Fi
 

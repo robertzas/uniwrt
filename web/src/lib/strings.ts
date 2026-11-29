@@ -6385,11 +6385,11 @@ export const strings = {
   setup: {
     title: "Set up your internet router",
     description:
-      "A few steps make an OpenWrt router your gateway: internet, addresses and Wi-Fi. Each step is saved as you go, and nothing changes on the router until you apply them after the review.",
+      "A few steps make an OpenWrt router your gateway: internet, networks and Wi-Fi. Each step is saved as you go, and nothing changes on the router until you apply them after the review.",
     command: "Set up your internet router",
     pending: "Your gateway isn't set up yet",
     pendingHint:
-      "Configure its internet, addresses and Wi-Fi before anything is applied to it. Nothing changes on the router until you apply them after the review.",
+      "Configure its internet, networks and Wi-Fi before anything is applied to it. Nothing changes on the router until you apply them after the review.",
     open: "Set up the gateway",
     skip: "Skip for now",
     back: "Back",
@@ -6397,7 +6397,7 @@ export const strings = {
     steps: {
       router: "Router",
       internet: "Internet",
-      addresses: "Addresses",
+      networks: "Networks",
       wifi: "Wi-Fi",
       review: "Review",
     },
@@ -6464,18 +6464,21 @@ export const strings = {
       testHint:
         "Optional: the test tries these settings on the router and rolls them back. Without it, the apply connects last and undoes only the internet settings if they don't work.",
     },
-    addresses: {
-      heading: "Plan your addresses",
+    networks: {
+      heading: "Plan your networks",
       intro:
-        "The site carves its networks out of one private range. The main network is the first /24; guest, IoT and other networks come later, under Networks.",
+        "The site carves its networks out of one private range. The main network takes any part of it, from a /16 to a /30; guest, IoT and other VLAN networks sit beside it.",
       space: "Address space",
       spaceHint: "A private range in CIDR form, such as 10.0.0.0/16.",
-      router: "Router address",
-      routerHint: "The gateway's address in the main network, usually the first.",
       main: "Main network",
-      pool: "DHCP pool",
-      range: (start: string, end: string) => `${start} – ${end}`,
-      domain: "Local domain",
+      mainHint:
+        "The router's address with the network's prefix (10.0.0.1/24, say), the DHCP pool and what it hands out.",
+      others: "Other networks",
+      othersHint:
+        "Guest, IoT, management or any other network on its own VLAN. Each is saved as you go and applied with the rest.",
+      none: "No other networks yet.",
+      add: "Add a network",
+      edit: "Edit",
       moves: (from: string, to: string) =>
         `The router is at ${from} now and moves to ${to}. During the apply it answers at both, wired devices are asked to renew their address, and the old one goes once this controller arrived in the new network.`,
       stays: "The router keeps its address.",
@@ -6507,7 +6510,9 @@ export const strings = {
         "Nothing has changed on the router yet: the steps saved your choices as revisions. This is what applying them does.",
       router: "Router",
       internet: "Internet",
-      addresses: "Addresses",
+      main: "Main network",
+      others: "Other networks",
+      noOthers: "None",
       wifi: "Wi-Fi",
       timezone: "Time zone",
       fromBrowser: (zone: string) => `${zone} (this browser's)`,
@@ -6540,11 +6545,8 @@ export const strings = {
       space: "Enter a range in CIDR form, such as 10.0.0.0/16.",
       spaceSize: "Use a range between /8 and /24.",
       spacePrivate: "Use a private range: 10.x.x.x, 172.16–31.x.x or 192.168.x.x.",
-      router: "Enter an IPv4 address, such as 10.0.0.1.",
-      routerOutside: (space: string) => `The router's address must be inside ${space}.`,
-      routerHost: "The address can't end in .0 or .255.",
-      routerInPool: (start: number, end: number) =>
-        `Addresses .${start} to .${end} are the DHCP pool: pick one outside it, such as .1.`,
+      mainSize: "Use a prefix between /16 and /30, such as 10.0.0.1/24.",
+      mainOutside: (space: string) => `The network must sit inside the address space ${space}.`,
       ssid: "Enter a name of up to 32 bytes.",
       passphrase: "Use 8 to 63 characters.",
       country: "Choose the country the router is in.",

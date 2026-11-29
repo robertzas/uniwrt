@@ -17,6 +17,7 @@ import type { Preset } from "../../api/gen/Preset";
 import type { SiteConfig } from "../../api/gen/SiteConfig";
 import type { SiteView } from "../../api/gen/SiteView";
 import { createWanForm } from "../../features/internet/wanForm";
+import { type DraftErrors, errorsOfIssues } from "../../features/networks/draft";
 import { ApiError, api, errorText } from "../../lib/api";
 import { countryOfLocale } from "../../lib/countries";
 import { createJobsView } from "../../lib/jobs";
@@ -28,20 +29,22 @@ import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { RequestError } from "../../ui/JobOutcome";
 import { Wordmark } from "../../ui/Wordmark";
-import { AddressStep } from "./AddressStep";
 import { InternetStep } from "./InternetStep";
+import { NetworksStep } from "./NetworksStep";
 import {
-  type AddressDraft,
-  addressDraftOf,
-  checkAddresses,
+  checkNetworks,
   checkWifi,
-  mainNetwork,
-  moves,
+  type NetworksDraft,
+  networksDraftOf,
+  renumbers,
+  routerOf,
   type WifiDraft,
   wifiDraftOf,
   wifiSecrets,
-  withAddresses,
   withGateway,
+  withMain,
+  withNetworks,
+  withSpace,
   withWan,
   withWifi,
   wlanBands,
@@ -52,14 +55,14 @@ import { bandNames, WifiStep } from "./WifiStep";
 
 const t = strings.setup;
 
-type Step = "router" | "internet" | "addresses" | "wifi" | "review";
-const STEPS: readonly Step[] = ["router", "internet", "addresses", "wifi", "review"];
+type Step = "router" | "internet" | "networks" | "wifi" | "review";
+const STEPS: readonly Step[] = ["router", "internet", "networks", "wifi", "review"];
 
 /**
  * `/setup`, the gateway's setup wizard (adoption.md, Path E; D-080, D-082, D-159): a full page
  * outside the shell, opened after the admin account is created, and from the dashboard, ⌘K,
  * the adopt dialog and the gateway's page while no apply has reached a gateway. Router →
- * Internet → Addresses → Wi-Fi → Review: each step's Continue saves a revision, which nothing
+ * Internet → Networks → Wi-Fi → Review: each step's Continue saves a revision, which nothing
  * applies until the review's Apply, so leaving at any step is safe and coming back (the step
  * is in the URL) resumes from the saved site.
  */
@@ -158,7 +161,9 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
   const [params, setParams] = useSearchParams<{ step?: string }>();
   // A step past the router needs it managed; until then the wizard stays at the router.
   const step = (): Step => {
-    const asked = STEPS.find((s) => s === params.step) ?? "router";
+    // The Networks step was Addresses (M9.8a).
+    const named = params.step === "addresses" ? "networks" : params.step;
+    const asked = STEPS.find((s) => s === named) ?? "router";
     return gateway()?.mode === "managed" ? asked : "router";
   };
   const setStep = (next: Step) => setParams({ step: next === "router" ? undefined : next });
@@ -169,7 +174,16 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
     jobs,
     addJobs,
   });
-  const [addresses, setAddresses] = createSignal<AddressDraft>(addressDraftOf(config));
+  /** The latest site the wizard read or saved: the networks the editor added, say. */
+  const [latest, setLatest] = createSignal<SiteView>(untrack(() => props.site));
+  const [networks, setNetworks] = createSignal<NetworksDraft>(networksDraftOf(config));
+  /** The Networks step's errors show once it was saved; the server's until the next change. */
+  const [networksTried, setNetworksTried] = createSignal(false);
+  const [networkIssues, setNetworkIssues] = createSignal<DraftErrors>({});
+  const networkErrors = (): DraftErrors => ({
+    ...(networksTried() ? checkNetworks(networks(), latest().config).errors : {}),
+    ...networkIssues(),
+  });
   const [wifi, setWifi] = createSignal<WifiDraft>(
     wifiDraftOf(config, countryOfLocale(navigator.language)),
   );
@@ -190,13 +204,25 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
   const chosenWifi = () => (bands().length > 0 && wifi().enabled ? wifi() : undefined);
 
   const rows = (): [string, string][] => {
-    const lan = mainNetwork(addresses());
+    const lan = routerOf(networks().main.address);
     const chosen = chosenWifi();
+    const others = latest()
+      .config.networks.filter((network) => network.purpose !== "default")
+      .map((network) =>
+        [
+          network.name,
+          network.vlan === null ? strings.networks.untagged : strings.networks.vlan(network.vlan),
+          network.ipv4?.address,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      );
     const router = gateway();
     const out: [string, string][] = [
       [t.review.router, [router?.name, router?.model].filter(Boolean).join(" · ")],
       [t.review.internet, form.label()],
-      [t.review.addresses, t.review.addressesOf(lan.subnet, lan.address.split("/")[0] ?? "")],
+      [t.review.main, lan ? t.review.addressesOf(lan.subnet, lan.router) : ""],
+      [t.review.others, others.length > 0 ? others.join("\n") : t.review.noOthers],
       [
         t.review.wifi,
         chosen ? t.review.wifiOn(chosen.ssid, bandNames(bands()), chosen.country) : t.review.noWifi,
@@ -210,12 +236,36 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
   const [saving, setSaving] = createSignal(false);
   const [saveError, setSaveError] = createSignal<string>();
 
-  /** The choices saved as the site's next revision; none when they change nothing. */
-  const persist = async (edit: (config: SiteConfig) => SiteConfig, secrets?: object) => {
-    const latest = await api.site.get();
-    const same = JSON.stringify(edit(latest.config)) === JSON.stringify(latest.config);
-    if (!same || secrets) {
-      await saveSite(edit, t.review.message, secrets as Record<string, string> | undefined);
+  /**
+   * The choices saved as the site's next revision; none when they change nothing. Resolves the
+   * site as saved, or as read when nothing changed.
+   */
+  const persist = async (
+    edit: (config: SiteConfig) => SiteConfig,
+    secrets?: object,
+  ): Promise<SiteView> => {
+    const read = await api.site.get();
+    const same = JSON.stringify(edit(read.config)) === JSON.stringify(read.config);
+    const view =
+      !same || secrets
+        ? await saveSite(edit, t.review.message, secrets as Record<string, string> | undefined)
+        : read;
+    setLatest(view);
+    return view;
+  };
+
+  /** `work`, one at a time, its failure shown under the step; `undefined` when it failed. */
+  const attempt = async <T,>(work: () => Promise<T>): Promise<T | undefined> => {
+    if (saving()) return undefined;
+    setSaving(true);
+    setSaveError(undefined);
+    try {
+      return await work();
+    } catch (err) {
+      setSaveError(errorText(err));
+      return undefined;
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -223,17 +273,33 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
    * A step's Continue: its choices saved, then on to `to`. Nothing is applied: the review's
    * Apply does that. `save` throws what the step can't recover from.
    */
-  const advance = async (to: Step, save: () => Promise<void>) => {
-    if (saving()) return;
-    setSaving(true);
-    setSaveError(undefined);
-    try {
+  const advance = async (to: Step, save: () => Promise<unknown>) => {
+    const saved = await attempt(async () => {
       await save();
-      setStep(to);
+      return true;
+    });
+    if (saved) setStep(to);
+  };
+
+  /**
+   * The Networks step's save: `undefined` while its checks fail (they show on the fields), and
+   * the server's refusals on their fields too.
+   */
+  const saveNetworks = async (): Promise<SiteView | undefined> => {
+    setNetworksTried(true);
+    const draft = networks();
+    const { network } = checkNetworks(draft, latest().config);
+    if (!network) return undefined;
+    try {
+      return await persist((c) => withNetworks(c, draft.space, network));
     } catch (err) {
-      setSaveError(errorText(err));
-    } finally {
-      setSaving(false);
+      if (err instanceof ApiError && err.issues.length > 0) {
+        const refused = err.issues.filter((issue) => issue.severity === "error");
+        const { errors } = errorsOfIssues(refused, draft.main.id, draft.main.reservations);
+        const space = refused.find((issue) => issue.path === "addressing/ipv4");
+        setNetworkIssues(space ? { ...errors, space: space.message } : errors);
+      }
+      throw err;
     }
   };
 
@@ -310,21 +376,29 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
               onNext={() => {
                 const wan = form.outcome(true);
                 if (!wan) return;
-                void advance("addresses", () => persist((c) => withWan(c, wan), form.secrets()));
+                void advance("networks", () => persist((c) => withWan(c, wan), form.secrets()));
               }}
             />
           </Match>
-          <Match when={step() === "addresses"}>
-            <AddressStep
-              draft={addresses()}
-              errors={checkAddresses(addresses())}
+          <Match when={step() === "networks"}>
+            <NetworksStep
+              draft={networks()}
+              errors={networkErrors()}
+              view={latest()}
               host={gateway()?.host ?? ""}
-              domain={config.site.domain}
-              onChange={(next) => setAddresses((now) => ({ ...now, ...next }))}
+              nodeName={(id) => live.fleet.nodes.find((node) => node.id === id)?.name ?? `#${id}`}
+              onSpace={(space) => {
+                setNetworks((now) => withSpace(now, space));
+                setNetworkIssues({});
+              }}
+              onMain={(next) => {
+                setNetworks((now) => withMain(now, next));
+                setNetworkIssues({});
+              }}
+              save={() => attempt(saveNetworks)}
+              onSaved={setLatest}
               onBack={() => setStep("internet")}
-              onNext={() =>
-                void advance("wifi", () => persist((c) => withAddresses(c, addresses())))
-              }
+              onNext={() => void attempt(saveNetworks).then((view) => view && setStep("wifi"))}
             />
           </Match>
           <Match when={step() === "wifi"}>
@@ -335,7 +409,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
               bands={bands()}
               sixGhz={radios().includes("6g")}
               onChange={(next) => setWifi((now) => ({ ...now, ...next }))}
-              onBack={() => setStep("addresses")}
+              onBack={() => setStep("networks")}
               onNext={() =>
                 void advance("review", () =>
                   // A router without radios leaves Wi-Fi as the site has it.
@@ -351,7 +425,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
               <ReviewStep
                 gateway={router()}
                 rows={rows()}
-                renumbers={moves(router().host, addresses())}
+                renumbers={renumbers(router().host, networks().main.address)}
                 jobs={jobs}
                 addJobs={addJobs}
                 onBack={() => setStep("wifi")}

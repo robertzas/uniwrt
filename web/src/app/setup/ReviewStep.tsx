@@ -109,7 +109,7 @@ export function ReviewStep(props: {
             {(row) => (
               <>
                 <dt class="text-fg-muted">{row[0]}</dt>
-                <dd class="min-w-0 break-words">{row[1]}</dd>
+                <dd class="min-w-0 whitespace-pre-line break-words">{row[1]}</dd>
               </>
             )}
           </For>

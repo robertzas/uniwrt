@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor } from "@solidjs/testing-library";
+import { render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,6 +36,26 @@ const FACTORY: GatewayView = {
   adopted: null,
 };
 
+/** What the address plan suggests for a guest network in 10.0.0.0/16. */
+const GUEST = {
+  ...siteView(1).config.networks[0],
+  id: "guest",
+  name: "Guest",
+  purpose: "guest",
+  vlan: 40,
+  ipv4: {
+    address: "10.0.40.1/24",
+    dhcp: {
+      start: "10.0.40.100",
+      end: "10.0.40.249",
+      lease_time_s: 43200,
+      reservations: [],
+      options: { dns: [], ntp: [], domain: null, boot: null, custom: [] },
+    },
+  },
+  isolation: true,
+};
+
 /** The gateway's facts with a radio per band. */
 function radioFacts(bands: string[]): NodeFacts {
   const radios = bands.map((band, i) => ({ name: `radio${i}`, band }));
@@ -63,6 +83,7 @@ beforeEach(() => {
         return Response.json(siteView(head, saved));
       }
       if (url === "/api/v1/isp/presets") return Response.json([PPPOE, LUMEN]);
+      if (url === "/api/v1/ipam/network?purpose=guest") return Response.json(GUEST);
       if (url === "/api/v1/bootstrap/gateway") {
         return Response.json({ candidates: ["192.168.1.1"], gateways: found });
       }
@@ -214,24 +235,49 @@ describe("the first-run wizard", () => {
     await user.click(await screen.findByRole("button", { name: /Lumen/ }));
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
-    await screen.findByRole("heading", { name: "Plan your addresses" });
+    await screen.findByRole("heading", { name: "Plan your networks" });
     expect(saves().at(-1)?.config.wan.preset).toBe("us-lumen-ipoe");
     const space = screen.getByLabelText("Address space");
     await user.clear(space);
     await user.type(space, "10.0.0.0/16");
-    const router = screen.getByLabelText("Router address");
-    await user.clear(router);
-    await user.type(router, "10.0.0.150");
-    expect(screen.getByText(/DHCP pool: pick one outside/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
-    await user.clear(router);
-    await user.type(router, "10.0.0.1");
+    // The main network moved with the space, its pool along.
+    const main = within(screen.getByRole("region", { name: "Main network" }));
+    const address = main.getByLabelText("Gateway address");
+    expect(address).toHaveValue("10.0.1.1/24");
+    expect(main.getByLabelText("Pool start")).toHaveValue("10.0.1.100");
+    await user.clear(address);
+    await user.type(address, "10.0.0.1/15");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getByText(/prefix between \/16 and \/30/)).toBeInTheDocument();
+    expect(saves()).toHaveLength(2);
+    await user.clear(address);
+    await user.type(address, "10.0.0.1/22");
+    expect(main.getByLabelText("Pool end")).toHaveValue("10.0.3.249");
     expect(screen.getByText(/moves to 10.0.0.1/)).toBeInTheDocument();
+
+    // Adding a network saves the step first, then the editor saves the network.
+    await user.click(screen.getByRole("button", { name: "Add a network" }));
+    const choose = within(await screen.findByRole("dialog", { name: "New network" }));
+    expect(saves().at(-1)?.config.networks[0]?.ipv4?.address).toBe("10.0.0.1/22");
+    await user.click(choose.getByRole("button", { name: /^Guest/ }));
+    await user.click(choose.getByRole("button", { name: "Continue" }));
+    const editor = within(await screen.findByRole("dialog", { name: "New network" }));
+    await user.click(editor.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(
+      saves()
+        .at(-1)
+        ?.config.networks.map((n) => n.id),
+    ).toEqual(["lan", "guest"]);
+    const others = within(screen.getByRole("region", { name: "Other networks" }));
+    expect(others.getByRole("listitem", { name: "Guest" })).toBeInTheDocument();
+    expect(others.getByText("10.0.40.0/24")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
     await screen.findByRole("heading", { name: "Start your Wi-Fi" });
+    // Nothing changed since the editor's save: no revision of its own.
+    expect(saves()).toHaveLength(4);
     expect(saves().at(-1)?.config.addressing.ipv4).toBe("10.0.0.0/16");
-    expect(saves().at(-1)?.config.networks[0]?.ipv4?.address).toBe("10.0.0.1/24");
     expect(await screen.findByText("On 2.4 GHz and 5 GHz.")).toBeInTheDocument();
     expect(screen.getByText(/6 GHz radio stays off/)).toBeInTheDocument();
     // What is missing shows once Continue is tried.
@@ -253,16 +299,17 @@ describe("the first-run wizard", () => {
       bands: ["2g", "5g"],
     });
     expect(wifi?.config.site.country).toBe("US");
-    expect(saves()).toHaveLength(4);
+    expect(saves()).toHaveLength(5);
     expect(screen.getByText("Maple Street on 2.4 GHz and 5 GHz · US")).toBeInTheDocument();
-    expect(screen.getByText("10.0.0.0/24, router at 10.0.0.1")).toBeInTheDocument();
+    expect(screen.getByText("10.0.0.0/22, router at 10.0.0.1")).toBeInTheDocument();
+    expect(screen.getByText("Guest · VLAN 40 · 10.0.40.1/24")).toBeInTheDocument();
     expect(screen.getByText("This network is renumbered")).toBeInTheDocument();
     expect(sent("POST", "/api/v1/apply")).toBeUndefined();
 
     await user.click(screen.getByRole("button", { name: "Check with the router" }));
     const apply = await screen.findByRole("button", { name: "Apply" });
     // The review checks what the steps saved, and saves nothing itself.
-    expect(saves()).toHaveLength(4);
+    expect(saves()).toHaveLength(5);
     await user.click(apply);
     await waitFor(() => expect(sent("POST", "/api/v1/apply")).toEqual({ revision: 5 }));
     expect(await screen.findByRole("progressbar")).toBeInTheDocument();
@@ -283,7 +330,7 @@ describe("the first-run wizard", () => {
     expect(screen.getByLabelText("Network name (SSID)")).toHaveValue(home?.ssid);
     expect(screen.getByText(/Leave it empty to keep it/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Back" }));
-    expect(await screen.findByRole("heading", { name: "Plan your addresses" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Plan your networks" })).toBeVisible();
   });
 
   it("stays at the router until the gateway is managed", async () => {

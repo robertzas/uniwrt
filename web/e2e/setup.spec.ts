@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 /*
  * The first run (features/adoption.md, Path E) on `serve --demo --demo-factory`: create the
  * admin, then the wizard finds the factory-default gateway, adopts and manages it, connects it
- * to the simulated ISP (Lumen: DHCP on VLAN 201), plans the addresses, starts a Wi-Fi network
+ * to the simulated ISP (Lumen: DHCP on VLAN 201), plans the networks, starts a Wi-Fi network
  * and applies it all, live, through the make-before-break renumbering (D-081). Then the device
  * page shows the root password adoption set.
  */
@@ -37,8 +37,8 @@ test("sets up a factory-default router from the first run to the dashboard", asy
   await expect(page.getByText(/^The internet works/)).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
 
-  // Addresses: the defaults move the router from 192.168.1.1 to 10.0.0.1.
-  await expect(page.getByRole("heading", { name: "Plan your addresses" })).toBeVisible();
+  // Networks: the defaults move the router from 192.168.1.1 to 10.0.0.1.
+  await expect(page.getByRole("heading", { name: "Plan your networks" })).toBeVisible();
   await expect(page.getByText(/moves to 10\.0\.0\.1/)).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
 

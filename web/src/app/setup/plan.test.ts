@@ -2,23 +2,28 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_WAN } from "../../test/presets";
 import { siteConfig } from "../../test/site";
 import {
-  addressDraftOf,
   CORE_PACKAGES,
-  checkAddresses,
+  checkNetworks,
   checkWifi,
-  mainNetwork,
+  defaultPool,
+  mainOf,
   moves,
+  type NetworksDraft,
+  networksDraftOf,
+  renumbers,
+  routerOf,
   type WifiDraft,
   wifiDraftOf,
   wifiSecrets,
-  withAddresses,
   withGateway,
+  withMain,
+  withNetworks,
+  withSpace,
   withWan,
   withWifi,
   wlanBands,
 } from "./plan";
 
-const PLAN = { space: "10.0.0.0/16", router: "10.0.0.1" };
 const WIFI: WifiDraft = {
   enabled: true,
   ssid: "Maple Street",
@@ -26,42 +31,87 @@ const WIFI: WifiDraft = {
   country: "US",
 };
 
-describe("the address plan", () => {
-  it("starts from the site's space and its main network", () => {
-    expect(addressDraftOf(siteConfig())).toEqual({
+describe("the networks step", () => {
+  const draft = (): NetworksDraft => networksDraftOf(siteConfig());
+
+  it("starts from the site's space and its main network, its pool following the address", () => {
+    expect(draft()).toMatchObject({
       space: "192.168.0.0/16",
-      router: "192.168.1.1",
+      anchor: "192.168.0.0/16",
+      main: { id: "lan", address: "192.168.1.1/24", start: "192.168.1.100" },
+      autoPool: true,
     });
   });
 
-  it("takes a private space and a router address inside it, outside the pool", () => {
-    expect(checkAddresses(PLAN)).toEqual({});
-    expect(checkAddresses({ space: "10.0.0.0", router: "10.0.0.1" }).space).toMatch(/CIDR/);
-    expect(checkAddresses({ space: "10.0.0.0/28", router: "10.0.0.1" }).space).toMatch(
-      /\/8 and \/24/,
+  it("offers a pool for any prefix from /16 to /30, never across the router", () => {
+    expect(defaultPool("10.0.0.1/24")).toEqual({ start: "10.0.0.100", end: "10.0.0.249" });
+    expect(defaultPool("10.0.0.1/22")).toEqual({ start: "10.0.0.100", end: "10.0.3.249" });
+    expect(defaultPool("10.0.0.1/16")).toEqual({ start: "10.0.0.100", end: "10.0.255.249" });
+    expect(defaultPool("10.0.0.150/24")).toEqual({ start: "10.0.0.151", end: "10.0.0.249" });
+    expect(defaultPool("10.0.0.240/24")).toEqual({ start: "10.0.0.100", end: "10.0.0.239" });
+    expect(defaultPool("10.0.0.1/27")).toEqual({ start: "10.0.0.16", end: "10.0.0.30" });
+    expect(defaultPool("10.0.0.20/27")).toEqual({ start: "10.0.0.1", end: "10.0.0.15" });
+    expect(defaultPool("10.0.0.1/30")).toEqual({ start: "10.0.0.2", end: "10.0.0.2" });
+    expect(defaultPool("10.0.0.1/15")).toBeUndefined();
+    expect(defaultPool("10.0.0.0/24")).toBeUndefined();
+  });
+
+  it("moves the pool with the address until the pool is edited", () => {
+    const wider = withMain(draft(), { address: "192.168.0.1/22" });
+    expect(wider.main).toMatchObject({ start: "192.168.0.100", end: "192.168.3.249" });
+    const own = withMain(wider, { start: "192.168.2.1" });
+    expect(own.autoPool).toBe(false);
+    expect(withMain(own, { address: "192.168.0.1/24" }).main.start).toBe("192.168.2.1");
+  });
+
+  it("moves the main network along with the space", () => {
+    const moved = withSpace(draft(), "10.0.0.0/16");
+    expect(moved).toMatchObject({
+      space: "10.0.0.0/16",
+      anchor: "10.0.0.0/16",
+      main: { address: "10.0.1.1/24", start: "10.0.1.100", end: "10.0.1.249" },
+    });
+    // Typing through a space that doesn't check out moves nothing; a wider one keeps it.
+    expect(withSpace(draft(), "10.0.0.0/").main.address).toBe("192.168.1.1/24");
+    expect(withSpace(draft(), "192.168.0.0/8").main.address).toBe("192.168.1.1/24");
+    // A pool of its own moves by the same offset.
+    const own = withMain(draft(), { start: "192.168.1.20" });
+    expect(withSpace(own, "172.16.0.0/16").main).toMatchObject({
+      address: "172.16.1.1/24",
+      start: "172.16.1.20",
+      end: "172.16.1.249",
+    });
+  });
+
+  it("checks the space, the prefix and the editor's fields", () => {
+    const config = siteConfig();
+    const ok = checkNetworks(draft(), config);
+    expect(ok.errors).toEqual({});
+    expect(ok.network?.ipv4?.address).toBe("192.168.1.1/24");
+    const on = (next: Partial<NetworksDraft>) => checkNetworks({ ...draft(), ...next }, config);
+    expect(on({ space: "10.0.0.0" }).errors.space).toMatch(/CIDR/);
+    expect(on({ space: "10.0.0.0/28" }).errors.space).toMatch(/\/8 and \/24/);
+    expect(on({ space: "8.8.0.0/16" }).errors.space).toMatch(/private/);
+    const main = (address: string) =>
+      checkNetworks(withMain(draft(), { address }), config).errors.address;
+    expect(main("192.168.1.1/15")).toMatch(/\/16 and \/30/);
+    expect(main("192.168.1.1/31")).toMatch(/.+/);
+    expect(main("10.0.0.1/24")).toMatch(/inside the address space 192.168.0.0\/16/);
+    expect(main("192.168.0.1/30")).toBeUndefined();
+    expect(checkNetworks(withMain(draft(), { start: "192.168.1.1" }), config).errors.start).toMatch(
+      /.+/,
     );
-    expect(checkAddresses({ space: "8.8.0.0/16", router: "8.8.0.1" }).space).toMatch(/private/);
-    expect(checkAddresses({ ...PLAN, router: "router" }).router).toMatch(/IPv4/);
-    expect(checkAddresses({ ...PLAN, router: "10.1.0.1" }).router).toMatch(/inside 10.0.0.0\/16/);
-    expect(checkAddresses({ ...PLAN, router: "10.0.3.0" }).router).toMatch(/\.0 or \.255/);
-    expect(checkAddresses({ ...PLAN, router: "10.0.0.120" }).router).toMatch(/DHCP pool/);
-    expect(checkAddresses({ ...PLAN, router: "10.0.7.254" })).toEqual({});
+    expect(checkNetworks(withMain(draft(), { name: "" }), config).network).toBeUndefined();
   });
 
-  it("makes the main network the /24 around the router", () => {
-    expect(mainNetwork({ space: "10.20.0.9/16", router: "10.20.7.254" })).toEqual({
-      space: "10.20.0.0/16",
-      address: "10.20.7.254/24",
-      subnet: "10.20.7.0/24",
-      start: "10.20.7.100",
-      end: "10.20.7.249",
-    });
-  });
-
-  it("knows when the router has to move", () => {
-    expect(moves("192.168.1.1", PLAN)).toBe(true);
-    expect(moves("10.0.0.1", PLAN)).toBe(false);
-    expect(moves("router.lan", PLAN)).toBe(true);
+  it("knows when the router moves, and when its network is renumbered", () => {
+    expect(moves("192.168.1.1", "10.0.0.1/24")).toBe(true);
+    expect(moves("10.0.0.5", "10.0.0.1/24")).toBe(true);
+    expect(moves("10.0.0.1", "10.0.0.1/24")).toBe(false);
+    expect(moves("router.lan", "10.0.0.1/24")).toBe(true);
+    expect(renumbers("10.0.0.5", "10.0.0.1/24")).toBe(false);
+    expect(renumbers("192.168.1.1", "10.0.0.1/24")).toBe(true);
+    expect(routerOf("10.0.4.1/22")).toEqual({ router: "10.0.4.1", subnet: "10.0.4.0/22" });
   });
 });
 
@@ -144,19 +194,16 @@ describe("what each step saves", () => {
     expect(withWan(siteConfig(), wan).wan).toEqual(wan);
   });
 
-  it("saves the address plan, dropping reservations left outside", () => {
+  it("saves the space and the main network, leaving the other networks alone", () => {
     const base = siteConfig();
-    base.networks[0]?.ipv4?.dhcp?.reservations.push({
-      mac: "02:00:00:00:00:01",
-      ip: "192.168.1.20",
-      name: null,
-    });
-    const site = withAddresses(base, PLAN);
+    base.networks.push({ ...mainOf(base), id: "guest", name: "Guest", purpose: "guest", vlan: 40 });
+    const { network } = checkNetworks(withSpace(networksDraftOf(base), "10.0.0.0/16"), base);
+    if (!network) throw new Error("the draft checks out");
+    const site = withNetworks(base, "10.0.0.9/16", network);
     expect(site.addressing.ipv4).toBe("10.0.0.0/16");
-    const lan = site.networks.find((n) => n.purpose === "default");
-    expect(lan?.ipv4?.address).toBe("10.0.0.1/24");
-    expect(lan?.ipv4?.dhcp).toMatchObject({ start: "10.0.0.100", end: "10.0.0.249" });
-    expect(lan?.ipv4?.dhcp?.reservations).toEqual([]);
+    expect(site.networks.map((n) => n.id)).toEqual(["lan", "guest"]);
+    expect(site.networks[0]?.ipv4?.address).toBe("10.0.1.1/24");
+    expect(site.networks[0]?.ipv4?.dhcp).toMatchObject({ start: "10.0.1.100", end: "10.0.1.249" });
     expect(base.addressing.ipv4).toBe("192.168.0.0/16");
   });
 

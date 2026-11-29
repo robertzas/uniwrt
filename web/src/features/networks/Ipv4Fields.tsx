@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js";
+import { createUniqueId, For, Show } from "solid-js";
 import { strings } from "../../lib/strings";
 import { Checkbox } from "../../ui/Checkbox";
 import { FormField, INPUT } from "../../ui/FormField";
@@ -13,8 +13,11 @@ export function Ipv4Fields(props: {
   errors: DraftErrors;
   /** The site's domain, which an empty domain hands out. */
   domain: string;
+  /** IPv4 can't be turned off (the setup wizard's main network). */
+  required?: boolean;
   change: (next: Partial<NetworkDraft>) => void;
 }) {
+  const id = createUniqueId();
   const d = () => props.draft;
   const leases = () =>
     LEASES.map(String).includes(d().lease)
@@ -23,8 +26,10 @@ export function Ipv4Fields(props: {
   return (
     <section class="flex flex-col gap-3" aria-label={t.ipv4}>
       <h3 class="font-semibold text-sm">{t.ipv4}</h3>
-      <Checkbox checked={d().ipv4} onChange={(ipv4) => props.change({ ipv4 })} label={t.ipv4On} />
-      <Show when={d().ipv4}>
+      <Show when={!props.required}>
+        <Checkbox checked={d().ipv4} onChange={(ipv4) => props.change({ ipv4 })} label={t.ipv4On} />
+      </Show>
+      <Show when={d().ipv4 || props.required}>
         <TextField
           label={t.address}
           value={d().address}
@@ -47,9 +52,9 @@ export function Ipv4Fields(props: {
               onInput={(end) => props.change({ end })}
               error={props.errors.end}
             />
-            <FormField label={t.lease} for="network-lease" error={props.errors.lease}>
+            <FormField label={t.lease} for={`${id}-lease`} error={props.errors.lease}>
               <select
-                id="network-lease"
+                id={`${id}-lease`}
                 class={[INPUT, "border-edge"]}
                 value={d().lease}
                 onChange={(event) => props.change({ lease: event.currentTarget.value })}
@@ -92,12 +97,12 @@ export function Ipv4Fields(props: {
           </div>
           <FormField
             label={t.custom}
-            for="network-custom"
+            for={`${id}-custom`}
             hint={t.customHint}
             error={props.errors.custom}
           >
             <textarea
-              id="network-custom"
+              id={`${id}-custom`}
               rows={2}
               class={[
                 INPUT,

@@ -1,17 +1,13 @@
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { Network } from "../../api/gen/Network";
-import type { Purpose } from "../../api/gen/Purpose";
 import type { SiteView } from "../../api/gen/SiteView";
 import { ApiError, errorText } from "../../lib/api";
 import { saveSite } from "../../lib/site";
 import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
-import { Checkbox } from "../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
-import { FormField, INPUT } from "../../ui/FormField";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
-import { TextField } from "../../ui/TextField";
 import { ApplyNote } from "./ApplyNote";
 import {
   type DraftErrors,
@@ -22,15 +18,12 @@ import {
   usesOf,
   withNetwork,
 } from "./draft";
-import { Ipv4Fields } from "./Ipv4Fields";
-import { ReservationsField } from "./ReservationsField";
+import { NetworkForm } from "./NetworkForm";
 
 const t = strings.networks.editor;
-const PURPOSES: Purpose[] = ["iot", "guest", "mgmt", "custom"];
 
 /**
- * A network's editor (network.md, Networks): general, IPv4 and DHCP with its options and PXE,
- * IPv6, behaviour and reservations. A save is the site's next revision; the server's issues come
+ * A network's editor (network.md, Networks): its fields (`NetworkForm`) in a dialog. A save is the site's next revision; the server's issues come
  * back on their fields.
  */
 export function NetworkEditor(props: {
@@ -39,6 +32,8 @@ export function NetworkEditor(props: {
   isNew: boolean;
   nodeName: (id: number) => string;
   onClose: () => void;
+  /** Called with the saved site instead of showing the saved revision (the setup wizard). */
+  onSaved?: (view: SiteView) => void;
 }) {
   const [draft, setDraft] = createSignal<NetworkDraft>(untrack(() => draftOf(props.network)));
   const [errors, setErrors] = createSignal<DraftErrors>({});
@@ -63,7 +58,8 @@ export function NetworkEditor(props: {
     setFailure(undefined);
     try {
       const view = await saveSite((config) => withNetwork(config, edit), message);
-      setSaved(view.revision.id);
+      if (props.onSaved) props.onSaved(view);
+      else setSaved(view.revision.id);
     } catch (err) {
       if (err instanceof ApiError && err.issues.length > 0) {
         const mapped = errorsOfIssues(
@@ -123,149 +119,14 @@ export function NetworkEditor(props: {
             save();
           }}
         >
-          <section class="flex flex-col gap-3" aria-label={t.general}>
-            <h3 class="font-semibold text-sm">{t.general}</h3>
-            <div class="grid gap-3 sm:grid-cols-2">
-              <TextField
-                label={t.name}
-                value={draft().name}
-                onInput={(name) => change({ name })}
-                error={errors().name}
-              />
-              <Show
-                when={props.isNew}
-                fallback={
-                  <FormField label={t.id} hint={t.idHint}>
-                    <p class="flex h-9 items-center font-mono text-fg-muted text-sm">
-                      {props.network.id}
-                    </p>
-                  </FormField>
-                }
-              >
-                <TextField
-                  label={t.id}
-                  value={draft().id}
-                  onInput={(id) => change({ id })}
-                  hint={t.idHint}
-                  error={errors().id}
-                />
-              </Show>
-              <Show when={!isDefault()}>
-                <FormField label={t.purpose} for="network-purpose">
-                  <select
-                    id="network-purpose"
-                    class={[INPUT, "border-edge"]}
-                    value={draft().purpose}
-                    onChange={(event) => change({ purpose: event.currentTarget.value as Purpose })}
-                  >
-                    <For each={PURPOSES}>
-                      {(purpose) => (
-                        <option value={purpose}>{strings.networks.purpose[purpose]}</option>
-                      )}
-                    </For>
-                  </select>
-                </FormField>
-              </Show>
-              <TextField
-                label={t.vlan}
-                value={draft().vlan}
-                onInput={(vlan) => change({ vlan })}
-                hint={t.vlanHint}
-                error={errors().vlan}
-              />
-            </div>
-          </section>
-          <Ipv4Fields
+          <NetworkForm
             draft={draft()}
             errors={errors()}
-            domain={props.view.config.site.domain}
+            network={props.network}
+            isNew={props.isNew}
+            config={props.view.config}
             change={change}
           />
-          <section class="flex flex-col gap-3" aria-label={t.ipv6}>
-            <h3 class="font-semibold text-sm">{t.ipv6}</h3>
-            <div class="grid gap-3 sm:grid-cols-2">
-              <FormField
-                label={t.ipv6Mode}
-                for="network-ipv6"
-                error={errors().ipv6}
-                hint={props.view.config.addressing.ula === null ? t.noUla : undefined}
-              >
-                <select
-                  id="network-ipv6"
-                  class={[INPUT, "border-edge"]}
-                  value={draft().ipv6}
-                  onChange={(event) =>
-                    change({ ipv6: event.currentTarget.value as NetworkDraft["ipv6"] })
-                  }
-                >
-                  <For each={["off", "ula", "delegated", "both"] as const}>
-                    {(mode) => (
-                      <option
-                        value={mode}
-                        disabled={
-                          (mode === "ula" || mode === "both") &&
-                          props.view.config.addressing.ula === null &&
-                          draft().ipv6 !== mode
-                        }
-                      >
-                        {t.ipv6Modes[mode]}
-                      </option>
-                    )}
-                  </For>
-                </select>
-              </FormField>
-              <Show when={draft().ipv6 !== "off"}>
-                <FormField
-                  label={t.ipv6Clients}
-                  for="network-ipv6-clients"
-                  error={errors().ipv6Clients}
-                >
-                  <select
-                    id="network-ipv6-clients"
-                    class={[INPUT, "border-edge"]}
-                    value={draft().ipv6Clients}
-                    onChange={(event) =>
-                      change({
-                        ipv6Clients: event.currentTarget.value as NetworkDraft["ipv6Clients"],
-                      })
-                    }
-                  >
-                    <For each={["slaac", "slaac_stateless", "slaac_stateful", "stateful"] as const}>
-                      {(mode) => <option value={mode}>{t.ipv6ClientModes[mode]}</option>}
-                    </For>
-                  </select>
-                </FormField>
-              </Show>
-            </div>
-          </section>
-          <section class="flex flex-col gap-3" aria-label={t.behaviour}>
-            <h3 class="font-semibold text-sm">{t.behaviour}</h3>
-            <Checkbox
-              checked={draft().isolation}
-              onChange={(isolation) => change({ isolation })}
-              label={t.isolation}
-              hint={t.isolationHint}
-            />
-            <Checkbox
-              checked={draft().mdns}
-              onChange={(mdns) => change({ mdns })}
-              label={t.mdns}
-              hint={t.mdnsHint}
-            />
-            <Checkbox
-              checked={draft().igmp}
-              onChange={(igmp) => change({ igmp })}
-              label={t.igmp}
-              hint={t.igmpHint}
-            />
-          </section>
-          <Show when={draft().ipv4 && draft().dhcp}>
-            <ReservationsField
-              reservations={draft().reservations}
-              errors={errors()}
-              onChange={(reservations) => change({ reservations })}
-            />
-          </Show>
           <Show when={props.isNew}>
             <ApplyNote
               purpose={draft().purpose}

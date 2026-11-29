@@ -1206,7 +1206,7 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - top level: index.css, main.tsx
 - `api/gen/`: TypeScript types generated from Rust DTOs by `just gen` (564 files); never edit
 - `app/`: AccountMenu.tsx, AlertsBell.tsx, App.tsx, AppearanceMenu.tsx, CommandPalette.tsx, DriftChip.tsx, HealthBadge.tsx, NotFound.tsx, Palette.tsx, PendingChanges.tsx, SectionPage.tsx, Shell.tsx, Sidebar.tsx, SkinPicker.tsx, ThemeToggle.tsx, TopBar.tsx, commands.ts, nav.ts, routes.tsx
-- `app/setup/`: AddressStep.tsx, InternetStep.tsx, ReviewStep.tsx, RouterStep.tsx, SetupWizard.tsx, WifiStep.tsx, plan.ts
+- `app/setup/`: InternetStep.tsx, NetworksStep.tsx, ReviewStep.tsx, RouterStep.tsx, SetupWizard.tsx, WifiStep.tsx, plan.ts
 - `dev/`: Gallery.tsx
 - `features/alerts/`: ActiveTab.tsx, AlertRow.tsx, AlertsPage.tsx, EventFields.tsx, HistoryTab.tsx, MaintenanceTab.tsx, MetricFields.tsx, RuleEditor.tsx, RulesTab.tsx, SnoozeMenu.tsx, history.ts, maintenance.ts, rules.ts, shared.tsx
 - `features/auth/`: ChangePasswordDialog.tsx, SignIn.tsx, TrustCa.tsx
@@ -1237,7 +1237,7 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `features/internet/monitor/`: MonitorCard.tsx, Outages.tsx, ProbeChart.tsx, TargetsDialog.tsx, monitor.ts, targets.ts
 - `features/logs/`: ContextDialog.tsx, Histogram.tsx, LogList.tsx, LogRow.tsx, LogsPage.tsx, Picker.tsx, SavedSearches.tsx, Toolbar.tsx, histogram.ts, match.ts, query.ts, severity.ts, tail.ts
 - `features/metrics/`: EntityList.tsx, MetricsPage.tsx, entities.ts
-- `features/networks/`: ApplyNote.tsx, DnsCard.tsx, Ipv4Fields.tsx, NetworkEditor.tsx, NetworkRow.tsx, NetworksPage.tsx, NewNetworkDialog.tsx, ReservationsField.tsx, dns.ts, draft.ts, summary.ts
+- `features/networks/`: ApplyNote.tsx, DnsCard.tsx, Ipv4Fields.tsx, NetworkEditor.tsx, NetworkForm.tsx, NetworkRow.tsx, NetworksPage.tsx, NewNetworkDialog.tsx, ReservationsField.tsx, dns.ts, draft.ts, summary.ts
 - `features/networks/services/`: BlockingCard.tsx, BlockingEditor.tsx, DdnsCard.tsx, DdnsEditor.tsx, DnsQueriesCard.tsx, DomainAction.tsx, NtpCard.tsx, QueryBars.tsx, QueryLog.tsx, blocking.ts, ddns.ts, dnsStats.ts
 - `features/networks/services/upstream/`: Editor.tsx, ResolverRow.tsx, Summary.tsx, UpstreamCard.tsx, check.ts, draft.ts, presets.ts
 - `features/rf/`: Channels.tsx, Matrix.tsx, Networks.tsx, Nightly.tsx, Plan.tsx, RadioCards.tsx, RfPage.tsx, Scanning.tsx, Spectrum.tsx, Utilization.tsx, planned.ts, settings.ts, spectrum.ts
