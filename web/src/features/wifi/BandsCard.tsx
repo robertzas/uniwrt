@@ -10,6 +10,7 @@ import { Card, CardHeader } from "../../ui/Card";
 import { SELECT } from "../../ui/FormField";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
+import { useHeldEdit } from "../../ui/staging";
 import { type BandDraft, bandDrafts, bandsChanged, withBands } from "./bands";
 
 const t = strings.wifi.bands;
@@ -29,6 +30,8 @@ const parse = (value: string) => (value === "auto" ? null : Number(value));
  */
 export function BandsCard(props: { view: SiteView; admin: boolean }) {
   const [drafts, setDrafts] = createSignal<BandDraft[]>();
+  // The setup wizard's Continue saves what this holds (D-159).
+  useHeldEdit({ held: () => drafts() !== undefined, save: () => save() });
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const [saved, setSaved] = createSignal<number>();

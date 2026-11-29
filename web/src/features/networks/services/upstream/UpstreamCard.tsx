@@ -8,6 +8,7 @@ import { Button } from "../../../../ui/Button";
 import { Card, CardHeader } from "../../../../ui/Card";
 import { RequestError } from "../../../../ui/JobOutcome";
 import { SavedRevision } from "../../../../ui/SavedRevision";
+import { useHeldEdit } from "../../../../ui/staging";
 import { NO_ERRORS, type UpstreamErrors, upstreamErrorsOfIssues, upstreamOf } from "./check";
 import { describeUpstream, type UpstreamDraft, upstreamDraft } from "./draft";
 import { UpstreamEditor } from "./Editor";
@@ -26,6 +27,8 @@ export function UpstreamCard(props: {
   services: ServiceFacts | undefined;
 }) {
   const [draft, setDraft] = createSignal<UpstreamDraft>();
+  // The setup wizard's Continue saves what this holds (D-159).
+  useHeldEdit({ held: () => draft() !== undefined, save: () => save() });
   const [errors, setErrors] = createSignal<UpstreamErrors>(NO_ERRORS);
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();

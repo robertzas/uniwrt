@@ -10,6 +10,7 @@ import { Card, CardHeader } from "../../ui/Card";
 import { INPUT } from "../../ui/FormField";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
+import { useHeldEdit } from "../../ui/staging";
 import {
   type RecordDraft,
   type RecordErrors,
@@ -26,6 +27,8 @@ const t = strings.networks.dns;
  */
 export function DnsCard(props: { view: SiteView; admin: boolean }) {
   const [drafts, setDrafts] = createSignal<RecordDraft[]>();
+  // The setup wizard's Continue saves what this holds (D-159).
+  useHeldEdit({ held: () => drafts() !== undefined, save: () => save() });
   const [errors, setErrors] = createSignal<RecordErrors[]>([]);
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();

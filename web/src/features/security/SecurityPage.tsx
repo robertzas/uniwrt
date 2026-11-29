@@ -4,8 +4,6 @@ import { ShieldCheck, TriangleAlert } from "lucide";
 import { createEffect, createMemo, Show, useContext } from "solid-js";
 import { api } from "../../lib/api";
 import { createClientsView } from "../../lib/clientList";
-import { clientName } from "../../lib/clients";
-import { ipv4 } from "../../lib/ipv4";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
 import { SessionContext } from "../../lib/session";
@@ -16,6 +14,7 @@ import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 import type { HostChoice } from "./ForwardDialog";
 import { ForwardsCard } from "./ForwardsCard";
+import { hostChoices } from "./forwards";
 import { MatrixCard } from "./MatrixCard";
 import { UpnpCard } from "./UpnpCard";
 
@@ -56,13 +55,7 @@ export function SecurityPage() {
     return node && packages && !packages.includes("firewall") ? node : undefined;
   };
   /** The clients' IPv4 addresses with their names, for the forms and the lists. */
-  const hosts = createMemo<HostChoice[]>(() =>
-    clients.clients.flatMap((client) =>
-      client.ips
-        .filter((ip) => ipv4(ip) !== undefined)
-        .map((ip) => ({ ip, name: clientName(client) })),
-    ),
-  );
+  const hosts = createMemo<HostChoice[]>(() => hostChoices(clients.clients));
   const hostName = (ip: string) => hosts().find((h) => h.ip === ip)?.name;
 
   createEffect(

@@ -1,16 +1,28 @@
+import type { Client } from "../../api/gen/Client";
 import type { ForwardProto } from "../../api/gen/ForwardProto";
 import type { Network } from "../../api/gen/Network";
 import type { PortForward } from "../../api/gen/PortForward";
 import type { PortRange } from "../../api/gen/PortRange";
 import type { SiteConfig } from "../../api/gen/SiteConfig";
+import { clientName } from "../../lib/clients";
 import { cidr, formatIpv4, ipv4, subnetText } from "../../lib/ipv4";
 import { strings } from "../../lib/strings";
+import type { HostChoice } from "./ForwardDialog";
 
 const e = strings.security.forward.errors;
 
 /** The DMZ host's redirect name, which no forward may take. */
 const DMZ = "DMZ";
 const NAME_MAX = 48;
+
+/** The clients' IPv4 addresses with their names, for the forms and the lists. */
+export function hostChoices(clients: readonly Client[]): HostChoice[] {
+  return clients.flatMap((client) =>
+    client.ips
+      .filter((ip) => ipv4(ip) !== undefined)
+      .map((ip) => ({ ip, name: clientName(client) })),
+  );
+}
 
 /** A forward as its form holds it: ports and addresses as typed. */
 export interface ForwardDraft {

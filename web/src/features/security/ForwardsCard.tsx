@@ -14,6 +14,7 @@ import { INPUT } from "../../ui/FormField";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
+import { useHeldEdit } from "../../ui/staging";
 import { ForwardDialog, type HostChoice } from "./ForwardDialog";
 import { hostError, hostPorts, networkOfHost, portsText } from "./forwards";
 
@@ -125,6 +126,8 @@ function Dmz(props: {
   hostName: (ip: string) => string | undefined;
 }) {
   const [draft, setDraft] = createSignal<string>();
+  // The setup wizard's Continue saves what this holds (D-159).
+  useHeldEdit({ held: () => draft() !== undefined, save: () => save() });
   const [error, setError] = createSignal<string>();
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
@@ -152,14 +155,14 @@ function Dmz(props: {
       setBusy(false);
     }
   };
-  const save = () => {
+  const save = async () => {
     const text = draft() ?? "";
     const why = hostError(props.view.config.networks, text);
     if (why) {
       setError(why);
       return;
     }
-    void store(formatIpv4(ipv4(text) ?? 0));
+    await store(formatIpv4(ipv4(text) ?? 0));
   };
 
   return (
@@ -212,7 +215,7 @@ function Dmz(props: {
           class="flex flex-wrap items-start gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            save();
+            void save();
           }}
         >
           <div class="min-w-48 flex-1">

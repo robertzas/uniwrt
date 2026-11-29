@@ -11,6 +11,7 @@ import { Card, CardHeader } from "../../../ui/Card";
 import { FormField, SELECT } from "../../../ui/FormField";
 import { RequestError } from "../../../ui/JobOutcome";
 import { SavedRevision } from "../../../ui/SavedRevision";
+import { useHeldEdit } from "../../../ui/staging";
 import { TextField } from "../../../ui/TextField";
 import { CertificateCard } from "./CertificateCard";
 import { SchedulesCard } from "./SchedulesCard";
@@ -68,13 +69,16 @@ export function SiteTab(props: { admin: boolean }) {
   );
 }
 
-function SiteForm(props: { view: SiteView; admin: boolean }) {
+/** The site's name, country and time zone: a save is the site's next revision. */
+export function SiteForm(props: { view: SiteView; admin: boolean }) {
   const stored = (): SiteDraft => ({
     name: props.view.config.site.name,
     country: props.view.config.site.country ?? "",
     timezone: props.view.config.site.timezone,
   });
   const [edits, setEdits] = createSignal<Partial<SiteDraft>>({});
+  // The setup wizard's Continue saves what this holds (D-159).
+  useHeldEdit({ held: () => dirty(), save: () => save() });
   const draft = (): SiteDraft => ({ ...stored(), ...edits() });
   const [errors, setErrors] = createSignal<Partial<Record<keyof SiteDraft, string>>>({});
   const [failure, setFailure] = createSignal<string>();

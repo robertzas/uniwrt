@@ -6381,11 +6381,13 @@ export const strings = {
     saved: (revision: number) =>
       `Saved as revision ${revision}. Review and apply it to change the devices.`,
     review: "Review and apply",
+    staged: (revision: number) =>
+      `Saved as revision ${revision}. The setup's review applies it with the rest.`,
   },
   setup: {
     title: "Set up your internet router",
     description:
-      "A few steps make an OpenWrt router your gateway: internet, networks and Wi-Fi. Each step is saved as you go, and nothing changes on the router until you apply them after the review.",
+      "A few steps make an OpenWrt router your gateway: internet, networks, Wi-Fi, security, services and system. Each step is saved as you go, and nothing changes on the router until you apply them after the review.",
     command: "Set up your internet router",
     pending: "Your gateway isn't set up yet",
     pendingHint:
@@ -6399,8 +6401,12 @@ export const strings = {
       internet: "Internet",
       networks: "Networks",
       wifi: "Wi-Fi",
+      security: "Security",
+      services: "Services",
+      system: "System",
       review: "Review",
     },
+    held: "A card still holds changes it could not save. Fix them or cancel them, then continue.",
     adminsOnly: "Only admins set up the router.",
     loadFailed: "The controller's settings could not be read.",
     retry: "Try again",
@@ -6486,7 +6492,7 @@ export const strings = {
     wifi: {
       heading: "Start your Wi-Fi",
       intro:
-        "One network on the router's 2.4 and 5 GHz radios, in the main network, with WPA2/WPA3. More networks, bands and access points come with the Wi-Fi editor.",
+        "One network on the router's 2.4 and 5 GHz radios, in the main network, with WPA2/WPA3. More networks, the bands and the mesh follow below.",
       none: "This router has no Wi-Fi radios",
       noneHint: "Access points you adopt later bring the Wi-Fi.",
       enable: "Set up a Wi-Fi network",
@@ -6503,6 +6509,30 @@ export const strings = {
       bands: (bands: string) => `On ${bands}.`,
       sixGhz:
         "The 6 GHz radio stays off for now: it needs WPA3 alone, which older devices can't join.",
+      others: "Other Wi-Fi networks",
+      othersHint:
+        "A guest or IoT network, one on a schedule, or one for some access points only. Each is saved as you go and applied with the rest.",
+      othersAll: "Wi-Fi networks",
+      othersAllHint:
+        "The access points you adopt carry them. Each is saved as you go and applied with the rest.",
+      noOthers: "No other Wi-Fi networks yet.",
+      add: "Add a Wi-Fi network",
+      edit: "Edit",
+    },
+    security: {
+      heading: "Secure your networks",
+      intro:
+        "Which networks reach which, the ports forwarded from the internet, and UPnP. Each card saves as you go; Continue saves what a card still holds.",
+    },
+    services: {
+      heading: "Choose your services",
+      intro:
+        "Local DNS names, the resolvers the router asks, DNS filtering, dynamic DNS and the router's NTP server. Each card saves as you go; Continue saves what a card still holds.",
+    },
+    system: {
+      heading: "Name your site",
+      intro:
+        "The site's name, country and time zone, when the devices restart and dim their lights, and how the router's SSH answers. Each card saves as you go; Continue saves what a card still holds.",
     },
     review: {
       heading: "Review and apply",
@@ -6514,8 +6544,9 @@ export const strings = {
       others: "Other networks",
       noOthers: "None",
       wifi: "Wi-Fi",
-      timezone: "Time zone",
-      fromBrowser: (zone: string) => `${zone} (this browser's)`,
+      otherWifi: "Other Wi-Fi",
+      system: "Site",
+      site: (name: string, zone: string) => `${name} · ${zone}`,
       noWifi: "Not set up",
       wifiOn: (ssid: string, bands: string, country: string) => `${ssid} on ${bands} · ${country}`,
       addressesOf: (subnet: string, router: string) => `${subnet}, router at ${router}`,

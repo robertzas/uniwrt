@@ -13,6 +13,7 @@ import { Card, CardHeader } from "../../../ui/Card";
 import { Checkbox } from "../../../ui/Checkbox";
 import { RequestError } from "../../../ui/JobOutcome";
 import { SavedRevision } from "../../../ui/SavedRevision";
+import { useHeldEdit } from "../../../ui/staging";
 import { managedOf } from "./packages";
 import { managementNetwork, sshNow, sshOf, withSsh } from "./ssh";
 
@@ -51,6 +52,8 @@ export function SshCard(props: { node: Node; facts: NodeFacts | null; admin: boo
 function SshForm(props: { view: SiteView; node: Node; facts: NodeFacts | null; admin: boolean }) {
   const stored = () => sshOf(props.view.config, props.node.id);
   const [edits, setEdits] = createSignal<Partial<SshHardening>>({});
+  // The setup wizard's Continue saves what this holds (D-159).
+  useHeldEdit({ held: () => dirty(), save: () => save() });
   const draft = (): SshHardening => ({ ...stored(), ...edits() });
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);

@@ -11,6 +11,7 @@ import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { Segmented } from "../../ui/Segmented";
+import { useHeldEdit } from "../../ui/staging";
 import { TextField } from "../../ui/TextField";
 import {
   MESH_BANDS,
@@ -45,6 +46,8 @@ function Note(props: { warn?: boolean; text: string }) {
  */
 export function MeshCard(props: { view: SiteView; admin: boolean }) {
   const [draft, setDraft] = createSignal<MeshDraft>();
+  // The setup wizard's Continue saves what this holds (D-159).
+  useHeldEdit({ held: () => draft() !== undefined, save: () => save() });
   const [errors, setErrors] = createSignal<MeshErrors>({});
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);

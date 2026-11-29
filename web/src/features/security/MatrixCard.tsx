@@ -9,6 +9,7 @@ import { Card, CardHeader } from "../../ui/Card";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
+import { useHeldEdit } from "../../ui/staging";
 import {
   type Cell,
   cellOf,
@@ -33,6 +34,8 @@ export function MatrixCard(props: { view: SiteView; admin: boolean }) {
   const networks = createMemo(() => zonesOf(props.view.config));
   const saved = createMemo(() => gridOf(networks(), props.view.config.firewall.policies));
   const [draft, setDraft] = createSignal<Grid>();
+  // The setup wizard's Continue saves what this holds (D-159).
+  useHeldEdit({ held: () => draft() !== undefined, save: () => save() });
   const [busy, setBusy] = createSignal(false);
   const [failure, setFailure] = createSignal<string>();
   const [revision, setRevision] = createSignal<number>();

@@ -47,8 +47,19 @@ test("sets up a factory-default router from the first run to the dashboard", asy
   await page.getByLabel("Country").selectOption("US");
   await page.getByRole("button", { name: "Continue" }).click();
 
+  // Security and Services: the pages' cards, left as they are.
+  for (const heading of ["Secure your networks", "Choose your services"]) {
+    await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+    await page.getByRole("button", { name: "Continue" }).click();
+  }
+  // System: a name typed into the site's card is saved by Continue.
+  await expect(page.getByRole("heading", { name: "Name your site" })).toBeVisible();
+  await page.getByRole("region", { name: "Site" }).getByLabel("Name").fill("Maple Street");
+  await page.getByRole("button", { name: "Continue" }).click();
+
   // Review: what the steps saved, checked with the router before anything changes.
   await expect(page.getByText("This network is renumbered")).toBeVisible();
+  await expect(page.getByText(/^Maple Street · /)).toBeVisible();
   await page.getByRole("button", { name: "Check with the router" }).click();
   const apply = page.getByRole("button", { name: "Apply", exact: true });
   await expect(apply).toBeVisible({ timeout: 60_000 });

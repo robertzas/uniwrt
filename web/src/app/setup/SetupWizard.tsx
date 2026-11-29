@@ -28,7 +28,9 @@ import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { RequestError } from "../../ui/JobOutcome";
+import { createStaging, StagingContext } from "../../ui/staging";
 import { Wordmark } from "../../ui/Wordmark";
+import { SecurityStep, ServicesStep, SystemStep } from "./CardSteps";
 import { InternetStep } from "./InternetStep";
 import { NetworksStep } from "./NetworksStep";
 import {
@@ -39,6 +41,7 @@ import {
   renumbers,
   routerOf,
   type WifiDraft,
+  WLAN_ID,
   wifiDraftOf,
   wifiSecrets,
   withGateway,
@@ -55,16 +58,34 @@ import { bandNames, WifiStep } from "./WifiStep";
 
 const t = strings.setup;
 
-type Step = "router" | "internet" | "networks" | "wifi" | "review";
-const STEPS: readonly Step[] = ["router", "internet", "networks", "wifi", "review"];
+type Step =
+  | "router"
+  | "internet"
+  | "networks"
+  | "wifi"
+  | "security"
+  | "services"
+  | "system"
+  | "review";
+const STEPS: readonly Step[] = [
+  "router",
+  "internet",
+  "networks",
+  "wifi",
+  "security",
+  "services",
+  "system",
+  "review",
+];
 
 /**
  * `/setup`, the gateway's setup wizard (adoption.md, Path E; D-080, D-082, D-159): a full page
  * outside the shell, opened after the admin account is created, and from the dashboard, ⌘K,
  * the adopt dialog and the gateway's page while no apply has reached a gateway. Router →
- * Internet → Networks → Wi-Fi → Review: each step's Continue saves a revision, which nothing
- * applies until the review's Apply, so leaving at any step is safe and coming back (the step
- * is in the URL) resumes from the saved site.
+ * Internet → Networks → Wi-Fi → Security → Services → System → Review: each step's Continue
+ * saves a revision (the card steps' cards save their own, and Continue what they still hold),
+ * which nothing applies until the review's Apply, so leaving at any step is safe and coming back
+ * (the step is in the URL) resumes from the saved site.
  */
 export function SetupWizard() {
   const live = useContext(LiveContext);
@@ -176,12 +197,30 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
   });
   /** The latest site the wizard read or saved: the networks the editor added, say. */
   const [latest, setLatest] = createSignal<SiteView>(untrack(() => props.site));
+  // The site as the pages read it, which follows the saves the embedded cards make.
+  const head = useQuery(() => ({
+    queryKey: ["site", live.config.head?.id],
+    queryFn: ({ signal }) => api.site.get(signal),
+  }));
+  /** The newest of the two. */
+  const view = (): SiteView => {
+    const read = head.data;
+    const held = latest();
+    return read && read.revision.id > held.revision.id ? read : held;
+  };
+  const { staging, saveHeld } = createStaging();
+  /** The edits the step's cards hold, saved; throws when one is refused (the card says why). */
+  const saveCards = async () => {
+    if (!(await saveHeld())) throw new Error(t.held);
+    // The next step reads what they saved, the socket's word on it or not.
+    setLatest(await api.site.get());
+  };
   const [networks, setNetworks] = createSignal<NetworksDraft>(networksDraftOf(config));
   /** The Networks step's errors show once it was saved; the server's until the next change. */
   const [networksTried, setNetworksTried] = createSignal(false);
   const [networkIssues, setNetworkIssues] = createSignal<DraftErrors>({});
   const networkErrors = (): DraftErrors => ({
-    ...(networksTried() ? checkNetworks(networks(), latest().config).errors : {}),
+    ...(networksTried() ? checkNetworks(networks(), view().config).errors : {}),
     ...networkIssues(),
   });
   const [wifi, setWifi] = createSignal<WifiDraft>(
@@ -206,8 +245,9 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
   const rows = (): [string, string][] => {
     const lan = routerOf(networks().main.address);
     const chosen = chosenWifi();
-    const others = latest()
-      .config.networks.filter((network) => network.purpose !== "default")
+    const config = view().config;
+    const others = config.networks
+      .filter((network) => network.purpose !== "default")
       .map((network) =>
         [
           network.name,
@@ -228,8 +268,11 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
         chosen ? t.review.wifiOn(chosen.ssid, bandNames(bands()), chosen.country) : t.review.noWifi,
       ],
     ];
-    const tz = zone();
-    if (tz) out.push([t.review.timezone, t.review.fromBrowser(tz)]);
+    const wlans = config.wlans.filter((wlan) => !chosen || wlan.id !== WLAN_ID);
+    if (wlans.length > 0) {
+      out.push([t.review.otherWifi, wlans.map((wlan) => wlan.ssid).join("\n")]);
+    }
+    out.push([t.review.system, t.review.site(config.site.name, config.site.timezone)]);
     return out;
   };
 
@@ -288,7 +331,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
   const saveNetworks = async (): Promise<SiteView | undefined> => {
     setNetworksTried(true);
     const draft = networks();
-    const { network } = checkNetworks(draft, latest().config);
+    const { network } = checkNetworks(draft, view().config);
     if (!network) return undefined;
     try {
       return await persist((c) => withNetworks(c, draft.space, network));
@@ -354,88 +397,121 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
         </For>
       </ol>
       <Card class="p-5 sm:p-7">
-        <Switch>
-          <Match when={step() === "router"}>
-            <RouterStep
-              jobs={jobs}
-              addJobs={addJobs}
-              gateway={gateway()}
-              onNext={() => void advance("internet", saveRouter)}
-              onImport={() => navigate("/settings/import")}
-            />
-          </Match>
-          <Match when={step() === "internet"}>
-            <InternetStep
-              form={form}
-              presets={props.presets}
-              country={config.site.country ?? (wifi().country || null)}
-              storedPassword={storedPassword}
-              picking={picking()}
-              onPicking={setPicking}
-              onBack={() => setStep("router")}
-              onNext={() => {
-                const wan = form.outcome(true);
-                if (!wan) return;
-                void advance("networks", () => persist((c) => withWan(c, wan), form.secrets()));
-              }}
-            />
-          </Match>
-          <Match when={step() === "networks"}>
-            <NetworksStep
-              draft={networks()}
-              errors={networkErrors()}
-              view={latest()}
-              host={gateway()?.host ?? ""}
-              nodeName={(id) => live.fleet.nodes.find((node) => node.id === id)?.name ?? `#${id}`}
-              onSpace={(space) => {
-                setNetworks((now) => withSpace(now, space));
-                setNetworkIssues({});
-              }}
-              onMain={(next) => {
-                setNetworks((now) => withMain(now, next));
-                setNetworkIssues({});
-              }}
-              save={() => attempt(saveNetworks)}
-              onSaved={setLatest}
-              onBack={() => setStep("internet")}
-              onNext={() => void attempt(saveNetworks).then((view) => view && setStep("wifi"))}
-            />
-          </Match>
-          <Match when={step() === "wifi"}>
-            <WifiStep
-              draft={wifi()}
-              errors={bands().length > 0 ? checkWifi(wifi(), storedWifi) : {}}
-              stored={storedWifi}
-              bands={bands()}
-              sixGhz={radios().includes("6g")}
-              onChange={(next) => setWifi((now) => ({ ...now, ...next }))}
-              onBack={() => setStep("networks")}
-              onNext={() =>
-                void advance("review", () =>
-                  // A router without radios leaves Wi-Fi as the site has it.
-                  bands().length === 0
-                    ? Promise.resolve()
-                    : persist((c) => withWifi(c, chosenWifi(), bands()), wifiSecrets(chosenWifi())),
-                )
-              }
-            />
-          </Match>
-          <Match when={step() === "review" && gateway()}>
-            {(router) => (
-              <ReviewStep
-                gateway={router()}
-                rows={rows()}
-                renumbers={renumbers(router().host, networks().main.address)}
+        <StagingContext value={staging}>
+          <Switch>
+            <Match when={step() === "router"}>
+              <RouterStep
                 jobs={jobs}
                 addJobs={addJobs}
-                onBack={() => setStep("wifi")}
-                onInternet={() => setStep("internet")}
-                onDone={props.onDone}
-                onLeave={(to) => navigate(to)}
+                gateway={gateway()}
+                onNext={() => void advance("internet", saveRouter)}
+                onImport={() => navigate("/settings/import")}
               />
-            )}
-          </Match>
-        </Switch>
+            </Match>
+            <Match when={step() === "internet"}>
+              <InternetStep
+                form={form}
+                presets={props.presets}
+                country={config.site.country ?? (wifi().country || null)}
+                storedPassword={storedPassword}
+                picking={picking()}
+                onPicking={setPicking}
+                onBack={() => setStep("router")}
+                onNext={() => {
+                  const wan = form.outcome(true);
+                  if (!wan) return;
+                  void advance("networks", () => persist((c) => withWan(c, wan), form.secrets()));
+                }}
+              />
+            </Match>
+            <Match when={step() === "networks"}>
+              <NetworksStep
+                draft={networks()}
+                errors={networkErrors()}
+                view={view()}
+                host={gateway()?.host ?? ""}
+                nodeName={(id) => live.fleet.nodes.find((node) => node.id === id)?.name ?? `#${id}`}
+                onSpace={(space) => {
+                  setNetworks((now) => withSpace(now, space));
+                  setNetworkIssues({});
+                }}
+                onMain={(next) => {
+                  setNetworks((now) => withMain(now, next));
+                  setNetworkIssues({});
+                }}
+                save={() => attempt(saveNetworks)}
+                onSaved={setLatest}
+                onBack={() => setStep("internet")}
+                onNext={() => void attempt(saveNetworks).then((view) => view && setStep("wifi"))}
+              />
+            </Match>
+            <Match when={step() === "wifi"}>
+              <WifiStep
+                draft={wifi()}
+                errors={bands().length > 0 ? checkWifi(wifi(), storedWifi) : {}}
+                stored={storedWifi}
+                bands={bands()}
+                sixGhz={radios().includes("6g")}
+                view={view()}
+                nodes={live.fleet.nodes}
+                onEdited={() => void head.refetch()}
+                onChange={(next) => setWifi((now) => ({ ...now, ...next }))}
+                onBack={() => setStep("networks")}
+                onNext={() =>
+                  void advance("security", async () => {
+                    await saveCards();
+                    // A router without radios leaves its WLAN as the site has it.
+                    if (bands().length > 0) {
+                      await persist(
+                        (c) => withWifi(c, chosenWifi(), bands()),
+                        wifiSecrets(chosenWifi()),
+                      );
+                    }
+                  })
+                }
+              />
+            </Match>
+            <Match when={step() === "security"}>
+              <SecurityStep
+                view={view()}
+                gateway={detail.data}
+                onBack={() => setStep("wifi")}
+                onNext={() => void advance("services", saveCards)}
+              />
+            </Match>
+            <Match when={step() === "services"}>
+              <ServicesStep
+                view={view()}
+                gateway={detail.data}
+                onBack={() => setStep("security")}
+                onNext={() => void advance("system", saveCards)}
+              />
+            </Match>
+            <Match when={step() === "system"}>
+              <SystemStep
+                view={view()}
+                gateway={detail.data}
+                onBack={() => setStep("services")}
+                onNext={() => void advance("review", saveCards)}
+              />
+            </Match>
+            <Match when={step() === "review" && gateway()}>
+              {(router) => (
+                <ReviewStep
+                  gateway={router()}
+                  rows={rows()}
+                  renumbers={renumbers(router().host, networks().main.address)}
+                  jobs={jobs}
+                  addJobs={addJobs}
+                  onBack={() => setStep("system")}
+                  onInternet={() => setStep("internet")}
+                  onDone={props.onDone}
+                  onLeave={(to) => navigate(to)}
+                />
+              )}
+            </Match>
+          </Switch>
+        </StagingContext>
         <Show when={saveError()}>
           <div class="mt-4">
             <RequestError text={saveError()} />

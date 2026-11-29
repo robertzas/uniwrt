@@ -13,6 +13,7 @@ import { Checkbox } from "../../ui/Checkbox";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
+import { useHeldEdit } from "../../ui/staging";
 import { type Column, Table } from "../../ui/Table";
 
 const t = strings.security.upnp;
@@ -30,6 +31,8 @@ export function UpnpCard(props: {
   hostName: (ip: string) => string | undefined;
 }) {
   const [draft, setDraft] = createSignal<Upnp>();
+  // The setup wizard's Continue saves what this holds (D-159).
+  useHeldEdit({ held: () => draft() !== undefined, save: () => save() });
   const [error, setError] = createSignal<string>();
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);

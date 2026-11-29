@@ -23,6 +23,7 @@ import { Checkbox } from "../../../ui/Checkbox";
 import { RequestError } from "../../../ui/JobOutcome";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { ScheduleField } from "../../../ui/ScheduleField";
+import { useHeldEdit } from "../../../ui/staging";
 import { WeeklyTimeField } from "../../../ui/WeeklyTimeField";
 
 const t = strings.settings.schedules;
@@ -72,6 +73,8 @@ export function SchedulesCard(props: { view: SiteView; admin: boolean }) {
   const live = useContext(LiveContext);
   const stored = () => schedulesDraft(props.view.config.schedules);
   const [edits, setEdits] = createSignal<Partial<SchedulesDraft>>({});
+  // The setup wizard's Continue saves what this holds (D-159).
+  useHeldEdit({ held: () => dirty(), save: () => save() });
   const draft = (): SchedulesDraft => ({ ...stored(), ...edits() });
   const [errors, setErrors] = createSignal<{ reboot?: string; leds?: string }>({});
   const [failure, setFailure] = createSignal<string>();

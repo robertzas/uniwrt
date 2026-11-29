@@ -8,6 +8,7 @@ import type { NodeFacts } from "../../api/gen/NodeFacts";
 import type { SiteConfig } from "../../api/gen/SiteConfig";
 import type { SiteSave } from "../../api/gen/SiteSave";
 import type { SiteView } from "../../api/gen/SiteView";
+import { blocklistsView } from "../../test/blocklists";
 import { adoptJob, detail, facts, summary } from "../../test/fixtures";
 import { applyJob, applyPlan } from "../../test/plan";
 import { LUMEN, PPPOE } from "../../test/presets";
@@ -95,6 +96,7 @@ beforeEach(() => {
       }
       if (url === "/api/v1/nodes/1") return Response.json(detail(radioFacts(["2g", "5g", "6g"])));
       if (url === "/api/v1/apply/plan") return Response.json(applyPlan());
+      if (url === "/api/v1/services/blocklists") return Response.json(blocklistsView());
       if (url === "/api/v1/apply") return Response.json(applyJob("running"), { status: 202 });
       return Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" });
     }),
@@ -290,6 +292,11 @@ describe("the first-run wizard", () => {
     await user.selectOptions(screen.getByLabelText("Country"), "US");
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
+    // Security, Services and System: the pages' cards, holding nothing, so saving nothing.
+    for (const heading of ["Secure your networks", "Choose your services", "Name your site"]) {
+      await screen.findByRole("heading", { name: heading });
+      await user.click(screen.getByRole("button", { name: "Continue" }));
+    }
     await screen.findByRole("heading", { name: "Review and apply" });
     const wifi = saves().at(-1);
     expect(wifi?.message).toBe("First-run setup");
@@ -331,6 +338,50 @@ describe("the first-run wizard", () => {
     expect(screen.getByText(/Leave it empty to keep it/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByRole("heading", { name: "Plan your networks" })).toBeVisible();
+  });
+
+  it("embeds the pages' cards, whose saves wait for the review, and saves what they hold", async () => {
+    const user = userEvent.setup();
+    const { ws, history } = await renderSetup("admin", "/setup?step=system");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    await screen.findByRole("heading", { name: "Name your site" });
+    const card = within(screen.getByRole("region", { name: "Site" }));
+    const name = card.getByLabelText("Name");
+
+    // A card's own save is a revision the review applies: no way out to /changes.
+    await user.clear(name);
+    await user.type(name, "Maple Street");
+    await user.click(card.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/The setup's review applies it/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Review and apply" })).not.toBeInTheDocument();
+    expect(saves().at(-1)?.config.site.name).toBe("Maple Street");
+
+    // What a card holds that it can't save keeps the wizard at the step.
+    await user.clear(name);
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByText(/A card still holds changes/)).toBeInTheDocument();
+    expect(history.get()).toBe("/setup?step=system");
+    expect(saves()).toHaveLength(1);
+
+    // Continue saves what a card holds, then moves on.
+    await user.type(name, "Elm Road");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { name: "Review and apply" });
+    expect(saves()).toHaveLength(2);
+    expect(saves().at(-1)?.config.site.name).toBe("Elm Road");
+    expect(screen.getByText(/^Elm Road · /)).toBeInTheDocument();
+  });
+
+  it("lists the other WLANs, added with the Wi-Fi page's editor, beside its mesh and bands", async () => {
+    const user = userEvent.setup();
+    const { ws } = await renderSetup("admin", "/setup?step=wifi");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    const others = within(await screen.findByRole("region", { name: "Other Wi-Fi networks" }));
+    // The router's own WLAN is the form above, not the list.
+    expect(others.getByText("No other Wi-Fi networks yet.")).toBeInTheDocument();
+    await user.click(others.getByRole("button", { name: "Add a Wi-Fi network" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(saves()).toHaveLength(0);
   });
 
   it("stays at the router until the gateway is managed", async () => {

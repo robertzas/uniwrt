@@ -8,6 +8,7 @@ import { Card, CardHeader } from "../../../ui/Card";
 import { Checkbox } from "../../../ui/Checkbox";
 import { RequestError } from "../../../ui/JobOutcome";
 import { SavedRevision } from "../../../ui/SavedRevision";
+import { useHeldEdit } from "../../../ui/staging";
 
 const t = strings.networks.ntp;
 
@@ -17,6 +18,8 @@ const t = strings.networks.ntp;
  */
 export function NtpCard(props: { view: SiteView; admin: boolean }) {
   const [draft, setDraft] = createSignal<boolean>();
+  // The setup wizard's Continue saves what this holds (D-159).
+  useHeldEdit({ held: () => draft() !== undefined, save: () => save() });
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const [saved, setSaved] = createSignal<number>();
