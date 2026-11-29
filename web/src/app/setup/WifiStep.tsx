@@ -31,6 +31,8 @@ export function WifiStep(props: {
   onChange: (next: Partial<WifiDraft>) => void;
   onBack: () => void;
   onNext: () => void;
+  /** The WLAN's passphrase is saved already: an empty field keeps it. */
+  stored?: boolean;
 }) {
   const list = createMemo(countries);
   const countryId = createUniqueId();
@@ -76,7 +78,7 @@ export function WifiStep(props: {
               autocomplete="new-password"
               value={props.draft.passphrase}
               onInput={(passphrase) => props.onChange({ passphrase })}
-              hint={t.passphraseHint}
+              hint={props.stored ? t.passphraseKept : t.passphraseHint}
               error={errors().passphrase}
             />
             <FormField

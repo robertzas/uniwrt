@@ -197,6 +197,11 @@ export function DevicesPage() {
         jobs={jobs}
         addJobs={addJobs}
         onOpenDevice={(id) => navigate(`/devices/${id}`)}
+        newGateway={(id) =>
+          live.fleet.nodes.some((node) => node.id === id && node.role === "gateway") &&
+          live.config.ready &&
+          live.config.applied[id] === undefined
+        }
       />
       <RebootDialog
         open={rebooting()}

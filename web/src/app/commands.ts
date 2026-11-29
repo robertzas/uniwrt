@@ -55,6 +55,8 @@ export interface CommandContext {
   signOut?: () => void;
   /** Admins also get the commands that change the network. */
   admin?: boolean;
+  /** The gateway waits for its setup (`gatewaySetupPending`): the wizard gets a command. */
+  setupPending?: boolean;
   /** Opens the help panel, at the page's section or at `topic`. */
   openHelp?: (topic?: HelpTopic) => void;
   /** The guide's chapters; each chapter and section is found by its words and opens in the panel. */
@@ -90,7 +92,7 @@ export function appCommands(context: CommandContext): Command[] {
           },
         ]
       : []),
-    ...(context.admin && context.devices && !context.devices.some((n) => n.role === "gateway")
+    ...(context.admin && context.setupPending
       ? [
           {
             id: "setup:router",

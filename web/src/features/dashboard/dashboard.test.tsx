@@ -315,6 +315,33 @@ describe("the dashboard", () => {
     expect(screen.getByText("Welcome to uniwrt")).toBeInTheDocument();
   });
 
+  it("leads admins to the setup wizard while no apply has reached the gateway", async () => {
+    const { ws } = await renderDashboard();
+    expect(screen.queryByText("Your gateway isn't set up yet")).not.toBeInTheDocument();
+    ws.receive({
+      type: "config",
+      topic: "config",
+      head: null,
+      applied: [],
+      drift: { drifts: [], muted: [] },
+    } as never);
+    expect(await screen.findByText("Your gateway isn't set up yet")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Set up the gateway" })).toHaveAttribute(
+      "href",
+      "/setup",
+    );
+    ws.receive({
+      type: "config",
+      topic: "config",
+      head: null,
+      applied: [{ node: 1, revision: 3 }],
+      drift: { drifts: [], muted: [] },
+    } as never);
+    await waitFor(() =>
+      expect(screen.queryByText("Your gateway isn't set up yet")).not.toBeInTheDocument(),
+    );
+  });
+
   it("welcomes a viewer without steps they can't take", async () => {
     await renderDashboard([], "viewer");
     await screen.findByText("Welcome to uniwrt");

@@ -2,6 +2,7 @@ import { useNavigate } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, untrack, useContext } from "solid-js";
 import type { Client } from "../api/gen/Client";
 import { api } from "../lib/api";
+import { gatewaySetupPending } from "../lib/gatewaySetup";
 import type { HelpChapter, HelpTopic } from "../lib/help";
 import { LiveContext } from "../lib/live";
 import { SessionContext } from "../lib/session";
@@ -52,6 +53,7 @@ export function Palette(props: PaletteProps) {
       clients: clients(),
       signOut: () => void session.signOut(),
       admin: session.user.role === "admin",
+      setupPending: live.fleet.ready && gatewaySetupPending(live.fleet.nodes, live.config),
       openHelp: props.openHelp,
       guide: guide(),
     }),

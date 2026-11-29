@@ -8,9 +8,13 @@ import {
   checkWifi,
   mainNetwork,
   moves,
-  setupSecrets,
   type WifiDraft,
-  withSetup,
+  wifiDraftOf,
+  wifiSecrets,
+  withAddresses,
+  withGateway,
+  withWan,
+  withWifi,
   wlanBands,
 } from "./plan";
 
@@ -70,6 +74,23 @@ describe("the first Wi-Fi network", () => {
     expect(checkWifi({ ...WIFI, ssid: "é".repeat(17) }).ssid).toBeDefined();
     expect(checkWifi({ ...WIFI, country: "XX" }).country).toBeDefined();
     expect(checkWifi({ enabled: false, ssid: "", passphrase: "", country: "" })).toEqual({});
+    // A passphrase in the vault already is kept by an empty field.
+    expect(checkWifi({ ...WIFI, passphrase: "" }, true)).toEqual({});
+    expect(checkWifi({ ...WIFI, passphrase: "short" }, true).passphrase).toBeDefined();
+  });
+
+  it("resumes from the WLAN the wizard saved", () => {
+    const base = siteConfig();
+    const home = base.wlans.find((w) => w.id === "home");
+    expect(wifiDraftOf(base, "DE")).toEqual({
+      enabled: true,
+      ssid: home?.ssid,
+      passphrase: "",
+      country: base.site.country ?? "DE",
+    });
+    const other = { ...base, wlans: base.wlans.map((w) => ({ ...w, id: "own" })) };
+    expect(wifiDraftOf(other, undefined).enabled).toBe(false);
+    expect(wifiDraftOf({ ...base, wlans: [] }, undefined).enabled).toBe(true);
   });
 
   it("goes on 2.4 and 5 GHz only", () => {
@@ -78,57 +99,18 @@ describe("the first Wi-Fi network", () => {
   });
 });
 
-describe("the site the wizard saves", () => {
-  const choices = {
-    gateway: 7,
-    wan: { ...DEFAULT_WAN, preset: "us-lumen-ipoe" },
-    addresses: PLAN,
-    wifi: WIFI,
-    bands: ["2g", "5g"] as const,
-    timezone: "America/Denver",
-  };
-
-  it("carries every choice in one document", () => {
+describe("what each step saves", () => {
+  it("manages what a router needs on the gateway, and takes the time zone", () => {
     const base = siteConfig();
-    const site = withSetup(base, choices);
-    expect(site.addressing.ipv4).toBe("10.0.0.0/16");
-    const lan = site.networks.find((n) => n.purpose === "default");
-    expect(lan?.ipv4?.address).toBe("10.0.0.1/24");
-    expect(lan?.ipv4?.dhcp).toMatchObject({ start: "10.0.0.100", end: "10.0.0.249" });
-    expect(site.site).toMatchObject({ country: "US", timezone: "America/Denver" });
-    expect(site.wan.preset).toBe("us-lumen-ipoe");
+    const site = withGateway(base, 7, "America/Denver");
     // The gateway manages what a router needs; the feed packages wait.
     expect(site.nodes.find((n) => n.node === 7)?.managed).toEqual([...CORE_PACKAGES].sort());
-    // The fixture's `home` WLAN is replaced, keeping its secret's reference.
-    const home = site.wlans.filter((w) => w.id === "home");
-    expect(home).toHaveLength(1);
-    expect(home[0]).toMatchObject({
-      ssid: "Maple Street",
-      network: "lan",
-      security: "wpa2_wpa3",
-      bands: ["2g", "5g"],
-      passphrase: base.wlans[0]?.passphrase,
-    });
-    expect(base.addressing.ipv4).toBe("192.168.0.0/16");
+    expect(site.site.timezone).toBe("America/Denver");
+    expect(withGateway(base, 7, undefined).site).toEqual(base.site);
   });
 
-  it("leaves Wi-Fi, the country and the time zone alone when they aren't chosen", () => {
-    const base = { ...siteConfig(), wlans: [] };
-    const site = withSetup(base, { ...choices, wifi: undefined, timezone: undefined });
-    expect(site.wlans).toEqual([]);
-    expect(site.site).toEqual(base.site);
-    const off = withSetup(base, { ...choices, wifi: { ...WIFI, enabled: false } });
-    expect(off.wlans).toEqual([]);
-  });
-
-  it("adds to what a node manages already, and drops reservations left outside", () => {
+  it("adds to what a node manages already", () => {
     const base = siteConfig();
-    const lan = base.networks[0];
-    lan?.ipv4?.dhcp?.reservations.push({
-      mac: "02:00:00:00:00:01",
-      ip: "192.168.1.20",
-      name: null,
-    });
     base.nodes = [
       {
         node: 7,
@@ -142,7 +124,7 @@ describe("the site the wizard saves", () => {
         ssh: { key_only: false, management_only: false },
       },
     ];
-    const site = withSetup(base, choices);
+    const site = withGateway(base, 7, undefined);
     expect(site.nodes).toHaveLength(1);
     expect(site.nodes[0]).toMatchObject({ hostname: "gw" });
     expect(site.nodes[0]?.managed).toEqual([
@@ -153,15 +135,59 @@ describe("the site the wizard saves", () => {
       "system",
       "wireless",
     ]);
-    expect(site.networks[0]?.ipv4?.dhcp?.reservations).toEqual([]);
+    // Saving the step again changes nothing.
+    expect(withGateway(site, 7, undefined)).toEqual(site);
   });
 
-  it("sends the secrets that were typed", () => {
-    expect(setupSecrets(undefined, undefined)).toBeUndefined();
-    expect(setupSecrets({ "wan/password": "pw" }, WIFI)).toEqual({
-      "wan/password": "pw",
-      "wlans/home/passphrase": "a long passphrase",
+  it("saves the internet settings", () => {
+    const wan = { ...DEFAULT_WAN, preset: "us-lumen-ipoe" };
+    expect(withWan(siteConfig(), wan).wan).toEqual(wan);
+  });
+
+  it("saves the address plan, dropping reservations left outside", () => {
+    const base = siteConfig();
+    base.networks[0]?.ipv4?.dhcp?.reservations.push({
+      mac: "02:00:00:00:00:01",
+      ip: "192.168.1.20",
+      name: null,
     });
-    expect(setupSecrets(undefined, { ...WIFI, enabled: false })).toBeUndefined();
+    const site = withAddresses(base, PLAN);
+    expect(site.addressing.ipv4).toBe("10.0.0.0/16");
+    const lan = site.networks.find((n) => n.purpose === "default");
+    expect(lan?.ipv4?.address).toBe("10.0.0.1/24");
+    expect(lan?.ipv4?.dhcp).toMatchObject({ start: "10.0.0.100", end: "10.0.0.249" });
+    expect(lan?.ipv4?.dhcp?.reservations).toEqual([]);
+    expect(base.addressing.ipv4).toBe("192.168.0.0/16");
+  });
+
+  it("saves the wizard's WLAN and the country, keeping what the site set on it", () => {
+    const base = siteConfig();
+    const site = withWifi(base, WIFI, ["2g", "5g"]);
+    expect(site.site.country).toBe("US");
+    const home = site.wlans.filter((w) => w.id === "home");
+    expect(home).toHaveLength(1);
+    expect(home[0]).toMatchObject({
+      ssid: "Maple Street",
+      network: "lan",
+      security: base.wlans[0]?.security,
+      bands: ["2g", "5g"],
+      passphrase: base.wlans[0]?.passphrase,
+    });
+  });
+
+  it("drops the wizard's WLAN when Wi-Fi is left out, and nothing else", () => {
+    const base = siteConfig();
+    const own = { ...base.wlans[0], id: "own" } as (typeof base.wlans)[number];
+    const site = withWifi({ ...base, wlans: [...base.wlans, own] }, undefined, ["2g"]);
+    expect(site.wlans.map((w) => w.id)).toEqual(["own"]);
+    expect(site.site).toEqual(base.site);
+    expect(withWifi(base, { ...WIFI, enabled: false }, ["2g"]).wlans).toEqual([]);
+  });
+
+  it("sends a passphrase that was typed", () => {
+    expect(wifiSecrets(undefined)).toBeUndefined();
+    expect(wifiSecrets({ ...WIFI, passphrase: "" })).toBeUndefined();
+    expect(wifiSecrets({ ...WIFI, enabled: false })).toBeUndefined();
+    expect(wifiSecrets(WIFI)).toEqual({ "wlans/home/passphrase": "a long passphrase" });
   });
 });

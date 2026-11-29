@@ -107,14 +107,17 @@ describe("commands", () => {
     expect(ids).not.toContain("devices:adopt");
   });
 
-  it("offers admins the first-run wizard until a gateway is adopted", () => {
+  it("offers admins the setup wizard while the gateway waits for its setup", () => {
     const navigate = vi.fn();
-    const ids = (devices: ReturnType<typeof summary>[], admin = true) =>
-      appCommands({ navigate, devices, admin }).map((c) => c.id);
-    expect(ids([summary(2, "attic", { role: "ap" })])).toContain("setup:router");
-    expect(ids([summary(1, "gw", { role: "gateway" })])).not.toContain("setup:router");
-    expect(ids([], false)).not.toContain("setup:router");
-    const [command] = filterCommands(appCommands({ navigate, devices: [], admin: true }), "wizard");
+    const ids = (setupPending: boolean, admin = true) =>
+      appCommands({ navigate, setupPending, admin }).map((c) => c.id);
+    expect(ids(true)).toContain("setup:router");
+    expect(ids(false)).not.toContain("setup:router");
+    expect(ids(true, false)).not.toContain("setup:router");
+    const [command] = filterCommands(
+      appCommands({ navigate, setupPending: true, admin: true }),
+      "wizard",
+    );
     command?.run();
     expect(navigate).toHaveBeenCalledWith("/setup");
   });

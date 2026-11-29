@@ -58,9 +58,13 @@ uniwrt then opens the first-run wizard, **Set up your internet router**.
 
 ![The first-run wizard, which has found a factory-default OpenWrt router at 192.168.1.1](https://robertzas.github.io/uniwrt/guide/images/first-run.png)
 
-The first-run wizard turns a factory-default OpenWrt router into your gateway: internet, addresses and Wi-Fi, reviewed before anything changes. It has five steps: **Router**, **Internet**, **Addresses**, **Wi-Fi** and **Review**.
+The first-run wizard turns an OpenWrt router into your gateway: internet, addresses and Wi-Fi, reviewed before anything changes. It has five steps: **Router**, **Internet**, **Addresses**, **Wi-Fi** and **Review**. The same wizard sets up any new gateway, not only at first run: one you adopt later from **Devices**, or one in observe mode.
 
-Leaving the wizard is safe at any step: nothing changes on the router before you apply. Press **Skip for now** to leave. To come back, use **Set up your internet router** on the dashboard (shown while no device is adopted), or open the command palette (Ctrl+K, or Cmd+K on a Mac) and run **Set up your internet router** (offered while no gateway is adopted).
+Each step's **Continue** saves your choices as a revision of the site, but nothing applies them: the router changes only when you press **Apply** at the review. So leaving the wizard is safe at any step. Press **Skip for now** to leave. When you come back, the wizard opens where you left it, with what you saved. Until an apply has reached the gateway, uniwrt offers the way back:
+
+- On the dashboard: **Set up your internet router** while no device is adopted, then **Your gateway isn't set up yet** with **Set up the gateway**.
+- On the gateway's page, and in the adopt dialog once a gateway is adopted: **Set up the gateway**.
+- In the command palette (Ctrl+K, or Cmd+K on a Mac): **Set up your internet router**.
 
 - Only admins set up the router.
 - Connect the computer that runs uniwrt to one of the router's LAN ports, so it reaches the router.
@@ -119,11 +123,11 @@ A 6 GHz radio stays off for now, because it needs WPA3 alone, which older device
 
 ### Review
 
-The last step lists your choices in words. Nothing has changed on the router yet.
+The last step lists your choices in words. Nothing has changed on the router yet: the steps saved your choices, and this step applies them.
 
 To apply them:
 
-1. Press **Check with the router**. uniwrt saves your choices as one revision and checks them with the router.
+1. Press **Check with the router**. uniwrt checks the latest revision, which holds your choices, with the router.
 2. Read what applying does. **Worth knowing** lists warnings, and **Every change, line by line** shows the full change. If the router can't take the plan, the step says **The router can't take this plan** and why.
 3. If **This network is renumbered** appears, expect the computer you use to get a new address. If the page stops updating, reconnect and open the controller again.
 4. Press **Apply** and follow the apply live.

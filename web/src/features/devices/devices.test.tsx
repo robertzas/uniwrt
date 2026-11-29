@@ -239,6 +239,29 @@ describe("Devices", () => {
     );
   });
 
+  it("leads an admin from a gateway no apply has reached to the setup wizard", async () => {
+    const { ws } = renderAt("/devices/1");
+    await waitFor(() =>
+      expect(ws.sent.at(-1)).toEqual({ sub: ["fleet", "alerts", "config", "jobs", "node:1"] }),
+    );
+    const gateway = detail(wirelessFacts());
+    gateway.node = { ...gateway.node, role: "gateway" };
+    sendFleet(ws, [summary(1, "gw", { role: "gateway" })]);
+    ws.receive({ type: "node_snapshot", topic: "node:1", node: gateway });
+    ws.receive({
+      type: "config",
+      topic: "config",
+      head: null,
+      applied: [],
+      drift: { drifts: [], muted: [] },
+    } as never);
+    expect(await screen.findByText("Your gateway isn't set up yet")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Set up the gateway" })).toHaveAttribute(
+      "href",
+      "/setup",
+    );
+  });
+
   it("says when a device does not exist", async () => {
     const { ws } = renderAt("/devices/9");
     const subscribed = () =>

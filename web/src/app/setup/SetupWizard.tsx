@@ -1,4 +1,4 @@
-import { useNavigate } from "@solidjs/router";
+import { useNavigate, useSearchParams } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
 import {
   createMemo,
@@ -14,9 +14,10 @@ import {
 import type { Band } from "../../api/gen/Band";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import type { Preset } from "../../api/gen/Preset";
+import type { SiteConfig } from "../../api/gen/SiteConfig";
 import type { SiteView } from "../../api/gen/SiteView";
 import { createWanForm } from "../../features/internet/wanForm";
-import { ApiError, api } from "../../lib/api";
+import { ApiError, api, errorText } from "../../lib/api";
 import { countryOfLocale } from "../../lib/countries";
 import { createJobsView } from "../../lib/jobs";
 import { LiveContext } from "../../lib/live";
@@ -36,9 +37,13 @@ import {
   checkWifi,
   mainNetwork,
   moves,
-  setupSecrets,
   type WifiDraft,
-  withSetup,
+  wifiDraftOf,
+  wifiSecrets,
+  withAddresses,
+  withGateway,
+  withWan,
+  withWifi,
   wlanBands,
 } from "./plan";
 import { ReviewStep } from "./ReviewStep";
@@ -51,10 +56,12 @@ type Step = "router" | "internet" | "addresses" | "wifi" | "review";
 const STEPS: readonly Step[] = ["router", "internet", "addresses", "wifi", "review"];
 
 /**
- * `/setup`, the first-run wizard (adoption.md, Path E; D-080, D-082): a full page outside the
- * shell, opened after the admin account is created and from the dashboard while no gateway is
- * adopted. Router → Internet → Addresses → Wi-Fi → Review, saved as one revision and applied
- * live. Leaving it at any step is safe: nothing changes on the router before the apply.
+ * `/setup`, the gateway's setup wizard (adoption.md, Path E; D-080, D-082, D-159): a full page
+ * outside the shell, opened after the admin account is created, and from the dashboard, ⌘K,
+ * the adopt dialog and the gateway's page while no apply has reached a gateway. Router →
+ * Internet → Addresses → Wi-Fi → Review: each step's Continue saves a revision, which nothing
+ * applies until the review's Apply, so leaving at any step is safe and coming back (the step
+ * is in the URL) resumes from the saved site.
  */
 export function SetupWizard() {
   const live = useContext(LiveContext);
@@ -141,13 +148,20 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
   const navigate = useNavigate();
   const [jobs, addJobs] = createJobsView(live);
   const config = untrack(() => snapshot(props.site.config));
-  const storedPassword = untrack(() =>
-    props.site.secrets.some((s) => s.path === "wan/password" && s.set),
-  );
+  const stored = (path: string) =>
+    untrack(() => props.site.secrets.some((s) => s.path === path && s.set));
+  const storedPassword = stored("wan/password");
+  const storedWifi = stored("wlans/home/passphrase");
 
   const gateway = (): NodeSummary | undefined =>
     live.fleet.nodes.find((node) => node.role === "gateway");
-  const [step, setStep] = createSignal<Step>("router");
+  const [params, setParams] = useSearchParams<{ step?: string }>();
+  // A step past the router needs it managed; until then the wizard stays at the router.
+  const step = (): Step => {
+    const asked = STEPS.find((s) => s === params.step) ?? "router";
+    return gateway()?.mode === "managed" ? asked : "router";
+  };
+  const setStep = (next: Step) => setParams({ step: next === "router" ? undefined : next });
   const form = createWanForm({
     current: config.wan,
     storedPassword,
@@ -156,12 +170,9 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
     addJobs,
   });
   const [addresses, setAddresses] = createSignal<AddressDraft>(addressDraftOf(config));
-  const [wifi, setWifi] = createSignal<WifiDraft>({
-    enabled: true,
-    ssid: "",
-    passphrase: "",
-    country: config.site.country ?? countryOfLocale(navigator.language) ?? "",
-  });
+  const [wifi, setWifi] = createSignal<WifiDraft>(
+    wifiDraftOf(config, countryOfLocale(navigator.language)),
+  );
   const [zone, setZone] = createSignal(browserZone(config.site.timezone));
   const [picking, setPicking] = createSignal(config.wan.preset === null);
 
@@ -196,36 +207,48 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
     return out;
   };
 
-  /** One revision with every choice; a time zone the controller doesn't know is left out. */
-  const save = async (): Promise<SiteView> => {
-    const router = gateway();
-    const wan = form.outcome(true);
-    if (!router || !wan) {
-      setStep(router ? "internet" : "router");
-      throw new Error(strings.internet.errors.fix);
+  const [saving, setSaving] = createSignal(false);
+  const [saveError, setSaveError] = createSignal<string>();
+
+  /** The choices saved as the site's next revision; none when they change nothing. */
+  const persist = async (edit: (config: SiteConfig) => SiteConfig, secrets?: object) => {
+    const latest = await api.site.get();
+    const same = JSON.stringify(edit(latest.config)) === JSON.stringify(latest.config);
+    if (!same || secrets) {
+      await saveSite(edit, t.review.message, secrets as Record<string, string> | undefined);
     }
-    const once = (timezone: string | undefined) =>
-      saveSite(
-        (latest) =>
-          withSetup(latest, {
-            gateway: router.id,
-            wan,
-            addresses: addresses(),
-            wifi: chosenWifi(),
-            bands: bands(),
-            timezone,
-          }),
-        t.review.message,
-        setupSecrets(form.secrets(), chosenWifi()),
-      );
+  };
+
+  /**
+   * A step's Continue: its choices saved, then on to `to`. Nothing is applied: the review's
+   * Apply does that. `save` throws what the step can't recover from.
+   */
+  const advance = async (to: Step, save: () => Promise<void>) => {
+    if (saving()) return;
+    setSaving(true);
+    setSaveError(undefined);
     try {
-      return await once(zone());
+      await save();
+      setStep(to);
+    } catch (err) {
+      setSaveError(errorText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /** The Router step's save; a time zone the controller doesn't know is left out. */
+  const saveRouter = async () => {
+    const router = gateway();
+    if (!router) return;
+    try {
+      await persist((c) => withGateway(c, router.id, zone()));
     } catch (err) {
       const zoneRefused =
         err instanceof ApiError && err.issues.some((issue) => issue.path === "site/timezone");
       if (!zoneRefused || zone() === undefined) throw err;
       setZone(undefined);
-      return once(undefined);
+      await persist((c) => withGateway(c, router.id, undefined));
     }
   };
 
@@ -271,7 +294,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
               jobs={jobs}
               addJobs={addJobs}
               gateway={gateway()}
-              onNext={() => setStep("internet")}
+              onNext={() => void advance("internet", saveRouter)}
               onImport={() => navigate("/settings/import")}
             />
           </Match>
@@ -284,7 +307,11 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
               picking={picking()}
               onPicking={setPicking}
               onBack={() => setStep("router")}
-              onNext={() => setStep("addresses")}
+              onNext={() => {
+                const wan = form.outcome(true);
+                if (!wan) return;
+                void advance("addresses", () => persist((c) => withWan(c, wan), form.secrets()));
+              }}
             />
           </Match>
           <Match when={step() === "addresses"}>
@@ -295,18 +322,28 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
               domain={config.site.domain}
               onChange={(next) => setAddresses((now) => ({ ...now, ...next }))}
               onBack={() => setStep("internet")}
-              onNext={() => setStep("wifi")}
+              onNext={() =>
+                void advance("wifi", () => persist((c) => withAddresses(c, addresses())))
+              }
             />
           </Match>
           <Match when={step() === "wifi"}>
             <WifiStep
               draft={wifi()}
-              errors={bands().length > 0 ? checkWifi(wifi()) : {}}
+              errors={bands().length > 0 ? checkWifi(wifi(), storedWifi) : {}}
+              stored={storedWifi}
               bands={bands()}
               sixGhz={radios().includes("6g")}
               onChange={(next) => setWifi((now) => ({ ...now, ...next }))}
               onBack={() => setStep("addresses")}
-              onNext={() => setStep("review")}
+              onNext={() =>
+                void advance("review", () =>
+                  // A router without radios leaves Wi-Fi as the site has it.
+                  bands().length === 0
+                    ? Promise.resolve()
+                    : persist((c) => withWifi(c, chosenWifi(), bands()), wifiSecrets(chosenWifi())),
+                )
+              }
             />
           </Match>
           <Match when={step() === "review" && gateway()}>
@@ -315,7 +352,6 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
                 gateway={router()}
                 rows={rows()}
                 renumbers={moves(router().host, addresses())}
-                save={save}
                 jobs={jobs}
                 addJobs={addJobs}
                 onBack={() => setStep("wifi")}
@@ -326,6 +362,11 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
             )}
           </Match>
         </Switch>
+        <Show when={saveError()}>
+          <div class="mt-4">
+            <RequestError text={saveError()} />
+          </div>
+        </Show>
       </Card>
     </>
   );

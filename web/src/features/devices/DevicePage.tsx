@@ -17,10 +17,12 @@ import type { NodeFacts } from "../../api/gen/NodeFacts";
 import { api } from "../../lib/api";
 import { inferredRelease, releaseSupported } from "../../lib/firmware";
 import { formatBytes, formatCelsius, formatDuration, formatPercent, NONE } from "../../lib/format";
+import { gatewaySetupPending } from "../../lib/gatewaySetup";
 import { createJobsView } from "../../lib/jobs";
 import { createNodeView, type Live, LiveContext, type NodeViewState } from "../../lib/live";
 import { SessionContext } from "../../lib/session";
 import { strings } from "../../lib/strings";
+import { ActionNote } from "../../ui/ActionNote";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
@@ -135,6 +137,7 @@ function Overview(props: {
   const node = () => props.detail.node;
   const status = () => props.detail.status;
   const session = useContext(SessionContext);
+  const live = useContext(LiveContext);
   const admin = () => session.user.role === "admin";
   const [params, setParams] = useSearchParams<{ tab?: string }>();
   scopeTerminal(() => node().id);
@@ -206,6 +209,18 @@ function Overview(props: {
             </For>
           </ul>
         </Card>
+      </Show>
+      <Show
+        when={
+          admin() && node().role === "gateway" && gatewaySetupPending(live.fleet.nodes, live.config)
+        }
+      >
+        <ActionNote
+          title={strings.setup.pending}
+          text={strings.setup.pendingHint}
+          label={strings.setup.open}
+          href="/setup"
+        />
       </Show>
       <Show when={admin() && status().state === "offline"}>
         <AwaitingCard node={node()} />

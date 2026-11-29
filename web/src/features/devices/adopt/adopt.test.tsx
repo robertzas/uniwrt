@@ -159,6 +159,20 @@ describe("Adoption", () => {
 
     delta(ws, adoptJob(5, "10.0.0.3", 8, "done", { state: "succeeded", node: 7 }));
     await within(dialog).findByText("Adopted. The device is watched in observe mode.");
+    expect(within(dialog).queryByRole("link", { name: "Set up the gateway" })).toBeNull();
+    // A gateway no apply has reached yet leads to the setup wizard.
+    sendFleet(ws, [summary(7, "gw", { role: "gateway" })]);
+    ws.receive({
+      type: "config",
+      topic: "config",
+      head: null,
+      applied: [],
+      drift: { drifts: [], muted: [] },
+    } as never);
+    expect(await within(dialog).findByRole("link", { name: "Set up the gateway" })).toHaveAttribute(
+      "href",
+      "/setup",
+    );
     await user.click(within(dialog).getByRole("button", { name: "Open the device" }));
     await waitFor(() => expect(history.get()).toBe("/devices/7"));
   });

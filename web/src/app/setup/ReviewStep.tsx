@@ -3,7 +3,6 @@ import type { ApplyPlan } from "../../api/gen/ApplyPlan";
 import type { Job } from "../../api/gen/Job";
 import type { JobId } from "../../api/gen/JobId";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
-import type { SiteView } from "../../api/gen/SiteView";
 import { ApplyProgress } from "../../features/changes/ApplyProgress";
 import { ImpactCard } from "../../features/changes/ImpactCard";
 import { NodePlanCard } from "../../features/changes/NodePlanCard";
@@ -18,7 +17,7 @@ const t = strings.setup.review;
 
 /**
  * The wizard's last step (ui.md, Interaction patterns: every wizard ends in a review): the
- * choices in words; then the plan saved as one revision and checked with the router (what
+ * choices in words; then the latest revision, which the steps saved, checked with the router (what
  * restarts, what it refuses); then the apply, live, with the bridge, Settle and WAN steps of
  * a renumbering (D-081).
  */
@@ -28,8 +27,6 @@ export function ReviewStep(props: {
   rows: readonly (readonly [string, string])[];
   /** The router's address changes, and this controller's with it. */
   renumbers: boolean;
-  /** Saves the choices as the site's next revision. */
-  save: () => Promise<SiteView>;
   jobs: JobsState;
   addJobs: (jobs: readonly Job[]) => void;
   onBack: () => void;
@@ -60,7 +57,7 @@ export function ReviewStep(props: {
     setPlan(undefined);
     setJobId(undefined);
     try {
-      await props.save();
+      // The steps saved their choices: the plan is the latest revision's.
       setPlan(await api.apply.plan());
     } catch (err) {
       if (err instanceof ApiError && err.issues.length > 0) {

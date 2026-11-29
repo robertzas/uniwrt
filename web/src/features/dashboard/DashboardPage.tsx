@@ -2,9 +2,11 @@ import { LayoutDashboard } from "lucide";
 import { createEffect, createMemo, Show, useContext } from "solid-js";
 import { createClientsView } from "../../lib/clientList";
 import { clientName } from "../../lib/clients";
+import { gatewaySetupPending } from "../../lib/gatewaySetup";
 import { LiveContext } from "../../lib/live";
 import { SessionContext } from "../../lib/session";
 import { strings } from "../../lib/strings";
+import { ActionNote } from "../../ui/ActionNote";
 import { EmptyState } from "../../ui/EmptyState";
 import { createLiveGraph } from "../../viz/topology/graph";
 import { ExperienceCard } from "./ExperienceCard";
@@ -65,6 +67,20 @@ export function DashboardPage() {
       }
     >
       <div class="mx-auto flex max-w-7xl flex-col gap-4">
+        <Show
+          when={
+            session.user.role === "admin" &&
+            live.fleet.ready &&
+            gatewaySetupPending(live.fleet.nodes, live.config)
+          }
+        >
+          <ActionNote
+            title={strings.setup.pending}
+            text={strings.setup.pendingHint}
+            label={strings.setup.open}
+            href="/setup"
+          />
+        </Show>
         <Show when={session.user.role === "admin"}>
           <GetStarted nodes={live.fleet.nodes} graph={graph()} />
         </Show>

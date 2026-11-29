@@ -30,6 +30,8 @@ export interface AdoptDialogProps {
   /** Adds the job a request answered with, before the `jobs` topic reports it. */
   addJobs: (jobs: readonly Job[]) => void;
   onOpenDevice: (id: NodeId) => void;
+  /** Whether `id` is a gateway that waits for its setup: the dialog then leads to the wizard. */
+  newGateway?: (id: NodeId) => boolean;
 }
 
 /** The adoption wizard: the address and password, the fingerprint to confirm, the job live. */
@@ -240,6 +242,7 @@ function Wizard(props: AdoptDialogProps) {
                 if (current) recover(code, current.probe);
               }}
               onOpenDevice={props.onOpenDevice}
+              newGateway={props.newGateway}
               onAnother={reset}
               onClose={() => props.onOpenChange(false)}
             />
@@ -343,6 +346,7 @@ function Progress(props: {
   error: string | undefined;
   onRecover: (code: JobErrorCode) => void;
   onOpenDevice: (id: NodeId) => void;
+  newGateway?: ((id: NodeId) => boolean) | undefined;
   onAnother: () => void;
   onClose: () => void;
 }) {
@@ -364,9 +368,22 @@ function Progress(props: {
             <Button onClick={() => props.onAnother()}>{s.progress.another}</Button>
             <Show when={props.job.node}>
               {(node) => (
-                <Button variant="primary" onClick={() => props.onOpenDevice(node())}>
-                  {s.progress.open}
-                </Button>
+                <Show
+                  when={props.newGateway?.(node())}
+                  fallback={
+                    <Button variant="primary" onClick={() => props.onOpenDevice(node())}>
+                      {s.progress.open}
+                    </Button>
+                  }
+                >
+                  <Button onClick={() => props.onOpenDevice(node())}>{s.progress.open}</Button>
+                  <a
+                    href="/setup"
+                    class="inline-flex h-8 items-center rounded-control bg-accent-fill px-3 font-medium text-on-accent text-sm hover:brightness-110"
+                  >
+                    {strings.setup.open}
+                  </a>
+                </Show>
               )}
             </Show>
           </Footer>

@@ -5,7 +5,9 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayView } from "../../api/gen/GatewayView";
 import type { NodeFacts } from "../../api/gen/NodeFacts";
+import type { SiteConfig } from "../../api/gen/SiteConfig";
 import type { SiteSave } from "../../api/gen/SiteSave";
+import type { SiteView } from "../../api/gen/SiteView";
 import { adoptJob, detail, facts, summary } from "../../test/fixtures";
 import { applyJob, applyPlan } from "../../test/plan";
 import { LUMEN, PPPOE } from "../../test/presets";
@@ -17,6 +19,8 @@ import { createAppRouter } from "../routes";
 let calls: { method: string; url: string; body: unknown }[] = [];
 let found: GatewayView[] = [];
 let head = 1;
+let saved: SiteConfig | undefined;
+let secrets: SiteView["secrets"] = [];
 
 const FACTORY: GatewayView = {
   host: "192.168.1.1",
@@ -42,16 +46,21 @@ beforeEach(() => {
   calls = [];
   found = [FACTORY];
   head = 1;
+  saved = undefined;
+  secrets = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       const method = init?.method ?? "GET";
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       calls.push({ method, url, body });
-      if (url === "/api/v1/site" && method === "GET") return Response.json(siteView(head));
+      if (url === "/api/v1/site" && method === "GET") {
+        return Response.json({ ...siteView(head, saved), secrets });
+      }
       if (url === "/api/v1/site" && method === "PUT") {
         head += 1;
-        return Response.json(siteView(head, (body as SiteSave).config));
+        saved = (body as SiteSave).config;
+        return Response.json(siteView(head, saved));
       }
       if (url === "/api/v1/isp/presets") return Response.json([PPPOE, LUMEN]);
       if (url === "/api/v1/bootstrap/gateway") {
@@ -73,10 +82,14 @@ beforeEach(() => {
 
 const sent = (method: string, url: string) =>
   calls.find((call) => call.method === method && call.url === url)?.body;
+const saves = () =>
+  calls
+    .filter((c) => c.method === "PUT" && c.url === "/api/v1/site")
+    .map((c) => c.body as SiteSave);
 
-async function renderSetup(role: "admin" | "viewer" = "admin") {
+async function renderSetup(role: "admin" | "viewer" = "admin", path = "/setup") {
   const { socket, ws } = openTestSocket();
-  const history = memoryHistory("/setup");
+  const history = memoryHistory(path);
   const Router = createAppRouter(history);
   render(() => (
     <QueryClientProvider client={new QueryClient()}>
@@ -182,16 +195,27 @@ describe("the first-run wizard", () => {
     expect(screen.getByRole("button", { name: "Look there" })).toBeDisabled();
   });
 
-  it("saves every choice as one revision, reviews it with the router and applies it", async () => {
+  it("saves each step as a revision, applies none until the review, then applies them", async () => {
     const user = userEvent.setup();
-    const { ws } = await renderSetup();
+    const { ws, history } = await renderSetup();
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
 
     await user.click(await screen.findByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { name: "Connect to the internet" });
+    expect(history.get()).toBe("/setup?step=internet");
+    // The gateway manages what a router needs.
+    expect(saves()[0]?.config.nodes.find((n) => n.node === 1)?.managed).toEqual([
+      "dhcp",
+      "firewall",
+      "network",
+      "system",
+      "wireless",
+    ]);
     await user.click(await screen.findByRole("button", { name: /Lumen/ }));
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
     await screen.findByRole("heading", { name: "Plan your addresses" });
+    expect(saves().at(-1)?.config.wan.preset).toBe("us-lumen-ipoe");
     const space = screen.getByLabelText("Address space");
     await user.clear(space);
     await user.type(space, "10.0.0.0/16");
@@ -206,44 +230,39 @@ describe("the first-run wizard", () => {
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
     await screen.findByRole("heading", { name: "Start your Wi-Fi" });
+    expect(saves().at(-1)?.config.addressing.ipv4).toBe("10.0.0.0/16");
+    expect(saves().at(-1)?.config.networks[0]?.ipv4?.address).toBe("10.0.0.1/24");
     expect(await screen.findByText("On 2.4 GHz and 5 GHz.")).toBeInTheDocument();
     expect(screen.getByText(/6 GHz radio stays off/)).toBeInTheDocument();
     // What is missing shows once Continue is tried.
+    const ssid = screen.getByLabelText("Network name (SSID)");
+    await user.clear(ssid);
     await user.click(screen.getByRole("button", { name: "Continue" }));
     expect(screen.getByText("Enter a name of up to 32 bytes.")).toBeInTheDocument();
-    await user.type(screen.getByLabelText("Network name (SSID)"), "Maple Street");
+    await user.type(ssid, "Maple Street");
     await user.type(screen.getByLabelText("Passphrase"), "a long passphrase");
     await user.selectOptions(screen.getByLabelText("Country"), "US");
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
     await screen.findByRole("heading", { name: "Review and apply" });
-    expect(screen.getByText("Maple Street on 2.4 GHz and 5 GHz · US")).toBeInTheDocument();
-    expect(screen.getByText("10.0.0.0/24, router at 10.0.0.1")).toBeInTheDocument();
-    expect(screen.getByText("This network is renumbered")).toBeInTheDocument();
-    expect(sent("PUT", "/api/v1/site")).toBeUndefined();
-
-    await user.click(screen.getByRole("button", { name: "Check with the router" }));
-    const apply = await screen.findByRole("button", { name: "Apply" });
-    const save = sent("PUT", "/api/v1/site") as SiteSave;
-    expect(save.base).toBe(1);
-    expect(save.message).toBe("First-run setup");
-    expect(save.secrets).toEqual({ "wlans/home/passphrase": "a long passphrase" });
-    expect(save.config.wan.preset).toBe("us-lumen-ipoe");
-    expect(save.config.addressing.ipv4).toBe("10.0.0.0/16");
-    expect(save.config.networks[0]?.ipv4?.address).toBe("10.0.0.1/24");
-    expect(save.config.wlans.find((w) => w.id === "home")).toMatchObject({
+    const wifi = saves().at(-1);
+    expect(wifi?.message).toBe("First-run setup");
+    expect(wifi?.secrets).toEqual({ "wlans/home/passphrase": "a long passphrase" });
+    expect(wifi?.config.wlans.find((w) => w.id === "home")).toMatchObject({
       ssid: "Maple Street",
       bands: ["2g", "5g"],
     });
-    expect(save.config.site.country).toBe("US");
-    expect(save.config.nodes.find((n) => n.node === 1)?.managed).toEqual([
-      "dhcp",
-      "firewall",
-      "network",
-      "system",
-      "wireless",
-    ]);
+    expect(wifi?.config.site.country).toBe("US");
+    expect(saves()).toHaveLength(4);
+    expect(screen.getByText("Maple Street on 2.4 GHz and 5 GHz · US")).toBeInTheDocument();
+    expect(screen.getByText("10.0.0.0/24, router at 10.0.0.1")).toBeInTheDocument();
+    expect(screen.getByText("This network is renumbered")).toBeInTheDocument();
+    expect(sent("POST", "/api/v1/apply")).toBeUndefined();
 
+    await user.click(screen.getByRole("button", { name: "Check with the router" }));
+    const apply = await screen.findByRole("button", { name: "Apply" });
+    // The review checks what the steps saved, and saves nothing itself.
+    expect(saves()).toHaveLength(4);
     await user.click(apply);
     await waitFor(() => expect(sent("POST", "/api/v1/apply")).toEqual({ revision: 5 }));
     expect(await screen.findByRole("progressbar")).toBeInTheDocument();
@@ -251,6 +270,28 @@ describe("the first-run wizard", () => {
     expect(await screen.findByText("Your router is set up")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Skip for now" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open the dashboard" })).toBeEnabled();
+  });
+
+  it("resumes at the step in its address, from what was saved", async () => {
+    secrets = [{ path: "wlans/home/passphrase", set: true }] as SiteView["secrets"];
+    const user = userEvent.setup();
+    const { ws } = await renderSetup("admin", "/setup?step=wifi");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" });
+    // The saved WLAN, its passphrase kept by the vault.
+    const home = siteView(1).config.wlans.find((w) => w.id === "home");
+    expect(screen.getByLabelText("Network name (SSID)")).toHaveValue(home?.ssid);
+    expect(screen.getByText(/Leave it empty to keep it/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("heading", { name: "Plan your addresses" })).toBeVisible();
+  });
+
+  it("stays at the router until the gateway is managed", async () => {
+    const { ws } = await renderSetup("admin", "/setup?step=review");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "observe" })]);
+    expect(await screen.findByText("OpenWrt is adopted, in observe mode")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Turn on management" })).toBeEnabled();
+    expect(saves()).toHaveLength(0);
   });
 
   it("is for admins", async () => {

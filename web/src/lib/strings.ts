@@ -6385,8 +6385,12 @@ export const strings = {
   setup: {
     title: "Set up your internet router",
     description:
-      "A few steps make a factory-default OpenWrt router your gateway: internet, addresses and Wi-Fi, reviewed before anything changes.",
+      "A few steps make an OpenWrt router your gateway: internet, addresses and Wi-Fi. Each step is saved as you go, and nothing changes on the router until you apply them after the review.",
     command: "Set up your internet router",
+    pending: "Your gateway isn't set up yet",
+    pendingHint:
+      "Configure its internet, addresses and Wi-Fi before anything is applied to it. Nothing changes on the router until you apply them after the review.",
+    open: "Set up the gateway",
     skip: "Skip for now",
     back: "Back",
     next: "Continue",
@@ -6487,6 +6491,8 @@ export const strings = {
       ssid: "Network name (SSID)",
       passphrase: "Passphrase",
       passphraseHint: "8 to 63 characters.",
+      passphraseKept:
+        "Saved already. Leave it empty to keep it, or type a new one (8 to 63 characters).",
       country: "Country",
       countryHint:
         "Sets the channels and power the radios may use. It must be where the router is.",
@@ -6497,7 +6503,8 @@ export const strings = {
     },
     review: {
       heading: "Review and apply",
-      intro: "Nothing has changed on the router yet. This is what applying does.",
+      intro:
+        "Nothing has changed on the router yet: the steps saved your choices as revisions. This is what applying them does.",
       router: "Router",
       internet: "Internet",
       addresses: "Addresses",
