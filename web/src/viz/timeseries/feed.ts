@@ -132,6 +132,7 @@ export function createSeriesListing(
       let next = EMPTY_LISTING_MS;
       try {
         const fresh = await api.metrics.series(under, controller.signal);
+        if (!Array.isArray(fresh)) throw new Error("not a series listing");
         setListing(fresh);
         loaded = true;
         if (fresh.length > 0 && fresh.length === count) next = LISTING_MS;

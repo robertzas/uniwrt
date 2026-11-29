@@ -15,7 +15,11 @@ const findings: string[] = [];
 if (!OBSERVE) throw new Error("the tests run Solid's dev build, which reports diagnostics");
 OBSERVE.diagnostics.subscribe((event) => {
   if (!GUARDED.has(event.code)) return;
+  // The whole stack: Kobalte's frame can sit deeper than the default 10 on a slow runner.
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 200;
   const stack = (new Error().stack ?? "").split("\n");
+  Error.stackTraceLimit = limit;
   if (stack.some((frame) => frame.includes("/node_modules/@kobalte/"))) return;
   const ours = stack.filter((frame) => frame.includes("/src/") && !frame.includes("/src/test/"));
   findings.push(
