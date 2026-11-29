@@ -16,7 +16,13 @@ all-features = true
 # Every RustSec advisory fails the check, unmaintained and unsound crates included. Ignore one only
 # after review, with the reason next to its ID.
 yanked = "deny"
-ignore = []
+ignore = [
+  # curve25519-dalek 5.0.0 (through russh): wrong results on the AVX-512 backend only, which
+  # needs --cfg curve25519_dalek_backend="avx512" or +avx512ifma/target-cpu=native; no build of
+  # ours sets either (generic musl targets). The owner's choice (2026-11-29): drop this once a
+  # fixed release ships.
+  { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only; never enabled in our builds" },
+]
 
 [licenses]
 # Licenses compatible with shipping uniwrt as MIT OR Apache-2.0.
