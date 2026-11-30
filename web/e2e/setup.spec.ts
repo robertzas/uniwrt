@@ -1,10 +1,12 @@
 import { expect, test } from "@playwright/test";
+import { saveDialog } from "./support";
 
 /*
  * The first run (features/adoption.md, Path E) on `serve --demo --demo-factory`: create the
  * admin, then the wizard finds the factory-default gateway, adopts and manages it, connects it
- * to the simulated ISP (Lumen: DHCP on VLAN 201), plans the networks, starts a Wi-Fi network
- * and applies it all, live, through the make-before-break renumbering (D-081). Then the device
+ * to the simulated ISP (Lumen: DHCP on VLAN 201), plans the networks with a guest network beside
+ * the main one, starts a Wi-Fi network and a guest WLAN, finds no access point to add, and
+ * applies it all, live, through the make-before-break renumbering (D-081). Then the device
  * page shows the root password adoption set.
  */
 test("sets up a factory-default router from the first run to the dashboard", async ({ page }) => {
@@ -40,11 +42,31 @@ test("sets up a factory-default router from the first run to the dashboard", asy
   // Networks: the defaults move the router from 192.168.1.1 to 10.0.0.1.
   await expect(page.getByRole("heading", { name: "Plan your networks" })).toBeVisible();
   await expect(page.getByText(/moves to 10\.0\.0\.1/)).toBeVisible();
+  // A guest network beside it, with the network editor: saved at once, applied with the rest.
+  await page.getByRole("button", { name: "Add a network" }).click();
+  const choose = page.getByRole("dialog", { name: "New network" });
+  await choose.getByRole("button", { name: /^Guest/ }).click();
+  await choose.getByRole("button", { name: "Continue" }).click();
+  await page
+    .getByRole("dialog", { name: "New network" })
+    .getByRole("button", { name: "Save", exact: true })
+    .click();
+  await expect(page.getByRole("dialog")).toBeHidden();
+  const networks = page.getByRole("region", { name: "Other networks" });
+  await expect(networks.getByRole("listitem", { name: "Guest" })).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
 
   await page.getByLabel("Network name (SSID)").fill("Maple Street");
   await page.getByLabel("Passphrase").fill("a long passphrase");
   await page.getByLabel("Country").selectOption("US");
+  // A guest WLAN beside it, with the Wi-Fi page's editor.
+  const wlans = page.getByRole("region", { name: "Other Wi-Fi networks" });
+  await wlans.getByRole("button", { name: "Add a Wi-Fi network" }).click();
+  const wlan = page.getByRole("dialog", { name: "New WLAN" });
+  await wlan.getByRole("button", { name: "Guest" }).click();
+  await wlan.getByLabel("Name (SSID)").fill("Maple Guests");
+  await saveDialog(page);
+  await expect(wlans.getByRole("listitem", { name: "Maple Guests" })).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
 
   // Security and Services: the pages' cards, left as they are.
@@ -57,9 +79,16 @@ test("sets up a factory-default router from the first run to the dashboard", asy
   await page.getByRole("region", { name: "Site" }).getByLabel("Name").fill("Maple Street");
   await page.getByRole("button", { name: "Continue" }).click();
 
+  // Devices: the factory gateway has no access point beside it; the step is optional.
+  await expect(page.getByRole("heading", { name: "Add your access points" })).toBeVisible();
+  await expect(page.getByText("No access points found yet")).toBeVisible({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Continue" }).click();
+
   // Review: what the steps saved, checked with the router before anything changes.
   await expect(page.getByText("This network is renumbered")).toBeVisible();
   await expect(page.getByText(/^Maple Street · /)).toBeVisible();
+  await expect(page.getByText(/^Guest · VLAN \d+ · 10\./)).toBeVisible();
+  await expect(page.getByText("Maple Guests", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Check with the router" }).click();
   const apply = page.getByRole("button", { name: "Apply", exact: true });
   await expect(apply).toBeVisible({ timeout: 60_000 });

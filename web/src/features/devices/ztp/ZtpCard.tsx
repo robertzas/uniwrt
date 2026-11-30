@@ -34,7 +34,7 @@ export function shortFingerprint(fingerprint: string): string {
  * hidden; `refresh` reads it at once (after an action). A plain signal, as discovery's: a
  * pending query would hold navigations away from the page.
  */
-function pollInbox() {
+export function pollInbox() {
   const [inbox, setInbox] = createSignal<ZtpInbox>();
   const [error, setError] = createSignal<string>();
   const [now, setNow] = createSignal(Date.now());

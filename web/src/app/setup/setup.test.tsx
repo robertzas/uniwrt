@@ -293,7 +293,12 @@ describe("the first-run wizard", () => {
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
     // Security, Services and System: the pages' cards, holding nothing, so saving nothing.
-    for (const heading of ["Secure your networks", "Choose your services", "Name your site"]) {
+    for (const heading of [
+      "Secure your networks",
+      "Choose your services",
+      "Name your site",
+      "Add your access points",
+    ]) {
       await screen.findByRole("heading", { name: heading });
       await user.click(screen.getByRole("button", { name: "Continue" }));
     }
@@ -343,7 +348,10 @@ describe("the first-run wizard", () => {
   it("embeds the pages' cards, whose saves wait for the review, and saves what they hold", async () => {
     const user = userEvent.setup();
     const { ws, history } = await renderSetup("admin", "/setup?step=system");
-    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    sendFleet(ws, [
+      summary(1, "OpenWrt", { role: "gateway", mode: "managed" }),
+      summary(4, "Garage", { role: "ap", mode: "observe" }),
+    ]);
     await screen.findByRole("heading", { name: "Name your site" });
     const card = within(screen.getByRole("region", { name: "Site" }));
     const name = card.getByLabelText("Name");
@@ -366,10 +374,16 @@ describe("the first-run wizard", () => {
     // Continue saves what a card holds, then moves on.
     await user.type(name, "Elm Road");
     await user.click(screen.getByRole("button", { name: "Continue" }));
-    await screen.findByRole("heading", { name: "Review and apply" });
+    await screen.findByRole("heading", { name: "Add your access points" });
     expect(saves()).toHaveLength(2);
     expect(saves().at(-1)?.config.site.name).toBe("Elm Road");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { name: "Review and apply" });
     expect(screen.getByText(/^Elm Road · /)).toBeInTheDocument();
+    // The review names every node the Apply reaches, and those it leaves alone.
+    expect(
+      screen.getByText("Garage · Access point · observe mode, not changed"),
+    ).toBeInTheDocument();
   });
 
   it("lists the other WLANs, added with the Wi-Fi page's editor, beside its mesh and bands", async () => {

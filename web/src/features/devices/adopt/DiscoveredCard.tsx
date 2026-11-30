@@ -54,7 +54,7 @@ function shortFingerprint(fingerprint: string): string {
  * hidden. A plain signal, not a query: a request takes up to 3 s and repeats every 2 s while
  * probes run, and pending async data would hold every navigation away from the page.
  */
-function pollDiscovered() {
+export function pollDiscovered() {
   const [report, setReport] = createSignal<DiscoveryReport>();
   onSettled(() => {
     const controller = new AbortController();

@@ -6387,7 +6387,7 @@ export const strings = {
   setup: {
     title: "Set up your internet router",
     description:
-      "A few steps make an OpenWrt router your gateway: internet, networks, Wi-Fi, security, services and system. Each step is saved as you go, and nothing changes on the router until you apply them after the review.",
+      "A few steps make an OpenWrt router your gateway: internet, networks, Wi-Fi, security, services, system and your access points. Each step is saved as you go, and nothing changes on the router until you apply them after the review.",
     command: "Set up your internet router",
     pending: "Your gateway isn't set up yet",
     pendingHint:
@@ -6404,6 +6404,7 @@ export const strings = {
       security: "Security",
       services: "Services",
       system: "System",
+      devices: "Devices",
       review: "Review",
     },
     held: "A card still holds changes it could not save. Fix them or cancel them, then continue.",
@@ -6534,6 +6535,40 @@ export const strings = {
       intro:
         "The site's name, country and time zone, when the devices restart and dim their lights, and how the router's SSH answers. Each card saves as you go; Continue saves what a card still holds.",
     },
+    devices: {
+      heading: "Add your access points",
+      intro:
+        "Optional: the access points you adopt and manage here get the site's networks and Wi-Fi with the same Apply. You can adopt them later under Devices too.",
+      searching: "Looking for devices…",
+      none: "No access points found yet",
+      noneHint:
+        "Connect an access point to one of the router's LAN ports, or to its mesh, and it shows here. One at factory defaults answers at 192.168.1.1, the router's own address until the apply: adopt it under Devices afterwards, or on the router's adoption port.",
+      found: "Found",
+      foundHint:
+        "Choosing a device trusts the SSH host key shown with it. It should match the one the device shows under System → Administration, or on its console.",
+      choose: (name: string) => `Choose ${name}`,
+      role: (name: string) => `${name}'s role`,
+      discovered: "Discovered",
+      waiting: "Waiting for adoption",
+      observed: "Adopted, in observe mode",
+      locked: "Root has a password",
+      password: "Root password",
+      passwordHint:
+        "Used once, for every device chosen, to install the controller's key. Leave it empty for devices at factory defaults or that trust this controller already.",
+      adopt: (count: number) =>
+        count === 1 ? "Adopt and manage 1 device" : `Adopt and manage ${count} devices`,
+      adopting: "Adopting",
+      managing: "Turning on management",
+      managed: "Managed",
+      failed: "Failed",
+      anyway: (count: number) => (count === 1 ? "Adopt it anyway" : `Adopt these ${count} anyway`),
+      anywayHint:
+        "uniwrt is built and tested for OpenWrt 24.10 or later. Some features may not work on an older release.",
+      carried: "Managed access points",
+      carriedHint:
+        "They get the site's networks and Wi-Fi with the router's Apply; the review shows what changes on each.",
+      wait: "Continue once the devices chosen are adopted and managed.",
+    },
     review: {
       heading: "Review and apply",
       intro:
@@ -6547,6 +6582,10 @@ export const strings = {
       otherWifi: "Other Wi-Fi",
       system: "Site",
       site: (name: string, zone: string) => `${name} · ${zone}`,
+      aps: "Access points",
+      noDevices: "None",
+      device: (name: string, role: string, managed: boolean) =>
+        managed ? `${name} · ${role}` : `${name} · ${role} · observe mode, not changed`,
       noWifi: "Not set up",
       wifiOn: (ssid: string, bands: string, country: string) => `${ssid} on ${bands} · ${country}`,
       addressesOf: (subnet: string, router: string) => `${subnet}, router at ${router}`,

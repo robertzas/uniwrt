@@ -31,6 +31,7 @@ import { RequestError } from "../../ui/JobOutcome";
 import { createStaging, StagingContext } from "../../ui/staging";
 import { Wordmark } from "../../ui/Wordmark";
 import { SecurityStep, ServicesStep, SystemStep } from "./CardSteps";
+import { DevicesStep } from "./DevicesStep";
 import { InternetStep } from "./InternetStep";
 import { NetworksStep } from "./NetworksStep";
 import {
@@ -66,6 +67,7 @@ type Step =
   | "security"
   | "services"
   | "system"
+  | "devices"
   | "review";
 const STEPS: readonly Step[] = [
   "router",
@@ -75,6 +77,7 @@ const STEPS: readonly Step[] = [
   "security",
   "services",
   "system",
+  "devices",
   "review",
 ];
 
@@ -82,7 +85,7 @@ const STEPS: readonly Step[] = [
  * `/setup`, the gateway's setup wizard (adoption.md, Path E; D-080, D-082, D-159): a full page
  * outside the shell, opened after the admin account is created, and from the dashboard, ⌘K,
  * the adopt dialog and the gateway's page while no apply has reached a gateway. Router →
- * Internet → Networks → Wi-Fi → Security → Services → System → Review: each step's Continue
+ * Internet → Networks → Wi-Fi → Security → Services → System → Devices → Review: each step's Continue
  * saves a revision (the card steps' cards save their own, and Continue what they still hold),
  * which nothing applies until the review's Apply, so leaving at any step is safe and coming back
  * (the step is in the URL) resumes from the saved site.
@@ -273,6 +276,17 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
       out.push([t.review.otherWifi, wlans.map((wlan) => wlan.ssid).join("\n")]);
     }
     out.push([t.review.system, t.review.site(config.site.name, config.site.timezone)]);
+    const aps = live.fleet.nodes.filter((node) => node.role !== "gateway");
+    out.push([
+      t.review.aps,
+      aps.length > 0
+        ? aps
+            .map((node) =>
+              t.review.device(node.name, strings.devices.role[node.role], node.mode === "managed"),
+            )
+            .join("\n")
+        : t.review.noDevices,
+    ]);
     return out;
   };
 
@@ -492,7 +506,16 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
                 view={view()}
                 gateway={detail.data}
                 onBack={() => setStep("services")}
-                onNext={() => void advance("review", saveCards)}
+                onNext={() => void advance("devices", saveCards)}
+              />
+            </Match>
+            <Match when={step() === "devices"}>
+              <DevicesStep
+                nodes={live.fleet.nodes}
+                jobs={jobs}
+                addJobs={addJobs}
+                onBack={() => setStep("system")}
+                onNext={() => setStep("review")}
               />
             </Match>
             <Match when={step() === "review" && gateway()}>
@@ -503,7 +526,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
                   renumbers={renumbers(router().host, networks().main.address)}
                   jobs={jobs}
                   addJobs={addJobs}
-                  onBack={() => setStep("system")}
+                  onBack={() => setStep("devices")}
                   onInternet={() => setStep("internet")}
                   onDone={props.onDone}
                   onLeave={(to) => navigate(to)}

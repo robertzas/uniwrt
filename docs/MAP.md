@@ -1206,7 +1206,7 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - top level: index.css, main.tsx
 - `api/gen/`: TypeScript types generated from Rust DTOs by `just gen` (564 files); never edit
 - `app/`: AccountMenu.tsx, AlertsBell.tsx, App.tsx, AppearanceMenu.tsx, CommandPalette.tsx, DriftChip.tsx, HealthBadge.tsx, NotFound.tsx, Palette.tsx, PendingChanges.tsx, SectionPage.tsx, Shell.tsx, Sidebar.tsx, SkinPicker.tsx, ThemeToggle.tsx, TopBar.tsx, commands.ts, nav.ts, routes.tsx
-- `app/setup/`: CardSteps.tsx, InternetStep.tsx, NetworksStep.tsx, ReviewStep.tsx, RouterStep.tsx, SetupWizard.tsx, WifiStep.tsx, plan.ts
+- `app/setup/`: CardSteps.tsx, DeviceRows.tsx, DevicesStep.tsx, InternetStep.tsx, NetworksStep.tsx, ReviewStep.tsx, RouterStep.tsx, SetupWizard.tsx, WifiStep.tsx, plan.ts
 - `dev/`: Gallery.tsx
 - `features/alerts/`: ActiveTab.tsx, AlertRow.tsx, AlertsPage.tsx, EventFields.tsx, HistoryTab.tsx, MaintenanceTab.tsx, MetricFields.tsx, RuleEditor.tsx, RulesTab.tsx, SnoozeMenu.tsx, history.ts, maintenance.ts, rules.ts, shared.tsx
 - `features/auth/`: ChangePasswordDialog.tsx, SignIn.tsx, TrustCa.tsx

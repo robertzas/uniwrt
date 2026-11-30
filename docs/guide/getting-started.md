@@ -58,7 +58,7 @@ uniwrt then opens the first-run wizard, **Set up your internet router**.
 
 ![The first-run wizard, which has found a factory-default OpenWrt router at 192.168.1.1](https://robertzas.github.io/uniwrt/guide/images/first-run.png)
 
-The first-run wizard turns an OpenWrt router into your gateway: internet, networks and Wi-Fi, reviewed before anything changes. It has five steps: **Router**, **Internet**, **Networks**, **Wi-Fi** and **Review**. The same wizard sets up any new gateway, not only at first run: one you adopt later from **Devices**, or one in observe mode.
+The first-run wizard turns an OpenWrt router into your gateway: internet, networks, Wi-Fi, security, services, system and your access points, reviewed before anything changes. It has nine steps: **Router**, **Internet**, **Networks**, **Wi-Fi**, **Security**, **Services**, **System**, **Devices** and **Review**. The same wizard sets up any new gateway, not only at first run: one you adopt later from **Devices**, or one in observe mode.
 
 Each step's **Continue** saves your choices as a revision of the site, but nothing applies them: the router changes only when you press **Apply** at the review. So leaving the wizard is safe at any step. Press **Skip for now** to leave. When you come back, the wizard opens where you left it, with what you saved. Until an apply has reached the gateway, uniwrt offers the way back:
 
@@ -120,15 +120,38 @@ The wizard sets up one Wi-Fi network on the router's 2.4 GHz and 5 GHz radios, i
 2. Enter the **Network name (SSID)** and a **Passphrase** of 8 to 63 characters.
 3. Choose the **Country** the router is in. It sets the channels and power the radios may use.
 
-A 6 GHz radio stays off for now, because it needs WPA3 alone, which older devices can't join. A router without radios skips this step. More networks and bands come later, on the [Wi-Fi and mesh](wifi.md) page.
+A 6 GHz radio stays off for now, because it needs WPA3 alone, which older devices can't join. A router without radios has no form here: its Wi-Fi networks are all in the list below.
+
+Under **Other Wi-Fi networks**, press **Add a Wi-Fi network** for a guest or IoT network, one on a schedule or one for some access points only, and **Edit** to change one: it is the [Wi-Fi and mesh](wifi.md) page's editor, and each network is saved as you go. The page's mesh and bands cards follow.
+
+### Security, Services and System
+
+These steps hold the pages' own cards, as they are on their pages:
+
+- **Security**: which networks reach which, port forwards with the DMZ host, and UPnP (see [Security and VPN](security-vpn.md)).
+- **Services**: local DNS names, the resolvers the router asks, DNS filtering, dynamic DNS and the router's NTP server (see [Networks](networks.md)).
+- **System**: the site's name, country and time zone, when the devices restart and dim their lights, and the router's SSH hardening (see [Settings](settings.md)).
+
+Each card's **Save** saves a revision, which the review applies. **Continue** saves what a card still holds; if a card can't save it (a field is invalid, say), the wizard stays at the step with the card's error.
+
+### Devices
+
+This step is optional. It lists the access points the router sees: those it discovered (DHCP leases, LAN neighbours and the mesh), those waiting for adoption (a zero-touch image called home), and those adopted already but still in observe mode.
+
+1. Check each device to add. Checking one trusts the SSH host key shown with it.
+2. Choose its role: **Access point** or **Bridge**. A device waiting for adoption starts with the role its image was built for.
+3. If a discovered device's root has a password, enter the **Root password**: uniwrt uses it once, for every device checked. Leave it empty for devices at factory defaults.
+4. Press **Adopt and manage**. Each device is adopted, then managed; nothing is applied to it yet.
+
+**Continue** waits until they are managed. The review's **Apply** then gives them the site's networks and Wi-Fi with the router. A device that fails shows why and can be checked again; one refused for its release offers **Adopt it anyway**. An access point at factory defaults answers at 192.168.1.1, the router's own address until the apply, and one on the router's adoption port needs the applied router: adopt them under [Devices](devices.md) afterwards.
 
 ### Review
 
-The last step lists your choices in words. Nothing has changed on the router yet: the steps saved your choices, and this step applies them.
+The last step lists your choices in words, with every access point: managed ones get the site with the router, those in observe mode are not changed. Nothing has changed on the router yet: the steps saved your choices, and this step applies them.
 
 To apply them:
 
-1. Press **Check with the router**. uniwrt checks the latest revision, which holds your choices, with the router.
+1. Press **Check with the router**. uniwrt checks the latest revision, which holds your choices, with the router and every managed access point.
 2. Read what applying does. **Worth knowing** lists warnings, and **Every change, line by line** shows the full change. If the router can't take the plan, the step says **The router can't take this plan** and why.
 3. If **This network is renumbered** appears, expect the computer you use to get a new address. If the page stops updating, reconnect and open the controller again.
 4. Press **Apply** and follow the apply live.
