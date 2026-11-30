@@ -205,10 +205,14 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
     queryKey: ["site", live.config.head?.id],
     queryFn: ({ signal }) => api.site.get(signal),
   }));
-  /** The newest of the two. */
+  /**
+   * The newest of the two. A query's `data` waits while it fetches (solid-query on Solid 2), which
+   * would hold what reads it, the review's rows say: the head counts only once it has settled.
+   */
   const view = (): SiteView => {
-    const read = head.data;
     const held = latest();
+    if (head.status !== "success" || head.fetchStatus !== "idle") return held;
+    const read = head.data;
     return read && read.revision.id > held.revision.id ? read : held;
   };
   const { staging, saveHeld } = createStaging();
