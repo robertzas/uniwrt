@@ -1,6 +1,7 @@
 import { useNavigate, useSearchParams } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
 import {
+  createEffect,
   createMemo,
   createSignal,
   For,
@@ -199,22 +200,23 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
     addJobs,
   });
   /** The latest site the wizard read or saved: the networks the editor added, say. */
-  const [latest, setLatest] = createSignal<SiteView>(untrack(() => props.site));
-  // The site as the pages read it, which follows the saves the embedded cards make.
-  const head = useQuery(() => ({
-    queryKey: ["site", live.config.head?.id],
-    queryFn: ({ signal }) => api.site.get(signal),
-  }));
-  /**
-   * The newest of the two. A query's `data` waits while it fetches (solid-query on Solid 2), which
-   * would hold what reads it, the review's rows say: the head counts only once it has settled.
-   */
-  const view = (): SiteView => {
-    const held = latest();
-    if (head.status !== "success" || head.fetchStatus !== "idle") return held;
-    const read = head.data;
-    return read && read.revision.id > held.revision.id ? read : held;
-  };
+  const [view, setView] = createSignal<SiteView>(untrack(() => props.site));
+  /** Keeps the newer of what it holds and `read`, so a slow answer never undoes a newer one. */
+  const setLatest = (read: SiteView) =>
+    setView((held) => (read.revision.id > held.revision.id ? read : held));
+  /** The site read again: the saves the embedded cards make move it. */
+  const refresh = () =>
+    api.site.get().then(setLatest, () => {
+      // Kept as it is: the next save, step or head change reads it again.
+    });
+  // Read outside solid-query: on Solid 2 a query's state can sit in a transition that never
+  // settles, which held everything built from it (the review's rows stayed empty).
+  createEffect(
+    () => live.config.head?.id,
+    (id) => {
+      if (id !== undefined) void refresh();
+    },
+  );
   const { staging, saveHeld } = createStaging();
   /** The edits the step's cards hold, saved; throws when one is refused (the card says why). */
   const saveCards = async () => {
@@ -472,7 +474,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
                 sixGhz={radios().includes("6g")}
                 view={view()}
                 nodes={live.fleet.nodes}
-                onEdited={() => void head.refetch()}
+                onEdited={() => void refresh()}
                 onChange={(next) => setWifi((now) => ({ ...now, ...next }))}
                 onBack={() => setStep("networks")}
                 onNext={() =>
