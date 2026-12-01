@@ -155,7 +155,8 @@ up() {
   exit 1
 }
 
-# What each node's radios, mesh and uplinks look like, for a lab that did not come up.
+# What each node's radios, mesh and uplinks look like, for a lab that did not come up or a test
+# that failed: the client's supplicant states show whether it was scanning or roaming.
 diagnose() {
   local role
   for role in "${ROLES[@]}"; do
@@ -164,6 +165,11 @@ diagnose() {
     docker exec "uniwrt-wifi-$role" /bin/sh -c '
       iw dev; ubus call network.wireless status | grep -E "\"(up|pending|autostart|disabled)\"|errors" -A1
       for i in $(iw dev | awk "/Interface/ { print \$2 }"); do echo "-- $i"; iw dev "$i" station dump | grep -E "^Station|plink|authorized"; done
+      if command -v wpa_cli >/dev/null; then
+        for i in $(iw dev | awk "/Interface/ { print \$2 }"); do
+          echo "-- wpa_cli $i"; wpa_cli -i "$i" status 2>&1 | grep -E "^(wpa_state|bssid|freq|ssid)="
+        done
+      fi
       batctl meshif bat0 n 2>&1; ip -4 -br addr; logread | tail -n 40' 2>&1 || true
   done
 }
@@ -293,7 +299,12 @@ test)
   set -a && source "$ENV_FILE" && set +a
   # One at a time: a test that kicks the client would fail the others' checks that it is there.
   cargo nextest run --locked -p uniwrt-node --test wifi --test backhaul --run-ignored only --status-level fail \
-    --hide-progress-bar --test-threads 1 "$@"
+    --hide-progress-bar --test-threads 1 "$@" || {
+    status=$?
+    echo "the Wi-Fi tests failed: the lab as they left it" >&2
+    diagnose >&2
+    exit "$status"
+  }
   # The mesh's cutover (crates/node/tests/cutover.rs) moves the mesh and back, after the tests
   # that need the client where the lab put it.
   cargo nextest run --locked -p uniwrt-node --test cutover --run-ignored only --status-level fail \
