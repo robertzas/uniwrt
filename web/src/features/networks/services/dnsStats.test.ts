@@ -2,7 +2,17 @@ import { describe, expect, it } from "vitest";
 import { dnsQueryParams } from "../../../lib/api";
 import { dnsStats } from "../../../test/blocklists";
 import { siteConfig } from "../../../test/site";
-import { barsOf, blockedShare, HOUR, listedOf, peakOf, withListed } from "./dnsStats";
+import {
+  barsOf,
+  blockedShare,
+  EMPTY_POLL_MS,
+  HOUR,
+  listedOf,
+  POLL_MS,
+  peakOf,
+  pollEvery,
+  withListed,
+} from "./dnsStats";
 
 const blocking = (allow: string[] = [], deny: string[] = []) => ({
   ...siteConfig().services.blocking,
@@ -12,6 +22,12 @@ const blocking = (allow: string[] = [], deny: string[] = []) => ({
 });
 
 describe("DNS query statistics", () => {
+  it("reads an empty range again sooner than one with queries", () => {
+    expect(pollEvery(undefined)).toBe(EMPTY_POLL_MS);
+    expect(pollEvery(dnsStats({ queries: 0 }))).toBe(EMPTY_POLL_MS);
+    expect(pollEvery(dnsStats({ queries: 3 }))).toBe(POLL_MS);
+  });
+
   it("draws one bar per hour over 24 h, empty hours as zeros", () => {
     const now = Date.UTC(2026, 10, 18, 12, 30);
     const since = now - 24 * HOUR;

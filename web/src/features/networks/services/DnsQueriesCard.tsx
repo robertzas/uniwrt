@@ -20,13 +20,11 @@ import { SavedRevision } from "../../../ui/SavedRevision";
 import { Segmented } from "../../../ui/Segmented";
 import { Stat } from "../../../ui/Stat";
 import { createListing, DomainAction, type Listing } from "./DomainAction";
-import { barsOf, blockedShare, HOUR } from "./dnsStats";
+import { barsOf, blockedShare, HOUR, pollEvery } from "./dnsStats";
 import { QueryBars } from "./QueryBars";
 import { QueryLog } from "./QueryLog";
 
 const t = strings.networks.queries;
-/** How often the statistics are read again: the controller stores them every few seconds. */
-const POLL_MS = 60_000;
 /** The clients listed on the card; the query log filters by any. */
 const TOP_CLIENTS = 8;
 /** The top domains listed before "Show more" (the API sends up to 20). */
@@ -48,7 +46,7 @@ export function DnsQueriesCard(props: {
   const stats = useQuery(() => ({
     queryKey: ["dns-stats", range()] as const,
     queryFn: ({ queryKey, signal }) => api.services.dnsStats(queryKey[1], signal),
-    refetchInterval: POLL_MS,
+    refetchInterval: (query) => pollEvery(query.state.data),
     placeholderData: keepPreviousData,
   }));
   const [log, setLog] = createSignal<DnsQueryFilter>();

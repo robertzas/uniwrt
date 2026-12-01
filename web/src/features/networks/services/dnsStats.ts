@@ -8,6 +8,18 @@ import { MAX_DOMAINS } from "./blocking";
 
 const e = strings.networks.blocking.editor.errors;
 export const HOUR = 3_600_000;
+/** How often the statistics are read again: the controller stores them every few seconds. */
+export const POLL_MS = 60_000;
+/** How soon a range without a single query is read again: the first ones come in seconds. */
+export const EMPTY_POLL_MS = 15_000;
+
+/**
+ * When to read the statistics again: a minute, or [`EMPTY_POLL_MS`] while the range has no
+ * query yet (filtering or the gateway's query log just turned on), so they show up promptly.
+ */
+export function pollEvery(stats: DnsStats | undefined): number {
+  return stats === undefined || stats.queries === 0 ? EMPTY_POLL_MS : POLL_MS;
+}
 
 /** One bar of the chart: a span's queries, blocked ones included. */
 export interface Bar {
