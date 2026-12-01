@@ -150,7 +150,7 @@ describe("BackupsTab", () => {
     await user.type(within(card).getByLabelText("New passphrase"), "short");
     await user.type(within(card).getByLabelText("Confirm passphrase"), "other");
     await user.click(within(card).getByRole("button", { name: "Set passphrase" }));
-    expect(within(card).getByText("The passphrases don’t match.")).toBeInTheDocument();
+    expect(within(card).getByText("The passphrases don't match.")).toBeInTheDocument();
     expect(calls.some((call) => call.url.endsWith("/passphrase"))).toBe(false);
 
     await user.clear(within(card).getByLabelText("New passphrase"));
@@ -237,7 +237,7 @@ describe("SetupRestore", () => {
     render(() => <SetupRestore />);
     await user.click(screen.getByRole("button", { name: /Restore a backup instead/ }));
     const dialog = await screen.findByRole("dialog", { name: "Restore a backup" });
-    expect(await within(dialog).findByText(/takes on the backup’s network/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/takes on the backup's network/)).toBeInTheDocument();
   });
 });
 

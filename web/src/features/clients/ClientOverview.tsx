@@ -142,7 +142,7 @@ function Connection(props: { detail: ClientDetail; nodeName: (id: number) => str
     if (!connection) return [];
     if (connection.medium === "wired") {
       return [
-        [c.node, node()],
+        [c.wiredNode, node()],
         [c.wiredPort, connection.port ?? NONE],
         [c.since, formatDateTime(connection.since)],
       ];

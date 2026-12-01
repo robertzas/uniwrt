@@ -248,6 +248,7 @@ describe("Internet", () => {
     await user.click(within(dialog).getByRole("button", { name: /DSL and PPPoE fiber/ }));
     // The gateway is observed: no test, but saving works.
     expect(within(dialog).getByRole("button", { name: "Test the connection" })).toBeDisabled();
+    expect(within(dialog).getByText(/so it needs management on/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Save without testing" }));
     expect(within(dialog).getByText("PPPoE needs the ISP's username")).toBeInTheDocument();
     await user.type(within(dialog).getByLabelText("Username"), "me@isp");

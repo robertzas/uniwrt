@@ -33,7 +33,7 @@ describe("Change your password", () => {
     expect(screen.getByText("Use at least 12 characters.")).toBeInTheDocument();
     await userEvent.setup().type(screen.getByLabelText("New password"), " but long now");
     await userEvent.setup().click(screen.getByRole("button", { name: "Change password" }));
-    expect(screen.getByText("The passwords don’t match.")).toBeInTheDocument();
+    expect(screen.getByText("The passwords don't match.")).toBeInTheDocument();
     expect(calls).toEqual([]);
   });
 

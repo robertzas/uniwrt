@@ -24,6 +24,22 @@ describe("Button", () => {
     expect(adopt).toHaveClass("px-3");
     expect(screen.getByRole("button", { name: "Add" })).toHaveClass("size-7");
   });
+
+  it("shows an icon-only button's label as its tooltip, unless it has a title", () => {
+    render(() => (
+      <>
+        <Button icon={Plus}>Adopt</Button>
+        <Button icon={Plus} aria-label="Add" />
+        <Button icon={Plus} aria-label="Remove" title="Remove the notifier" />
+      </>
+    ));
+    expect(screen.getByRole("button", { name: "Adopt" })).not.toHaveAttribute("title");
+    expect(screen.getByRole("button", { name: "Add" })).toHaveAttribute("title", "Add");
+    expect(screen.getByRole("button", { name: "Remove" })).toHaveAttribute(
+      "title",
+      "Remove the notifier",
+    );
+  });
 });
 
 describe("Badge", () => {

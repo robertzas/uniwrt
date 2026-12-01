@@ -165,7 +165,7 @@ export const strings = {
       description:
         "This controller has no users yet. The account you create here manages the whole network.",
       confirm: "Confirm password",
-      mismatch: "The passwords don’t match.",
+      mismatch: "The passwords don't match.",
       minChars: (count: number) => `At least ${count} characters. A long passphrase works best.`,
       closesIn: (minutes: number) =>
         `Setup stays open for ${minutes} more ${minutes === 1 ? "minute" : "minutes"}.`,
@@ -179,7 +179,7 @@ export const strings = {
       retry: "Check again",
     },
     unreachable: {
-      title: "Can’t reach the controller",
+      title: "Can't reach the controller",
       description: "It may be restarting. This page tries again when you ask.",
       retry: "Try again",
     },
@@ -200,7 +200,7 @@ export const strings = {
       confirm: "New password again",
       minChars: (count: number) => `At least ${count} characters.`,
       tooShort: (count: number) => `Use at least ${count} characters.`,
-      mismatch: "The passwords don’t match.",
+      mismatch: "The passwords don't match.",
       cancel: "Cancel",
       submit: "Change password",
       pending: "Changing…",
@@ -1375,6 +1375,8 @@ export const strings = {
     connection: {
       title: "Connection",
       node: "Access point",
+      /** A wired client's upstream: the gateway or an access point, by its port. */
+      wiredNode: "Device",
       port: "Interface",
       wiredPort: "Port",
       ssid: "Network",
@@ -3497,6 +3499,8 @@ export const strings = {
       legend: "Legend",
       weakSpots: "Weak spots",
       hint: "Drag a device to pin it. Double-click a group to show its clients.",
+      /** The tree places every device itself: nothing to pin. */
+      hintTree: "Double-click a group to show its clients.",
     },
     weak: {
       none: "No single point of failure",
@@ -4049,6 +4053,8 @@ export const strings = {
       testHint:
         "uniwrt tries these settings on the gateway for up to two minutes and then puts its own back. Devices lose the internet briefly.",
       saveUntested: "Save without testing",
+      testObserved:
+        "Testing tries the settings on the gateway, so it needs management on (the gateway's device page). Until then, save without testing.",
       save: "Save",
       saving: "Saving",
       starting: "Starting the test",
@@ -4133,7 +4139,7 @@ export const strings = {
         `${users} ${users === 1 ? "user" : "users"}, ${admins} ${admins === 1 ? "administrator" : "administrators"}`,
       adminOnly: "Only administrators see and manage users.",
       loading: "Loading users",
-      failed: "Couldn’t load the users.",
+      failed: "Couldn't load the users.",
       retry: "Try again",
       add: "Add user",
       columns: {
@@ -4149,10 +4155,10 @@ export const strings = {
       notSignedIn: "Not signed in",
       edit: (name: string) => `Edit ${name}`,
       remove: (name: string) => `Delete ${name}`,
-      cantRemoveSelf: "You can’t delete your own account. Another administrator can.",
+      cantRemoveSelf: "You can't delete your own account. Another administrator can.",
       roles: {
         admin: "Manages everything: devices, settings and users.",
-        viewer: "Sees every page but changes nothing, and can’t open what reveals secrets.",
+        viewer: "Sees every page but changes nothing, and can't open what reveals secrets.",
       },
       dialog: {
         addTitle: "Add a user",
@@ -4178,10 +4184,10 @@ export const strings = {
       savedHint: "They were signed out everywhere.",
       removeTitle: (name: string) => `Delete ${name}?`,
       removeDetail:
-        "They’re signed out everywhere and can’t sign in again. The audit log keeps their name.",
+        "They're signed out everywhere and can't sign in again. The audit log keeps their name.",
       removeConfirm: "Delete",
       removed: (name: string) => `Deleted ${name}`,
-      changeFailed: "Couldn’t change the user",
+      changeFailed: "Couldn't change the user",
     },
     support: {
       title: "Support bundle",
@@ -4207,7 +4213,7 @@ export const strings = {
       backUp: "Back up now",
       backingUp: "Backing up…",
       backedUp: "Controller backed up",
-      backUpFailed: "Couldn’t back up the controller",
+      backUpFailed: "Couldn't back up the controller",
       noPassphrase: "No backups are taken until a passphrase is set.",
       noPassphraseViewer: "No backups are taken until an admin sets a passphrase.",
       lastOk: (when: string) => `Last backup ${when}.`,
@@ -4232,14 +4238,14 @@ export const strings = {
         label: "New passphrase",
         minChars: (count: number) => `At least ${count} characters.`,
         confirm: "Confirm passphrase",
-        mismatch: "The passphrases don’t match.",
+        mismatch: "The passphrases don't match.",
         set: "Set passphrase",
         change: "Change passphrase",
         saved: "Passphrase saved",
       },
       restore: {
         title: "Restore",
-        hint: "Replace this controller’s whole state with a backup’s, such as when moving it to a new host. It restarts to do so.",
+        hint: "Replace this controller's whole state with a backup's, such as when moving it to a new host. It restarts to do so.",
         action: "Restore from a file…",
         staged: "A backup is waiting to be restored.",
         resume: "Continue",
@@ -4259,9 +4265,9 @@ export const strings = {
         version: "By uniwrt",
         schema: "Database schema",
         replaces:
-          "Everything on this controller is replaced by the backup: devices, settings, users, history and secrets. What it replaces is kept in the data directory’s restore/previous.",
+          "Everything on this controller is replaced by the backup: devices, settings, users, history and secrets. What it replaces is kept in the data directory's restore/previous.",
         firstRun:
-          "This controller takes on the backup’s network, users and history. Sign in with one of its accounts afterwards.",
+          "This controller takes on the backup's network, users and history. Sign in with one of its accounts afterwards.",
         signInAfter: "Afterwards, sign in with an account of the backup.",
         apply: "Restore and restart",
         discard: "Discard",
@@ -4269,7 +4275,7 @@ export const strings = {
         cancel: "Cancel",
         restarting: "Restarting with the backup…",
         restartingHint: "This page reloads once the controller is back.",
-        lost: "The controller hasn’t come back. Check its log; a container needs a restart policy (--restart unless-stopped) to start again by itself.",
+        lost: "The controller hasn't come back. Check its log; a container needs a restart policy (--restart unless-stopped) to start again by itself.",
         reload: "Reload",
       },
     },
@@ -5941,7 +5947,6 @@ export const strings = {
     wiredOff:
       "The site's mesh doesn't run over cables (Wi-Fi page), so no port carries the backhaul.",
     switchPort: "A switch port can't carry it",
-    reset: "Make a trunk",
     edit: "Edit",
     cancel: "Cancel",
     save: "Save",
@@ -6855,7 +6860,7 @@ export const strings = {
       contents: "Open the contents",
     },
     failed: {
-      title: "The guide didn’t load",
+      title: "The guide didn't load",
       description: "The controller may have been upgraded. Try again, or reload the page.",
       retry: "Try again",
     },

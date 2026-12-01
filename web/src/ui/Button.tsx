@@ -8,7 +8,10 @@ export type ButtonSize = "sm" | "md";
 export interface ButtonProps extends JSX.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: ButtonSize;
-  /** A leading icon. Without children the button is square; give it an `aria-label`. */
+  /**
+   * A leading icon. Without children the button is square; give it an `aria-label`, which is
+   * also its tooltip unless a `title` is given.
+   */
   icon?: IconNode;
 }
 
@@ -38,6 +41,7 @@ export function Button(props: ButtonProps) {
         props.class,
       ]}
       {...others}
+      title={props.title ?? (props.children === undefined ? props["aria-label"] : undefined)}
     >
       <Show when={props.icon}>{(icon) => <Icon icon={icon()} class={size().icon} />}</Show>
       {props.children}

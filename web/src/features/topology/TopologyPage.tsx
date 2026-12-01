@@ -378,7 +378,7 @@ export function TopologyPage() {
                 <Legend />
               </Show>
               <p class="pointer-events-none absolute top-3 left-3 hidden text-fg-subtle text-xs md:block">
-                {t.toolbar.hint}
+                {view() === "tree" ? t.toolbar.hintTree : t.toolbar.hint}
               </p>
               <div class="absolute inset-x-3 bottom-3">
                 <ReplayBar replay={replay} />

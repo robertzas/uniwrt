@@ -112,7 +112,7 @@ export function WanWizard(props: {
           <Match when={step() === "settings"}>
             <div class="flex flex-col gap-4">
               <WanSettings form={form} storedPassword={storedPassword} />
-              <p class="text-fg-muted text-xs">{w.testHint}</p>
+              <p class="text-fg-muted text-xs">{testable() ? w.testHint : w.testObserved}</p>
             </div>
           </Match>
           <Match when={step() === "test"}>

@@ -53,7 +53,7 @@ describe("Gate", () => {
     await user.type(screen.getByLabelText("Password"), "correct horse battery");
     await user.type(screen.getByLabelText("Confirm password"), "correct horse batter");
     await user.click(screen.getByRole("button", { name: "Create account" }));
-    expect(await screen.findByText("The passwords don’t match.")).toBeInTheDocument();
+    expect(await screen.findByText("The passwords don't match.")).toBeInTheDocument();
     expect(fetch).not.toHaveBeenCalledWith("/api/v1/auth/setup", expect.anything());
 
     await user.type(screen.getByLabelText("Confirm password"), "y");

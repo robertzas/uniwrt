@@ -126,7 +126,7 @@ The **Setup is closed** screen means the 10-minute window for creating the first
 
 ### The controller doesn't answer
 
-The sign-in page shows **Can’t reach the controller**, or the top bar shows **Unreachable** and live views pause.
+The sign-in page shows **Can't reach the controller**, or the top bar shows **Unreachable** and live views pause.
 
 1. Check that it runs: `docker ps`. The container's health shows there too.
 2. Read its log: `docker logs uniwrt`. A start that fails says why on its last lines.
