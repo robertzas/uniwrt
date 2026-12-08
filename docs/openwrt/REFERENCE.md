@@ -50,6 +50,14 @@ Marks: ✅ verified (release notes, a test, or a real device) · ⚠️ from doc
 
 Detect which one is present by trying `command -v apk` first.
 
+Packaging (D-164; checked on 24.10.8 and 25.12.6 containers, 2026-12-08):
+
+- OpenWrt's apk (apk-tools 3.0.5) has no `mkpkg` or `mkndx`; Alpine 3.23's apk-tools 3.0.9 builds packages it installs.
+- apk-tools 3 runs package scripts without the caller's environment, and a failing `pre-install` doesn't stop the install: it reports the error, installs the files, runs `post-install` and exits 1. opkg passes the environment and stops at a failing `preinst`.
+- OpenWrt's apk packages carry `/lib/apk/packages/<pkg>.list` (their files), `.conffiles` (paths) and `.conffiles_static` (path and SHA-256); sysupgrade reads the last for the conffiles to keep, and `default_postinst`/`default_prerm` in `/lib/functions.sh` the list for the init scripts to enable and start, or stop and disable (not disabled on an upgrade, `PKG_UPGRADE=1`). Their `post-install` and `post-upgrade` scripts are wrappers that export `pkgname` and call them.
+- A 24.10 opkg upgrade whose conffile differs from the installed one keeps the installed one and writes the new one as `<file>-opkg`.
+- busybox has no `stat`; `df -Pk` works. A procd service in a container logs `failed adding instance cgroup … Operation not permitted` and runs anyway.
+
 ## ubus objects ⚠️
 
 | Object | Methods and events we use |

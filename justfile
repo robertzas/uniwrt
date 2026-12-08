@@ -53,6 +53,14 @@ uci-conformance *args:
 test-agent *images:
     @scripts/test-agent.sh {{ images }}
 
+# The controller's OpenWrt packages (D-164) from `just cross`'s binaries into dist/openwrt/<family>/ (needs Docker)
+package version="0.0.0-dev":
+    @scripts/package.sh {{ version }} dist dist/openwrt
+
+# The packages installed on OpenWrt 24.10 (ipk) and 25.12 (apk) booted with procd, from `just cross`'s binaries (needs Docker)
+test-package *images:
+    @scripts/test-package.sh dist {{ images }}
+
 # Rendered configs on OpenWrt 24.10 and 25.12: an ISP, a gateway and an AP in rootfs containers (needs Docker)
 test-system *releases:
     @scripts/test-system.sh {{ releases }}

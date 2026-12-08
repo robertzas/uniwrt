@@ -1,0 +1,17 @@
+# uniwrt, the controller (the guide's chapter on installing it on the gateway). Apply a change
+# with: uci commit uniwrt && /etc/init.d/uniwrt reload
+
+config uniwrt 'main'
+	option enabled '1'
+	# The database, keys and backups: about 60 MB, on a file system that may run programs
+	# (the controller upgrades itself there). A USB disk's mount point works too.
+	option data_dir '/opt/uniwrt'
+	option https_listen '0.0.0.0:8443'
+	option http_listen '0.0.0.0:8080'
+	# The nodes' syslog; 'off' to turn the receiver off.
+	option syslog_listen '0.0.0.0:5514'
+	option log 'info'
+	# 'off' leaves upgrades to the package manager (D-123, D-164).
+	option self_upgrade 'on'
+	# More names for its HTTPS certificate, such as a DNS name of the gateway.
+	#list tls_name 'gateway.home.arpa'

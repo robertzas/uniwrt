@@ -1295,6 +1295,8 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `scripts/next-version.sh`: Prints the next release version from the Conventional Commits since the last vX.Y.Z tag (D-008), or nothing when HEAD is already released.
 - `scripts/next-version.test.sh`: Tests scripts/next-version.sh against throwaway git repositories; `just check` and CI run it.
 - `scripts/oui.py`: (no header comment)
+- `scripts/package.sh`: Builds the controller's OpenWrt packages (D-164; BUILD.md, OpenWrt packages).
+- `scripts/package.test.sh`: Tests scripts/package.sh's version mapping and the packages' install check (packaging/openwrt/scripts/preinst) on a fake router, without Docker. scripts/test-package.sh installs the packages on OpenWrt.
 - `scripts/perf.sh`: The performance budgets (D-149).
 - `scripts/perf.test.sh`: Tests for scripts/perf.sh (D-149): each check passes under its budget and fails over it.
 - `scripts/perf/budgets.json`: (no header comment)
@@ -1305,6 +1307,7 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `scripts/system/pppoe-server-options`: The ISP's PPP options (scripts/test-system.sh): PAP against pap-secrets, not system accounts.
 - `scripts/test-agent.sh`: Runs the agent tests against OpenWrt booted with procd (TESTING.md, Agent): for each OpenWrt rootfs image, boots a container with a random root password and runs crates/node/tests/agent.rs, crates/engine/tests/agent.rs and crates/jobs/tests/agent.rs against it, then crates/node/tests/txn.rs one test at a time (transactions change the node), the boot test last (it restarts the container), then crates/node/tests/ztp.rs (a zero-touch first boot).
 - `scripts/test-dropbear.sh`: Runs the transport tests against dropbear on real OpenWrt (TESTING.md, Transport): for each OpenWrt rootfs image, starts a container with a random root password and one without (factory defaults) and runs crates/node/tests/{dropbear,capture,iperf3,pty}.rs against them (iperf3's also runs the image's iperf3 on the host's network, against the controller's server on loopback), then crates/system/tests/feeds.rs: the image's opkg or apk installing through a mirror of its own feeds served on loopback (D-147; needs the internet, skipped without).
+- `scripts/test-package.sh`: Installs the controller's OpenWrt packages on OpenWrt booted with procd (D-164; TESTING.md, Packages): the ipk on 24.10, the apk on 25.12.
 - `scripts/test-system.sh`: The system harness (TESTING.md, System): rendered configs on real OpenWrt.
 - `scripts/tz.py`: (no header comment)
 - `scripts/uci-conformance.sh`: The uci crate's conformance fixtures (TESTING.md, Fixtures): runs `uci export` on every fixture in crates/uci/fixtures/{cases,openwrt/*} inside OpenWrt rootfs containers, requires the releases to agree, and writes what uci printed next to each fixture as <name>.out (its stdout when it succeeded, else its error).

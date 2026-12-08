@@ -1,0 +1,45 @@
+#!/bin/sh
+# Refuses a router the controller can't run on (D-164): another CPU, under 256 MB of RAM, or,
+# on a first install, under about 100 MB free. opkg stops at a refusal; apk-tools 3 reports it and
+# installs the files anyway, so a refusal also leaves /tmp/uniwrt-refused, which tells postinst
+# not to enable or start the service. A file /tmp/uniwrt-force installs anyway (apk runs
+# scripts without the caller's environment). Skipped when an image is built with the package
+# (IPKG_INSTROOT). scripts/package.sh fills in the family; UNIWRT_TEST_* stand in for the router
+# in scripts/package.test.sh.
+root=${UNIWRT_TEST_ROOT:-}
+rm -f "$root/tmp/uniwrt-refused"
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+
+family=@FAMILY@
+proc=${UNIWRT_TEST_PROC:-/proc}
+machine=${UNIWRT_TEST_MACHINE:-$(uname -m)}
+[ -e "$root/tmp/uniwrt-force" ] && exit 0
+
+refuse() {
+	touch "$root/tmp/uniwrt-refused"
+	echo "uniwrt: $*" >&2
+	echo "uniwrt: to install it anyway: touch /tmp/uniwrt-force" >&2
+	exit 1
+}
+
+case "$family:$machine" in
+aarch64:aarch64 | x86_64:x86_64) ;;
+armv7:armv7l | armv7:armv8l)
+	# The armv7 build is hard-float: it needs VFPv3 (vfpv4 includes it).
+	grep -qwE 'vfpv3|vfpv3d16|vfpv4' "$proc/cpuinfo" ||
+		refuse "this router's CPU has no VFPv3 floating-point unit, which the armv7 build needs"
+	;;
+*) refuse "this package is for $family CPUs, and this router's is $machine" ;;
+esac
+
+# MemTotal of a 256 MB router is a little less: the kernel keeps some.
+mem_kb=$(awk '/^MemTotal:/ { print $2 }' "$proc/meminfo")
+[ "${mem_kb:-0}" -ge 204800 ] ||
+	refuse "it needs a router with at least 256 MB of RAM, and this one has $((${mem_kb:-0} / 1024)) MB"
+
+if [ ! -e "$root/usr/bin/uniwrt" ]; then
+	free_kb=${UNIWRT_TEST_FREE_KB:-$(df -Pk "$root/" | awk 'NR == 2 { print $4 }')}
+	[ "${free_kb:-0}" -ge 102400 ] ||
+		refuse "it needs about 100 MB free for itself and its data, and this router has $((${free_kb:-0} / 1024)) MB"
+fi
+exit 0

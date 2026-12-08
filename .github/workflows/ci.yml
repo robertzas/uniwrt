@@ -146,12 +146,13 @@ jobs:
         run: scripts/gen-map.sh --check
       - name: Scripts
         run: |
-          shellcheck scripts/*.sh scripts/compat/*.sh scripts/hw-acceptance/*.sh node-agent/speedtest.sh node-agent/txn/txn node-agent/txn/uniwrt-guard node-agent/ztp/first-boot.sh node-agent/ztp/uniwrt-hello node-agent/adoption/lend.sh
+          shellcheck scripts/*.sh scripts/compat/*.sh scripts/hw-acceptance/*.sh node-agent/speedtest.sh node-agent/txn/txn node-agent/txn/uniwrt-guard node-agent/ztp/first-boot.sh node-agent/ztp/uniwrt-hello node-agent/adoption/lend.sh packaging/openwrt/scripts/*
           scripts/next-version.test.sh
           scripts/arch-check.test.sh
           scripts/perf.test.sh
           scripts/compat.test.sh
           scripts/hw-acceptance.test.sh
+          scripts/package.test.sh
       - name: Layering (arch-check)
         run: scripts/arch-check.sh
       - name: Clippy
@@ -550,6 +551,38 @@ jobs:
         if: ${{ !cancelled() }}
         run: scripts/perf.sh api bin/uniwrt-amd64
 
+  # The controller's OpenWrt packages (D-164; TESTING.md, Packages): installed on OpenWrt 24.10
+  # (ipk) and 25.12 (apk) booted with procd, then built from this run's binaries for each CPU
+  # family (the signed feed publishes them, M10.3b). The image waits for it.
+  package:
+    needs: [version, build]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bin-*
+          path: bin
+          merge-multiple: true
+      - run: chmod +x bin/uniwrt-*
+      - name: Install on OpenWrt 24.10 and 25.12
+        run: scripts/test-package.sh bin
+      - name: Build the packages
+        run: scripts/package.sh "$VERSION" bin openwrt-packages
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openwrt-packages
+          path: openwrt-packages
+          if-no-files-found: error
+          retention-days: 7
+
   # The compatibility promise with real binaries (D-152; docs/features/lifecycle.md, Compatibility): the
   # previous release (and, from 1.0, its major's first) writes a data directory, a controller
   # backup and a site file through its API; this build's binary upgrades, restores and imports
@@ -583,7 +616,7 @@ jobs:
           retention-days: 7
 
   image:
-    needs: [version, web, rust, audit, fuzz, transport, agent, wifi, system, build, e2e, perf, compat]
+    needs: [version, web, rust, audit, fuzz, transport, agent, wifi, system, build, e2e, perf, compat, package]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 20

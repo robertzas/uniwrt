@@ -1,0 +1,5 @@
+/usr/bin/uniwrt
+/etc/init.d/uniwrt
+/etc/rc.d/S99uniwrt
+/etc/rc.d/K10uniwrt
+/opt/uniwrt/

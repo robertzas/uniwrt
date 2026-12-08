@@ -7,6 +7,7 @@ This is the source of truth for how uniwrt is built and shipped. It is implement
 | Artifact | Targets | Published to |
 |---|---|---|
 | Static binary `uniwrt` (musl, UI embedded) | x86_64-unknown-linux-musl · i686-unknown-linux-musl · armv7-unknown-linux-musleabihf · aarch64-unknown-linux-musl | GitHub Release: `uniwrt-<version>-<target>.tar.gz` + `SHA256SUMS` |
+| OpenWrt packages (D-164): an ipk for 24.10 and an apk for 25.12+, per CPU family | aarch64 · armv7 · x86_64 | the CI artifact `openwrt-packages` (the signed feed follows in M10.3b) |
 | Image `ghcr.io/robertzas/uniwrt` (`FROM scratch`) | linux/amd64 · linux/386 · linux/arm/v7 · linux/arm64 | GHCR tags `X.Y.Z`, `X.Y`, `latest`, `sha-<7 chars>` |
 
 ## A scratch-ready binary
@@ -72,6 +73,14 @@ The root `Dockerfile` builds the image from prebuilt binaries, so no stage runs 
 - The final stage is `FROM scratch`: `/uniwrt` and `/data` (owned by 65532), `USER 65532:65532`, `ENV UNIWRT_DATA_DIR=/data`, `VOLUME /data`, the ports above, the HEALTHCHECK, OCI labels (`source` links the GHCR package to the repo), `ENTRYPOINT ["/uniwrt"]` and `CMD ["serve"]`.
 - `.dockerignore` admits only `dist/uniwrt-*`, so the build context stays small.
 
+## OpenWrt packages
+
+The controller on its gateway (D-164; `scripts/package.sh`, files in `packaging/openwrt/`):
+
+- **One package per CPU family**, not per OpenWrt architecture: the binary is static, so the ipk is `Architecture: all` and the apk `noarch`, and each family (aarch64, armv7, x86_64) gets its own directory (the feed's, M10.3b). The install check refuses another CPU, a hard-float armv7 build on a CPU without VFPv3, under 256 MB of RAM (MemTotal under 200 MiB) and, on a first install, under 100 MB free; `touch /tmp/uniwrt-force` overrides it (apk runs scripts without the caller's environment). opkg stops at a refusal; apk-tools 3 reports it and installs the files anyway, so the check leaves `/tmp/uniwrt-refused` and postinst then leaves the service off, asking for `apk del uniwrt`.
+- **Contents:** `/usr/bin/uniwrt`, `/etc/init.d/uniwrt` (procd: `serve` with the UCI settings as flags and `UNIWRT_SELF_UPGRADE`, respawned, a 15 s stop, restarted when `/etc/config/uniwrt` or the binary changes), `/etc/config/uniwrt` (a conffile: data directory `/opt/uniwrt`, the three listeners, log level, self-upgrade, more certificate names) and `/lib/upgrade/keep.d/uniwrt` (the binary, the service and its links, the data directory). The apk also carries OpenWrt's `/lib/apk/packages/uniwrt.{list,conffiles,conffiles_static}`, which its sysupgrade and `default_postinst`/`default_prerm` read. The scripts are OpenWrt's defaults (enable and start, or stop and disable; an upgrade only restarts). It runs as root: once it adopts its own gateway (M10.3c) it holds root's SSH key there anyway.
+- **Building:** the ipk is a tar.gz of `debian-binary`, `data.tar.gz` and `control.tar.gz`, as OpenWrt's ipkg-build makes it, reproducible from `SOURCE_DATE_EPOCH`; the apk comes from apk-tools 3.0.9's `apk mkpkg` in Alpine 3.23 (pinned by digest), since OpenWrt's apk can't build packages. Versions: `X.Y.Z` as it is, a development build's `0.0.0-dev.<run>` as `0.0.0_git<run>`. `just package [version]` builds them from `just cross`'s binaries into `dist/openwrt/<family>/`.
+
 ## Cross-compilation
 
 - **CI:** rustup targets + zig + cargo-zigbuild on ubuntu x86_64 runners: `cargo zigbuild --release --locked --target <target>`. zig 0.17.0, the same as `scripts/cross.sh`, so both build the same way.
@@ -102,6 +111,7 @@ The root `Dockerfile` builds the image from prebuilt binaries, so no stage runs 
 | build ×4 | all (after ui) | `cargo auditable zigbuild` with the embedded UI, version and commit → smoke test: the embedded dependency list, `version --json`, and `serve` answering `healthcheck` (arm under qemu-user) → the size budget, and the cold start budget on x86_64 and i686 (D-149) → the binary and a reproducible tarball as artifacts |
 | perf | all (after build) | The runtime budgets (D-149) on the x86_64 release binary: `scripts/perf.sh idle` (a demo of 10 access points and 200 clients: peak RSS and CPU over a minute) then `scripts/perf.sh api` (50 and 1,000: the p99 of 340 reads over one connection). The image waits for it. |
 | compat | all (after build) | The compatibility promise with real binaries (D-152; TESTING.md, Fixtures): `scripts/compat.sh run` on the x86_64 binary: the previous release's tarball (and, from 1.0, its major's first release's; `gh release download` with the job's token, checked against SHA256SUMS) writes a data directory, a controller backup and a site file through its API with `scripts/compat/write.sh` of its own tag, and this build upgrades the directory in place, restores the backup and imports the file; logs uploaded on failure (`compat-logs`). About a minute. The image waits for it. |
+| package | all (after build) | `scripts/test-package.sh`: the x86_64 packages installed on OpenWrt 24.10.8 (ipk) and 25.12.6 (apk) booted with procd (TESTING.md, Packages), then `scripts/package.sh` builds every family's from this run's binaries → artifact `openwrt-packages`. About 3 minutes. The image waits for it. |
 | e2e | all (after build) | `web/e2e` with Playwright in the runner's Chrome against the x86_64 release binary serving `--demo --demo-seed 42` and, on a second controller, `--demo --demo-factory` (the first run); traces uploaded on failure. The image waits for it. |
 | image | pushes to `main` | buildx 4-platform image from the binaries → GHCR (`X.Y.Z`, `X.Y`, from 1.0 `X`, `latest`, `sha-<7>`) with SBOM and provenance attestations; cosign keyless signature; then every platform runs `version --json` from the registry, pulled by its own manifest digest (the runner's classic image store can't hold two platforms of one index digest), and must report its target and version |
 | release | pushes to `main` | SHA256SUMS and build provenance attestations for the tarballs; GitHub Release `vX.Y.Z` (creating the tag) with generated notes |
