@@ -69,6 +69,8 @@ Keeping costs 0.05 × D per request, where D is the context the next work won't 
 | Need | Read |
 |---|---|
 | Where we are and what's next | `docs/STATUS.md` |
+| Known gaps, untested paths and flakes, by area | `docs/FOLLOWUPS.md` (one section at a time) |
+| The owner's machine: toolchain, docker wrapper, labs, local-only failures | `docs/dev/ENVIRONMENT.md` |
 | The user guide (for people running uniwrt; one chapter per page) | `docs/guide/` |
 | Work packages and acceptance criteria | `docs/ROADMAP.md` (one milestone section) |
 | Product scope and capability catalog | `docs/PRODUCT.md` |

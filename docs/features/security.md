@@ -35,7 +35,7 @@ The `api` crate implements it (`crates/api/src/auth/`; D-040).
   - CSRF defense: `SameSite=Strict`; state-changing API requests need `X-Uniwrt-Csrf: 1` and, when the browser sends one, our own `Origin` (`https://<host>`, from the request or a trusted proxy's `X-Forwarded-Proto`/`-Host`); `Sec-Fetch-Site: cross-site` is refused. The WebSocket upgrade (a GET, or an extended CONNECT over HTTP/2) checks `Origin` itself; its session is checked again every minute, and the socket closes (4401) when it ends (D-041)
 - **Who the client is:** the listener decides (`uniwrt_api::Client`): over HTTPS the connection's peer; through a trusted proxy the rightmost `X-Forwarded-For` address that is not itself a trusted proxy. Nobody else's forwarded headers count.
 - **API tokens:** scoped and revocable, for scripts (not yet).
-- **2FA:** TOTP (M9). Passkeys (WebAuthn) once the controller is served with a trusted certificate.
+- **2FA:** TOTP, then passkeys (WebAuthn) once the controller is served under a name with a certificate the browser trusts (M10.3, D-160; not built yet).
 - **Audit log** (`audit` table): every login, change, apply, terminal session and secret view. Recorded now: setup, logins, failed logins (with the username tried), logouts, password changes (and refusals), user changes, `reset-admin` and adoptions (with the target as detail), each with the client's address.
 
 ## HTTP response headers
