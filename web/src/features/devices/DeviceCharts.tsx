@@ -1,13 +1,13 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Metric } from "../../api/gen/Metric";
 import type { NodeFacts } from "../../api/gen/NodeFacts";
-import { strings } from "../../lib/strings";
 import { Card, CardHeader } from "../../ui/Card";
 import { ChartToolbar, exploreHref } from "../../viz/timeseries/ChartToolbar";
 import { type ColorToken, SERIES_COLORS } from "../../viz/timeseries/data";
 import { createMetricsFeed, createSeriesListing, type FeedQuery } from "../../viz/timeseries/feed";
 import { MetricChart, type MetricLine } from "../../viz/timeseries/MetricChart";
 import type { Preset } from "../../viz/timeseries/ranges";
+import * as strings from "./strings";
 
 const c = strings.device.charts;
 const NODE_METRICS: readonly Metric[] = ["cpu", "memory", "load", "temperature"];
@@ -51,7 +51,7 @@ export function DeviceCharts(props: { id: number; facts: NodeFacts }) {
     return {
       entity: `${node()}/radio:${name}`,
       metric,
-      label: band ? c.radio(strings.device.radios.band[band], name) : name,
+      label: band ? c.radio(strings.bands[band], name) : name,
       color: (band && BAND_COLORS[band]) || SERIES_COLORS[i % SERIES_COLORS.length] || "accent",
     };
   };

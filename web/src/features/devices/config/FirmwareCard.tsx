@@ -3,11 +3,11 @@ import { ExternalLink, PackageCheck, PackagePlus } from "lucide";
 import { createMemo, For, Show } from "solid-js";
 import type { Node } from "../../../api/gen/Node";
 import { createCatalog, firmwareState, hasImages } from "../../../lib/firmware";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
+import * as strings from "../strings";
 
 const t = strings.firmware;
 

@@ -8,7 +8,7 @@ import type { WanMonitorSettings } from "../../../api/gen/WanMonitorSettings";
 import type { WanMonitorView } from "../../../api/gen/WanMonitorView";
 import type { WanProbe } from "../../../api/gen/WanProbe";
 import type { WanProbeTarget } from "../../../api/gen/WanProbeTarget";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import type { Tone } from "../../../ui/Badge";
 
 const t = strings.internet.monitor;

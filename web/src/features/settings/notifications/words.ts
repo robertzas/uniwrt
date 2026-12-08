@@ -4,7 +4,7 @@ import type { NodeId } from "../../../api/gen/NodeId";
 import type { NotifierFilter } from "../../../api/gen/NotifierFilter";
 import type { NotifierView } from "../../../api/gen/NotifierView";
 import { formatDuration } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 
 const t = strings.settings.notifications;
 

@@ -1,6 +1,6 @@
 import type { UciTreeSection } from "../../../api/gen/UciTreeSection";
 import type { Value } from "../../../api/gen/Value";
-import { strings } from "../../../lib/strings";
+import * as strings from "../strings";
 import type { SectionDelta } from "./edits";
 import { isMaskedOption, isUciName, sameValue } from "./uci";
 

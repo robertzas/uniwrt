@@ -4,10 +4,10 @@ import type { Job } from "../../../api/gen/Job";
 import type { NodeId } from "../../../api/gen/NodeId";
 import { createJobsView } from "../../../lib/jobs";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
 import { Card } from "../../../ui/Card";
 import { JobErrorNote, JobSuccessNote } from "../../../ui/JobOutcome";
 import { JobSteps } from "../../../ui/JobSteps";
+import * as strings from "../strings";
 
 const l = strings.device.lifecycle.removed;
 

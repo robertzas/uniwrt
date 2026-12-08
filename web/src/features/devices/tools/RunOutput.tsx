@@ -3,12 +3,12 @@ import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from
 import type { DiagRun } from "../../../api/gen/DiagRun";
 import { api, errorText } from "../../../lib/api";
 import { formatBitrate, formatBytes, formatDuration, formatTime } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Sparkline } from "../../../ui/Sparkline";
 import { showToast } from "../../../ui/Toast";
+import * as strings from "../strings";
 import { describeTool } from "./draft";
 import { type Flow, iperf3Flows } from "./iperf3";
 import { RUN_TONE, type RunViewState, runSeconds } from "./run";

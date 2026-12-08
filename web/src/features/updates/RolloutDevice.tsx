@@ -5,7 +5,7 @@ import type { UpgradePlan } from "../../api/gen/UpgradePlan";
 import { api, errorText } from "../../lib/api";
 import { type FirmwareRow, tightTmp } from "../../lib/firmware";
 import { choiceLabel, choiceValue, rowChoices } from "../../lib/rollouts";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Checkbox } from "../../ui/Checkbox";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";

@@ -2,10 +2,10 @@ import { Eye, EyeOff } from "lucide";
 import { createSignal, Show } from "solid-js";
 import type { Node } from "../../../api/gen/Node";
 import { ApiError, api, errorText } from "../../../lib/api";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { RequestError } from "../../../ui/JobOutcome";
+import * as strings from "../strings";
 
 const t = strings.setup.rootPassword;
 

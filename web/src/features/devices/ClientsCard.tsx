@@ -5,10 +5,10 @@ import type { NodeFacts } from "../../api/gen/NodeFacts";
 import type { StationFacts } from "../../api/gen/StationFacts";
 import { signalTone } from "../../lib/clients";
 import { formatBytes, formatDbm, formatDuration, formatRate, NONE } from "../../lib/format";
-import { strings } from "../../lib/strings";
 import { StatusDot } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
 import { type Column, Table } from "../../ui/Table";
+import * as strings from "./strings";
 
 const t = strings.device.clients;
 
@@ -35,7 +35,7 @@ export function clientRows(facts: NodeFacts, leases: readonly LeaseFacts[] = [])
   for (const radio of facts.radios) {
     for (const iface of radio.ifaces) {
       if (iface.name) {
-        const band = strings.device.radios.band[radio.band];
+        const band = strings.bands[radio.band];
         networks.set(iface.name, iface.ssid ? `${iface.ssid} · ${band}` : band);
       }
     }

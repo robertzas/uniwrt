@@ -6,7 +6,6 @@ import { clientName, kindIcons } from "../../lib/clients";
 import { formatDateTime } from "../../lib/format";
 import { LiveContext } from "../../lib/live";
 import { SessionContext } from "../../lib/session";
-import { strings } from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
@@ -21,6 +20,7 @@ import { FixIpDialog, ipv4Of } from "./FixIpDialog";
 import { RenameDialog } from "./RenameDialog";
 import { SignalTab } from "./SignalTab";
 import { createClientView } from "./store";
+import * as strings from "./strings";
 import { TrafficTab } from "./TrafficTab";
 
 const d = strings.client;

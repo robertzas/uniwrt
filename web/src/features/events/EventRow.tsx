@@ -3,7 +3,7 @@ import { ArrowUpRight, Filter, ScrollText } from "lucide";
 import { Show } from "solid-js";
 import type { EventRecord } from "../../api/gen/EventRecord";
 import { categoryIcons, type Described, levelTones, logsAround } from "../../lib/events";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 

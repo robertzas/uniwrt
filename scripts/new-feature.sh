@@ -4,7 +4,7 @@
 #   model      crates/model/src/<mod>.rs, a type deriving TS behind the `ts` feature
 #   api        crates/api/src/<mod>.rs, GET /api/v1/<area> answering a DTO that derives TS
 #   web        web/src/features/<area>/<Pascal>Page.tsx and its test, the lazy route of a page
-#              in app/nav.ts, the client in lib/api.ts and the strings in lib/strings.ts
+#              in app/nav.ts, the client in lib/api.ts and its strings in features/<area>/strings.ts
 #   telemetry  (--telemetry) node-agent/collect/<mod>.uc, its parser in crates/node/src/facts/
 #              and a fixture; the steps that make it a collect set are printed
 # Render (step 3) is skipped until crates/render exists. Nothing is written if any target
@@ -54,6 +54,7 @@ model_file=crates/model/src/$mod.rs
 api_file=crates/api/src/$mod.rs
 page_dir=web/src/features/$area
 page_file=$page_dir/${pascal}Page.tsx
+strings_file=$page_dir/strings.ts
 test_file=$page_dir/$area.test.tsx
 uc_file=node-agent/collect/$mod.uc
 parser_file=crates/node/src/facts/$mod.rs
@@ -62,7 +63,7 @@ fixture_file=crates/node/fixtures/sets/$mod.json
 ## Conflicts: check everything before writing anything.
 
 conflicts=()
-targets=("$model_file" "$api_file" "$page_file" "$test_file" "web/src/api/gen/$dto.ts" "web/src/api/gen/$pascal.ts")
+targets=("$model_file" "$api_file" "$page_file" "$strings_file" "$test_file" "web/src/api/gen/$dto.ts" "web/src/api/gen/$pascal.ts")
 [[ -n $telemetry ]] && targets+=("$uc_file" "$parser_file" "$fixture_file")
 for file in "${targets[@]}"; do [[ -e $file ]] && conflicts+=("$file exists"); done
 grep -qE "^(pub )?mod $mod;" crates/model/src/lib.rs && conflicts+=("crates/model/src/lib.rs has mod $mod")
@@ -70,8 +71,10 @@ grep -qE "^(pub(\(crate\))? )?mod $mod;" crates/api/src/lib.rs && conflicts+=("c
 grep -qF "\"/v1/$area\"" crates/api/src/lib.rs && conflicts+=("crates/api/src/lib.rs routes /v1/$area")
 grep -qF "path: \"$path\"" web/src/app/nav.ts || conflicts+=("web/src/app/nav.ts has no page $path (add it there, or pass --path)")
 grep -qF "\"$path\":" web/src/app/routes.tsx && conflicts+=("web/src/app/routes.tsx has a page for $path")
-grep -qE "^  $camel: \{" web/src/lib/strings.ts && conflicts+=("web/src/lib/strings.ts has strings.$camel")
-grep -qE "^    $nav_key: \{" web/src/lib/strings.ts || conflicts+=("web/src/lib/strings.ts has no strings.nav.$nav_key")
+grep -qE "^export \{ $camel \} " web/src/lib/strings/index.ts &&
+  conflicts+=("web/src/lib/strings/index.ts has strings.$camel")
+grep -qE "^  $nav_key: \{" web/src/lib/strings/nav.ts ||
+  conflicts+=("web/src/lib/strings/nav.ts has no strings.nav.$nav_key")
 grep -qE "^  $camel:" web/src/lib/api.ts && conflicts+=("web/src/lib/api.ts has api.$camel")
 if ((${#conflicts[@]})); then
   printf 'new-feature: nothing written, because:\n' >&2
@@ -217,8 +220,8 @@ create "$page_file" <<'EOF'
 import { useQuery } from "@tanstack/solid-query";
 import { createEffect, Loading, Match, Switch } from "solid-js";
 import { api } from "../../lib/api";
-import { strings } from "../../lib/strings";
 import { Card, CardHeader } from "../../ui/Card";
+import * as strings from "./strings";
 
 const s = strings.__camel__;
 const page = strings.nav.__nav__;
@@ -312,15 +315,20 @@ grep -qF "\"$path\":" web/src/lib/help.ts ||
   "__path__": "index#pages",
 EOF
 )"
-insert_before web/src/lib/strings.ts '^export const strings = \{' '^\} as const;$' "$(render <<'EOF'
-  __camel__: {
-    loading: "Loading",
-    failed: "Couldn't load this page. Try again in a moment.",
-    // TODO(new-feature): the page's own strings.
-    count: (count: number) => `${count} ${count === 1 ? "item" : "items"}`,
-  },
+create "$strings_file" <<'EOF'
+/**
+ * The __area__ feature's strings: the shared table (`lib/strings`) plus the sections only this
+ * feature uses, which load with its chunks. Its files import this module as `strings`.
+ */
+export * from "../../lib/strings";
+
+export const __camel__ = {
+  loading: "Loading",
+  failed: "Couldn't load this page. Try again in a moment.",
+  // TODO(new-feature): the page's own strings.
+  count: (count: number) => `${count} ${count === 1 ? "item" : "items"}`,
+} as const;
 EOF
-)"
 
 # Step 4: telemetry, on request.
 if [[ -n $telemetry ]]; then

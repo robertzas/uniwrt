@@ -1,6 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
 import type { NodeState } from "../../api/gen/NodeState";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import type { PlanFrame, PlanPoint } from "../../viz/floorplan/PlanCanvas";
 
 const t = strings.floors.devices;

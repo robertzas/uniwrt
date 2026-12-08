@@ -4,7 +4,7 @@ import type { SiteConfig } from "../../../api/gen/SiteConfig";
 import type { UciOwner } from "../../../api/gen/UciOwner";
 import type { UciTreePackage } from "../../../api/gen/UciTreePackage";
 import type { UciTreeSection } from "../../../api/gen/UciTreeSection";
-import { strings } from "../../../lib/strings";
+import * as strings from "../strings";
 import { deltaOf, draftOf, newOption } from "./draft";
 import {
   addSection,

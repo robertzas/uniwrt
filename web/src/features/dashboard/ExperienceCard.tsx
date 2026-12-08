@@ -2,7 +2,7 @@ import { createMemo, For, Show } from "solid-js";
 import type { Client } from "../../api/gen/Client";
 import { scoresByNode } from "../../lib/clientList";
 import { scoreTone } from "../../lib/clients";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
 import { scoreSpread, wifiHealth } from "./health";

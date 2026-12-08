@@ -4,7 +4,7 @@ import type { Metric } from "../../api/gen/Metric";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import { formatDuration } from "../../lib/format";
 import { formatMetric, METRIC_UNITS, metricLabel } from "../../lib/metrics";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { FormField, INPUT, SELECT } from "../../ui/FormField";
 import { Segmented } from "../../ui/Segmented";
 import {

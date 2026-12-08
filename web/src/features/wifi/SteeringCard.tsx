@@ -4,13 +4,13 @@ import type { SiteView } from "../../api/gen/SiteView";
 import type { SteeringProfile } from "../../api/gen/SteeringProfile";
 import { errorText } from "../../lib/api";
 import { saveSite } from "../../lib/site";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 import { RadioCards } from "../../ui/RadioCards";
 import { SavedRevision } from "../../ui/SavedRevision";
+import * as strings from "./strings";
 import { WpadNote } from "./WpadNote";
 
 const t = strings.wifi.steering;

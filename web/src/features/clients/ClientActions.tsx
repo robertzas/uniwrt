@@ -3,12 +3,12 @@ import type { KickOutcome } from "../../api/gen/KickOutcome";
 import type { WakeOutcome } from "../../api/gen/WakeOutcome";
 import { ApiError, api, errorText } from "../../lib/api";
 import { LiveContext } from "../../lib/live";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
 import { RequestError } from "../../ui/JobOutcome";
 import { Segmented } from "../../ui/Segmented";
 import { showToast } from "../../ui/Toast";
+import * as strings from "./strings";
 
 const k = strings.client.kickDialog;
 const b = strings.client.blockDialog;

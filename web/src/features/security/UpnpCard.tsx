@@ -6,7 +6,6 @@ import type { Upnp } from "../../api/gen/Upnp";
 import { errorText } from "../../lib/api";
 import { formatDuration } from "../../lib/format";
 import { saveSite, sortNetworks } from "../../lib/site";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { Checkbox } from "../../ui/Checkbox";
@@ -15,6 +14,7 @@ import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { useHeldEdit } from "../../ui/staging";
 import { type Column, Table } from "../../ui/Table";
+import * as strings from "./strings";
 
 const t = strings.security.upnp;
 

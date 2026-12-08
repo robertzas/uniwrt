@@ -11,7 +11,7 @@ import type { EventRecord } from "../api/gen/EventRecord";
 import type { StatusReason } from "../api/gen/StatusReason";
 import type { EventFilter } from "./api";
 import { formatBytes, formatDuration, formatPercent, formatRate } from "./format";
-import { strings } from "./strings";
+import * as strings from "./strings";
 
 const t = strings.events;
 
@@ -225,11 +225,7 @@ export function describeEvent(event: EventRecord, names: Names): Described {
       const place =
         what.medium === "wired"
           ? [d.wired, what.place]
-          : [
-              what.ssid,
-              what.band === null ? null : strings.device.radios.band[what.band],
-              what.place,
-            ];
+          : [what.ssid, what.band === null ? null : strings.bands[what.band], what.place];
       return withDetail(titles.clientJoined(client, placed), place.filter(Boolean).join(" · "));
     }
     case "client_left": {
@@ -295,7 +291,7 @@ export function describeEvent(event: EventRecord, names: Names): Described {
       );
     }
     case "channel_changed": {
-      const band = strings.device.radios.band[what.band];
+      const band = strings.bands[what.band];
       return withDetail(
         titles.channelChanged(node, what.radio, what.from, what.to),
         what.radar

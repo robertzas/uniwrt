@@ -1,7 +1,7 @@
 import { Stethoscope } from "lucide";
 import { Show } from "solid-js";
-import { strings } from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
+import * as strings from "../strings";
 import { chipText, severityTones } from "./describe";
 import { createDiagnosis } from "./query";
 

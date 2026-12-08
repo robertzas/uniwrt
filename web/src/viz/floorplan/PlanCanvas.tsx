@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { Maximize, Minus, Plus } from "lucide";
 import { createEffect, createSignal, onSettled, untrack } from "solid-js";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Icon } from "../../ui/Icon";
 
 /** A point on the plan, in its image's pixels. */

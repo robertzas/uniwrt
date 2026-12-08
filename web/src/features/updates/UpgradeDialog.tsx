@@ -18,7 +18,7 @@ import {
   planBody,
 } from "../../lib/firmware";
 import { formatBytes, formatDateTime } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";

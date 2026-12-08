@@ -1,8 +1,8 @@
 import type { NodeId } from "../../../api/gen/NodeId";
 import type { TerminalClientMessage } from "../../../api/gen/TerminalClientMessage";
 import type { TerminalServerMessage } from "../../../api/gen/TerminalServerMessage";
-import { strings } from "../../../lib/strings";
 import { SESSION_ENDED } from "../../../lib/ws";
+import * as strings from "../strings";
 
 /** The largest message the controller takes (64 KiB): a longer paste goes in parts. */
 export const PART = 64 * 1024;

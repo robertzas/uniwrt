@@ -4,7 +4,7 @@ import { For, Show } from "solid-js";
 import { api, CA_URL } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/format";
 import { helpHref } from "../../../lib/help";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";

@@ -1,9 +1,9 @@
 import { For, Show } from "solid-js";
 import type { DiagRun } from "../../../api/gen/DiagRun";
 import { formatTime } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
 import { StatusDot } from "../../../ui/Badge";
 import { Card, CardHeader } from "../../../ui/Card";
+import * as strings from "../strings";
 import { describeTool } from "./draft";
 import { RUN_TONE } from "./run";
 

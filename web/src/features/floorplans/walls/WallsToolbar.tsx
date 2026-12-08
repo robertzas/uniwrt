@@ -1,7 +1,7 @@
 import { Check, CheckCheck, ScanLine, Trash, Undo2 } from "lucide";
 import { For, Show } from "solid-js";
 import type { Wall } from "../../../api/gen/Wall";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Icon } from "../../../ui/Icon";
 import type { WallsState } from "./createWalls";

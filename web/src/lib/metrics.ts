@@ -5,7 +5,7 @@
 import type { Metric } from "../api/gen/Metric";
 import type { Unit } from "../api/gen/Unit";
 import { formatBitrate, formatCelsius, formatDbm, formatPercent, formatRate } from "./format";
-import { strings } from "./strings";
+import * as strings from "./strings";
 
 const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const integer = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });

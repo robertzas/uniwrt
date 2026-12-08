@@ -16,7 +16,7 @@ import { api } from "../lib/api";
 import { levelTones } from "../lib/events";
 import { LiveContext } from "../lib/live";
 import { SessionContext } from "../lib/session";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Icon } from "../ui/Icon";
 import { showToast } from "../ui/Toast";
 

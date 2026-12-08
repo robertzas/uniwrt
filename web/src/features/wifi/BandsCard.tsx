@@ -4,7 +4,6 @@ import type { SiteView } from "../../api/gen/SiteView";
 import { errorText } from "../../lib/api";
 import { BAND_CHANNELS, BAND_WIDTHS, isDfs, MAX_DBM } from "../../lib/radio";
 import { saveSite } from "../../lib/site";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { SELECT } from "../../ui/FormField";
@@ -12,9 +11,10 @@ import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { useHeldEdit } from "../../ui/staging";
 import { type BandDraft, bandDrafts, bandsChanged, withBands } from "./bands";
+import * as strings from "./strings";
 
 const t = strings.wifi.bands;
-const bandName = strings.device.radios.band;
+const bandName = strings.bands;
 const POWERS = Array.from({ length: MAX_DBM }, (_, i) => i + 1);
 
 const channelText = (n: number | null) => (n === null ? t.auto : t.fixedChannel(n));

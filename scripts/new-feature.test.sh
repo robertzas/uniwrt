@@ -42,8 +42,8 @@ step() {
 # gives it the sidebar page and strings that a real area has before it is scaffolded.
 sed -i 's|^  { path: "/settings", |  { path: "/scaffold-probe", ...s.scaffoldProbe, icon: Settings },\n&|' \
   web/src/app/nav.ts
-sed -i 's|^    settings: {$|    scaffoldProbe: { label: "Scaffold probe", description: "The scaffold test'"'"'s area." },\n&|' \
-  web/src/lib/strings.ts
+sed -i 's|^  settings: {$|  scaffoldProbe: { label: "Scaffold probe", description: "The scaffold test'"'"'s area." },\n&|' \
+  web/src/lib/strings/nav.ts
 step 'scaffold an area with telemetry' bash scripts/new-feature.sh scaffold-probe --telemetry
 step 'clippy' cargo clippy --workspace --all-targets --locked -- -D warnings
 step 'the scaffolded tests' cargo nextest run --workspace --locked --status-level fail \

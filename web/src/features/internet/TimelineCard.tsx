@@ -3,7 +3,7 @@ import { createMemo, For, Show } from "solid-js";
 import { api } from "../../lib/api";
 import { describeEvent, type Names } from "../../lib/events";
 import { formatDateTime, formatDuration } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Card, CardHeader } from "../../ui/Card";
 import { stretches } from "./uplink";
 

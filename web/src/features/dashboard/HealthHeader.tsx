@@ -3,7 +3,7 @@ import { Globe, Laptop, Router, Waypoints, Wifi } from "lucide";
 import type { Client } from "../../api/gen/Client";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import { formatBitrate, NONE } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { StatusDot } from "../../ui/Badge";
 import { Icon, type IconNode } from "../../ui/Icon";
 import type { Graph } from "../../viz/topology/graph";

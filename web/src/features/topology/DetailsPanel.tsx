@@ -13,7 +13,7 @@ import {
   formatTime,
   NONE,
 } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge, type Tone } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";

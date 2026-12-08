@@ -1,9 +1,9 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { LogHistogram } from "../../api/gen/LogHistogram";
 import { formatDateTime, formatTime } from "../../lib/format";
-import { strings } from "../../lib/strings";
 import { bucketAt, bucketWindow, peak } from "./histogram";
 import { countsByLevel, LEVEL_FILL, LEVEL_SVG_FILL, LEVELS, type Level } from "./severity";
+import * as strings from "./strings";
 
 const t = strings.logs.histogram;
 /** The plot's height in px: `h-16` (a class: a constant inline style would break the CSP). */

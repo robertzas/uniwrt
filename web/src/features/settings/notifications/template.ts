@@ -4,7 +4,7 @@
  * `null`. A template must make JSON for an alert and for a test, which names no alert.
  */
 import type { Placeholder } from "../../../api/gen/Placeholder";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 
 const t = strings.settings.notifications.template;
 

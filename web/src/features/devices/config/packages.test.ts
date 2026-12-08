@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { strings } from "../../../lib/strings";
 import { siteConfig } from "../../../test/site";
+import * as strings from "../strings";
 import { changeOf, managedOf, withManaged } from "./packages";
 
 describe("managed packages", () => {

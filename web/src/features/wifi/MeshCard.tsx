@@ -3,7 +3,6 @@ import { createSignal, For, Show } from "solid-js";
 import type { SiteView } from "../../api/gen/SiteView";
 import { errorText } from "../../lib/api";
 import { saveSite } from "../../lib/site";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { Checkbox } from "../../ui/Checkbox";
@@ -25,6 +24,7 @@ import {
   ROUTINGS,
   randomMeshKey,
 } from "./mesh";
+import * as strings from "./strings";
 
 const t = strings.wifi.mesh;
 

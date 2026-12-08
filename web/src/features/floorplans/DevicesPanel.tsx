@@ -3,7 +3,7 @@ import { createMemo, For, Show } from "solid-js";
 import type { Floor } from "../../api/gen/Floor";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import { api, errorText } from "../../lib/api";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { StatusDot, type Tone } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";

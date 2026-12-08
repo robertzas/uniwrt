@@ -3,7 +3,7 @@ import { For, Show } from "solid-js";
 import type { EncryptedResolver } from "../../../../api/gen/EncryptedResolver";
 import type { ServiceFacts } from "../../../../api/gen/ServiceFacts";
 import type { Upstream } from "../../../../api/gen/Upstream";
-import { strings } from "../../../../lib/strings";
+import * as strings from "../../../../lib/strings";
 import { Badge, StatusDot } from "../../../../ui/Badge";
 import { resolverName } from "./draft";
 import { DOT_PORT } from "./presets";

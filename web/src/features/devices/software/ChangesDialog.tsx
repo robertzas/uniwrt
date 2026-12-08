@@ -7,11 +7,11 @@ import type { PackageCatalog } from "../../../api/gen/PackageCatalog";
 import type { PackageChanges } from "../../../api/gen/PackageChanges";
 import { api, errorText } from "../../../lib/api";
 import { formatBytes } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
 import { JobErrorNote, JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
 import { JobSteps } from "../../../ui/JobSteps";
+import * as strings from "../strings";
 import { changeCount, changeRows, installBytes } from "./software";
 
 const k = strings.device.software.confirm;

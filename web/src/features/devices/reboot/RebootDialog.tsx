@@ -5,13 +5,13 @@ import type { JobId } from "../../../api/gen/JobId";
 import type { NodeSummary } from "../../../api/gen/NodeSummary";
 import { api, errorText } from "../../../lib/api";
 import type { JobsState } from "../../../lib/jobs";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
 import { JobNodes } from "../../../ui/JobNodes";
 import { JobErrorNote, JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
 import { showToast } from "../../../ui/Toast";
+import * as strings from "../strings";
 import { canReboot, defaultPick, rebootOrder, runningReboot } from "./reboot";
 
 const r = strings.devices.reboot;

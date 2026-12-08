@@ -7,7 +7,6 @@ import { api, errorText } from "../../../lib/api";
 import { LiveContext } from "../../../lib/live";
 import { SessionContext } from "../../../lib/session";
 import { saveSite } from "../../../lib/site";
-import { strings } from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
@@ -18,6 +17,7 @@ import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { Segmented } from "../../../ui/Segmented";
+import * as strings from "../strings";
 import { AdoptionPortCard } from "./AdoptionPortCard";
 import {
   carriesOf,

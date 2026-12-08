@@ -5,7 +5,7 @@ import type { JobId } from "../api/gen/JobId";
 import { pendingNodes } from "../lib/config";
 import { createJobsView } from "../lib/jobs";
 import { LiveContext } from "../lib/live";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Icon } from "../ui/Icon";
 import { showToast } from "../ui/Toast";
 

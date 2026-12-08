@@ -3,7 +3,7 @@ import { For, Show } from "solid-js";
 import type { UpgradePlan } from "../../api/gen/UpgradePlan";
 import { tightTmp } from "../../lib/firmware";
 import { formatBytes, formatTime } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Icon } from "../../ui/Icon";
 import { ImageRow } from "../../ui/ImageBuild";
 

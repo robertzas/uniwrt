@@ -4,7 +4,7 @@ import { createSignal, For } from "solid-js";
 import type { Network } from "../../api/gen/Network";
 import type { Purpose } from "../../api/gen/Purpose";
 import { api, errorText } from "../../lib/api";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";

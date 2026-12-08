@@ -4,7 +4,7 @@ import type { Job } from "../../../api/gen/Job";
 import type { PackageCatalog } from "../../../api/gen/PackageCatalog";
 import type { PackageChanges } from "../../../api/gen/PackageChanges";
 import { formatBytes } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
+import * as strings from "../strings";
 
 const t = strings.device.software;
 

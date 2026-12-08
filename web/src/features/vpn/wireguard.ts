@@ -7,8 +7,8 @@ import type { WireGuard } from "../../api/gen/WireGuard";
 import { formatBytes, formatDuration } from "../../lib/format";
 import { type Cidr, cidr, formatIpv4, ipv4, isHost, isPrivate, subnetText } from "../../lib/ipv4";
 import { isDnsName } from "../../lib/names";
-import { strings } from "../../lib/strings";
 import type { Tone } from "../../ui/Badge";
+import * as strings from "./strings";
 
 const t = strings.vpn.wireguard;
 const e = t.errors;

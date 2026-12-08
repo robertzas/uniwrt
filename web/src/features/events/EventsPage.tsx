@@ -8,7 +8,7 @@ import { clientName } from "../../lib/clients";
 import { describeEvent, type Names } from "../../lib/events";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { StatusDot } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";

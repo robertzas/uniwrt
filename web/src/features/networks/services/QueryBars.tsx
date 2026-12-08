@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { DnsRange } from "../../../api/gen/DnsRange";
 import { formatCount } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { type Bar, peakOf } from "./dnsStats";
 
 const t = strings.networks.queries;

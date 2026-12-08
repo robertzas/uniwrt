@@ -1,7 +1,7 @@
 import { KeyRound, Plus, Trash2 } from "lucide";
 import { createUniqueId, For, Show } from "solid-js";
 import type { Placeholder } from "../../../api/gen/Placeholder";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { FormField, INPUT, SELECT } from "../../../ui/FormField";
 import { Icon } from "../../../ui/Icon";

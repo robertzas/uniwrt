@@ -4,13 +4,13 @@ import type { SiteView } from "../../api/gen/SiteView";
 import type { VpnPeer } from "../../api/gen/VpnPeer";
 import type { VpnStatus } from "../../api/gen/VpnStatus";
 import type { WireGuard } from "../../api/gen/WireGuard";
-import { strings } from "../../lib/strings";
 import { Badge, StatusDot } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { Icon } from "../../ui/Icon";
 import { PeerConfigDialog } from "./PeerConfigDialog";
 import { PeerEditor } from "./PeerEditor";
+import * as strings from "./strings";
 import { MAX_PEERS, peerState, roleText } from "./wireguard";
 
 const t = strings.vpn.wireguard;

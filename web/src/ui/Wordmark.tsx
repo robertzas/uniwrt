@@ -1,4 +1,4 @@
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 
 /** The uniwrt mark (a three-node mesh) and name; `compact` shows the mark alone. */
 export function Wordmark(props: { compact?: boolean }) {

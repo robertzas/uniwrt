@@ -3,13 +3,13 @@ import { createEffect, createSignal, Match, Show, Switch } from "solid-js";
 import type { ZtpOneLiner } from "../../../api/gen/ZtpOneLiner";
 import { api, errorText } from "../../../lib/api";
 import { relative } from "../../../lib/rf";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
 import { Icon } from "../../../ui/Icon";
 import { JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
 import { Tab, TabList, TabPanel, Tabs } from "../../../ui/Tabs";
 import { TextField } from "../../../ui/TextField";
+import * as strings from "../strings";
 import { ImageTab } from "./ImageTab";
 import { RolePicker } from "./ZtpDialogs";
 

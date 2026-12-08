@@ -9,7 +9,6 @@ import { api, errorText } from "../../../lib/api";
 import { formatDateTime, formatPercent, formatTime, NONE } from "../../../lib/format";
 import { LiveContext } from "../../../lib/live";
 import { SessionContext } from "../../../lib/session";
-import { strings } from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
@@ -21,6 +20,7 @@ import { createMetricsFeed } from "../../../viz/timeseries/feed";
 import { createLiveGraph, type Graph } from "../../../viz/topology/graph";
 import { canGoDown, impactOf, scoreClass, weakestFactor } from "../../../viz/topology/health";
 import { vertexLabel } from "../../../viz/topology/scene";
+import * as strings from "../strings";
 import {
   failuresOf,
   lostNodes,

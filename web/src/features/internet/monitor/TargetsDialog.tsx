@@ -2,7 +2,7 @@ import { Plus, Trash2 } from "lucide";
 import { createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { WanMonitorView } from "../../../api/gen/WanMonitorView";
 import { api, errorText } from "../../../lib/api";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";

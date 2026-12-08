@@ -1,7 +1,7 @@
 import { CircleCheck, TriangleAlert } from "lucide";
 import { Match, Show, Switch } from "solid-js";
 import type { Job } from "../../api/gen/Job";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Checkbox } from "../../ui/Checkbox";
 import { Icon } from "../../ui/Icon";
 import { JobErrorNote } from "../../ui/JobOutcome";

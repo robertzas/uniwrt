@@ -1,7 +1,7 @@
 import * as Popover from "@kobalte/core/popover";
 import { Palette } from "lucide";
 import { Show } from "solid-js";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Icon } from "../ui/Icon";
 import { SkinPicker } from "./SkinPicker";
 import { ThemeToggle } from "./ThemeToggle";

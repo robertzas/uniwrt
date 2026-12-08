@@ -8,7 +8,7 @@ import { ImpactCard } from "../../features/changes/ImpactCard";
 import { NodePlanCard } from "../../features/changes/NodePlanCard";
 import { ApiError, api, errorText } from "../../lib/api";
 import type { JobsState } from "../../lib/jobs";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { RequestError } from "../../ui/JobOutcome";
 import { Note } from "./RouterStep";

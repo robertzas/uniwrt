@@ -11,7 +11,7 @@ import {
   subjectLabel,
 } from "../../lib/alerts";
 import { levelTones } from "../../lib/events";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 import { SnoozeMenu } from "./SnoozeMenu";

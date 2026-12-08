@@ -7,9 +7,9 @@ import type { TrackedConnection } from "../../../api/gen/TrackedConnection";
 import { api } from "../../../lib/api";
 import { clientName } from "../../../lib/clients";
 import { formatBytes, formatCount, formatDuration, NONE } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { type Column, Table } from "../../../ui/Table";
+import * as strings from "../strings";
 import { ClientLink, Mono, TableView } from "./TableView";
 import {
   type ClientIndex,

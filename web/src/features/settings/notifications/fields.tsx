@@ -1,6 +1,6 @@
 /** The editor's fields per kind: ntfy, email, and a labelled text input they share. */
 import { createUniqueId, Show } from "solid-js";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Checkbox } from "../../../ui/Checkbox";
 import { FormField, INPUT } from "../../../ui/FormField";
 import { Segmented } from "../../../ui/Segmented";

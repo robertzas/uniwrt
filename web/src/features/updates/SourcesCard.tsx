@@ -3,7 +3,7 @@ import { createSignal, Show, untrack } from "solid-js";
 import type { SiteSources } from "../../api/gen/SiteSources";
 import type { TokenChange } from "../../api/gen/TokenChange";
 import { api, errorText } from "../../lib/api";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { Checkbox } from "../../ui/Checkbox";

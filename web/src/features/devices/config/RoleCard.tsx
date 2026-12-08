@@ -4,13 +4,13 @@ import type { Node } from "../../../api/gen/Node";
 import type { NodeRole } from "../../../api/gen/NodeRole";
 import { api, errorText } from "../../../lib/api";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
 import { Icon } from "../../../ui/Icon";
 import { RadioCards } from "../../../ui/RadioCards";
 import { showToast } from "../../../ui/Toast";
+import * as strings from "../strings";
 
 const r = strings.device.role;
 const ROLES: readonly NodeRole[] = ["gateway", "ap", "bridge"];

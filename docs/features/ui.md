@@ -75,7 +75,7 @@ Professional, modern and fast: dense but calm. It should feel like a premium pro
 
 ## Accessibility & i18n
 
-WCAG 2.2 AA; full keyboard operation and focus management. Color is never the only signal (icons and patterns too). ARIA comes from Kobalte. Strings are centralized from day one, so i18n is ready (English first).
+WCAG 2.2 AA; full keyboard operation and focus management. Color is never the only signal (icons and patterns too). ARIA comes from Kobalte. Strings are centralized from day one, so i18n is ready (English first): one typed module per section, shared ones in `web/src/lib/strings/` and a feature's own in its `strings.ts`, each loaded with the chunks that use it (D-162); a locale would provide the same modules, checked against the English ones' types.
 
 ## Frontend structure
 

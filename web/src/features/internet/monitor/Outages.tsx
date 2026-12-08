@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/solid-query";
 import { createMemo, For, Show } from "solid-js";
 import { api } from "../../../lib/api";
 import { formatDateTime, formatDuration } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { outagesOf } from "./monitor";
 

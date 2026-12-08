@@ -11,7 +11,7 @@ import type { Setting } from "../../api/gen/Setting";
 import { api, errorText } from "../../lib/api";
 import { formatPercent } from "../../lib/format";
 import { saveSite } from "../../lib/site";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
@@ -112,10 +112,7 @@ export function PlanCard(props: {
   const use = (band: BandPlan) => {
     setUsing(true);
     const changed = band.radios.filter((r) => r.changed).length;
-    saveSite(
-      (config) => withBandPlan(config, band),
-      t.message(strings.device.radios.band[band.band], changed),
-    )
+    saveSite((config) => withBandPlan(config, band), t.message(strings.bands[band.band], changed))
       .then((view) => setSaved({ band: band.band, revision: view.revision.id }))
       .catch((error: unknown) =>
         showToast({ title: t.useFailed, description: errorText(error), tone: "crit" }),

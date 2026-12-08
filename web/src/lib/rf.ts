@@ -9,7 +9,7 @@ import type { BandReport } from "../api/gen/BandReport";
 import type { RfView } from "../api/gen/RfView";
 import { formatDuration } from "./format";
 import type { Live } from "./live";
-import { strings } from "./strings";
+import * as strings from "./strings";
 
 /** A badge's tone (ui/Badge's `Tone`, which lib/ may not import). */
 export type Tone = "ok" | "warn" | "crit" | "neutral";

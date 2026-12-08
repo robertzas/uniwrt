@@ -5,8 +5,8 @@ import type { NodeState } from "../../api/gen/NodeState";
 import type { NodeStatus } from "../../api/gen/NodeStatus";
 import type { StatusReason } from "../../api/gen/StatusReason";
 import { formatTime } from "../../lib/format";
-import { strings } from "../../lib/strings";
 import { Badge, type Tone } from "../../ui/Badge";
+import * as strings from "./strings";
 
 export const stateTone: Record<NodeState, Tone> = {
   online: "ok",

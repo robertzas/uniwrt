@@ -1,7 +1,7 @@
 import * as KToast from "@kobalte/core/toast";
 import { X } from "lucide";
 import { Show } from "solid-js";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { StatusDot, type Tone } from "./Badge";
 import { Icon } from "./Icon";
 

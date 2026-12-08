@@ -2,7 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 import type { RfSettings } from "../../api/gen/RfSettings";
 import type { RfView } from "../../api/gen/RfView";
 import { api, errorText } from "../../lib/api";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Segmented } from "../../ui/Segmented";
 import { showToast } from "../../ui/Toast";

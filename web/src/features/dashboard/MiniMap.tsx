@@ -2,7 +2,7 @@ import { useNavigate } from "@solidjs/router";
 import { ArrowUpRight } from "lucide";
 import { createMemo, Show } from "solid-js";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Card, CardHeader } from "../../ui/Card";
 import { Icon } from "../../ui/Icon";
 import type { Graph } from "../../viz/topology/graph";

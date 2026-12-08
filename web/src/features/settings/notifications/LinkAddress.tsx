@@ -2,7 +2,7 @@ import { Link2 } from "lucide";
 import { createSignal, createUniqueId, Show, untrack } from "solid-js";
 import type { NotificationSettings } from "../../../api/gen/NotificationSettings";
 import { api, errorText } from "../../../lib/api";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card } from "../../../ui/Card";

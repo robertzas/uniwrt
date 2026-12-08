@@ -5,7 +5,7 @@ import type { RestoreState } from "../../../api/gen/RestoreState";
 import { api, errorText } from "../../../lib/api";
 import { followRestore } from "../../../lib/controller";
 import { formatBytes, formatDateTime } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
 import { FormField } from "../../../ui/FormField";

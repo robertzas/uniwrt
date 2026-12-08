@@ -2,10 +2,10 @@ import { HardDriveDownload, PackageX, RotateCcw, Unlink } from "lucide";
 import { createSignal, For, Show, useContext } from "solid-js";
 import type { Node } from "../../../api/gen/Node";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import type { IconNode } from "../../../ui/Icon";
+import * as strings from "../strings";
 import { type Removal, RemoveDialog } from "./RemoveDialog";
 import { ReplaceDialog } from "./ReplaceDialog";
 

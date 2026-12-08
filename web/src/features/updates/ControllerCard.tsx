@@ -5,7 +5,7 @@ import type { ControllerUpdates } from "../../api/gen/ControllerUpdates";
 import { api, errorText } from "../../lib/api";
 import { followInstall, type InstallOutcome } from "../../lib/controller";
 import { clockText, formatBytes, formatDateTime, nightlyTimes } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { Checkbox } from "../../ui/Checkbox";

@@ -4,7 +4,7 @@ import type { DnsRecord } from "../../api/gen/DnsRecord";
 import type { SiteView } from "../../api/gen/SiteView";
 import { ApiError, errorText } from "../../lib/api";
 import { saveSite } from "../../lib/site";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { INPUT } from "../../ui/FormField";

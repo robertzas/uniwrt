@@ -3,7 +3,7 @@ import type { BandReport } from "../../api/gen/BandReport";
 import { formatPercent } from "../../lib/format";
 import type { Live } from "../../lib/live";
 import { busyTone, createRfView, crowding } from "../../lib/rf";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge, StatusDot } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
 
@@ -62,7 +62,7 @@ export function RfCard(props: { live: Live; nodeName: (id: number) => string }) 
                       href={`/insights/rf${band.band === "5g" ? "" : `?band=${band.band}`}`}
                       class="font-medium hover:text-accent hover:underline"
                     >
-                      {strings.device.radios.band[band.band]}
+                      {strings.bands[band.band]}
                     </a>
                     <span class="font-mono text-fg-muted text-xs">
                       {s()

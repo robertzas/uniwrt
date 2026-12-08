@@ -1,7 +1,7 @@
 import { Activity } from "lucide";
 import { Show } from "solid-js";
 import type { Resolution } from "../../api/gen/Resolution";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Icon } from "../../ui/Icon";
 import { RangePicker } from "./RangePicker";
 import type { Preset } from "./ranges";

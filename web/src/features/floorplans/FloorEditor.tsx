@@ -5,7 +5,7 @@ import type { Floor } from "../../api/gen/Floor";
 import type { LengthUnit } from "../../api/gen/LengthUnit";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import { api, errorText } from "../../lib/api";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { INPUT, SELECT } from "../../ui/FormField";
 import { Icon } from "../../ui/Icon";

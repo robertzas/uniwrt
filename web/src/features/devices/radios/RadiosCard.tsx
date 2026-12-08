@@ -10,12 +10,12 @@ import { api } from "../../../lib/api";
 import { formatDbm, formatPercent, NONE } from "../../../lib/format";
 import { LiveContext } from "../../../lib/live";
 import { SessionContext } from "../../../lib/session";
-import { strings } from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
 import { SavedRevision } from "../../../ui/SavedRevision";
+import * as strings from "../strings";
 import { RadioDialog } from "./RadioDialog";
 import { overrideOf, type Pins, pinsOf, policyOf } from "./radios";
 
@@ -153,7 +153,7 @@ function RadioRow(props: {
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span class="flex items-center gap-2 font-medium text-sm">
           <span class={["size-2 rounded-full", bandDot[radio().band]]} aria-hidden="true" />
-          {r.band[radio().band]}
+          {strings.bands[radio().band]}
         </span>
         <span class="font-mono text-fg-subtle text-xs">{radio().name}</span>
         <Show

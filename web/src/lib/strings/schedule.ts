@@ -1,0 +1,36 @@
+/** Weekly schedules (lib/schedule.ts, ui/ScheduleField.tsx): WLANs, restarts, LEDs. */
+export const schedule = {
+  everyDay: "Every day",
+  allDay: "all day",
+  days: {
+    mon: "Mon",
+    tue: "Tue",
+    wed: "Wed",
+    thu: "Thu",
+    fri: "Fri",
+    sat: "Sat",
+    sun: "Sun",
+  } as Record<string, string>,
+  dayNames: {
+    mon: "Monday",
+    tue: "Tuesday",
+    wed: "Wednesday",
+    thu: "Thursday",
+    fri: "Friday",
+    sat: "Saturday",
+    sun: "Sunday",
+  } as Record<string, string>,
+  from: "From",
+  to: "To",
+  at: "At",
+  nextDay: "until the next day",
+  wholeDay: "the whole day",
+  addSpan: "Add a time",
+  removeSpan: "Remove this time",
+  errors: {
+    noSpans: "Add a time, or turn the schedule off.",
+    noDays: "Each time needs one day at least.",
+    noDay: "Pick one day at least.",
+    time: "Times are HH:MM.",
+  },
+} as const;

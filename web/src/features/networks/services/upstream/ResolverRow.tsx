@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowUp, Trash2 } from "lucide";
 import { Match, Show, Switch } from "solid-js";
-import { strings } from "../../../../lib/strings";
+import * as strings from "../../../../lib/strings";
 import { Button } from "../../../../ui/Button";
 import { TextField } from "../../../../ui/TextField";
 import type { ResolverErrors } from "./check";

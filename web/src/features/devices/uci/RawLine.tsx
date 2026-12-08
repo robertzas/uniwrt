@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import type { RawSection } from "../../../api/gen/RawSection";
-import { strings } from "../../../lib/strings";
 import { Badge, type Tone } from "../../../ui/Badge";
+import * as strings from "../strings";
 import { rawKind, rawTarget, rawText } from "./uci";
 
 const t = strings.device.uci;

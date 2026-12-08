@@ -2,7 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 import type { RfSettings } from "../../api/gen/RfSettings";
 import { errorText } from "../../lib/api";
 import { clockText, nightlyTimes } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Checkbox } from "../../ui/Checkbox";
 import { showToast } from "../../ui/Toast";
 import type { SaveRfSettings } from "./settings";

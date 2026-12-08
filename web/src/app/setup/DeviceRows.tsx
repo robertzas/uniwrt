@@ -7,7 +7,7 @@ import type { NodeSummary } from "../../api/gen/NodeSummary";
 import type { PendingDevice } from "../../api/gen/PendingDevice";
 import { shortFingerprint } from "../../features/devices/ztp/ZtpCard";
 import type { JobsState } from "../../lib/jobs";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Checkbox } from "../../ui/Checkbox";
 import { SELECT } from "../../ui/FormField";

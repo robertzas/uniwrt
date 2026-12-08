@@ -4,7 +4,7 @@ import { createEffect, createSignal, For, onSettled, Show, untrack, useContext }
 import type { RevisionMeta } from "../../../api/gen/RevisionMeta";
 import { api } from "../../../lib/api";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card } from "../../../ui/Card";
 import { merge } from "./changes";

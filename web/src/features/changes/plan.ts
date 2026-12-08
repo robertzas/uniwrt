@@ -1,7 +1,7 @@
 import type { ApplyPlan } from "../../api/gen/ApplyPlan";
 import type { NodePlan } from "../../api/gen/NodePlan";
 import type { PlanAction } from "../../api/gen/PlanAction";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 
 const t = strings.changes;
 

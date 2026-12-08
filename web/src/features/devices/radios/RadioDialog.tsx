@@ -6,12 +6,12 @@ import type { SiteConfig } from "../../../api/gen/SiteConfig";
 import { errorText } from "../../../lib/api";
 import { fixedChannel, fixedPower } from "../../../lib/radio";
 import { saveSite } from "../../../lib/site";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
 import { FormField, SELECT } from "../../../ui/FormField";
 import { RequestError } from "../../../ui/JobOutcome";
+import * as strings from "../strings";
 import {
   carriesMesh,
   channelChoices,
@@ -96,7 +96,7 @@ export function RadioDialog(props: {
     <Dialog
       open
       onOpenChange={(open) => !open && props.onClose()}
-      title={t.title(r.band[props.radio.band], props.radio.name)}
+      title={t.title(strings.bands[props.radio.band], props.radio.name)}
       description={t.description}
     >
       <form

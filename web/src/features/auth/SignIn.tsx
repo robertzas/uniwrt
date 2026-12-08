@@ -5,7 +5,7 @@ import { type Component, createSignal, Match, onSettled, Show, Switch } from "so
 import type { AuthState } from "../../api/gen/AuthState";
 import type { UserInfo } from "../../api/gen/UserInfo";
 import { ApiError, api } from "../../lib/api";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { Icon } from "../../ui/Icon";

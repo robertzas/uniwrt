@@ -3,7 +3,7 @@ import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "
 import type { MaintenanceWindow } from "../../api/gen/MaintenanceWindow";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import { api, errorText } from "../../lib/api";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";

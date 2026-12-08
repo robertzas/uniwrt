@@ -2,7 +2,7 @@ import * as KDialog from "@kobalte/core/dialog";
 import type { JSX } from "@solidjs/web";
 import { X } from "lucide";
 import { Show } from "solid-js";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Icon } from "./Icon";
 
 export interface DialogProps {

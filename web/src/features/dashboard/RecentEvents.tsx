@@ -6,7 +6,7 @@ import { byAttention, causeText, subjectIcon, subjectLabel } from "../../lib/ale
 import { api } from "../../lib/api";
 import { categoryIcons, describeEvent, levelTones, type Names } from "../../lib/events";
 import type { Live } from "../../lib/live";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Card, CardHeader } from "../../ui/Card";
 import { Icon } from "../../ui/Icon";
 

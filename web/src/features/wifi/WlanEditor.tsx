@@ -5,7 +5,6 @@ import type { Wlan } from "../../api/gen/Wlan";
 import type { WlanSecurity } from "../../api/gen/WlanSecurity";
 import { ApiError, errorText } from "../../lib/api";
 import { saveSite, sortNetworks } from "../../lib/site";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
@@ -33,6 +32,7 @@ import {
   withWlan,
   wlanOf,
 } from "./draft";
+import * as strings from "./strings";
 import { BAND_DOT } from "./WlanRow";
 
 const t = strings.wifi.editor;
@@ -247,7 +247,7 @@ export function WlanEditor(props: {
                     onClick={() => change({ bands: flip(draft().bands, band) })}
                   >
                     <span class={["size-2 rounded-full", BAND_DOT[band]]} aria-hidden="true" />
-                    {strings.device.radios.band[band]}
+                    {strings.bands[band]}
                   </button>
                 )}
               </For>

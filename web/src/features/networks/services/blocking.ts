@@ -4,7 +4,7 @@ import type { CatalogList } from "../../../api/gen/CatalogList";
 import type { ListStatus } from "../../../api/gen/ListStatus";
 import { formatCount, formatDateTime } from "../../../lib/format";
 import { isDnsName } from "../../../lib/names";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import type { Tone } from "../../../ui/Badge";
 
 const t = strings.networks.blocking;

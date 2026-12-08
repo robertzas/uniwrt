@@ -9,7 +9,6 @@ import { api, errorText } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/format";
 import { createJobsView } from "../../../lib/jobs";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
@@ -17,6 +16,7 @@ import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
 import { JobSteps } from "../../../ui/JobSteps";
 import { showToast } from "../../../ui/Toast";
+import * as strings from "../strings";
 import { backupDetail, concerns, endedCount } from "./backups";
 
 const b = strings.device.backups;

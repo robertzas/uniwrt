@@ -7,7 +7,6 @@ import type { PackageCatalog } from "../../../api/gen/PackageCatalog";
 import type { PackageChanges } from "../../../api/gen/PackageChanges";
 import { api, errorText } from "../../../lib/api";
 import { formatBytes, formatDateTime } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
 import { Dialog } from "../../../ui/Dialog";
@@ -15,6 +14,7 @@ import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
 import { type Column, Table } from "../../../ui/Table";
 import { TextField } from "../../../ui/TextField";
+import * as strings from "../strings";
 import { type ChangeKind, changeCount, offered, searched, upgradeBlock } from "./software";
 
 const c = strings.device.software.catalog;

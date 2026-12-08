@@ -6,7 +6,7 @@ import type { UpgradeInstallBody } from "../../api/gen/UpgradeInstallBody";
 import { api, errorText } from "../../lib/api";
 import { createJobsView } from "../../lib/jobs";
 import { LiveContext } from "../../lib/live";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { JobErrorNote, JobSuccessNote, RequestError } from "../../ui/JobOutcome";
 import { JobSteps } from "../../ui/JobSteps";

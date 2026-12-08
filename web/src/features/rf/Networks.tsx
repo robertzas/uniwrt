@@ -2,7 +2,7 @@ import { createSignal, Show } from "solid-js";
 import type { BandReport } from "../../api/gen/BandReport";
 import type { Neighbor } from "../../api/gen/Neighbor";
 import { formatDbm, NONE } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge, type Tone } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
 import { Segmented } from "../../ui/Segmented";

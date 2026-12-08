@@ -2,7 +2,7 @@ import { createEffect, createSignal, Show, untrack } from "solid-js";
 import type { Floor } from "../../api/gen/Floor";
 import type { LengthUnit } from "../../api/gen/LengthUnit";
 import { api, errorText } from "../../lib/api";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
 import { FormField, INPUT, SELECT } from "../../ui/FormField";

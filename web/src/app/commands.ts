@@ -24,7 +24,7 @@ import {
 import { setDismissed } from "../lib/checklist";
 import { clientName, kindIcons } from "../lib/clients";
 import { HELP_INDEX, HELP_PATH, type HelpChapter, type HelpTopic } from "../lib/help";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import type { IconNode } from "../ui/Icon";
 import { navItems } from "./nav";
 

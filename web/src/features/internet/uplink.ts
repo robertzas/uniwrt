@@ -5,7 +5,7 @@ import type { SiteConfig } from "../../api/gen/SiteConfig";
 import type { Sqm } from "../../api/gen/Sqm";
 import type { WanConfig } from "../../api/gen/WanConfig";
 import { saveSite } from "../../lib/site";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import type { Tone } from "../../ui/Badge";
 
 const t = strings.internet;

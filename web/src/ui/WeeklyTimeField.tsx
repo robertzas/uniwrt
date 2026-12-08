@@ -1,5 +1,5 @@
 import { Show } from "solid-js";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { INPUT } from "./FormField";
 import { type Day, Weekdays } from "./Weekdays";
 

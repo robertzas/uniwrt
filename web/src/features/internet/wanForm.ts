@@ -5,7 +5,7 @@ import type { Preset } from "../../api/gen/Preset";
 import type { WanConfig } from "../../api/gen/WanConfig";
 import { ApiError, api, errorText } from "../../lib/api";
 import type { JobsState } from "../../lib/jobs";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { check, comboError, type DraftErrors, errorsOfIssues } from "./check";
 import {
   type Draft,

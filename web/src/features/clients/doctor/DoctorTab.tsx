@@ -7,7 +7,6 @@ import { clientName } from "../../../lib/clients";
 import type { Names } from "../../../lib/events";
 import { formatDateTime, formatDbm } from "../../../lib/format";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
 import { Badge, StatusDot } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
@@ -19,6 +18,7 @@ import { MetricChart } from "../../../viz/timeseries/MetricChart";
 import type { Preset } from "../../../viz/timeseries/ranges";
 import { TimeChart } from "../../../viz/timeseries/TimeChart";
 import { liveWindow, sampleLine } from "../history";
+import * as strings from "../strings";
 import {
   DOCTOR_HOURS,
   type DoctorHours,

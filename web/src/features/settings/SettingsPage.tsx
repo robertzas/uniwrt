@@ -2,7 +2,7 @@ import { useSearchParams } from "@solidjs/router";
 import { createEffect, createMemo, useContext } from "solid-js";
 import { LiveContext } from "../../lib/live";
 import { SessionContext } from "../../lib/session";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Tab, TabList, TabPanel, Tabs } from "../../ui/Tabs";
 import { BackupsTab } from "./backups/BackupsTab";
 import { NotificationsTab } from "./notifications/NotificationsTab";

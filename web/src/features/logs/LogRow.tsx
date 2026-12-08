@@ -3,12 +3,12 @@ import { ArrowUpRight, Copy, Filter, Lightbulb, ListTree } from "lucide";
 import { createMemo, For, Show } from "solid-js";
 import type { LogPattern } from "../../api/gen/LogPattern";
 import type { LogRecord } from "../../api/gen/LogRecord";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 import { showToast } from "../../ui/Toast";
 import { highlights, type Term } from "./match";
 import { facilityName, LEVEL_FILL, levelOf } from "./severity";
+import * as strings from "./strings";
 
 const t = strings.logs;
 

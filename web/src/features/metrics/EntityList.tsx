@@ -1,6 +1,6 @@
 import { Search } from "lucide";
 import { For, Show } from "solid-js";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Card } from "../../ui/Card";
 import { Icon } from "../../ui/Icon";
 import type { EntityGroup } from "./entities";

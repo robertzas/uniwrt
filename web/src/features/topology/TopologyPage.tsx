@@ -14,7 +14,7 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show, useContex
 import { api } from "../../lib/api";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";

@@ -3,7 +3,7 @@ import { For, Show } from "solid-js";
 import type { FeedStatus } from "../../api/gen/FeedStatus";
 import type { SetStatus } from "../../api/gen/SetStatus";
 import { formatBytes, formatDateTime } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Icon } from "../../ui/Icon";
 import { type Column, Table } from "../../ui/Table";

@@ -1,6 +1,6 @@
 import { Download, LoaderCircle } from "lucide";
 import { Show } from "solid-js";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Icon } from "./Icon";
 
 const t = strings.ztp.setup.image;

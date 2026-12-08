@@ -13,7 +13,7 @@ import { pollDiscovered } from "../../features/devices/adopt/DiscoveredCard";
 import { pollInbox } from "../../features/devices/ztp/ZtpCard";
 import { api, errorText } from "../../lib/api";
 import { type JobsState, sshTarget } from "../../lib/jobs";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge, StatusDot } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { RequestError } from "../../ui/JobOutcome";

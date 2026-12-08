@@ -1,7 +1,7 @@
 import { ArrowRight } from "lucide";
 import { For, Show } from "solid-js";
 import type { NodeMatch } from "../../../api/gen/NodeMatch";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
 

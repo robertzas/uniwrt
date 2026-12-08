@@ -25,7 +25,7 @@ import { createJobsView } from "../../lib/jobs";
 import { LiveContext } from "../../lib/live";
 import { SessionContext } from "../../lib/session";
 import { saveSite } from "../../lib/site";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { RequestError } from "../../ui/JobOutcome";

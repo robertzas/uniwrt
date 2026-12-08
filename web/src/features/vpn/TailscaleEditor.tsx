@@ -2,7 +2,6 @@ import { createSignal, For, Show, snapshot, untrack } from "solid-js";
 import type { SiteView } from "../../api/gen/SiteView";
 import { ApiError, errorText } from "../../lib/api";
 import { saveSite } from "../../lib/site";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
@@ -10,6 +9,7 @@ import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { Segmented } from "../../ui/Segmented";
 import { TextField } from "../../ui/TextField";
+import * as strings from "./strings";
 import {
   routable,
   subnetOf,

@@ -4,11 +4,11 @@ import type { ManagedPackage } from "../../../api/gen/ManagedPackage";
 import type { Node } from "../../../api/gen/Node";
 import { api, errorText } from "../../../lib/api";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Checkbox } from "../../../ui/Checkbox";
 import { showToast } from "../../../ui/Toast";
+import * as strings from "../strings";
 import { changeOf, GATEWAY_ONLY, managedOf, PACKAGES, RENDERED, withManaged } from "./packages";
 
 const p = strings.device.packages;

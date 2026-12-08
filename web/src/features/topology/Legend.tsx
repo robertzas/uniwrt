@@ -1,5 +1,5 @@
 import { For } from "solid-js";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 
 const l = strings.topology.legend;
 const ramp = ["bg-link-1", "bg-link-2", "bg-link-3", "bg-link-4", "bg-link-5"] as const;

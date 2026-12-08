@@ -5,7 +5,7 @@ import type { SiteConfig } from "../../api/gen/SiteConfig";
 import type { Wlan } from "../../api/gen/Wlan";
 import type { WlanSecurity } from "../../api/gen/WlanSecurity";
 import { type SpanDraft, spanDrafts, spansOf } from "../../lib/schedule";
-import { strings } from "../../lib/strings";
+import * as strings from "./strings";
 
 const e = strings.wifi.errors;
 

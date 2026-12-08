@@ -3,7 +3,7 @@ import type { Floor } from "../../../api/gen/Floor";
 import type { Material } from "../../../api/gen/Material";
 import type { Wall } from "../../../api/gen/Wall";
 import { api, errorText } from "../../../lib/api";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { showToast } from "../../../ui/Toast";
 import type { PlanPoint } from "../../../viz/floorplan/PlanCanvas";
 import { metersPerPx } from "../coverage/model";

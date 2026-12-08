@@ -4,7 +4,7 @@ import type { Iperf3Direction } from "../../../api/gen/Iperf3Direction";
 import type { IpFamily } from "../../../api/gen/IpFamily";
 import type { OptionalTool } from "../../../api/gen/OptionalTool";
 import { ipv4 } from "../../../lib/ipv4";
-import { strings } from "../../../lib/strings";
+import * as strings from "../strings";
 
 const e = strings.device.tools.errors;
 

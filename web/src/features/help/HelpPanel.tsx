@@ -1,7 +1,7 @@
 import { ArrowLeft, Maximize2, X } from "lucide";
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { type HelpTopic, helpHref } from "../../lib/help";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Icon } from "../../ui/Icon";
 import { Article } from "./Article";
 import { ChapterStatus } from "./ChapterStatus";

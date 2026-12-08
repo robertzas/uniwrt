@@ -5,12 +5,12 @@ import { ApiError, api, errorText } from "../../lib/api";
 import { clientName } from "../../lib/clients";
 import { hostnameOf, isHostname } from "../../lib/names";
 import { saveSite } from "../../lib/site";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { TextField } from "../../ui/TextField";
+import * as strings from "./strings";
 
 const t = strings.client.fixIp;
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;

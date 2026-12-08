@@ -6,7 +6,6 @@ import type { Job } from "../../../api/gen/Job";
 import type { Refused } from "../../../api/gen/Refused";
 import { ApiError, api } from "../../../lib/api";
 import { type JobsState, sshTarget } from "../../../lib/jobs";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
@@ -14,6 +13,7 @@ import { Icon } from "../../../ui/Icon";
 import { JobErrorNote, RequestError } from "../../../ui/JobOutcome";
 import { currentStep, jobProgress } from "../../../ui/JobSteps";
 import { TextField } from "../../../ui/TextField";
+import * as strings from "../strings";
 
 const s = strings.adopt;
 

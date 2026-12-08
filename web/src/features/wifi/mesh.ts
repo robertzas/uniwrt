@@ -2,8 +2,8 @@ import type { Band } from "../../api/gen/Band";
 import type { MeshConfig } from "../../api/gen/MeshConfig";
 import type { MeshRouting } from "../../api/gen/MeshRouting";
 import type { Network } from "../../api/gen/Network";
-import { strings } from "../../lib/strings";
 import { bytes, passphraseOk } from "./draft";
+import * as strings from "./strings";
 import { wiredVlanError } from "./summary";
 
 const t = strings.wifi.mesh;

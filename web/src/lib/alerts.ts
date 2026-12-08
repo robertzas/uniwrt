@@ -13,7 +13,7 @@ import { type Names as EntityNames, entityLabel, entityPage, parseEntity } from 
 import { LEVELS } from "./events";
 import { formatDuration } from "./format";
 import { formatMetric, metricLabel } from "./metrics";
-import { strings } from "./strings";
+import * as strings from "./strings";
 import type { LiveSocket } from "./ws";
 
 const t = strings.alerts;

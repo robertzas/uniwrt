@@ -1,7 +1,6 @@
 import { createMemo, createSignal } from "solid-js";
 import type { ClientSample } from "../../api/gen/ClientSample";
 import { formatBitrate, formatBytes } from "../../lib/format";
-import { strings } from "../../lib/strings";
 import { Card } from "../../ui/Card";
 import { Stat } from "../../ui/Stat";
 import { ChartToolbar, exploreHref } from "../../viz/timeseries/ChartToolbar";
@@ -10,6 +9,7 @@ import { createMetricsFeed } from "../../viz/timeseries/feed";
 import type { Preset } from "../../viz/timeseries/ranges";
 import { TimeChart } from "../../viz/timeseries/TimeChart";
 import { CLIENT_RANGES, liveWindow, sampleLine } from "./history";
+import * as strings from "./strings";
 
 const t = strings.client.traffic;
 const series = strings.client.signal.series;

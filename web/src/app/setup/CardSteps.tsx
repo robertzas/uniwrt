@@ -16,7 +16,7 @@ import { SchedulesCard } from "../../features/settings/site/SchedulesCard";
 import { SiteForm } from "../../features/settings/site/SiteTab";
 import { createClientsView } from "../../lib/clientList";
 import { LiveContext } from "../../lib/live";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 

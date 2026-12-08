@@ -1,6 +1,6 @@
 import { Plus, Trash2 } from "lucide";
 import { For, Show } from "solid-js";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { INPUT } from "../../ui/FormField";
 import type { DraftErrors, ReservationDraft } from "./draft";

@@ -14,7 +14,7 @@ import {
 import { isCountry } from "../../lib/countries";
 import { type Cidr, cidr, formatIpv4, ipv4, isHost, isPrivate, subnetText } from "../../lib/ipv4";
 import { withNode } from "../../lib/site";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 
 const e = strings.setup.errors;
 

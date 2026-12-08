@@ -1,0 +1,55 @@
+import { blocking, ddns, dns, ntp, queries, upstream } from "./dns";
+import { choose, editor, errors, flags, noGateway } from "./lan";
+
+export const networks = {
+  title: "Networks",
+  description:
+    "The site's networks and VLANs: their subnets, DHCP and IPv6, and the local DNS names the gateway answers.",
+  loading: "Loading the networks",
+  adminOnly: "Only admins can change the networks.",
+  noGateway,
+  unmanaged: (name: string) =>
+    `uniwrt doesn't manage the network and dhcp packages on ${name}, so applying leaves its networks as they are. Choose them in its configuration first.`,
+  manage: "Open its configuration",
+  add: "New network",
+  edit: "Edit",
+  purpose: {
+    default: "Default",
+    iot: "IoT",
+    guest: "Guest",
+    mgmt: "Management",
+    custom: "Custom",
+  } as Record<string, string>,
+  purposeHint: {
+    iot: "Smart-home devices: internet allowed, kept away from your LAN.",
+    guest: "Visitors: internet only, and they can't reach each other.",
+    mgmt: "Moves the nodes and the controller off the user LAN.",
+    custom: "A network of your own, such as a lab or cameras.",
+  } as Record<string, string>,
+  untagged: "Untagged",
+  vlan: (id: number) => `VLAN ${id}`,
+  noIpv4: "No IPv4 on the gateway",
+  gatewayAt: (ip: string) => `Gateway ${ip}`,
+  noDhcp: "DHCP off",
+  pool: (used: number, size: number) => `${used} of ${size} leased`,
+  poolRange: (start: string, end: string) => `Pool ${start} – ${end}`,
+  clients: (n: number) => (n === 1 ? "1 client online" : `${n} clients online`),
+  reservations: (n: number) => (n === 1 ? "1 reservation" : `${n} reservations`),
+  ipv6: {
+    off: "IPv6 off",
+    ula: "IPv6: local (ULA)",
+    delegated: "IPv6: ISP prefix",
+    both: "IPv6: ISP prefix and ULA",
+  } as Record<string, string>,
+  flags,
+  ports: "Which networks each Ethernet port carries is set per device, on its Ports tab.",
+  choose,
+  editor,
+  errors,
+  dns,
+  upstream,
+  ddns,
+  ntp,
+  blocking,
+  queries,
+} as const;

@@ -13,11 +13,11 @@ import type { Node } from "../../../api/gen/Node";
 import type { NodeFacts } from "../../../api/gen/NodeFacts";
 import type { OptionalToolStatus } from "../../../api/gen/OptionalToolStatus";
 import { formatBytes, formatCount, formatDuration } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
 import { StatusDot } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { FormField, INPUT, SELECT } from "../../../ui/FormField";
+import * as strings from "../strings";
 import {
   ANY,
   type CaptureDraft,

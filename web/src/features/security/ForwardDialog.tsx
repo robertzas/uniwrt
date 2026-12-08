@@ -4,7 +4,6 @@ import type { PortForward } from "../../api/gen/PortForward";
 import type { SiteView } from "../../api/gen/SiteView";
 import { ApiError, errorText } from "../../lib/api";
 import { saveSite } from "../../lib/site";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
@@ -19,6 +18,7 @@ import {
   forwardOf,
   withForward,
 } from "./forwards";
+import * as strings from "./strings";
 
 const t = strings.security.forward;
 const PROTOS: ForwardProto[] = ["tcp", "udp", "tcp_udp"];

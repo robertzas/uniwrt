@@ -1211,10 +1211,10 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `features/alerts/`: ActiveTab.tsx, AlertRow.tsx, AlertsPage.tsx, EventFields.tsx, HistoryTab.tsx, MaintenanceTab.tsx, MetricFields.tsx, RuleEditor.tsx, RulesTab.tsx, SnoozeMenu.tsx, history.ts, maintenance.ts, rules.ts, shared.tsx
 - `features/auth/`: ChangePasswordDialog.tsx, SignIn.tsx, TrustCa.tsx
 - `features/changes/`: ApplyProgress.tsx, ChangesPage.tsx, ImpactCard.tsx, NodePlanCard.tsx, RawOverrides.tsx, ViewerChanges.tsx, plan.ts
-- `features/clients/`: ClientActions.tsx, ClientOverview.tsx, ClientPage.tsx, ClientTimeline.tsx, ClientsPage.tsx, FixIpDialog.tsx, RenameDialog.tsx, SignalTab.tsx, TrafficTab.tsx, columns.tsx, history.ts, store.ts
+- `features/clients/`: ClientActions.tsx, ClientOverview.tsx, ClientPage.tsx, ClientTimeline.tsx, ClientsPage.tsx, FixIpDialog.tsx, RenameDialog.tsx, SignalTab.tsx, TrafficTab.tsx, columns.tsx, history.ts, store.ts, strings.ts
 - `features/clients/doctor/`: DoctorChip.tsx, DoctorTab.tsx, describe.ts, query.ts
 - `features/dashboard/`: DashboardPage.tsx, ExperienceCard.tsx, GetStarted.tsx, HealthHeader.tsx, MiniMap.tsx, RecentEvents.tsx, RfCard.tsx, TopClients.tsx, WanCard.tsx, getStarted.ts, health.ts
-- `features/devices/`: ClientsCard.tsx, DeviceCharts.tsx, DevicePage.tsx, DevicesPage.tsx, SteeringCard.tsx, status.tsx
+- `features/devices/`: ClientsCard.tsx, DeviceCharts.tsx, DevicePage.tsx, DevicesPage.tsx, SteeringCard.tsx, status.tsx, strings.ts
 - `features/devices/adopt/`: AdoptDialog.tsx, BatchDialog.tsx, DiscoveredCard.tsx, HostKey.tsx, address.ts
 - `features/devices/config/`: BackupsCard.tsx, ConfigTab.tsx, DriftCard.tsx, FirmwareCard.tsx, ManagementCard.tsx, PackagesCard.tsx, RoleCard.tsx, RootPasswordCard.tsx, SchedulesCard.tsx, SshCard.tsx, WpadCard.tsx, backups.ts, packages.ts, schedules.ts, ssh.ts
 - `features/devices/lifecycle/`: AwaitingCard.tsx, LifecycleCard.tsx, RemoveDialog.tsx, Removed.tsx, ReplaceDialog.tsx, RetrustDialog.tsx
@@ -1235,13 +1235,13 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `features/help/`: Article.tsx, ChapterStatus.tsx, HelpPage.tsx, HelpPanel.tsx, guide.ts, virtual.d.ts
 - `features/internet/`: FailoverCard.tsx, InternetPage.tsx, IspPicker.tsx, SpeedCard.tsx, SqmCard.tsx, TestPanel.tsx, TimelineCard.tsx, WanFields.tsx, WanSettings.tsx, WanWizard.tsx, check.ts, draft.ts, summary.ts, uplink.ts, wanForm.ts
 - `features/internet/monitor/`: MonitorCard.tsx, Outages.tsx, ProbeChart.tsx, TargetsDialog.tsx, monitor.ts, targets.ts
-- `features/logs/`: ContextDialog.tsx, Histogram.tsx, LogList.tsx, LogRow.tsx, LogsPage.tsx, Picker.tsx, SavedSearches.tsx, Toolbar.tsx, histogram.ts, match.ts, query.ts, severity.ts, tail.ts
+- `features/logs/`: ContextDialog.tsx, Histogram.tsx, LogList.tsx, LogRow.tsx, LogsPage.tsx, Picker.tsx, SavedSearches.tsx, Toolbar.tsx, histogram.ts, match.ts, query.ts, severity.ts, strings.ts, tail.ts
 - `features/metrics/`: EntityList.tsx, MetricsPage.tsx, entities.ts
 - `features/networks/`: ApplyNote.tsx, DnsCard.tsx, Ipv4Fields.tsx, NetworkEditor.tsx, NetworkForm.tsx, NetworkRow.tsx, NetworksPage.tsx, NewNetworkDialog.tsx, ReservationsField.tsx, dns.ts, draft.ts, summary.ts
 - `features/networks/services/`: BlockingCard.tsx, BlockingEditor.tsx, DdnsCard.tsx, DdnsEditor.tsx, DnsQueriesCard.tsx, DomainAction.tsx, NtpCard.tsx, QueryBars.tsx, QueryLog.tsx, blocking.ts, ddns.ts, dnsStats.ts
 - `features/networks/services/upstream/`: Editor.tsx, ResolverRow.tsx, Summary.tsx, UpstreamCard.tsx, check.ts, draft.ts, presets.ts
 - `features/rf/`: Channels.tsx, Matrix.tsx, Networks.tsx, Nightly.tsx, Plan.tsx, RadioCards.tsx, RfPage.tsx, Scanning.tsx, Spectrum.tsx, Utilization.tsx, planned.ts, settings.ts, spectrum.ts
-- `features/security/`: ForwardDialog.tsx, ForwardsCard.tsx, MatrixCard.tsx, SecurityPage.tsx, UpnpCard.tsx, forwards.ts, matrix.ts
+- `features/security/`: ForwardDialog.tsx, ForwardsCard.tsx, MatrixCard.tsx, SecurityPage.tsx, UpnpCard.tsx, forwards.ts, matrix.ts, strings.ts
 - `features/settings/`: SettingsPage.tsx
 - `features/settings/backups/`: BackupsTab.tsx, ControllerRestore.tsx, PassphraseCard.tsx
 - `features/settings/import/`: FileImportPage.tsx, FileNodes.tsx, FilePick.tsx, FileSecrets.tsx, ImportPage.tsx, NodeImportCard.tsx, file.ts, parts.tsx, preview.ts
@@ -1252,9 +1252,13 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `features/settings/users/`: UserDialog.tsx, UsersTab.tsx
 - `features/topology/`: DetailsPanel.tsx, Legend.tsx, ReplayBar.tsx, TopologyPage.tsx, ViewSwitch.tsx, replay.ts
 - `features/updates/`: ControllerCard.tsx, MirrorCard.tsx, MirrorSet.tsx, PlanView.tsx, RolloutDevice.tsx, RolloutDialog.tsx, RolloutView.tsx, RolloutsCard.tsx, SourceDialog.tsx, SourcesCard.tsx, UpdatesPage.tsx, UpgradeDialog.tsx, UploadsCard.tsx, install.tsx, mirror.ts
-- `features/vpn/`: PeerConfigDialog.tsx, PeerEditor.tsx, PeersCard.tsx, ServerCard.tsx, ServerEditor.tsx, TailscaleCard.tsx, TailscaleEditor.tsx, TailscaleLoginDialog.tsx, TailscalePeers.tsx, TailscaleSection.tsx, VpnPage.tsx, tailscale.ts, wireguard.ts
-- `features/wifi/`: BandSecurity.tsx, BandsCard.tsx, JoinDialog.tsx, MeshCard.tsx, SteeringCard.tsx, WifiPage.tsx, WlanEditor.tsx, WlanRow.tsx, WpadNote.tsx, bands.ts, draft.ts, mesh.ts, summary.ts
-- `lib/`: alerts.ts, api.ts, appearance.ts, checklist.ts, clientList.ts, clients.ts, config.ts, controller.ts, countries.ts, download.ts, entities.ts, events.ts, firmware.ts, format.ts, gatewaySetup.ts, help.ts, ipv4.ts, jobs.ts, live.ts, metrics.ts, names.ts, nextStep.ts, platform.ts, radio.ts, rf.ts, rollouts.ts, schedule.ts, session.ts, site.ts, steering.ts, strings.ts, ws.ts
+- `features/vpn/`: PeerConfigDialog.tsx, PeerEditor.tsx, PeersCard.tsx, ServerCard.tsx, ServerEditor.tsx, TailscaleCard.tsx, TailscaleEditor.tsx, TailscaleLoginDialog.tsx, TailscalePeers.tsx, TailscaleSection.tsx, VpnPage.tsx, strings.ts, tailscale.ts, wireguard.ts
+- `features/wifi/`: BandSecurity.tsx, BandsCard.tsx, JoinDialog.tsx, MeshCard.tsx, SteeringCard.tsx, WifiPage.tsx, WlanEditor.tsx, WlanRow.tsx, WpadNote.tsx, bands.ts, draft.ts, mesh.ts, strings.ts, summary.ts
+- `lib/`: alerts.ts, api.ts, appearance.ts, checklist.ts, clientList.ts, clients.ts, config.ts, controller.ts, countries.ts, download.ts, entities.ts, events.ts, firmware.ts, format.ts, gatewaySetup.ts, help.ts, ipv4.ts, jobs.ts, live.ts, metrics.ts, names.ts, nextStep.ts, platform.ts, radio.ts, rf.ts, rollouts.ts, schedule.ts, session.ts, site.ts, steering.ts, ws.ts
+- `lib/strings/`: account.ts, alerts.ts, appName.ts, appearance.ts, auth.ts, bands.ts, changes.ts, chart.ts, clients.ts, common.ts, dashboard.ts, devices.ts, discovered.ts, events.ts, firmware.ts, floors.ts, health.ts, help.ts, helpers.ts, index.ts, internet.ts, job.ts, live.ts, metrics.ts, nav.ts, page.ts, palette.ts, revision.ts, rf.ts, schedule.ts, setup.ts, skin.ts, theme.ts, topology.ts, ztp.ts
+- `lib/strings/device/`: index.ts, page.ts, software.ts, tools.ts
+- `lib/strings/networks/`: dns.ts, index.ts, lan.ts
+- `lib/strings/settings/`: index.ts, notifications.ts, revisions.ts, site.ts
 - `ui/`: ActionNote.tsx, Badge.tsx, Button.tsx, Card.tsx, Checkbox.tsx, Dialog.tsx, EmptyState.tsx, FormField.tsx, Icon.tsx, ImageBuild.tsx, JobNodes.tsx, JobOutcome.tsx, JobSteps.tsx, Kbd.tsx, PackageDiff.tsx, QrCode.tsx, RadioCards.tsx, SavedRevision.tsx, ScheduleField.tsx, Segmented.tsx, SheetHandle.tsx, Sparkline.tsx, Stat.tsx, Table.tsx, Tabs.tsx, TextField.tsx, Toast.tsx, Tooltip.tsx, Weekdays.tsx, WeeklyTimeField.tsx, Wordmark.tsx, staging.ts, tokens.css, uciDiff.ts
 - `viz/`: theme.ts
 - `viz/floorplan/`: Heatmap.tsx, PlanCanvas.tsx
@@ -1286,7 +1290,7 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `scripts/hw-acceptance/read.sh`: shellcheck shell=bash shellcheck disable=SC2016 # the single-quoted scripts run on the nodes, whose shell expands them The read-only checks of the hardware acceptance run (TESTING.md, Hardware acceptance; D-161): what OpenWrt does on the owner's hardware, read without changing anything.
 - `scripts/hw-acceptance/wifi.sh`: shellcheck shell=bash shellcheck disable=SC2016 # the single-quoted scripts run on the nodes, whose shell expands them The Wi-Fi checks of the hardware acceptance run (TESTING.md, Hardware acceptance; D-161): what the radios and hostapd do on the owner's hardware.
 - `scripts/mold.sh`: Installs the pinned mold linker (D-134), its release build checked against its SHA-256, into <dir>/mold with <dir>/ld.mold beside it (what `cc -fuse-ld=mold` runs), unless it is there already.
-- `scripts/new-feature.sh`: Scaffolds a feature area along the feature recipe (CONVENTIONS.md), steps 2–6, wired in and compiling, with TODO(new-feature) markers where the real work goes (`just new-feature`):   model      crates/model/src/<mod>.rs, a type deriving TS behind the `ts` feature   api        crates/api/src/<mod>.rs, GET /api/v1/<area> answering a DTO that derives TS   web        web/src/features/<area>/<Pascal>Page.tsx and its test, the lazy route of a page              in app/nav.ts, the client in lib/api.ts and the strings in lib/strings.ts   telemetry  (--telemetry) node-agent/collect/<mod>.uc, its parser in crates/node/src/facts/              and a fixture; the steps that make it a collect set are printed Render (step 3) is skipped until crates/render exists.
+- `scripts/new-feature.sh`: Scaffolds a feature area along the feature recipe (CONVENTIONS.md), steps 2–6, wired in and compiling, with TODO(new-feature) markers where the real work goes (`just new-feature`):   model      crates/model/src/<mod>.rs, a type deriving TS behind the `ts` feature   api        crates/api/src/<mod>.rs, GET /api/v1/<area> answering a DTO that derives TS   web        web/src/features/<area>/<Pascal>Page.tsx and its test, the lazy route of a page              in app/nav.ts, the client in lib/api.ts and its strings in features/<area>/strings.ts   telemetry  (--telemetry) node-agent/collect/<mod>.uc, its parser in crates/node/src/facts/              and a fixture; the steps that make it a collect set are printed Render (step 3) is skipped until crates/render exists.
 - `scripts/new-feature.test.sh`: Tests scripts/new-feature.sh (`just test-new-feature`; CI's rust job runs it): scaffolds an area with telemetry in a throwaway worktree that mirrors the working tree, then holds the result to what CI gates on (clippy, the new tests, the web checks, arch-check), and checks that a second run refuses to write.
 - `scripts/next-version.sh`: Prints the next release version from the Conventional Commits since the last vX.Y.Z tag (D-008), or nothing when HEAD is already released.
 - `scripts/next-version.test.sh`: Tests scripts/next-version.sh against throwaway git repositories; `just check` and CI run it.

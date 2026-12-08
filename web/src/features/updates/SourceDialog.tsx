@@ -1,7 +1,7 @@
 import { createSignal, Show, untrack } from "solid-js";
 import type { NodeSource } from "../../api/gen/NodeSource";
 import { api, errorText } from "../../lib/api";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
 import { RequestError } from "../../ui/JobOutcome";

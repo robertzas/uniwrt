@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 import { api, errorText } from "../../lib/api";
 import { MIN_PASSWORD_CHARS, newPasswordError } from "../../lib/session";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
 import { RequestError } from "../../ui/JobOutcome";

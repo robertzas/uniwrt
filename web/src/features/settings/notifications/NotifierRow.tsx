@@ -3,7 +3,7 @@ import { Match, Show, Switch } from "solid-js";
 import type { NodeId } from "../../../api/gen/NodeId";
 import type { NotifierView } from "../../../api/gen/NotifierView";
 import { formatDateTime } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Badge, StatusDot } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";

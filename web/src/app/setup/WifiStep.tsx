@@ -8,7 +8,7 @@ import { BandsCard } from "../../features/wifi/BandsCard";
 import { MeshCard } from "../../features/wifi/MeshCard";
 import { WlanEditor } from "../../features/wifi/WlanEditor";
 import { countries } from "../../lib/countries";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
 import { FormField, SELECT } from "../../ui/FormField";
@@ -20,7 +20,7 @@ const t = strings.setup.wifi;
 
 /** `2.4 GHz and 5 GHz`. */
 export function bandNames(bands: readonly Band[]): string {
-  return bands.map((band) => strings.device.radios.band[band]).join(" and ");
+  return bands.map((band) => strings.bands[band]).join(" and ");
 }
 
 /** What the WLAN editor is open on (`wlan` undefined adds one), with the site as it opened. */

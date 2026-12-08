@@ -1,6 +1,6 @@
 import { Plus, X } from "lucide";
 import { For, Show } from "solid-js";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Button } from "./Button";
 import { Checkbox } from "./Checkbox";
 import { INPUT } from "./FormField";

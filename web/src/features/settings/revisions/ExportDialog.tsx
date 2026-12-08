@@ -1,7 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import { api, errorText } from "../../../lib/api";
 import { saveFile } from "../../../lib/download";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
 import { JobSuccessNote, RequestError } from "../../../ui/JobOutcome";

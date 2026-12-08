@@ -3,7 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type uPlot from "uplot";
 import { formatDateTime } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { resolveColors, token, watchTheme } from "../theme";
 import {
   type Aligned,

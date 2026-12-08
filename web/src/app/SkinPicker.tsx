@@ -2,7 +2,7 @@ import * as RadioGroup from "@kobalte/core/radio-group";
 import { Check, LayoutGrid, Sparkles, Square } from "lucide";
 import { For } from "solid-js";
 import { currentSkin, isSkin, setCurrentSkin } from "../lib/appearance";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Icon } from "../ui/Icon";
 
 const options = [

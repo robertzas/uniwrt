@@ -13,15 +13,15 @@ import {
   outcomeTones,
   type Steered,
 } from "../../lib/steering";
-import { strings } from "../../lib/strings";
 import { Card, CardHeader } from "../../ui/Card";
 import { Segmented } from "../../ui/Segmented";
 import { type Column, Table } from "../../ui/Table";
 import { createNow } from "./columns";
 import { mergeSessions } from "./store";
+import * as strings from "./strings";
 
 const t = strings.client.timeline;
-const bands = strings.device.radios.band;
+const bands = strings.bands;
 
 type Range = "day" | "week";
 const RANGE_MS: Record<Range, number> = { day: 86_400_000, week: 7 * 86_400_000 };

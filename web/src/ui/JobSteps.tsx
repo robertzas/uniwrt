@@ -1,6 +1,6 @@
 import { Circle, CircleCheck, CircleMinus, CircleX, LoaderCircle } from "lucide";
 import { For, Show } from "solid-js";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Icon, type IconNode } from "./Icon";
 
 const s = strings.job;

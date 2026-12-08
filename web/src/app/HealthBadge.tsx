@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/solid-query";
 import { Loading, Match, Show, Switch } from "solid-js";
 import { api } from "../lib/api";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 
 type State = "checking" | "online" | "offline";
 

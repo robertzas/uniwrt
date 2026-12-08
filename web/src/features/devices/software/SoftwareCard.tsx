@@ -11,7 +11,6 @@ import { api, errorText } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/format";
 import { createJobsView } from "../../../lib/jobs";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
@@ -22,6 +21,7 @@ import { type Column, Table } from "../../../ui/Table";
 import { TextField } from "../../../ui/TextField";
 import { showToast } from "../../../ui/Toast";
 import { Tooltip } from "../../../ui/Tooltip";
+import * as strings from "../strings";
 import { CatalogDialog, createCatalogReader } from "./CatalogDialog";
 import { ChangesDialog } from "./ChangesDialog";
 import {

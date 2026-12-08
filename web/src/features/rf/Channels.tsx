@@ -3,7 +3,7 @@ import type { BandReport } from "../../api/gen/BandReport";
 import type { ChannelReport } from "../../api/gen/ChannelReport";
 import { formatDbm, formatPercent, NONE } from "../../lib/format";
 import { busyTone, relative } from "../../lib/rf";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge, type Tone } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
 import { Segmented } from "../../ui/Segmented";

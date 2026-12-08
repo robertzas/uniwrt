@@ -1,6 +1,6 @@
 import type { Issue } from "../../../api/gen/Issue";
 import type { SecretImport } from "../../../api/gen/SecretImport";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 
 const t = strings.settings.fileImport;
 

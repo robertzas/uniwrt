@@ -4,7 +4,7 @@ import type { NodeSummary } from "../../api/gen/NodeSummary";
 import { holding, pendingNodes } from "../../lib/config";
 import { createJobsView } from "../../lib/jobs";
 import { LiveContext } from "../../lib/live";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Card, CardHeader } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { Icon } from "../../ui/Icon";

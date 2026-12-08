@@ -5,7 +5,7 @@ import type { DdnsSource } from "../../../api/gen/DdnsSource";
 import type { SiteConfig } from "../../../api/gen/SiteConfig";
 import { formatDateTime } from "../../../lib/format";
 import { isDnsName } from "../../../lib/names";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import type { Tone } from "../../../ui/Badge";
 
 const t = strings.networks.ddns;

@@ -1,7 +1,7 @@
 /** Maintenance windows and snoozes, pure: the form checked as the server checks it. */
 import type { MaintenanceWindow } from "../../api/gen/MaintenanceWindow";
 import type { NewWindow } from "../../api/gen/NewWindow";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 
 const e = strings.alerts.maintenance.errors;
 const DAY = 86_400_000;

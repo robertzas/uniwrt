@@ -1,4 +1,4 @@
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import type { Draft, Field } from "./draft";
 
 const e = strings.internet.errors;

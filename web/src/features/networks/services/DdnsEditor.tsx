@@ -4,7 +4,7 @@ import type { DdnsSource } from "../../../api/gen/DdnsSource";
 import type { SiteView } from "../../../api/gen/SiteView";
 import { ApiError, errorText } from "../../../lib/api";
 import { saveSite } from "../../../lib/site";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";

@@ -5,7 +5,7 @@ import { unacknowledged } from "../lib/config";
 import { formatDuration } from "../lib/format";
 import { LiveContext } from "../lib/live";
 import { SessionContext } from "../lib/session";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Icon } from "../ui/Icon";
 
 const t = strings.changes.drift;

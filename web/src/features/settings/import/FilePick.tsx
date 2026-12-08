@@ -1,7 +1,7 @@
 import { FileUp, LoaderCircle } from "lucide";
 import { createSignal, Show } from "solid-js";
 import { formatDateTime } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card } from "../../../ui/Card";
 import { FormField } from "../../../ui/FormField";

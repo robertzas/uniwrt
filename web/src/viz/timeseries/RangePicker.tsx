@@ -1,4 +1,4 @@
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Segmented } from "../../ui/Segmented";
 import { type Preset, presets } from "./ranges";
 

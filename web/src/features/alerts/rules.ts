@@ -13,7 +13,7 @@ import type { RuleView } from "../../api/gen/RuleView";
 import type { Names } from "../../lib/alerts";
 import { formatDuration } from "../../lib/format";
 import { formatMetric, metricLabel } from "../../lib/metrics";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 
 const t = strings.alerts;
 const e = t.editor.errors;

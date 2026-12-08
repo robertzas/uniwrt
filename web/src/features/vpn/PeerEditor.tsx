@@ -4,7 +4,6 @@ import type { VpnPeer } from "../../api/gen/VpnPeer";
 import type { WireGuard } from "../../api/gen/WireGuard";
 import { ApiError, errorText } from "../../lib/api";
 import { saveSite } from "../../lib/site";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
@@ -14,6 +13,7 @@ import { RadioCards } from "../../ui/RadioCards";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { Segmented } from "../../ui/Segmented";
 import { TextField } from "../../ui/TextField";
+import * as strings from "./strings";
 import {
   type PeerDraft,
   type PeerErrors,

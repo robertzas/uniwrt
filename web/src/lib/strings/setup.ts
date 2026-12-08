@@ -1,0 +1,246 @@
+export const setup = {
+  title: "Set up your internet router",
+  description:
+    "A few steps make an OpenWrt router your gateway: internet, networks, Wi-Fi, security, services, system and your access points. Each step is saved as you go, and nothing changes on the router until you apply them after the review.",
+  command: "Set up your internet router",
+  pending: "Your gateway isn't set up yet",
+  pendingHint:
+    "Configure its internet, networks and Wi-Fi before anything is applied to it. Nothing changes on the router until you apply them after the review.",
+  open: "Set up the gateway",
+  skip: "Skip for now",
+  back: "Back",
+  next: "Continue",
+  steps: {
+    router: "Router",
+    internet: "Internet",
+    networks: "Networks",
+    wifi: "Wi-Fi",
+    security: "Security",
+    services: "Services",
+    system: "System",
+    devices: "Devices",
+    review: "Review",
+  },
+  held: "A card still holds changes it could not save. Fix them or cancel them, then continue.",
+  adminsOnly: "Only admins set up the router.",
+  loadFailed: "The controller's settings could not be read.",
+  retry: "Try again",
+  router: {
+    heading: "Find your router",
+    searching: (hosts: string) => `Looking for an OpenWrt router at ${hosts}…`,
+    none: "No OpenWrt router answered",
+    noneHint: (hosts: string) =>
+      `Nothing with OpenWrt's SSH server answered at ${hosts}. Connect this controller to one of the router's LAN ports, or name the router's address.`,
+    again: "Search again",
+    address: "Router address",
+    addressHint: "An IP address or host name, with :port when SSH isn't on 22.",
+    addressInvalid: "Enter an IP address or a host name.",
+    look: "Look there",
+    elsewhere: "My router is at another address",
+    found: "Found your router",
+    unnamed: "OpenWrt router",
+    at: (host: string) => `at ${host}`,
+    factory: "Factory defaults",
+    configured: "Already configured",
+    fingerprint: "SSH host key",
+    fingerprintHint:
+      "Continuing trusts this key from now on. It should match the one the router shows under System → Administration, or on its console.",
+    factoryHint:
+      "Root has no password. The controller installs its key and sets a long random root password, kept in its vault (you can see it on the device's page).",
+    unsupported: "This router's release isn't supported",
+    anyway: "Adopt it anyway",
+    anywayHint:
+      "uniwrt is built and tested for OpenWrt 24.10 or later. Some features may not work on this release.",
+    adoptedElsewhere: "This router is adopted already, but not as the gateway.",
+    openDevices: "Open Devices",
+    password: "Root password",
+    passwordHint: "Used once, to install the controller's key. It is not stored.",
+    passwordMaybe: "Leave it empty for a router at factory defaults.",
+    choice: "What should happen to its configuration?",
+    fresh: "Start fresh",
+    freshHint:
+      "Continue with this wizard. Its network, Wi-Fi, DHCP, firewall and system settings are replaced by what you choose here, after a review.",
+    keep: "Keep its configuration",
+    keepHint:
+      "Adopt it read-only, then import its settings as this site's. Nothing changes on the router.",
+    use: "Use this router",
+    adopt: "Adopt and continue",
+    adoptKeep: "Adopt and import",
+    adopting: "Adopting the router",
+    managing: "Turning on management",
+    ready: (name: string) => `${name} is your gateway`,
+    readyHint: "It is adopted and managed: the next steps decide what it runs.",
+    observing: (name: string) => `${name} is adopted, in observe mode`,
+    observingHint:
+      "The wizard changes its settings, so it needs management: the controller installs its transaction tool, which rolls a change back when it cuts the router off.",
+    manage: "Turn on management",
+    offline: "The router is offline. The wizard continues once it is reachable.",
+  },
+  internet: {
+    heading: "Connect to the internet",
+    change: "Choose another ISP",
+    custom: "Enter the settings myself",
+    test: "Test connection",
+    testAgain: "Test again",
+    testHint:
+      "Optional: the test tries these settings on the router and rolls them back. Without it, the apply connects last and undoes only the internet settings if they don't work.",
+  },
+  networks: {
+    heading: "Plan your networks",
+    intro:
+      "The site carves its networks out of one private range. The main network takes any part of it, from a /16 to a /30; guest, IoT and other VLAN networks sit beside it.",
+    space: "Address space",
+    spaceHint: "A private range in CIDR form, such as 10.0.0.0/16.",
+    main: "Main network",
+    mainHint:
+      "The router's address with the network's prefix (10.0.0.1/24, say), the DHCP pool and what it hands out.",
+    others: "Other networks",
+    othersHint:
+      "Guest, IoT, management or any other network on its own VLAN. Each is saved as you go and applied with the rest.",
+    none: "No other networks yet.",
+    add: "Add a network",
+    edit: "Edit",
+    moves: (from: string, to: string) =>
+      `The router is at ${from} now and moves to ${to}. During the apply it answers at both, wired devices are asked to renew their address, and the old one goes once this controller arrived in the new network.`,
+    stays: "The router keeps its address.",
+  },
+  wifi: {
+    heading: "Start your Wi-Fi",
+    intro:
+      "One network on the router's 2.4 and 5 GHz radios, in the main network, with WPA2/WPA3. More networks, the bands and the mesh follow below.",
+    none: "This router has no Wi-Fi radios",
+    noneHint: "Access points you adopt later bring the Wi-Fi.",
+    enable: "Set up a Wi-Fi network",
+    off: "Wi-Fi stays as it is on the router. You can add a network later.",
+    ssid: "Network name (SSID)",
+    passphrase: "Passphrase",
+    passphraseHint: "8 to 63 characters.",
+    passphraseKept:
+      "Saved already. Leave it empty to keep it, or type a new one (8 to 63 characters).",
+    country: "Country",
+    countryHint: "Sets the channels and power the radios may use. It must be where the router is.",
+    pickCountry: "Choose a country",
+    bands: (bands: string) => `On ${bands}.`,
+    sixGhz:
+      "The 6 GHz radio stays off for now: it needs WPA3 alone, which older devices can't join.",
+    others: "Other Wi-Fi networks",
+    othersHint:
+      "A guest or IoT network, one on a schedule, or one for some access points only. Each is saved as you go and applied with the rest.",
+    othersAll: "Wi-Fi networks",
+    othersAllHint:
+      "The access points you adopt carry them. Each is saved as you go and applied with the rest.",
+    noOthers: "No other Wi-Fi networks yet.",
+    add: "Add a Wi-Fi network",
+    edit: "Edit",
+  },
+  security: {
+    heading: "Secure your networks",
+    intro:
+      "Which networks reach which, the ports forwarded from the internet, and UPnP. Each card saves as you go; Continue saves what a card still holds.",
+  },
+  services: {
+    heading: "Choose your services",
+    intro:
+      "Local DNS names, the resolvers the router asks, DNS filtering, dynamic DNS and the router's NTP server. Each card saves as you go; Continue saves what a card still holds.",
+  },
+  system: {
+    heading: "Name your site",
+    intro:
+      "The site's name, country and time zone, when the devices restart and dim their lights, and how the router's SSH answers. Each card saves as you go; Continue saves what a card still holds.",
+  },
+  devices: {
+    heading: "Add your access points",
+    intro:
+      "Optional: the access points you adopt and manage here get the site's networks and Wi-Fi with the same Apply. You can adopt them later under Devices too.",
+    searching: "Looking for devices…",
+    none: "No access points found yet",
+    noneHint:
+      "Connect an access point to one of the router's LAN ports, or to its mesh, and it shows here. One at factory defaults answers at 192.168.1.1, the router's own address until the apply: adopt it under Devices afterwards, or on the router's adoption port.",
+    found: "Found",
+    foundHint:
+      "Choosing a device trusts the SSH host key shown with it. It should match the one the device shows under System → Administration, or on its console.",
+    choose: (name: string) => `Choose ${name}`,
+    role: (name: string) => `${name}'s role`,
+    discovered: "Discovered",
+    waiting: "Waiting for adoption",
+    observed: "Adopted, in observe mode",
+    locked: "Root has a password",
+    password: "Root password",
+    passwordHint:
+      "Used once, for every device chosen, to install the controller's key. Leave it empty for devices at factory defaults or that trust this controller already.",
+    adopt: (count: number) =>
+      count === 1 ? "Adopt and manage 1 device" : `Adopt and manage ${count} devices`,
+    adopting: "Adopting",
+    managing: "Turning on management",
+    managed: "Managed",
+    failed: "Failed",
+    anyway: (count: number) => (count === 1 ? "Adopt it anyway" : `Adopt these ${count} anyway`),
+    anywayHint:
+      "uniwrt is built and tested for OpenWrt 24.10 or later. Some features may not work on an older release.",
+    carried: "Managed access points",
+    carriedHint:
+      "They get the site's networks and Wi-Fi with the router's Apply; the review shows what changes on each.",
+    wait: "Continue once the devices chosen are adopted and managed.",
+  },
+  review: {
+    heading: "Review and apply",
+    intro:
+      "Nothing has changed on the router yet: the steps saved your choices as revisions. This is what applying them does.",
+    router: "Router",
+    internet: "Internet",
+    main: "Main network",
+    others: "Other networks",
+    noOthers: "None",
+    wifi: "Wi-Fi",
+    otherWifi: "Other Wi-Fi",
+    system: "Site",
+    site: (name: string, zone: string) => `${name} · ${zone}`,
+    aps: "Access points",
+    noDevices: "None",
+    device: (name: string, role: string, managed: boolean) =>
+      managed ? `${name} · ${role}` : `${name} · ${role} · observe mode, not changed`,
+    noWifi: "Not set up",
+    wifiOn: (ssid: string, bands: string, country: string) => `${ssid} on ${bands} · ${country}`,
+    addressesOf: (subnet: string, router: string) => `${subnet}, router at ${router}`,
+    message: "First-run setup",
+    check: "Check with the router",
+    checking: "Saving the plan and checking it with the router…",
+    checked: (revision: number) => `Saved as revision ${revision} and checked with the router.`,
+    refused: "The router can't take this plan",
+    warnings: "Worth knowing",
+    details: "Every change, line by line",
+    movesTitle: "This network is renumbered",
+    movesHint:
+      "Wired devices move within a minute; Wi-Fi devices and those behind a switch once their lease renews (reconnect them to hurry it). If this page stops updating, the device you are on or the controller got a new address: reconnect, then open the controller again.",
+    apply: "Apply",
+    applying: "Applying…",
+    again: "Check again",
+    toInternet: "Change the internet settings",
+    done: "Your router is set up",
+    doneHint: (name: string, host: string) =>
+      `${name} runs your network now, at ${host}. Next: adopt your access points under Devices.`,
+    doneWan:
+      "The network is set up, but the internet settings didn't work and were undone. Fix them and apply again; everything else stays.",
+    dashboard: "Open the dashboard",
+    devices: "Adopt access points",
+  },
+  errors: {
+    space: "Enter a range in CIDR form, such as 10.0.0.0/16.",
+    spaceSize: "Use a range between /8 and /24.",
+    spacePrivate: "Use a private range: 10.x.x.x, 172.16–31.x.x or 192.168.x.x.",
+    mainSize: "Use a prefix between /16 and /30, such as 10.0.0.1/24.",
+    mainOutside: (space: string) => `The network must sit inside the address space ${space}.`,
+    ssid: "Enter a name of up to 32 bytes.",
+    passphrase: "Use 8 to 63 characters.",
+    country: "Choose the country the router is in.",
+  },
+  rootPassword: {
+    title: "Root password",
+    hint: "The password the controller keeps for this device's root, for emergencies when SSH with the controller's key isn't possible. Viewing it is recorded in the audit log.",
+    show: "Show root password",
+    hide: "Hide",
+    copy: "Copy",
+    copied: "Copied",
+    none: "The vault keeps no root password for this device: it was adopted with its own, which wasn't remembered.",
+  },
+} as const;

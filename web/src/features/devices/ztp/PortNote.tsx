@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/solid-query";
 import { Show, useContext } from "solid-js";
 import { api } from "../../../lib/api";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
+import * as strings from "../strings";
 
 const t = strings.adoptionPort;
 

@@ -6,7 +6,7 @@ import { api, errorText } from "../../lib/api";
 import { createClientsView } from "../../lib/clientList";
 import { clientName } from "../../lib/clients";
 import type { Live } from "../../lib/live";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { showToast } from "../../ui/Toast";
 
 /** The tile behind an alert's icon, tinted by its level. */

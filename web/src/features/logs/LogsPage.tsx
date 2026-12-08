@@ -7,7 +7,6 @@ import type { LogSources } from "../../api/gen/LogSources";
 import { api } from "../../lib/api";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
-import { strings } from "../../lib/strings";
 import { StatusDot } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
@@ -30,6 +29,7 @@ import {
   parseParams,
   rangeParams,
 } from "./query";
+import * as strings from "./strings";
 import { Toolbar } from "./Toolbar";
 import { createLogTail, MAX_RECORDS } from "./tail";
 

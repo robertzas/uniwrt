@@ -3,10 +3,10 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { LogPattern } from "../../api/gen/LogPattern";
 import type { LogRecord } from "../../api/gen/LogRecord";
 import { api } from "../../lib/api";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { LogRow, type SourceLabel } from "./LogRow";
+import * as strings from "./strings";
 
 const t = strings.logs.contextDialog;
 /** Lines before and after the entry: the first view, then each "Show more". */

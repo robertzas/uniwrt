@@ -2,7 +2,6 @@ import { Lightbulb, Search, Server, SquareTerminal, X, ZoomOut } from "lucide";
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { Severity } from "../../api/gen/Severity";
 import { formatDateTime } from "../../lib/format";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 import { Segmented } from "../../ui/Segmented";
@@ -10,6 +9,7 @@ import { Picker, type PickerGroup } from "./Picker";
 import { type Filter, isFiltered, type LogPreset, type LogRange, logPresets } from "./query";
 import { SavedSearches } from "./SavedSearches";
 import { isSeverity, SEVERITIES } from "./severity";
+import * as strings from "./strings";
 
 const t = strings.logs;
 /** How long typing pauses before the search runs. */

@@ -2,7 +2,7 @@ import { createUniqueId, For, Show } from "solid-js";
 import type { EventLevel } from "../../../api/gen/EventLevel";
 import type { NodeSummary } from "../../../api/gen/NodeSummary";
 import { LEVELS } from "../../../lib/events";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Checkbox } from "../../../ui/Checkbox";
 import { FormField, SELECT } from "../../../ui/FormField";
 import { Segmented } from "../../../ui/Segmented";

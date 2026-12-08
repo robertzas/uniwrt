@@ -1,5 +1,5 @@
 import { Show } from "solid-js";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { type HeatGrid, Heatmap, type Stop } from "../../../viz/floorplan/Heatmap";
 import type { PlanFrame } from "../../../viz/floorplan/PlanCanvas";
 import type { Grid, Suggestion } from "./model";

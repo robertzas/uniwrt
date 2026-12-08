@@ -1,7 +1,7 @@
 import { RotateCw } from "lucide";
 import { Show } from "solid-js";
 import type { Job } from "../../api/gen/Job";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { JobNodes } from "../../ui/JobNodes";

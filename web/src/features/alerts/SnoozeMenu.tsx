@@ -3,7 +3,7 @@ import { BellOff } from "lucide";
 import { createSignal, For, Show } from "solid-js";
 import { api, errorText } from "../../lib/api";
 import { formatDuration } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Icon } from "../../ui/Icon";
 import { showToast } from "../../ui/Toast";
 import { SNOOZES, snooze } from "./maintenance";

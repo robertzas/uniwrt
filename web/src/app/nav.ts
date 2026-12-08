@@ -19,7 +19,7 @@ import {
   Wifi,
 } from "lucide";
 import { isHelpPath } from "../lib/help";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import type { IconNode } from "../ui/Icon";
 
 export interface NavItem {

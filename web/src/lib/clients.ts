@@ -18,7 +18,7 @@ import {
 import type { Client } from "../api/gen/Client";
 import type { ClientKind } from "../api/gen/ClientKind";
 import type { Connection } from "../api/gen/Connection";
-import { strings } from "./strings";
+import * as strings from "./strings";
 
 /** The icon of each kind of client (lucide data, rendered by `ui/Icon`). */
 export const kindIcons: Record<ClientKind, typeof Laptop> = {

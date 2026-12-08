@@ -3,7 +3,7 @@ import { Dynamic } from "@solidjs/web";
 import { KeyRound, LogOut } from "lucide";
 import { type Component, createSignal, Show, useContext } from "solid-js";
 import { SessionContext } from "../lib/session";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Button } from "../ui/Button";
 
 /**

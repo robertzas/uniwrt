@@ -6,7 +6,7 @@ import { AuthFrame, SignIn } from "../features/auth/SignIn";
 import { api, onSessionEnded } from "../lib/api";
 import { createLive, LiveContext } from "../lib/live";
 import { type Session, SessionContext } from "../lib/session";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { LiveSocket } from "../lib/ws";
 import { Button } from "../ui/Button";
 import { createAppRouter, SETUP_PATH } from "./routes";

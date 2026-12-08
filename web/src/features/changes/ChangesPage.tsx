@@ -17,7 +17,7 @@ import { lastApplied } from "../../lib/config";
 import { createJobsView } from "../../lib/jobs";
 import { LiveContext } from "../../lib/live";
 import { SessionContext } from "../../lib/session";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";

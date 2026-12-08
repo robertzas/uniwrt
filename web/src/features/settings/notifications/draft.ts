@@ -13,7 +13,7 @@ import type { Placeholder } from "../../../api/gen/Placeholder";
 import type { SecretsInput } from "../../../api/gen/SecretsInput";
 import type { SmtpSecurity } from "../../../api/gen/SmtpSecurity";
 import type { WebhookFormat } from "../../../api/gen/WebhookFormat";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { checkTemplate, STARTER } from "./template";
 
 const t = strings.settings.notifications.check;

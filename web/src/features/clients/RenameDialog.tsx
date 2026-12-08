@@ -1,10 +1,10 @@
 import { createEffect, createSignal } from "solid-js";
 import { ApiError, api } from "../../lib/api";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
 import { TextField } from "../../ui/TextField";
 import { showToast } from "../../ui/Toast";
+import * as strings from "./strings";
 
 const r = strings.client.renameDialog;
 

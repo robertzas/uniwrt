@@ -10,7 +10,6 @@ import { formatDateTime } from "../../../lib/format";
 import { LiveContext } from "../../../lib/live";
 import { nextTime, spanText, timeOf, timeText, zonedText } from "../../../lib/schedule";
 import { saveSite } from "../../../lib/site";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Checkbox } from "../../../ui/Checkbox";
@@ -18,6 +17,7 @@ import { RequestError } from "../../../ui/JobOutcome";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { Segmented } from "../../../ui/Segmented";
 import { WeeklyTimeField } from "../../../ui/WeeklyTimeField";
+import * as strings from "../strings";
 import {
   entryOf,
   type NodeSchedulesDraft,

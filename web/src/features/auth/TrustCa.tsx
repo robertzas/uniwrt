@@ -2,7 +2,7 @@ import { Download, ShieldCheck } from "lucide";
 import { createSignal, Match, Show, Switch } from "solid-js";
 import type { TlsInfo } from "../../api/gen/TlsInfo";
 import { api, CA_URL } from "../../lib/api";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Icon } from "../../ui/Icon";
 
 const t = strings.auth.trust;

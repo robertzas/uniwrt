@@ -2,7 +2,7 @@ import { Download, TriangleAlert } from "lucide";
 import { createSignal, For, Show } from "solid-js";
 import { api, errorText } from "../../../lib/api";
 import { saveFile } from "../../../lib/download";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";

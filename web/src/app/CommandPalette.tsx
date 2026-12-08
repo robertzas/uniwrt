@@ -1,6 +1,6 @@
 import { CornerDownLeft, Search } from "lucide";
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { Kbd } from "../ui/Kbd";

@@ -2,7 +2,7 @@ import type { Client } from "../../api/gen/Client";
 import type { Issue } from "../../api/gen/Issue";
 import type { Network } from "../../api/gen/Network";
 import type { Wlan } from "../../api/gen/Wlan";
-import { strings } from "../../lib/strings";
+import * as strings from "./strings";
 
 const t = strings.wifi;
 

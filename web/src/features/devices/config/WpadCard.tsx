@@ -7,13 +7,13 @@ import type { NodeFacts } from "../../../api/gen/NodeFacts";
 import { api, errorText } from "../../../lib/api";
 import { createJobsView } from "../../../lib/jobs";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
 import { Icon } from "../../../ui/Icon";
 import { JobSteps } from "../../../ui/JobSteps";
 import { showToast } from "../../../ui/Toast";
+import * as strings from "../strings";
 
 const w = strings.device.wpad;
 

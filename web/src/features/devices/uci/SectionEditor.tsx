@@ -1,10 +1,10 @@
 import { Plus, Trash2, Undo2 } from "lucide";
 import { createSignal, For, Show, untrack } from "solid-js";
 import type { UciTreeSection } from "../../../api/gen/UciTreeSection";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { RequestError } from "../../../ui/JobOutcome";
 import { TextField } from "../../../ui/TextField";
+import * as strings from "../strings";
 import { deltaOf, draftOf, isEmpty, newOption, type OptionDraft } from "./draft";
 import type { SectionDelta } from "./edits";
 import { isMaskedOption, isUciName, isUciType } from "./uci";

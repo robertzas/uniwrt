@@ -5,11 +5,11 @@ import type { Node } from "../../../api/gen/Node";
 import type { ZtpApproval } from "../../../api/gen/ZtpApproval";
 import { api, errorText } from "../../../lib/api";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
+import * as strings from "../strings";
 
 const t = strings.device.lifecycle.awaiting;
 

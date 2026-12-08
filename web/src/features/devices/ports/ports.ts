@@ -4,7 +4,7 @@ import type { NodeRole } from "../../../api/gen/NodeRole";
 import type { PortConfig } from "../../../api/gen/PortConfig";
 import type { SiteConfig } from "../../../api/gen/SiteConfig";
 import { withNode } from "../../../lib/site";
-import { strings } from "../../../lib/strings";
+import * as strings from "../strings";
 
 const t = strings.ports;
 

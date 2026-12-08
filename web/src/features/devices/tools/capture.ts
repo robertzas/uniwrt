@@ -4,7 +4,7 @@
  * valid file.
  */
 import type { CaptureQuery } from "../../../api/gen/CaptureQuery";
-import { strings } from "../../../lib/strings";
+import * as strings from "../strings";
 import { isIfname } from "./draft";
 
 const e = strings.device.tools.capture.errors;

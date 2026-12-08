@@ -14,12 +14,12 @@ import type { DiscoveryReport } from "../../../api/gen/DiscoveryReport";
 import { api } from "../../../lib/api";
 import { adoptionOf, type JobsState } from "../../../lib/jobs";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
 import { Badge, StatusDot } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Checkbox } from "../../../ui/Checkbox";
 import { Icon } from "../../../ui/Icon";
+import * as strings from "../strings";
 import { discoveredName } from "./BatchDialog";
 
 const d = strings.discovered;

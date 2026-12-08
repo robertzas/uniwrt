@@ -4,7 +4,7 @@ import type { NodeSummary } from "../../../api/gen/NodeSummary";
 import type { NotifierView } from "../../../api/gen/NotifierView";
 import type { Placeholder } from "../../../api/gen/Placeholder";
 import { api, errorText } from "../../../lib/api";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
 import { Dialog } from "../../../ui/Dialog";

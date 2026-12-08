@@ -4,7 +4,7 @@ import type { NodeSummary } from "../../api/gen/NodeSummary";
 import type { Names } from "../../lib/alerts";
 import { isLevel, LEVELS } from "../../lib/events";
 import type { Live } from "../../lib/live";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";

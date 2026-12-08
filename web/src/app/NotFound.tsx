@@ -1,6 +1,6 @@
 import { SearchX } from "lucide";
 import { onSettled } from "solid-js";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { EmptyState } from "../ui/EmptyState";
 
 export function NotFound() {

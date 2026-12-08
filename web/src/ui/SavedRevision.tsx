@@ -1,6 +1,6 @@
 import { CircleCheck } from "lucide";
 import { Show } from "solid-js";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Icon } from "./Icon";
 import { useStaged } from "./staging";
 

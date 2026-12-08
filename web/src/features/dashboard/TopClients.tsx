@@ -3,7 +3,7 @@ import { createMemo, For, Show } from "solid-js";
 import type { Client } from "../../api/gen/Client";
 import { clientName, kindIcons, upstreamName } from "../../lib/clients";
 import { formatBitrate } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Card, CardHeader } from "../../ui/Card";
 import { Icon } from "../../ui/Icon";
 import { topClients } from "./health";

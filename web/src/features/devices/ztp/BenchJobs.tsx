@@ -3,11 +3,11 @@ import { For, Match, Show, Switch } from "solid-js";
 import type { Job } from "../../../api/gen/Job";
 import type { JobId } from "../../../api/gen/JobId";
 import type { JobsState } from "../../../lib/jobs";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Icon } from "../../../ui/Icon";
 import { JobSuccessNote } from "../../../ui/JobOutcome";
 import { JobSteps } from "../../../ui/JobSteps";
+import * as strings from "../strings";
 
 const t = strings.ztp.bench;
 

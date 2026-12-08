@@ -5,7 +5,7 @@ import { ApiError, api, errorText } from "../../../lib/api";
 import { countries } from "../../../lib/countries";
 import { LiveContext } from "../../../lib/live";
 import { saveSite } from "../../../lib/site";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { FormField, SELECT } from "../../../ui/FormField";

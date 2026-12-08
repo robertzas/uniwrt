@@ -8,7 +8,7 @@ import { clientName } from "../../lib/clients";
 import { formatDateTime } from "../../lib/format";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";

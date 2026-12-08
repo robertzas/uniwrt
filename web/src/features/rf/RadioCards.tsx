@@ -5,7 +5,7 @@ import type { RadioReport } from "../../api/gen/RadioReport";
 import type { RadioScan } from "../../api/gen/RadioScan";
 import { formatDbm, formatPercent, NONE } from "../../lib/format";
 import { busyTone, CROWDING_TONE, crowding, relative } from "../../lib/rf";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge, StatusDot } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";

@@ -7,7 +7,7 @@ import { formatDateTime } from "../../lib/format";
 import { createJobsView } from "../../lib/jobs";
 import { LiveContext } from "../../lib/live";
 import { createRollouts, isActive } from "../../lib/rollouts";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";

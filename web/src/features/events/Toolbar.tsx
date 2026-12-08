@@ -4,7 +4,7 @@ import type { EventCategory } from "../../api/gen/EventCategory";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import { CATEGORIES, categoryIcons, isLevel, LEVELS } from "../../lib/events";
 import { formatDateTime } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 import { Segmented } from "../../ui/Segmented";

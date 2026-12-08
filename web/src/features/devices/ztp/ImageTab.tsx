@@ -14,12 +14,12 @@ import type { ImageBuild } from "../../../api/gen/ImageBuild";
 import { api, errorText } from "../../../lib/api";
 import { followBuild } from "../../../lib/firmware";
 import { formatBytes } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { FormField, INPUT, SELECT } from "../../../ui/FormField";
 import { Icon } from "../../../ui/Icon";
 import { BuildFailed, BuildRunning, ImageRow } from "../../../ui/ImageBuild";
 import { JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
+import * as strings from "../strings";
 import { matchProfiles, packageChanges } from "./image";
 import { RolePicker } from "./ZtpDialogs";
 

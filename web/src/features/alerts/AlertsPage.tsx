@@ -10,7 +10,7 @@ import {
 } from "solid-js";
 import { LiveContext } from "../../lib/live";
 import { SessionContext } from "../../lib/session";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Tab, TabList, TabPanel, Tabs } from "../../ui/Tabs";
 import { ActiveTab } from "./ActiveTab";
 import { HistoryTab } from "./HistoryTab";

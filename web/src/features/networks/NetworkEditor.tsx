@@ -3,7 +3,7 @@ import type { Network } from "../../api/gen/Network";
 import type { SiteView } from "../../api/gen/SiteView";
 import { ApiError, errorText } from "../../lib/api";
 import { saveSite } from "../../lib/site";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
 import { RequestError } from "../../ui/JobOutcome";

@@ -7,7 +7,7 @@ import type { NodeSummary } from "../../api/gen/NodeSummary";
 import { parseAddress } from "../../features/devices/adopt/address";
 import { api, errorText } from "../../lib/api";
 import type { JobsState } from "../../lib/jobs";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";

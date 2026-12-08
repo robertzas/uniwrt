@@ -3,7 +3,7 @@ import { createSignal, Show } from "solid-js";
 import type { Blocking } from "../../../api/gen/Blocking";
 import { errorText } from "../../../lib/api";
 import { saveSite } from "../../../lib/site";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { canList, listedOf, withListed } from "./dnsStats";

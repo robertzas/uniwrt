@@ -2,7 +2,7 @@ import type { Blocking } from "../../../api/gen/Blocking";
 import type { DnsOutcome } from "../../../api/gen/DnsOutcome";
 import type { DnsStats } from "../../../api/gen/DnsStats";
 import { isDnsName } from "../../../lib/names";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import type { Tone } from "../../../ui/Badge";
 import { MAX_DOMAINS } from "./blocking";
 

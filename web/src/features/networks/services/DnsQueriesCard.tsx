@@ -12,7 +12,7 @@ import type { SiteView } from "../../../api/gen/SiteView";
 import { api, type DnsQueryFilter } from "../../../lib/api";
 import { clientName } from "../../../lib/clients";
 import { formatCount, NONE } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { RequestError } from "../../../ui/JobOutcome";

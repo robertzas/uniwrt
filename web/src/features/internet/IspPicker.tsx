@@ -1,7 +1,7 @@
 import { Search } from "lucide";
 import { createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { Preset } from "../../api/gen/Preset";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge, type Tone } from "../../ui/Badge";
 import { FormField, INPUT } from "../../ui/FormField";
 import { Icon } from "../../ui/Icon";

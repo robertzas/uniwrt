@@ -3,13 +3,13 @@ import { Bookmark, BookmarkPlus, Check, Trash2 } from "lucide";
 import { createSignal, For, onSettled, Show } from "solid-js";
 import type { SavedSearch } from "../../api/gen/SavedSearch";
 import { ApiError, api } from "../../lib/api";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";
 import { TextField } from "../../ui/TextField";
 import { showToast } from "../../ui/Toast";
 import { type Filter, isFiltered, sameFilter, savedFilter } from "./query";
+import * as strings from "./strings";
 
 const t = strings.logs.saved;
 

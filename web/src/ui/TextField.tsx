@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { CircleAlert, Eye, EyeOff } from "lucide";
 import { createSignal, createUniqueId, Show } from "solid-js";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Icon } from "./Icon";
 
 export interface TextFieldProps {

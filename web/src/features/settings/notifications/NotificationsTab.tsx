@@ -4,7 +4,7 @@ import type { NodeSummary } from "../../../api/gen/NodeSummary";
 import type { NotifierList } from "../../../api/gen/NotifierList";
 import type { NotifierView } from "../../../api/gen/NotifierView";
 import { api, errorText } from "../../../lib/api";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card } from "../../../ui/Card";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";

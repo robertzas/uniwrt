@@ -1,5 +1,5 @@
 import { createUniqueId, For, Show } from "solid-js";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Checkbox } from "../../ui/Checkbox";
 import { FormField, INPUT } from "../../ui/FormField";
 import { TextField } from "../../ui/TextField";

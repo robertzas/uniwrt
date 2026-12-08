@@ -18,7 +18,7 @@ import {
   releaseSupported,
   tightTmp,
 } from "./firmware";
-import { strings } from "./strings";
+import * as strings from "./strings";
 
 const offer = (release: string, kind: "update" | "branch", profile: string | null = "p") =>
   ({ release, kind, notes: "", profile, image_bytes: 10e6 }) satisfies FirmwareOffer;

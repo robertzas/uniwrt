@@ -7,7 +7,6 @@ import { formatDuration, formatPercent, NONE } from "../../lib/format";
 import { createJobsView } from "../../lib/jobs";
 import { LiveContext } from "../../lib/live";
 import { SessionContext } from "../../lib/session";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
@@ -19,6 +18,7 @@ import { DiscoveredCard } from "./adopt/DiscoveredCard";
 import { RebootDialog } from "./reboot/RebootDialog";
 import { canReboot } from "./reboot/reboot";
 import { ModeBadge, StatusBadge } from "./status";
+import * as strings from "./strings";
 import { ZtpCard } from "./ztp/ZtpCard";
 
 const c = strings.devices.columns;

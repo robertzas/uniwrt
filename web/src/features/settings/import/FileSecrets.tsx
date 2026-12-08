@@ -2,7 +2,7 @@ import { For, Show } from "solid-js";
 import type { Issue } from "../../../api/gen/Issue";
 import type { SecretImport } from "../../../api/gen/SecretImport";
 import type { SecretSource } from "../../../api/gen/SecretSource";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Card, CardHeader } from "../../../ui/Card";
 import { TextField } from "../../../ui/TextField";

@@ -4,11 +4,11 @@ import type { VpnPeer } from "../../api/gen/VpnPeer";
 import type { VpnPeerConfig } from "../../api/gen/VpnPeerConfig";
 import { api, errorText } from "../../lib/api";
 import { saveFile } from "../../lib/download";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { RequestError } from "../../ui/JobOutcome";
 import { QrCode } from "../../ui/QrCode";
+import * as strings from "./strings";
 
 const t = strings.vpn.wireguard.config;
 

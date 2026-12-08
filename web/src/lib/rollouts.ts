@@ -6,7 +6,7 @@ import type { RolloutState } from "../api/gen/RolloutState";
 import type { UpgradeChoice } from "../api/gen/UpgradeChoice";
 import { api, errorText } from "./api";
 import { type FirmwareRow, openwrtSource } from "./firmware";
-import { strings } from "./strings";
+import * as strings from "./strings";
 
 const r = strings.firmware.rollouts.dialog;
 

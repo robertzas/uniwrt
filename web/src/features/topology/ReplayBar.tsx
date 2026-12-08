@@ -1,7 +1,7 @@
 import { History, Radio, RotateCw, TriangleAlert } from "lucide";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { formatDuration, formatTime } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 import type { Replay } from "./replay";

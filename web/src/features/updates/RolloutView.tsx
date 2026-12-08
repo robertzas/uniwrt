@@ -10,7 +10,7 @@ import { api, errorText } from "../../lib/api";
 import { clockText, formatDateTime, formatDuration } from "../../lib/format";
 import type { JobsState } from "../../lib/jobs";
 import { choiceShort } from "../../lib/rollouts";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge, StatusDot, type Tone } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { JobErrorNote, RequestError } from "../../ui/JobOutcome";

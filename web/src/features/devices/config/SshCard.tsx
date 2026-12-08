@@ -7,13 +7,13 @@ import type { SshHardening } from "../../../api/gen/SshHardening";
 import { api, errorText } from "../../../lib/api";
 import { LiveContext } from "../../../lib/live";
 import { saveSite } from "../../../lib/site";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Checkbox } from "../../../ui/Checkbox";
 import { RequestError } from "../../../ui/JobOutcome";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { useHeldEdit } from "../../../ui/staging";
+import * as strings from "../strings";
 import { managedOf } from "./packages";
 import { managementNetwork, sshNow, sshOf, withSsh } from "./ssh";
 

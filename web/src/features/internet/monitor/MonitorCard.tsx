@@ -3,7 +3,7 @@ import { Activity, CircleAlert } from "lucide";
 import { createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { api } from "../../../lib/api";
 import { formatDuration, formatTime } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";

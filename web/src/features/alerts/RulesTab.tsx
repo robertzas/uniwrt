@@ -5,7 +5,7 @@ import type { RuleView } from "../../api/gen/RuleView";
 import type { Names } from "../../lib/alerts";
 import { api, errorText } from "../../lib/api";
 import { levelTones } from "../../lib/events";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";

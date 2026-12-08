@@ -16,7 +16,7 @@ import type { NodeRole } from "../../api/gen/NodeRole";
 import type { PlanAction } from "../../api/gen/PlanAction";
 import type { PlanIssue } from "../../api/gen/PlanIssue";
 import { formatDuration } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge, type Tone } from "../../ui/Badge";
 import { Card } from "../../ui/Card";
 import { Icon, type IconNode } from "../../ui/Icon";

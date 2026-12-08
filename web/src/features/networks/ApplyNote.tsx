@@ -1,6 +1,6 @@
 import { For } from "solid-js";
 import type { Purpose } from "../../api/gen/Purpose";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 
 const t = strings.networks.editor.applyNote;
 

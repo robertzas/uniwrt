@@ -15,11 +15,11 @@ import type { NodeFacts } from "../../../api/gen/NodeFacts";
 import type { OptionalToolStatus } from "../../../api/gen/OptionalToolStatus";
 import { api, errorText } from "../../../lib/api";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { FormField, INPUT, SELECT } from "../../../ui/FormField";
 import { Segmented } from "../../../ui/Segmented";
+import * as strings from "../strings";
 import {
   cablePorts,
   type Draft,

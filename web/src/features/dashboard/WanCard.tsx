@@ -4,7 +4,7 @@ import type { NodeId } from "../../api/gen/NodeId";
 import type { SpeedTest } from "../../api/gen/SpeedTest";
 import { api } from "../../lib/api";
 import { formatBitrate, formatDuration, formatRate, NONE } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
 import { ChartToolbar, exploreHref } from "../../viz/timeseries/ChartToolbar";

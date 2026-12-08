@@ -5,7 +5,7 @@ import type { ImageStatus } from "../../api/gen/ImageStatus";
 import type { MirrorSettings } from "../../api/gen/MirrorSettings";
 import { api, errorText } from "../../lib/api";
 import { formatBytes, formatDateTime, NONE } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";

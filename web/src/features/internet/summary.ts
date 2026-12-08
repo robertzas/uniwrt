@@ -1,7 +1,7 @@
 import type { Job } from "../../api/gen/Job";
 import type { Preset } from "../../api/gen/Preset";
 import type { WanConfig } from "../../api/gen/WanConfig";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 
 const t = strings.internet;
 

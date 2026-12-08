@@ -2,7 +2,7 @@ import { SegmentedControl } from "@kobalte/core/segmented-control";
 import { Monitor, Moon, Sun } from "lucide";
 import { For } from "solid-js";
 import { isThemePreference, setThemePreference, themePreference } from "../lib/appearance";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Icon } from "../ui/Icon";
 
 const options = [

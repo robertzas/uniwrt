@@ -3,8 +3,8 @@ import type { RawValue } from "../../../api/gen/RawValue";
 import type { SiteConfig } from "../../../api/gen/SiteConfig";
 import type { UciTreePackage } from "../../../api/gen/UciTreePackage";
 import type { Value } from "../../../api/gen/Value";
-import { strings } from "../../../lib/strings";
 import { entryOf } from "../config/schedules";
+import * as strings from "../strings";
 import { holds, sameValue } from "./uci";
 
 const e = strings.device.uci.errors;

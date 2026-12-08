@@ -4,8 +4,8 @@ import { describeEvent, type Names } from "../../lib/events";
 import { formatDateTime } from "../../lib/format";
 import { LiveContext } from "../../lib/live";
 import { createSteering, outcomeCounts, outcomeOf, outcomeTones } from "../../lib/steering";
-import { strings } from "../../lib/strings";
 import { Card, CardHeader } from "../../ui/Card";
+import * as strings from "./strings";
 
 const t = strings.device.steering;
 const DAY_MS = 86_400_000;

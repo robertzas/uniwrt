@@ -1,6 +1,6 @@
 import { ExternalLink } from "lucide";
 import { For, Show } from "solid-js";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Icon } from "../../ui/Icon";
 import { comboError } from "./check";
 import { AdvancedFields, FieldGrid } from "./WanFields";

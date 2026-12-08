@@ -3,7 +3,7 @@ import type { Medium } from "../../api/gen/Medium";
 import type { TopoEdge } from "../../api/gen/TopoEdge";
 import type { TopoKind } from "../../api/gen/TopoKind";
 import type { TopoNode } from "../../api/gen/TopoNode";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import type { Graph } from "./graph";
 
 /**

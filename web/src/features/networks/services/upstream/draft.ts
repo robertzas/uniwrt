@@ -2,7 +2,7 @@ import type { DohResolver } from "../../../../api/gen/DohResolver";
 import type { DotResolver } from "../../../../api/gen/DotResolver";
 import type { EncryptedResolver } from "../../../../api/gen/EncryptedResolver";
 import type { Upstream } from "../../../../api/gen/Upstream";
-import { strings } from "../../../../lib/strings";
+import * as strings from "../../../../lib/strings";
 import { dohHost } from "./check";
 import {
   DOH_PRESETS,

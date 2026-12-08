@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 import { api, errorText } from "../../../lib/api";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { RequestError } from "../../../ui/JobOutcome";

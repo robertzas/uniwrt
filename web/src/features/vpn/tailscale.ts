@@ -4,8 +4,8 @@ import type { Tailscale } from "../../api/gen/Tailscale";
 import type { TailscaleStatus } from "../../api/gen/TailscaleStatus";
 import { cidr, subnetText } from "../../lib/ipv4";
 import { isHostname } from "../../lib/names";
-import { strings } from "../../lib/strings";
 import type { Tone } from "../../ui/Badge";
+import * as strings from "./strings";
 
 const t = strings.vpn.tailscale;
 const e = t.errors;

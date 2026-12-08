@@ -2,9 +2,9 @@ import { For, Show } from "solid-js";
 import type { TailscaleFacts } from "../../api/gen/TailscaleFacts";
 import type { TailscalePeerFacts } from "../../api/gen/TailscalePeerFacts";
 import { formatBytes, formatDuration } from "../../lib/format";
-import { strings } from "../../lib/strings";
 import { Badge, StatusDot } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
+import * as strings from "./strings";
 
 const t = strings.vpn.tailscale.peers;
 

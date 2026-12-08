@@ -14,7 +14,7 @@ import type { HelpPanelProps } from "../features/help/HelpPanel";
 import { currentSkin } from "../lib/appearance";
 import { HELP_INDEX, type HelpTopic, helpTopic, isHelpPath } from "../lib/help";
 import { isPaletteShortcut } from "../lib/platform";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Button } from "../ui/Button";
 import { Drawer } from "../ui/Dialog";
 import { Toaster } from "../ui/Toast";

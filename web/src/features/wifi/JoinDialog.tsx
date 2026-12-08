@@ -1,12 +1,12 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import type { Wlan } from "../../api/gen/Wlan";
 import { api, errorText } from "../../lib/api";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { RequestError } from "../../ui/JobOutcome";
 import { QrCode } from "../../ui/QrCode";
 import { joinCode, needsPassphrase, wlanModes } from "./draft";
+import * as strings from "./strings";
 
 const t = strings.wifi.qr;
 

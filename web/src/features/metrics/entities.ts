@@ -6,7 +6,7 @@ import {
   type Names,
   parseEntity,
 } from "../../lib/entities";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 
 export {
   type Entity,

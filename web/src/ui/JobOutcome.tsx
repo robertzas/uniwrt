@@ -1,6 +1,6 @@
 import { CircleCheck, TriangleAlert } from "lucide";
 import { Show } from "solid-js";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Icon } from "./Icon";
 
 /** Why a job failed, as the API says it (`JobError`; ui/ imports no API types). */

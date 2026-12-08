@@ -7,7 +7,7 @@
 import type { Change } from "../../../api/gen/Change";
 import type { ChangeOp } from "../../../api/gen/ChangeOp";
 import type { RevisionMeta } from "../../../api/gen/RevisionMeta";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 
 const t = strings.settings.revisions;
 

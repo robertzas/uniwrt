@@ -1,9 +1,9 @@
 import * as Popover from "@kobalte/core/popover";
 import { ChevronDown, Search } from "lucide";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { strings } from "../../lib/strings";
 import { Checkbox } from "../../ui/Checkbox";
 import { Icon, type IconNode } from "../../ui/Icon";
+import * as strings from "./strings";
 
 const t = strings.logs.picker;
 

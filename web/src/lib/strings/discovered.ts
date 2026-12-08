@@ -1,0 +1,23 @@
+export const discovered = {
+  title: "Discovered",
+  description: "OpenWrt devices your adopted nodes see that are not adopted yet.",
+  scanning: "Scanning",
+  adoptSelected: (count: number) => `Adopt ${count} selected`,
+  select: (name: string) => `Select ${name}`,
+  adopt: "Adopt",
+  adopting: "Adopting",
+  noAddress: "No address known",
+  noAddressHint: "Seen only on the mesh. Adopt it by address once you know it.",
+  noKey: "No host key read",
+  unreachable: "SSH unreachable",
+  probing: "Probing",
+  seenBy: (name: string) => `Seen by ${name}`,
+  source: { lease: "DHCP lease", neighbor: "LAN neighbor", mesh: "Mesh" },
+  columns: {
+    device: "Device",
+    address: "IP address",
+    seen: "Seen",
+    ssh: "SSH",
+    fingerprint: "Host key",
+  },
+} as const;

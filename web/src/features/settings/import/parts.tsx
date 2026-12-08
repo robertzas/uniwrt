@@ -1,7 +1,7 @@
 import { useNavigate } from "@solidjs/router";
 import { CircleCheck } from "lucide";
 import { createSignal, For, Show } from "solid-js";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";

@@ -1,7 +1,7 @@
 import type { Backup } from "../../../api/gen/Backup";
 import type { Job } from "../../../api/gen/Job";
 import { formatBytes, formatDateTime } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
+import * as strings from "../strings";
 
 const b = strings.device.backups;
 

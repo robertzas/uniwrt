@@ -6,8 +6,8 @@ import type { PortRange } from "../../api/gen/PortRange";
 import type { SiteConfig } from "../../api/gen/SiteConfig";
 import { clientName } from "../../lib/clients";
 import { cidr, formatIpv4, ipv4, subnetText } from "../../lib/ipv4";
-import { strings } from "../../lib/strings";
 import type { HostChoice } from "./ForwardDialog";
+import * as strings from "./strings";
 
 const e = strings.security.forward.errors;
 

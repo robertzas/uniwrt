@@ -4,13 +4,13 @@ import type { NodeFacts } from "../../../api/gen/NodeFacts";
 import type { SiteView } from "../../../api/gen/SiteView";
 import { errorText } from "../../../lib/api";
 import { saveSite } from "../../../lib/site";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { FormField, SELECT } from "../../../ui/FormField";
 import { RequestError } from "../../../ui/JobOutcome";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { TextField } from "../../../ui/TextField";
+import * as strings from "../strings";
 import { ADOPTION_ADDRESS, addressError, adoptionPorts, withAdoptionPort } from "./adoption";
 
 const t = strings.adoptionPort;

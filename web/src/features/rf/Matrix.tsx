@@ -3,7 +3,7 @@ import type { BandReport } from "../../api/gen/BandReport";
 import type { MatrixEntry } from "../../api/gen/MatrixEntry";
 import { formatDbm } from "../../lib/format";
 import { linkTone } from "../../lib/rf";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import type { Tone } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
 

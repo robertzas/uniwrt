@@ -3,11 +3,11 @@ import { For, Show } from "solid-js";
 import type { Band } from "../../api/gen/Band";
 import type { Wlan } from "../../api/gen/Wlan";
 import { spanText } from "../../lib/schedule";
-import { strings } from "../../lib/strings";
 import { Badge, type Tone } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 import { needsPassphrase, wlanModes } from "./draft";
+import * as strings from "./strings";
 
 const t = strings.wifi;
 
@@ -33,7 +33,7 @@ export function BandChip(props: { band: Band }) {
   return (
     <span class="inline-flex items-center gap-1.5 rounded-control border border-edge px-1.5 py-0.5 text-[11px] text-fg-muted">
       <span class={["size-2 rounded-full", BAND_DOT[props.band]]} aria-hidden="true" />
-      {strings.device.radios.band[props.band]}
+      {strings.bands[props.band]}
     </span>
   );
 }
@@ -77,7 +77,7 @@ export function WlanRow(props: {
               <span>
                 {t.bandSecurity(
                   t.security[w().band_security[band] ?? w().security] ?? "",
-                  strings.device.radios.band[band],
+                  strings.bands[band],
                 )}
               </span>
             )}

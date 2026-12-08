@@ -1,7 +1,7 @@
 import { CircleAlert } from "lucide";
 import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import type { Placeholder } from "../../../api/gen/Placeholder";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Icon } from "../../../ui/Icon";
 import { Segmented } from "../../../ui/Segmented";
 import { insertAt, MAX_TEMPLATE, renderTemplate, sampleAlert, sampleTest } from "./template";

@@ -1,7 +1,7 @@
 import { Fingerprint, Terminal } from "lucide";
 import type { ProbeResult } from "../../../api/gen/ProbeResult";
-import { strings } from "../../../lib/strings";
 import { Icon } from "../../../ui/Icon";
+import * as strings from "../strings";
 import { formatAddress } from "./address";
 
 const s = strings.adopt.confirm;

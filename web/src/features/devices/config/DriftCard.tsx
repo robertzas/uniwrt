@@ -18,13 +18,13 @@ import { api, errorText } from "../../../lib/api";
 import { type ConfigState, driftsOf, mutesOf } from "../../../lib/config";
 import { formatDuration } from "../../../lib/format";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
 import { PackageDiff } from "../../../ui/PackageDiff";
 import { showToast } from "../../../ui/Toast";
+import * as strings from "../strings";
 
 const d = strings.device.drift;
 

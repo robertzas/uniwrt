@@ -7,7 +7,6 @@ import { scoreTone } from "../../lib/clients";
 import { NONE } from "../../lib/format";
 import { LiveContext } from "../../lib/live";
 import { SET_UP_WIFI, useNextSteps } from "../../lib/nextStep";
-import { strings } from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
@@ -16,6 +15,7 @@ import { Stat } from "../../ui/Stat";
 import { Table } from "../../ui/Table";
 import { clientColumns, createNow } from "./columns";
 import { type ClientRow, groupClients } from "./store";
+import * as strings from "./strings";
 
 const t = strings.clients;
 

@@ -1,5 +1,5 @@
 import { createEffect } from "solid-js";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { EmptyState } from "../ui/EmptyState";
 import type { NavItem } from "./nav";
 

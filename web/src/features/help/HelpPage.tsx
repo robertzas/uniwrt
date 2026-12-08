@@ -4,7 +4,7 @@ import { createEffect, For, Show, useContext } from "solid-js";
 import { dismissed, setDismissed } from "../../lib/checklist";
 import { HELP_INDEX, HELP_PATH, helpHref } from "../../lib/help";
 import { SessionContext } from "../../lib/session";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 import { Article } from "./Article";

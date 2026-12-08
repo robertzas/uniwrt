@@ -3,7 +3,7 @@ import { CircleHelp, Menu, Search } from "lucide";
 import { Show } from "solid-js";
 import { isHelpPath } from "../lib/help";
 import { paletteShortcut } from "../lib/platform";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Icon } from "../ui/Icon";
 import { Kbd } from "../ui/Kbd";
 import { AlertsBell } from "./AlertsBell";

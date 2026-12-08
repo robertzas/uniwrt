@@ -16,7 +16,7 @@ import {
   zonedText,
 } from "../../../lib/schedule";
 import { saveSite } from "../../../lib/site";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Checkbox } from "../../../ui/Checkbox";

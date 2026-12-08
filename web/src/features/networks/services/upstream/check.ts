@@ -2,7 +2,7 @@ import type { EncryptedResolver } from "../../../../api/gen/EncryptedResolver";
 import type { Upstream } from "../../../../api/gen/Upstream";
 import { ipv4 } from "../../../../lib/ipv4";
 import { isDnsName } from "../../../../lib/names";
-import { strings } from "../../../../lib/strings";
+import * as strings from "../../../../lib/strings";
 import { isIpv6 } from "../../dns";
 import type { DohDraft, DotDraft, UpstreamDraft } from "./draft";
 import { MAX, NEXTDNS_DOH, NEXTDNS_DOT, PROFILE } from "./presets";

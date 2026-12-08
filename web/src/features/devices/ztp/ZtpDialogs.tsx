@@ -6,13 +6,13 @@ import type { NodeRole } from "../../../api/gen/NodeRole";
 import type { PendingDevice } from "../../../api/gen/PendingDevice";
 import { api, errorText } from "../../../lib/api";
 import { normalizeMac } from "../../../lib/names";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
 import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
 import { Segmented } from "../../../ui/Segmented";
 import { TextField } from "../../../ui/TextField";
+import * as strings from "../strings";
 
 const t = strings.ztp;
 const f = t.form;

@@ -7,12 +7,12 @@ import { api } from "../../lib/api";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
 import { SessionContext } from "../../lib/session";
-import { strings } from "../../lib/strings";
 import { EmptyState } from "../../ui/EmptyState";
 import { RequestError } from "../../ui/JobOutcome";
 import { PeersCard } from "./PeersCard";
 import { ServerCard } from "./ServerCard";
 import { ServerEditor } from "./ServerEditor";
+import * as strings from "./strings";
 import { TailscaleEditor } from "./TailscaleEditor";
 import { TailscaleSection } from "./TailscaleSection";
 

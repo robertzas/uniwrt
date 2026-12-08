@@ -6,7 +6,7 @@ import { ApiError, api, errorText } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/format";
 import { LiveContext } from "../../../lib/live";
 import { SessionContext } from "../../../lib/session";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";

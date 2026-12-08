@@ -6,7 +6,7 @@ import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
 import { BANDS, createRfView } from "../../lib/rf";
 import { SessionContext } from "../../lib/session";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Card, CardHeader } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { Segmented } from "../../ui/Segmented";
@@ -103,7 +103,7 @@ export function RfPage() {
                   }}
                   options={bands().map((value) => ({
                     value,
-                    label: strings.device.radios.band[value],
+                    label: strings.bands[value],
                   }))}
                 />
               </Show>

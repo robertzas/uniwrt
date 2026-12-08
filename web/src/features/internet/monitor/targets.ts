@@ -6,7 +6,7 @@ import type { WanDnsVia } from "../../../api/gen/WanDnsVia";
 import type { WanMonitorSettings } from "../../../api/gen/WanMonitorSettings";
 import type { WanProbe } from "../../../api/gen/WanProbe";
 import type { WanProbeTarget } from "../../../api/gen/WanProbeTarget";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 
 const e = strings.internet.monitor.editor.errors;
 

@@ -2,7 +2,7 @@ import { createUniqueId, For, Show } from "solid-js";
 import type { Network } from "../../api/gen/Network";
 import type { Purpose } from "../../api/gen/Purpose";
 import type { SiteConfig } from "../../api/gen/SiteConfig";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Checkbox } from "../../ui/Checkbox";
 import { FormField, INPUT } from "../../ui/FormField";
 import { TextField } from "../../ui/TextField";

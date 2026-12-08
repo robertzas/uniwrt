@@ -1,6 +1,6 @@
 import { KeyRound, Undo2 } from "lucide";
 import { createUniqueId, Match, Switch } from "solid-js";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { FormField, INPUT } from "../../../ui/FormField";
 import { Icon } from "../../../ui/Icon";

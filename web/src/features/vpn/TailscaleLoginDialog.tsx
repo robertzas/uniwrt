@@ -3,12 +3,12 @@ import { createSignal, onSettled, Show } from "solid-js";
 import type { TailscaleFacts } from "../../api/gen/TailscaleFacts";
 import type { TailscaleLogin } from "../../api/gen/TailscaleLogin";
 import { api, errorText } from "../../lib/api";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 import { QrCode } from "../../ui/QrCode";
+import * as strings from "./strings";
 
 const t = strings.vpn.tailscale.loginDialog;
 

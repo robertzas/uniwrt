@@ -1,7 +1,7 @@
 import { useContext } from "solid-js";
 import { LiveContext } from "./live";
 import { SessionContext } from "./session";
-import { strings } from "./strings";
+import * as strings from "./strings";
 
 /** A next step an empty page links to (D-148); `ui/EmptyState` takes it as an action. */
 export interface NextStep {

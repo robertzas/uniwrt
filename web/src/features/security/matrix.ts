@@ -3,7 +3,7 @@ import type { Purpose } from "../../api/gen/Purpose";
 import type { SiteConfig } from "../../api/gen/SiteConfig";
 import type { ZonePolicy } from "../../api/gen/ZonePolicy";
 import { sortNetworks } from "../../lib/site";
-import { strings } from "../../lib/strings";
+import * as strings from "./strings";
 
 /** The WAN's zone: the matrix's last column, "Internet". */
 export const WAN = "wan";

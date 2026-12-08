@@ -3,11 +3,11 @@ import { createMemo, Match, onSettled, Show, Switch, useContext } from "solid-js
 import type { Node } from "../../../api/gen/Node";
 import { LiveContext } from "../../../lib/live";
 import { SessionContext } from "../../../lib/session";
-import { strings } from "../../../lib/strings";
 import { StatusDot, type Tone } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
+import * as strings from "../strings";
 import { describeEnd } from "./connection";
 import { type TerminalState, terminalSession } from "./session";
 

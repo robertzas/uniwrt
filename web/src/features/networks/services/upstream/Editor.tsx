@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { Plus, Trash2 } from "lucide";
 import { createSignal, For, Show } from "solid-js";
-import { strings } from "../../../../lib/strings";
+import * as strings from "../../../../lib/strings";
 import { Button } from "../../../../ui/Button";
 import { Checkbox } from "../../../../ui/Checkbox";
 import { Segmented } from "../../../../ui/Segmented";

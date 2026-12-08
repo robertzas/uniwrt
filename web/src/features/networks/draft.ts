@@ -5,7 +5,7 @@ import type { Purpose } from "../../api/gen/Purpose";
 import type { SiteConfig } from "../../api/gen/SiteConfig";
 import { cidr, ipv4, isHost, isPrivate } from "../../lib/ipv4";
 import { isDnsName, isHostname, normalizeMac } from "../../lib/names";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 
 const e = strings.networks.errors;
 const u = strings.networks.editor.uses;

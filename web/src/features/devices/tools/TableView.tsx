@@ -6,10 +6,10 @@ import type { Client } from "../../../api/gen/Client";
 import { errorText } from "../../../lib/api";
 import { clientName } from "../../../lib/clients";
 import { formatTime, NONE } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Icon } from "../../../ui/Icon";
 import { Segmented } from "../../../ui/Segmented";
+import * as strings from "../strings";
 import type { FamilyFilter } from "./tables";
 
 const t = strings.device.tools.tables;

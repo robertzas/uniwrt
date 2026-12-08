@@ -4,7 +4,7 @@
  * Metrics explorer and the alerts.
  */
 import type { Medium } from "../api/gen/Medium";
-import { strings } from "./strings";
+import * as strings from "./strings";
 
 /** What an entity names (observability.md, Metrics: `node:<id>/dev:<name>` and so on). */
 export type Entity =

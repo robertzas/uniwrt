@@ -8,7 +8,7 @@ import {
 } from "@tanstack/virtual-core";
 import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { LogRecord } from "../../api/gen/LogRecord";
-import { strings } from "../../lib/strings";
+import * as strings from "./strings";
 
 /** Above this many entries only those in view are rendered (ui.md: 200). */
 const VIRTUALIZE_ABOVE = 200;

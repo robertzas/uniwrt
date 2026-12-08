@@ -1,5 +1,5 @@
 import { createSignal, For } from "solid-js";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { SELECT } from "../../../ui/FormField";
 import type { Line } from "../../../viz/timeseries/data";
 import { createMetricsFeed } from "../../../viz/timeseries/feed";

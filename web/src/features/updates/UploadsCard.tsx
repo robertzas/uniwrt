@@ -3,7 +3,7 @@ import { createSignal, For, Show } from "solid-js";
 import type { FirmwareUpload } from "../../api/gen/FirmwareUpload";
 import { api, errorText } from "../../lib/api";
 import { formatBytes, formatTime } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { Icon } from "../../ui/Icon";

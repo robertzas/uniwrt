@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 import type { BandReport } from "../../api/gen/BandReport";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Card, CardHeader } from "../../ui/Card";
 import { ChartToolbar } from "../../viz/timeseries/ChartToolbar";
 import { SERIES_COLORS } from "../../viz/timeseries/data";

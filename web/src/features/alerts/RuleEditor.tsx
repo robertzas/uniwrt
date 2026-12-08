@@ -6,7 +6,7 @@ import type { RuleView } from "../../api/gen/RuleView";
 import { api, errorText } from "../../lib/api";
 import { LEVELS } from "../../lib/events";
 import { formatDuration } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
 import { Dialog } from "../../ui/Dialog";

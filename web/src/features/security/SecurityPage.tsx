@@ -7,7 +7,6 @@ import { createClientsView } from "../../lib/clientList";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
 import { SessionContext } from "../../lib/session";
-import { strings } from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
 import { Icon } from "../../ui/Icon";
@@ -16,6 +15,7 @@ import type { HostChoice } from "./ForwardDialog";
 import { ForwardsCard } from "./ForwardsCard";
 import { hostChoices } from "./forwards";
 import { MatrixCard } from "./MatrixCard";
+import * as strings from "./strings";
 import { UpnpCard } from "./UpnpCard";
 
 const t = strings.security;

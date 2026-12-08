@@ -5,13 +5,13 @@ import type { Node } from "../../../api/gen/Node";
 import { api, errorText } from "../../../lib/api";
 import { createJobsView } from "../../../lib/jobs";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
 import { JobErrorNote, JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
 import { JobSteps } from "../../../ui/JobSteps";
 import { RootPasswordReveal } from "../config/RootPasswordCard";
+import * as strings from "../strings";
 
 const l = strings.device.lifecycle;
 

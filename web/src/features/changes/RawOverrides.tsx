@@ -2,7 +2,7 @@ import { ChevronRight, Lock } from "lucide";
 import { createSignal, For, Show } from "solid-js";
 import type { RawSection } from "../../api/gen/RawSection";
 import type { RawValue } from "../../api/gen/RawValue";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Icon } from "../../ui/Icon";
 
 const t = strings.changes.node.raw;

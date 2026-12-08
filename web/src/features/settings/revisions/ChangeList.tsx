@@ -2,7 +2,7 @@ import { ArrowRight, KeyRound, Minus, PenLine, Plus } from "lucide";
 import { createMemo, For, Match, Show, Switch } from "solid-js";
 import type { Change } from "../../../api/gen/Change";
 import type { ChangeOp } from "../../../api/gen/ChangeOp";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Icon, type IconNode } from "../../../ui/Icon";
 import { entry, type Shown } from "./changes";
 

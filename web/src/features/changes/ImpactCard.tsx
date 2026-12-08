@@ -15,7 +15,7 @@ import {
 import { For, Show } from "solid-js";
 import type { ApplyPlan } from "../../api/gen/ApplyPlan";
 import { formatDuration } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Card, CardHeader } from "../../ui/Card";
 import { Icon, type IconNode } from "../../ui/Icon";
 import { type ImpactKind, impacts, longestTimer } from "./plan";

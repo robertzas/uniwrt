@@ -5,7 +5,6 @@ import type { SiteView } from "../../api/gen/SiteView";
 import { ApiError, errorText } from "../../lib/api";
 import { formatIpv4, ipv4 } from "../../lib/ipv4";
 import { saveSite } from "../../lib/site";
-import { strings } from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
@@ -17,6 +16,7 @@ import { SavedRevision } from "../../ui/SavedRevision";
 import { useHeldEdit } from "../../ui/staging";
 import { ForwardDialog, type HostChoice } from "./ForwardDialog";
 import { hostError, hostPorts, networkOfHost, portsText } from "./forwards";
+import * as strings from "./strings";
 
 const t = strings.security.forwards;
 

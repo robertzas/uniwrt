@@ -9,13 +9,13 @@ import type { NodeRole } from "../../../api/gen/NodeRole";
 import type { ProbeResult } from "../../../api/gen/ProbeResult";
 import { ApiError, api } from "../../../lib/api";
 import type { JobsState } from "../../../lib/jobs";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
 import { JobErrorNote, JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
 import { JobSteps } from "../../../ui/JobSteps";
 import { TextField } from "../../../ui/TextField";
+import * as strings from "../strings";
 import { formatAddress, parseAddress } from "./address";
 import { HostKey } from "./HostKey";
 

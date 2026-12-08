@@ -5,12 +5,12 @@ import type { TailscaleStatus } from "../../api/gen/TailscaleStatus";
 import { api, errorText } from "../../lib/api";
 import { formatDuration } from "../../lib/format";
 import { LiveContext } from "../../lib/live";
-import { strings } from "../../lib/strings";
 import { StatusDot } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
+import * as strings from "./strings";
 import { ADMIN_CONSOLE, tailscaleState, unapprovedText } from "./tailscale";
 
 const t = strings.vpn.tailscale;

@@ -15,12 +15,12 @@ import {
   NONE,
 } from "../../lib/format";
 import { LiveContext } from "../../lib/live";
-import { strings } from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
 import { Sparkline } from "../../ui/Sparkline";
 import { Stat } from "../../ui/Stat";
 import { createNow } from "./columns";
+import * as strings from "./strings";
 
 const d = strings.client;
 const radios = strings.device.radios;
@@ -153,7 +153,7 @@ function Connection(props: { detail: ClientDetail; nodeName: (id: number) => str
       [
         [c.node, node()],
         [c.ssid, connection.ssid ?? NONE],
-        [c.band, connection.band ? radios.band[connection.band] : NONE],
+        [c.band, connection.band ? strings.bands[connection.band] : NONE],
         [c.channel, connection.channel ?? NONE],
         [c.standard, connection.standard ? radios.standard[connection.standard] : NONE],
         [c.capacity, connection.capacity_mbps != null ? c.mbps(connection.capacity_mbps) : NONE],
@@ -253,7 +253,7 @@ function wifiRows(wifi: ClientWifi): [JSX.Element, JSX.Element][] {
   const rows: [JSX.Element, JSX.Element][] = [];
   if (wifi.standard) rows.push([t.standard, radios.standard[wifi.standard]]);
   if (wifi.bands.length > 0)
-    rows.push([t.bands, wifi.bands.map((band) => radios.band[band]).join(" · ")]);
+    rows.push([t.bands, wifi.bands.map((band) => strings.bands[band]).join(" · ")]);
   if (wifi.capabilities.length > 0)
     rows.push([
       <span title={t.featuresHint}>{t.features}</span>,

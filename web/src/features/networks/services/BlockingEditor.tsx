@@ -9,7 +9,7 @@ import { clientName } from "../../../lib/clients";
 import { formatCount } from "../../../lib/format";
 import { normalizeMac } from "../../../lib/names";
 import { saveSite } from "../../../lib/site";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";

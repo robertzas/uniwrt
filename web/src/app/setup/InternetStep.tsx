@@ -4,7 +4,7 @@ import { IspPicker } from "../../features/internet/IspPicker";
 import { TestPanel } from "../../features/internet/TestPanel";
 import { WanSettings } from "../../features/internet/WanSettings";
 import type { WanForm } from "../../features/internet/wanForm";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { RequestError } from "../../ui/JobOutcome";
 

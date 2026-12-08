@@ -8,7 +8,7 @@ import type { Schedule } from "../api/gen/Schedule";
 import type { Span } from "../api/gen/Span";
 import type { Weekday } from "../api/gen/Weekday";
 import { clockText } from "./format";
-import { strings } from "./strings";
+import * as strings from "./strings";
 
 const t = strings.schedule;
 

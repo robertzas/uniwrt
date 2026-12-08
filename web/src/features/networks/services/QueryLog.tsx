@@ -7,7 +7,7 @@ import type { DnsOutcome } from "../../../api/gen/DnsOutcome";
 import type { DnsQuery } from "../../../api/gen/DnsQuery";
 import { api, type DnsQueryFilter } from "../../../lib/api";
 import { formatCount, formatTime } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";

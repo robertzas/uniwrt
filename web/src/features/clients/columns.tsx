@@ -3,14 +3,14 @@ import { createSignal, onSettled, Show } from "solid-js";
 import type { Client } from "../../api/gen/Client";
 import { clientName, kindIcons, scoreTone, signalTone, upstreamName } from "../../lib/clients";
 import { formatBitrate, formatDbm, formatDuration, NONE } from "../../lib/format";
-import { strings } from "../../lib/strings";
 import { Badge, StatusDot } from "../../ui/Badge";
 import { Icon } from "../../ui/Icon";
 import type { Column } from "../../ui/Table";
 import type { ClientRow } from "./store";
+import * as strings from "./strings";
 
 const t = strings.clients;
-const bands = strings.device.radios.band;
+const bands = strings.bands;
 
 /** The time now, in ms, moving on every 15 seconds while the calling component lives. */
 export function createNow(): () => number {

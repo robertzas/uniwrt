@@ -13,7 +13,7 @@ import {
   previewOrder,
   SOAKS,
 } from "../../lib/rollouts";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";

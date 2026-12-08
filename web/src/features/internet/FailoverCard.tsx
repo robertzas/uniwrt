@@ -2,7 +2,7 @@ import { Cable, Smartphone } from "lucide";
 import { createSignal, Show } from "solid-js";
 import type { Failover } from "../../api/gen/Failover";
 import { errorText } from "../../lib/api";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";

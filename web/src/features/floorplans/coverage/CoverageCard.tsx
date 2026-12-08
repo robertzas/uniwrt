@@ -1,7 +1,7 @@
 import { For, Match, Show, Switch } from "solid-js";
 import type { Band } from "../../../api/gen/Band";
 import type { Floor } from "../../../api/gen/Floor";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Segmented } from "../../../ui/Segmented";
 import { formatArea } from "../units";

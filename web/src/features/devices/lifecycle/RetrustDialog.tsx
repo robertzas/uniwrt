@@ -9,7 +9,6 @@ import type { RetrustBody } from "../../../api/gen/RetrustBody";
 import { api, errorText } from "../../../lib/api";
 import { createJobsView } from "../../../lib/jobs";
 import { LiveContext } from "../../../lib/live";
-import { strings } from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
@@ -17,6 +16,7 @@ import { JobErrorNote, JobSuccessNote, RequestError } from "../../../ui/JobOutco
 import { JobSteps } from "../../../ui/JobSteps";
 import { TextField } from "../../../ui/TextField";
 import { HostKey } from "../adopt/HostKey";
+import * as strings from "../strings";
 
 const a = strings.adopt;
 const l = strings.device.lifecycle;

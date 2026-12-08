@@ -1,9 +1,9 @@
 import { createSignal, For, Show } from "solid-js";
 import type { Band } from "../../api/gen/Band";
 import type { WlanSecurity } from "../../api/gen/WlanSecurity";
-import { strings } from "../../lib/strings";
 import { FormField, SELECT } from "../../ui/FormField";
 import { type BandSecurity as Overrides, SECURITIES, SIX_GHZ } from "./draft";
+import * as strings from "./strings";
 
 const t = strings.wifi.editor;
 
@@ -46,7 +46,7 @@ export function BandSecurity(props: {
             <For each={props.bands}>
               {(band) => (
                 <FormField
-                  label={t.bandSecurityLabel(strings.device.radios.band[band])}
+                  label={t.bandSecurityLabel(strings.bands[band])}
                   for={`wlan-security-${band}`}
                 >
                   <select

@@ -2,7 +2,7 @@ import { createMemo, For, Show } from "solid-js";
 import type { BandReport } from "../../api/gen/BandReport";
 import type { Neighbor } from "../../api/gen/Neighbor";
 import { formatDbm } from "../../lib/format";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { GRID_DBM, HEIGHT, hill, labelled, PAD, scale, span, WIDTH } from "./spectrum";
 
 const t = strings.rf.spectrum;
@@ -86,7 +86,7 @@ export function Spectrum(props: {
           viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
           class="h-auto w-full min-w-[40rem] select-none"
           role="img"
-          aria-label={t.label(strings.device.radios.band[props.band.band])}
+          aria-label={t.label(strings.bands[props.band.band])}
           onMouseLeave={() => props.onSelect(undefined)}
         >
           <For each={GRID_DBM}>

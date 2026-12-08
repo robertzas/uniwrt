@@ -8,7 +8,7 @@ import { NetworkForm } from "../../features/networks/NetworkForm";
 import { NewNetworkDialog } from "../../features/networks/NewNetworkDialog";
 import { cidr, subnetText } from "../../lib/ipv4";
 import { sortNetworks } from "../../lib/site";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { TextField } from "../../ui/TextField";

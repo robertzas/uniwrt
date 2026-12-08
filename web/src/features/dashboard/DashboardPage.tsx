@@ -5,7 +5,7 @@ import { clientName } from "../../lib/clients";
 import { gatewaySetupPending } from "../../lib/gatewaySetup";
 import { LiveContext } from "../../lib/live";
 import { SessionContext } from "../../lib/session";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { ActionNote } from "../../ui/ActionNote";
 import { EmptyState } from "../../ui/EmptyState";
 import { createLiveGraph } from "../../viz/topology/graph";

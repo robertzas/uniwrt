@@ -2,7 +2,7 @@ import { CircleCheck } from "lucide";
 import { createMemo, For, Show } from "solid-js";
 import { byAttention, type Names, unattended } from "../../lib/alerts";
 import type { Live } from "../../lib/live";
-import { strings } from "../../lib/strings";
+import * as strings from "../../lib/strings";
 import { Card } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { AlertRow } from "./AlertRow";

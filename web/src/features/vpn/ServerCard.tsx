@@ -4,10 +4,10 @@ import type { SiteView } from "../../api/gen/SiteView";
 import type { VpnStatus } from "../../api/gen/VpnStatus";
 import type { WireGuard } from "../../api/gen/WireGuard";
 import { formatDuration } from "../../lib/format";
-import { strings } from "../../lib/strings";
 import { StatusDot, type Tone } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
+import * as strings from "./strings";
 import { endpointText } from "./wireguard";
 
 const t = strings.vpn.wireguard;

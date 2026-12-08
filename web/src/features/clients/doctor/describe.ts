@@ -5,12 +5,12 @@ import type { DoctorSeverity } from "../../../api/gen/DoctorSeverity";
 import type { TimelineEntry } from "../../../api/gen/TimelineEntry";
 import { describeEvent, levelTones, type Names } from "../../../lib/events";
 import { formatCount, formatDbm, formatPercent } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
 import type { Tone } from "../../../ui/Badge";
+import * as strings from "../strings";
 
 const t = strings.client.doctor;
 const e = t.evidence;
-const bands = strings.device.radios.band;
+const bands = strings.bands;
 
 /** The spans the doctor looks over, in hours. */
 export const DOCTOR_HOURS = [1, 24, 168] as const;

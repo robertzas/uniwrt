@@ -15,7 +15,7 @@ import type { RevisionKind } from "../../../api/gen/RevisionKind";
 import type { RevisionMeta } from "../../../api/gen/RevisionMeta";
 import { api } from "../../../lib/api";
 import { formatDuration } from "../../../lib/format";
-import { strings } from "../../../lib/strings";
+import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { SELECT } from "../../../ui/FormField";
 import { Icon, type IconNode } from "../../../ui/Icon";

@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { ChevronRight, Lock } from "lucide";
 import { createSignal, For, Show, untrack } from "solid-js";
-import { strings } from "../lib/strings";
+import * as strings from "../lib/strings";
 import { Icon } from "./Icon";
 import {
   diffCounts,
