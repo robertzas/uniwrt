@@ -172,6 +172,7 @@ The controller on its gateway (D-164; `scripts/package.sh`, files in `packaging/
 | `just cross [target…]` | Static musl binaries built in the zigbuild container, written to `dist/uniwrt-<arch>`; all four targets by default |
 | `just image [tag]` | The four cross binaries plus a local multi-arch image (default tag `uniwrt:dev`) |
 | `just map` | Regenerate `docs/MAP.md` (`scripts/gen-map.sh`; with `--check` it only reports staleness) |
+| `just cost [transcript]` | The newest Claude Code session's requests, cache share and cost, for `docs/COST.md` (D-167; needs the token-optimization plugin) |
 | `just arch-check` | The layering rules (`scripts/arch-check.sh`): crates per ARCHITECTURE.md's table, pure L0 crates, the web import directions; part of `just check` |
 | `just sigstore-root` | Downloads Sigstore's `trusted_root.json` (Fulcio's CAs, Rekor's keys) into `crates/firmware/data/`, the trust root embedded to verify the controller's own releases (D-123). Review the diff: every key in it is trusted for later upgrades |
 | `just new-feature <area>` | Scaffolds a feature area along the recipe (`scripts/new-feature.sh`; CONVENTIONS.md) |

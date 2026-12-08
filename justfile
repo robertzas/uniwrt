@@ -166,6 +166,16 @@ fuzz seconds="60" *targets:
 map:
     @scripts/gen-map.sh
 
+# The newest Claude Code session's requests, cache share and cost, for docs/COST.md (needs the token-optimization plugin)
+cost transcript="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    script=$(ls -d ~/.claude/plugins/cache/token-optimization-skill/token-optimization/*/skills/token-optimization/scripts/audit_transcript.py 2>/dev/null | sort -V | tail -1)
+    [ -n "$script" ] || { echo "cost: the token-optimization plugin is not installed" >&2; exit 1; }
+    t="{{transcript}}"
+    [ -n "$t" ] || t=$(ls -t ~/.claude/projects/"$(pwd | sed 's/[^a-zA-Z0-9]/-/g')"/*.jsonl | sed -n 1p)
+    python3 "$script" "$t" | sed -n 1,2p
+
 # `just dev` against the simulated fleet (a gateway, 3 access points, 30 clients); the seed is optional
 demo seed="": (dev "--demo" (if seed == "" { "" } else { "--demo-seed " + seed }))
 

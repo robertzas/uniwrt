@@ -1,0 +1,15 @@
+# Cost ledger
+
+One row per work package, appended at its checkpoint (AGENTS.md, session protocol step 4). Read it as a trend: **cost per completed WP**. A WP at more than twice the median is a leak: a stale map, a grown entry file, rework, or a context left to grow past the ceiling (D-167).
+
+| Date | WP | Model | Requests | Prompt tokens | Cached | Output | Cost | Decision |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-08 | M10.1 | opus-5.5 | 333 | 13.3M | 98% | 143k | $7.56 | /clear |
+| 2026-12-08 | M10.2 (subagent fan-out) | opus-5.5 | 1542 | 6.1M | 97% | 52k | $3.55 | /clear |
+| 2026-12-08 | M10.3b | opus-5.5 | 296 | 13.8M | 98% | 96k | $6.38 | /clear |
+| 2026-12-08 | M10.3c1 | opus-5.5 | 356 | 17.4M | 98% | 89k | $7.39 | /clear |
+
+- Take the numbers from `just cost` at the checkpoint (the newest session transcript; it needs the token-optimization plugin, 0.4.1 or later). Prompt tokens are input + cache writes + cache reads; Cached is the reads' share.
+- A session that spans several WPs gets one row per WP: subtract the previous row's session totals.
+- Note a one-off in the WP column (`M10.2 (rework)`), so a bad week does not look like a bad rule. Keep about 20 rows.
+- Baseline (2026-12-08): $6–8 per WP; cache reads are 40–47 % of it, cache writes 28–30 %, output 24–38 %.

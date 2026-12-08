@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./Cargo.lock)",
+      "Read(./web/bun.lock)",
+      "Read(./target/**)",
+      "Read(./web/dist/**)",
+      "Read(./web/src/api/gen/**)",
+      "Read(./crates/*/data/oui*)"
+    ]
+  }
+}
