@@ -15,6 +15,7 @@ import { type Column, Table } from "../../ui/Table";
 import { AdoptDialog } from "./adopt/AdoptDialog";
 import { BatchDialog } from "./adopt/BatchDialog";
 import { DiscoveredCard } from "./adopt/DiscoveredCard";
+import { LocalCard } from "./adopt/LocalCard";
 import { RebootDialog } from "./reboot/RebootDialog";
 import { canReboot } from "./reboot/reboot";
 import { ModeBadge, StatusBadge } from "./status";
@@ -183,6 +184,9 @@ export function DevicesPage() {
           </Card>
           {/* Below the list, so that it appearing never moves the rows. */}
           <DiscoveredCard jobs={jobs} onAdopt={openAdopt} onAdoptMany={setBatch} admin={admin()} />
+          <Show when={admin()}>
+            <LocalCard jobs={jobs} addJobs={addJobs} />
+          </Show>
           <Show when={session.user.role === "admin"}>
             <ZtpCard jobs={jobs} addJob={(job) => addJobs([job])} />
           </Show>

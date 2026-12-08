@@ -24,6 +24,21 @@ pub struct Node {
     pub updated_at: Timestamp,
 }
 
+impl Node {
+    /// Whether this controller runs on the node (D-166): it reaches it over loopback.
+    pub fn is_local(&self) -> bool {
+        is_loopback(&self.host)
+    }
+}
+
+/// Whether `host` is this machine: a loopback address, or `localhost`.
+pub fn is_loopback(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// A node about to be adopted. There is no mode: every node starts in [`NodeMode::Observe`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

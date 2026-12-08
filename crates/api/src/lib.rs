@@ -40,7 +40,9 @@
 //!   the WAN wizard (`GET v1/isp/presets`, admins: `POST v1/wan/test`
 //!   ([`WanTestBody`], a job); see `wan`), speed tests (`GET v1/wan/speed-tests`, admins:
 //!   `POST v1/wan/speed-test` ([`SpeedTestBody`], a job); see `speed`), `POST v1/adopt/probe`, `POST v1/adopt`,
-//!   `POST v1/adopt/batch` (one password for several nodes), `GET v1/bootstrap/gateway` (admins:
+//!   `POST v1/adopt/batch` (one password for several nodes), `GET` and `POST v1/adopt/local`
+//!   (admins: the router the controller runs on, adopted over loopback, [`LocalGatewayView`];
+//!   D-166), `GET v1/bootstrap/gateway` (admins:
 //!   the factory-default router to set up at first run, [`FoundGateways`]), `POST
 //!   v1/nodes/{id}/root-password/reveal` (admins, audited), `GET v1/discovered` (unadopted
 //!   OpenWrt devices the adopted nodes see), zero-touch provisioning (admins: `GET
@@ -214,6 +216,7 @@ use axum::{
 pub use adopt::{
     AdoptBody, ProbeRequest, ProbeResult,
     batch::{BatchAdoptBody, BatchAdoptResult, BatchNode, Refused},
+    local::{LocalAdoptBody, LocalGatewayView},
 };
 pub use alerts::{
     AlertPage,
@@ -430,6 +433,10 @@ fn adoption_routes() -> Router<Api> {
         .route("/v1/adopt/probe", post(adopt::probe))
         .route("/v1/adopt", post(adopt::adopt))
         .route("/v1/adopt/batch", post(adopt::batch::adopt))
+        .route(
+            "/v1/adopt/local",
+            get(adopt::local::read).post(adopt::local::adopt),
+        )
         .route("/v1/bootstrap/gateway", get(bootstrap::gateway))
         .route(
             "/v1/nodes/{id}/root-password/reveal",

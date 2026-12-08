@@ -253,6 +253,15 @@ impl Jobs {
             .node(node)
             .await?
             .ok_or(Error::NoNode(node))?;
+        // Until an apply proves the LAN after a change to it (M10.3c2, D-166): over loopback the
+        // controller always reaches it, so its usual check would confirm a cut-off LAN.
+        if enable && node.is_local() {
+            return Err(Error::Refused(
+                "Managing the router this controller runs on isn't supported yet: it stays in \
+                 observe mode, which reads it and changes nothing"
+                    .to_owned(),
+            ));
+        }
         let job = manage::job(&node, enable, by);
         self.spawn(
             vec![manage::target(node.id)],
@@ -803,6 +812,69 @@ impl Jobs {
             return Err(Error::Unavailable);
         }
         Ok(crate::bootstrap::find(&self.shared, hosts).await)
+    }
+
+    /// The router this controller runs on (D-166), when it runs on OpenWrt, and the node
+    /// adopted over loopback, if one is.
+    pub async fn local_gateway(
+        &self,
+        host: &adopt::local::LocalHost,
+    ) -> Result<Option<(adopt::local::LocalGateway, Option<NodeId>)>> {
+        let Some(found) = host.read().await else {
+            return Ok(None);
+        };
+        let adopted = self.shared.store.nodes().await?;
+        let adopted = adopted
+            .iter()
+            .find(|node| node.is_local())
+            .map(|node| node.id);
+        Ok(Some((found, adopted)))
+    }
+
+    /// Adopts the router this controller runs on as the gateway, over loopback (D-166): its key
+    /// installed in the router's files unless root has no password (the job then logs in
+    /// without one, installs it and sets a random password), and the host key loopback
+    /// presents trusted.
+    pub async fn adopt_local(
+        &self,
+        host: &adopt::local::LocalHost,
+        allow_unsupported_release: bool,
+        by: Option<UserId>,
+    ) -> Result<Job> {
+        let dial = self.shared.dial.as_ref().ok_or(Error::Unavailable)?;
+        let found = host.read().await.ok_or_else(|| {
+            Error::Refused("This controller doesn't run on an OpenWrt router".to_owned())
+        })?;
+        if let Some(why) = found.unreachable {
+            return Err(Error::Refused(why));
+        }
+        let host_key = dial.probe(&found.target).await?;
+        let password = if found.blank {
+            Some(zeroize::Zeroizing::new(String::new()))
+        } else {
+            let line = self.shared.key.authorized_key().map_err(|err| {
+                Error::Failed(format!("cannot encode the controller's key: {err}"))
+            })?;
+            host.install_key(&line).await.map_err(|err| {
+                Error::Failed(format!(
+                    "cannot add the controller's key to /etc/dropbear/authorized_keys: {err}"
+                ))
+            })?;
+            None
+        };
+        let request = AdoptRequest {
+            target: found.target,
+            host_key,
+            password,
+            remember_password: false,
+            allow_unsupported_release,
+            name: None,
+            role: Some(uniwrt_model::node::NodeRole::Gateway),
+            ztp: None,
+            port: None,
+            replace: None,
+        };
+        self.adopt(request, by).await
     }
 
     pub async fn job(&self, id: JobId) -> Result<Option<Job>> {

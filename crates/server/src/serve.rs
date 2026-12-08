@@ -389,6 +389,8 @@ async fn start_api(
         github: Some(github.clone()),
         self_update: Some(Arc::new(updater.clone())),
         controller_backups: Some(controller_backups),
+        // Demo mode's nodes are simulated: the host's own router is none of them.
+        local_host: (!args.demo).then(uniwrt_jobs::LocalHost::system),
         diag: uniwrt_engine::DiagConfig {
             iperf3_listen: args.iperf3_listen.0,
             ..uniwrt_engine::DiagConfig::default()

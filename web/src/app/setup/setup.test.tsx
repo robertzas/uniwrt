@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayView } from "../../api/gen/GatewayView";
+import type { LocalGatewayView } from "../../api/gen/LocalGatewayView";
 import type { NodeFacts } from "../../api/gen/NodeFacts";
 import type { SiteConfig } from "../../api/gen/SiteConfig";
 import type { SiteSave } from "../../api/gen/SiteSave";
@@ -19,6 +20,7 @@ import { createAppRouter } from "../routes";
 
 let calls: { method: string; url: string; body: unknown }[] = [];
 let found: GatewayView[] = [];
+let local: LocalGatewayView | null = null;
 let head = 1;
 let saved: SiteConfig | undefined;
 let secrets: SiteView["secrets"] = [];
@@ -66,6 +68,7 @@ function radioFacts(bands: string[]): NodeFacts {
 beforeEach(() => {
   calls = [];
   found = [FACTORY];
+  local = null;
   head = 1;
   saved = undefined;
   secrets = [];
@@ -85,6 +88,10 @@ beforeEach(() => {
       }
       if (url === "/api/v1/isp/presets") return Response.json([PPPOE, LUMEN]);
       if (url === "/api/v1/ipam/network?purpose=guest") return Response.json(GUEST);
+      if (url === "/api/v1/adopt/local" && method === "GET") return Response.json(local);
+      if (url === "/api/v1/adopt/local") {
+        return Response.json(adoptJob(11, "127.0.0.1", 0), { status: 202 });
+      }
       if (url === "/api/v1/bootstrap/gateway") {
         return Response.json({ candidates: ["192.168.1.1"], gateways: found });
       }
@@ -159,6 +166,32 @@ describe("the first-run wizard", () => {
     expect(await screen.findByText("OpenWrt is your gateway")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Continue" }));
     expect(await screen.findByRole("heading", { name: "Connect to the internet" })).toBeVisible();
+  });
+
+  it("adopts the router it runs on over loopback, without a password or a host key (D-166)", async () => {
+    local = {
+      host: "127.0.0.1",
+      port: 22,
+      blank: false,
+      model: "Linksys E8450",
+      hostname: "gateway",
+      release: "OpenWrt 24.10.8",
+      unsupported: null,
+      unreachable: null,
+      adopted: null,
+    };
+    const user = userEvent.setup();
+    const { ws } = await renderSetup();
+    sendFleet(ws, []);
+
+    expect(await screen.findByText("Runs this controller")).toBeInTheDocument();
+    expect(screen.getByText("Linksys E8450")).toBeInTheDocument();
+    expect(screen.queryByText("SSH host key")).toBeNull();
+    expect(screen.queryByLabelText("Root password")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Adopt and continue" }));
+    await waitFor(() => expect(sent("POST", "/api/v1/adopt/local")).toEqual({}));
+    expect(sent("GET", "/api/v1/bootstrap/gateway")).toBeUndefined();
+    expect(sent("POST", "/api/v1/adopt")).toBeUndefined();
   });
 
   it("asks what to do with a router that is configured, and leaves for the import to keep it", async () => {

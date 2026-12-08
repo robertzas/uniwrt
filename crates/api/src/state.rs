@@ -67,6 +67,9 @@ pub struct ApiConfig {
     pub vault: Option<Vault>,
     /// The diagnostics runs' bounds, and where the controller's iperf3 server listens (D-142).
     pub diag: DiagConfig,
+    /// The router this controller runs on, when it may run on one (D-166); `None` in demo
+    /// mode and tests, where `v1/adopt/local` finds none.
+    pub local_host: Option<uniwrt_jobs::LocalHost>,
     /// A new site's first revision instead of the defaults (demo mode's).
     pub first_site: Option<FirstSite>,
     pub password_cost: PasswordCost,
@@ -108,6 +111,7 @@ impl ApiConfig {
             controller_backups: None,
             vault: None,
             diag: DiagConfig::default(),
+            local_host: None,
             first_site: None,
             password_cost: PasswordCost::default(),
             setup_window: SETUP_WINDOW,
@@ -158,6 +162,7 @@ struct Inner {
     images: Option<ImageCache>,
     self_update: Option<crate::controller_update::Updater>,
     controller_backups: Option<crate::controller_backups::Backups>,
+    local_host: Option<uniwrt_jobs::LocalHost>,
     vault: Option<Vault>,
     passwords: Passwords,
     limiter: LoginLimiter,
@@ -227,6 +232,7 @@ impl Api {
                 github: config.github,
                 images: config.images,
                 self_update: config.self_update,
+                local_host: config.local_host,
                 controller_backups: config
                     .controller_backups
                     .map(crate::controller_backups::Backups::new),
@@ -468,6 +474,11 @@ impl Api {
 
     pub(crate) fn jobs(&self) -> &Jobs {
         &self.inner.jobs
+    }
+
+    /// The router this controller may run on (D-166).
+    pub(crate) fn local_host(&self) -> Option<&uniwrt_jobs::LocalHost> {
+        self.inner.local_host.as_ref()
     }
 
     pub(crate) fn rollouts(&self) -> &Rollouts {

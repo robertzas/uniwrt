@@ -96,6 +96,15 @@ The controller host sits behind a fresh OpenWrt gateway and has a 192.168.1.x ad
 3. **Make-before-break renumbering.** Add 10.0.0.1 alongside 192.168.1.1 → switch DHCP to the new subnet with short leases → bounce the LAN ports to force renewals → wait for the controller host to reappear on 10.0.x.x → reconnect via 10.0.0.1 → remove the old subnet → confirm. A container with bridge networking follows its host transparently. Every apply that moves the controller's network does this (M4.3a2, D-081; lifecycle.md, Make-before-break).
 4. WAN changes go last, in their own transaction. If internet health checks fail before the dead-man timer expires, only the WAN change rolls back; the LAN changes stay (the same in every apply whose WAN changes among other things).
 
+## Path F: the router the controller runs on [M10.3c] (D-166)
+
+The controller is installed as a package on its OpenWrt gateway (D-164) and runs there as root.
+
+1. **Found** (M10.3c1): `GET /api/v1/adopt/local` (admins) reads the router's own files when `/etc/openwrt_release` is there (else `null`: other hosts, demo mode): the release (with why an old one is unsupported), the model (`/tmp/sysinfo/model`), the hostname, whether root has no password (`/etc/shadow`), and the dropbear server that answers on loopback, the first enabled one bound to no interface (`/etc/config/dropbear`; port 22 by default). It can't be adopted (`unreachable`, with what to change) when every server is bound to a network (`Interface`, `DirectInterface`), when that server's port is 1024 or above (any program may listen there, so loopback proves nothing), or when `/etc/shadow` can't be read (not root). The node adopted from it is the one reached over loopback (`Node::is_local`).
+2. **Offered:** the first-run wizard's Router step looks for it first and shows it as *Runs this controller*, without a host key to compare or a password to type (the start-fresh or keep choice stays); the Devices page shows admins a card for it until it is adopted.
+3. **Adopted:** `POST /api/v1/adopt/local` (admins, audited as an adoption; `allow_unsupported_release` as in Path A) installs the controller's key in `/etc/dropbear/authorized_keys` as the adopt job's script would (appended once, the file 0600 and the directory 0700, root's), reads the host key that `127.0.0.1` presents and starts Path A's job at `root@127.0.0.1:<port>` as the gateway: it logs in with the key, so it skips the key's steps. A router whose root has no password takes Path A's own way instead: the job logs in without one, installs the key and sets a random password, which the vault keeps.
+4. **Managed** (M10.3c2): refused until then. Over loopback the controller always reaches the router, so an apply couldn't tell a change that cut the LAN off; c2 adds the proof (the other nodes, or the admin's browser or the LAN neighbours that answered before).
+
 ## Roles
 
 | Role | Purpose | Key config |

@@ -85,7 +85,7 @@ fn programs(body: &serde_json::Value) -> Vec<&str> {
 
 #[tokio::test]
 async fn entries_are_found_a_page_at_a_time() {
-    let (demo, _) = seeded().await;
+    let (demo, _) = Box::pin(seeded()).await;
     let body = json(demo.send(demo.get("/v1/logs")).await).await;
     assert_eq!(
         programs(&body),
@@ -142,7 +142,7 @@ async fn entries_are_found_a_page_at_a_time() {
 
 #[tokio::test]
 async fn the_histogram_counts_by_severity() {
-    let (demo, now) = seeded().await;
+    let (demo, now) = Box::pin(seeded()).await;
     let from = now.as_unix_ms() - 600_000;
     let to = now.as_unix_ms();
     let uri = format!("/v1/logs/histogram?from={from}&to={to}&buckets=10");
@@ -170,7 +170,7 @@ async fn the_histogram_counts_by_severity() {
 
 #[tokio::test]
 async fn searches_are_saved_listed_and_deleted() {
-    let (demo, _) = seeded().await;
+    let (demo, _) = Box::pin(seeded()).await;
     let cookie = Some(demo.cookie.as_str());
     let body = json!({"name": " Radar ", "filter": {"min": "warning", "text": "radar"}});
     let res = demo.send(post("/v1/logs/searches", &body, cookie)).await;

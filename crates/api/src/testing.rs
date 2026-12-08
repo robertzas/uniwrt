@@ -252,6 +252,7 @@ pub(crate) struct Handles {
     pub(crate) images: Option<uniwrt_firmware::ImageCache>,
     pub(crate) self_update: Option<crate::controller_update::Updater>,
     pub(crate) controller_backups: Option<crate::controller_backups::BackupConfig>,
+    pub(crate) local_host: Option<uniwrt_jobs::LocalHost>,
 }
 
 /// [`api_with`], with the alert engine's, the notifications', RF insight's, drift detection's
@@ -278,6 +279,7 @@ pub(crate) async fn api_full(
         images,
         self_update,
         controller_backups,
+        local_host,
     } = handles;
     let vault = match &notify {
         Some((_, vault)) => vault.clone(),
@@ -312,6 +314,7 @@ pub(crate) async fn api_full(
         images,
         self_update,
         controller_backups,
+        local_host,
         vault: Some(vault),
         ..ApiConfig::new(
             store,
@@ -452,8 +455,7 @@ impl Demo {
             uploads: Some(uploads_in(dir.path()).await),
             github,
             images: Some(images_in(dir.path()).await),
-            self_update: None,
-            controller_backups: None,
+            ..Handles::default()
         };
         let api = api_full(store.clone(), fleet, clock, dial.then(ssh_dial), handles).await;
         api.create_admin("admin", PASSWORD).await.unwrap();

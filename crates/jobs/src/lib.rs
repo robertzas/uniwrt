@@ -168,7 +168,10 @@ mod wan_test;
 mod wpad;
 mod ztp;
 
-pub use adopt::{AdoptRequest, PortPath, Replace, ZtpClaim};
+pub use adopt::{
+    AdoptRequest, PortPath, Replace, ZtpClaim,
+    local::{LocalGateway, LocalHost},
+};
 pub use adoption_port::PortLook;
 pub use apply::ApplyTiming;
 pub use decommission::Retrust;

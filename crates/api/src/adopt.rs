@@ -253,5 +253,8 @@ pub(crate) fn display_name(name: &str) -> ApiResult<String> {
 }
 
 pub(crate) mod batch;
+pub(crate) mod local;
+#[cfg(test)]
+mod local_tests;
 #[cfg(test)]
 mod tests;

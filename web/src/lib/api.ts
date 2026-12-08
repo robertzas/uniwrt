@@ -59,6 +59,8 @@ import type { InstallBody } from "../api/gen/InstallBody";
 import type { Issue } from "../api/gen/Issue";
 import type { Job } from "../api/gen/Job";
 import type { KickOutcome } from "../api/gen/KickOutcome";
+import type { LocalAdoptBody } from "../api/gen/LocalAdoptBody";
+import type { LocalGatewayView } from "../api/gen/LocalGatewayView";
 import type { LogContext } from "../api/gen/LogContext";
 import type { LogFilter } from "../api/gen/LogFilter";
 import type { LogHistogram } from "../api/gen/LogHistogram";
@@ -597,6 +599,10 @@ export const api = {
     start: (body: AdoptBody) => request<Job>("/adopt", { method: "POST", body }),
     batch: (body: BatchAdoptBody) =>
       request<BatchAdoptResult>("/adopt/batch", { method: "POST", body }),
+    /** The router this controller runs on (admins; D-166): `null` off OpenWrt. */
+    local: (signal?: AbortSignal) => request<LocalGatewayView | null>("/adopt/local", { signal }),
+    /** Adopts the router this controller runs on as the gateway, over loopback. */
+    startLocal: (body: LocalAdoptBody) => request<Job>("/adopt/local", { method: "POST", body }),
   },
   /** Live clients come over the WS topics `clients` and `client:<mac>`. */
   clients: {

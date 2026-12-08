@@ -41,6 +41,16 @@ export const adopt = {
     submit: "It matches, adopt",
     starting: "Starting…",
   },
+  /** The router this controller runs on (adoption.md, Path F; D-166). */
+  local: {
+    title: "This router runs the controller",
+    description:
+      "Adopt it as the gateway: the controller logs in over loopback with its own key, so there is no password or host key to check. It starts in observe mode.",
+    unreachable: "It can't be adopted over loopback",
+    unsupported: "Its release isn't supported",
+    anyway: "Adopt it anyway",
+    submit: "Adopt this router",
+  },
   progress: {
     title: (target: string) => `Adopting ${target}`,
     running: "You can close this window: adoption continues, and the device appears in the list.",

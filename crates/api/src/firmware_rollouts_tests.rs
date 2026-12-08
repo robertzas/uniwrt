@@ -70,7 +70,7 @@ async fn manage(demo: &Demo, nodes: [i64; 2]) {
 
 #[tokio::test]
 async fn a_rollout_needs_managed_devices_each_once_and_a_sensible_canary_and_window() {
-    let (demo, id, other, choice, _) = prepared().await;
+    let (demo, id, other, choice, _) = Box::pin(prepared()).await;
     let start = json!({"nodes": [{"node": id, "choice": choice}]});
     let (status, answer) = send(&demo, "/v1/firmware/rollouts", &start).await;
     assert_eq!(status, StatusCode::CONFLICT, "observe mode: {answer}");
@@ -98,7 +98,7 @@ async fn a_rollout_needs_managed_devices_each_once_and_a_sensible_canary_and_win
 
 #[tokio::test]
 async fn a_rollout_runs_each_node_by_a_job_and_halts_on_a_failure() {
-    let (demo, id, other, choice, version) = prepared().await;
+    let (demo, id, other, choice, version) = Box::pin(prepared()).await;
     manage(&demo, [id, other]).await;
     let start = json!({"nodes": [{"node": id, "choice": choice}]});
     let (status, rollout) = send(&demo, "/v1/firmware/rollouts", &start).await;

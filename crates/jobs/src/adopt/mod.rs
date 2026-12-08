@@ -9,6 +9,9 @@
 //! after its host key changed ([`retrust`], D-154).
 
 pub(crate) mod check;
+pub(crate) mod local;
+#[cfg(test)]
+mod local_tests;
 mod login;
 mod port;
 #[cfg(test)]

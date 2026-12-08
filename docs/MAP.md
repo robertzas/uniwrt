@@ -14,6 +14,8 @@ uniwrt's HTTP API (ARCHITECTURE.md, API): the `/api` routes, RFC 9457 problem+js
 
 - `src/adopt.rs`: Adoption, with a session (features/adoption.md, Path A): `POST /api/v1/adopt/probe` reads a node's host key for the user to confirm, and `POST /api/v1/adopt` starts adopting the node with that key, answering 202 with the job, which `GET /api/v1/jobs/{id}` and the WS hub's `jobs` topic follow.
 - `src/adopt/batch.rs`: `POST /api/v1/adopt/batch`: adopts several nodes with one password, typically those that `GET /api/v1/discovered` reports, each with the host key the user confirmed.
+- `src/adopt/local.rs`: The router this controller runs on (features/adoption.md, Path F; D-166), for admins: `GET /api/v1/adopt/local` ([`LocalGatewayView`], or `null` when the controller doesn't run on OpenWrt) and `POST /api/v1/adopt/local` ([`LocalAdoptBody`]), which adopts it as the gateway over loopback, its key installed in the router's files, answering 202 with the job (audited as an adoption).
+- `src/adopt/local_tests.rs`: The router the controller runs on (D-166) through the router: none outside OpenWrt (demo mode, tests), its files read when there is one, and what refuses an adoption before the job.
 - `src/adopt/tests.rs`: The adoption and job routes through the router, against the simulated fleet's API: request checks, a probe and an adoption of a node that cannot be reached (the job records why), the audit, and a controller without a dial, where nothing can be adopted.
 - `src/alerts/maintenance.rs`: Maintenance windows, with a session (features/observability.md, Alerts): alerts on their nodes (every node's when they name none) are silenced while they are on.
 - `src/alerts/mod.rs`: The alerts routes, with a session (features/observability.md, Alerts):
@@ -429,6 +431,8 @@ ISP presets (features/wan.md, Preset format; D-075): what the WAN wizard offers 
 Jobs (ARCHITECTURE.md, Job runner): what the controller does on nodes step by step, each in its own task, recorded as history.
 
 - `src/adopt/check.rs`: What adoption checks before it changes anything (features/adoption.md, Path A): the release, the resources the agent needs, and the node's identity; and the role a node seems to have.
+- `src/adopt/local.rs`: The gateway this controller runs on (features/adoption.md, Path F; D-166): installed as a package on its OpenWrt gateway (D-164), the controller adopts that router over loopback in one step.
+- `src/adopt/local_tests.rs`: Adopting the router the controller runs on (D-166), over the scripted node of [`crate::testing`] standing in for loopback and a directory for the router's files.
 - `src/adopt/login.rs`: How adoption logs in, and root's password on a node that had none (features/adoption.md, Identity, credentials, trust).
 - `src/adopt/mod.rs`: The adopt job (features/adoption.md, Path A): log in with the host key the user confirmed, check the node, install the controller's key, read its inventory, take a backup, record it all, and start watching.
 - `src/adopt/port.rs`: The adopt job's path for a factory-default device on the gateway's adoption port (features/adoption.md, Path C; D-107).
@@ -1204,7 +1208,7 @@ ucode modules, embedded in the binary and installed on nodes by hash (`crates/no
 Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds the shared setup.
 
 - top level: index.css, main.tsx
-- `api/gen/`: TypeScript types generated from Rust DTOs by `just gen` (564 files); never edit
+- `api/gen/`: TypeScript types generated from Rust DTOs by `just gen` (566 files); never edit
 - `app/`: AccountMenu.tsx, AlertsBell.tsx, App.tsx, AppearanceMenu.tsx, CommandPalette.tsx, DriftChip.tsx, HealthBadge.tsx, NotFound.tsx, Palette.tsx, PendingChanges.tsx, SectionPage.tsx, Shell.tsx, Sidebar.tsx, SkinPicker.tsx, ThemeToggle.tsx, TopBar.tsx, commands.ts, nav.ts, routes.tsx
 - `app/setup/`: CardSteps.tsx, DeviceRows.tsx, DevicesStep.tsx, InternetStep.tsx, NetworksStep.tsx, ReviewStep.tsx, RouterStep.tsx, SetupWizard.tsx, WifiStep.tsx, plan.ts
 - `dev/`: Gallery.tsx
@@ -1215,7 +1219,7 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `features/clients/doctor/`: DoctorChip.tsx, DoctorTab.tsx, describe.ts, query.ts
 - `features/dashboard/`: DashboardPage.tsx, ExperienceCard.tsx, GetStarted.tsx, HealthHeader.tsx, MiniMap.tsx, RecentEvents.tsx, RfCard.tsx, TopClients.tsx, WanCard.tsx, getStarted.ts, health.ts
 - `features/devices/`: ClientsCard.tsx, DeviceCharts.tsx, DevicePage.tsx, DevicesPage.tsx, SteeringCard.tsx, status.tsx, strings.ts
-- `features/devices/adopt/`: AdoptDialog.tsx, BatchDialog.tsx, DiscoveredCard.tsx, HostKey.tsx, address.ts
+- `features/devices/adopt/`: AdoptDialog.tsx, BatchDialog.tsx, DiscoveredCard.tsx, HostKey.tsx, LocalCard.tsx, address.ts
 - `features/devices/config/`: BackupsCard.tsx, ConfigTab.tsx, DriftCard.tsx, FirmwareCard.tsx, ManagementCard.tsx, PackagesCard.tsx, RoleCard.tsx, RootPasswordCard.tsx, SchedulesCard.tsx, SshCard.tsx, WpadCard.tsx, backups.ts, packages.ts, schedules.ts, ssh.ts
 - `features/devices/lifecycle/`: AwaitingCard.tsx, LifecycleCard.tsx, RemoveDialog.tsx, Removed.tsx, ReplaceDialog.tsx, RetrustDialog.tsx
 - `features/devices/mesh/`: MeshTab.tsx, mesh.ts

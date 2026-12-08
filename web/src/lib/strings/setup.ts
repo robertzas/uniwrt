@@ -75,6 +75,10 @@ export const setup = {
       "The wizard changes its settings, so it needs management: the controller installs its transaction tool, which rolls a change back when it cuts the router off.",
     manage: "Turn on management",
     offline: "The router is offline. The wizard continues once it is reachable.",
+    local: "Runs this controller",
+    localHint:
+      "The controller runs on this router, so it adopts it over loopback with its own key: no password or host key to check.",
+    unreachable: "The controller can't adopt the router it runs on",
   },
   internet: {
     heading: "Connect to the internet",

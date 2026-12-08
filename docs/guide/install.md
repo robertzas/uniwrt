@@ -176,7 +176,9 @@ Its settings are in `/etc/config/uniwrt`: the data directory (`/opt/uniwrt`), th
 - **Upgrade:** `apk upgrade uniwrt`, or `opkg update && opkg upgrade uniwrt`. The feed holds the last three releases.
 - **Remove:** `apk del uniwrt` or `opkg remove uniwrt` stops the controller and keeps its data. Delete `/opt/uniwrt` as well to remove the data.
 
-The controller doesn't adopt the gateway it runs on yet. Adopt your access points from it, and manage the gateway as you did before.
+The controller adopts the gateway it runs on in one step: the setup wizard offers it first (*Runs this controller*), and so does the **Devices** page until it is adopted. It logs in over loopback with its own key, so there is no password to type and no host key to compare. If dropbear answers only on one network (its `Interface` or `DirectInterface` option) or on a port from 1024 up, the controller says so; change that in `/etc/config/dropbear` first.
+
+For now the gateway stays in observe mode: the controller reads it and changes nothing. Managing it comes with a later release, once an apply can prove that your LAN still works after a change. Until then, adopt and manage your access points from it, and change the gateway as you did before.
 
 ## Create the admin account
 

@@ -3813,6 +3813,7 @@ name = "uniwrt-jobs"
 version = "0.0.0"
 dependencies = [
  "futures-util",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

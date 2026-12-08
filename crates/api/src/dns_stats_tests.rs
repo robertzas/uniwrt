@@ -105,7 +105,7 @@ async fn seeded() -> (Demo, MacAddr, String, String) {
 
 #[tokio::test]
 async fn stats_sum_the_range_and_name_clients() {
-    let (demo, mac, ip, name) = seeded().await;
+    let (demo, mac, ip, name) = Box::pin(seeded()).await;
     let stranger = "192.0.2.99";
     let (status, day) = get(&demo, "/v1/services/dns/stats").await;
     assert_eq!(status, StatusCode::OK, "{day}");
@@ -149,7 +149,7 @@ async fn stats_sum_the_range_and_name_clients() {
 
 #[tokio::test]
 async fn pages_filter_and_follow() {
-    let (demo, mac, ip, _) = seeded().await;
+    let (demo, mac, ip, _) = Box::pin(seeded()).await;
     let page = |query: &str| format!("/v1/services/dns/queries?{query}");
     let domains = |page: &Value| -> Vec<String> {
         page["queries"]

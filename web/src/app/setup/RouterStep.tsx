@@ -1,8 +1,10 @@
 import { CircleCheck, Router, Search, TriangleAlert } from "lucide";
 import { createEffect, createSignal, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { AdoptBody } from "../../api/gen/AdoptBody";
+import type { GatewayView } from "../../api/gen/GatewayView";
 import type { Job } from "../../api/gen/Job";
 import type { JobId } from "../../api/gen/JobId";
+import type { LocalGatewayView } from "../../api/gen/LocalGatewayView";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import { parseAddress } from "../../features/devices/adopt/address";
 import { api, errorText } from "../../lib/api";
@@ -30,7 +32,25 @@ interface Candidate {
   release: string | null;
   unsupported: string | null;
   adopted: number | null;
+  /** The router this controller runs on, adopted over loopback (D-166). */
+  local: boolean;
+  /** Why the controller can't adopt the router it runs on, if it can't. */
+  unreachable: string | null;
 }
+
+const found = (gateway: GatewayView): Candidate => ({
+  ...gateway,
+  local: false,
+  unreachable: null,
+});
+
+const ownRouter = (local: LocalGatewayView): Candidate => ({
+  ...local,
+  host_key: "",
+  fingerprint: "",
+  adopted: null,
+  local: true,
+});
 
 type Fate = "fresh" | "keep";
 
@@ -38,7 +58,8 @@ type Fate = "fresh" | "keep";
  * The wizard's first step (adoption.md, Path E): the router at the controller's default gateway
  * or at OpenWrt's 192.168.1.1 is shown with its host key, adopted as the gateway and managed.
  * One that is configured already is asked about (D-082): start fresh, or keep its
- * configuration, which leaves the wizard for the import.
+ * configuration, which leaves the wizard for the import. The router this controller runs on
+ * comes first, adopted over loopback without a password or a host key to check (D-166).
  */
 export function RouterStep(props: {
   jobs: JobsState;
@@ -74,11 +95,18 @@ export function RouterStep(props: {
     setSearching(true);
     setError(undefined);
     try {
-      const found = await api.bootstrap.gateways();
-      setLooked(found.candidates);
-      const first = found.gateways.find((g) => g.adopted === null) ?? found.gateways[0];
       setAnyway(false);
-      setCandidate(first);
+      // Off OpenWrt it is null; an older controller doesn't know the route.
+      const local = await api.adopt.local().catch(() => null);
+      if (local && local.adopted === null) {
+        setLooked([local.host]);
+        setCandidate(ownRouter(local));
+        return;
+      }
+      const near = await api.bootstrap.gateways();
+      setLooked(near.candidates);
+      const first = near.gateways.find((g) => g.adopted === null) ?? near.gateways[0];
+      setCandidate(first && found(first));
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -108,6 +136,8 @@ export function RouterStep(props: {
         release: null,
         unsupported: null,
         adopted: null,
+        local: false,
+        unreachable: null,
       });
     } catch (err) {
       setError(errorText(err));
@@ -135,6 +165,14 @@ export function RouterStep(props: {
     setError(undefined);
     setManageId(undefined);
     try {
+      if (found.local) {
+        const started = await api.adopt.startLocal(
+          override ? { allow_unsupported_release: true } : {},
+        );
+        props.addJobs([started]);
+        setAdoptId(started.id);
+        return;
+      }
       // The wizard says it is the gateway: before it has internet, nothing else tells.
       const body: AdoptBody = { host: found.host, host_key: found.host_key, role: "gateway" };
       if (override) body.allow_unsupported_release = true;
@@ -213,6 +251,9 @@ export function RouterStep(props: {
                 <div class="min-w-0 flex-1">
                   <p class="flex flex-wrap items-center gap-2 font-medium">
                     {found().model ?? t.unnamed}
+                    <Show when={found().local}>
+                      <Badge tone="info">{t.local}</Badge>
+                    </Show>
                     <Show when={found().blank !== undefined}>
                       <Badge tone={found().blank ? "ok" : "info"}>
                         {found().blank ? t.factory : t.configured}
@@ -222,12 +263,20 @@ export function RouterStep(props: {
                   <p class="mt-0.5 text-fg-muted text-sm">
                     {[found().release, t.at(found().host)].filter(Boolean).join(" · ")}
                   </p>
-                  <p class="mt-3 text-fg-subtle text-xs">{t.fingerprint}</p>
-                  <p class="break-all font-mono text-sm">{found().fingerprint}</p>
-                  <p class="mt-1 text-fg-subtle text-xs">{t.fingerprintHint}</p>
+                  <Show
+                    when={!found().local}
+                    fallback={<p class="mt-3 text-fg-muted text-sm">{t.localHint}</p>}
+                  >
+                    <p class="mt-3 text-fg-subtle text-xs">{t.fingerprint}</p>
+                    <p class="break-all font-mono text-sm">{found().fingerprint}</p>
+                    <p class="mt-1 text-fg-subtle text-xs">{t.fingerprintHint}</p>
+                  </Show>
                 </div>
               </div>
               <Switch>
+                <Match when={found().unreachable}>
+                  {(why) => <Note tone="warn" title={t.unreachable} text={why()} />}
+                </Match>
                 <Match when={found().unsupported}>
                   {(why) => (
                     <Note tone="warn" title={t.unsupported} text={why()}>
@@ -254,19 +303,21 @@ export function RouterStep(props: {
                 </Match>
                 <Match when={true}>
                   <div class="flex flex-col gap-4">
-                    <TextField
-                      label={t.password}
-                      name="root-password"
-                      type="password"
-                      autocomplete="off"
-                      value={password()}
-                      onInput={setPassword}
-                      hint={
-                        found().blank === undefined
-                          ? `${t.passwordHint} ${t.passwordMaybe}`
-                          : t.passwordHint
-                      }
-                    />
+                    <Show when={!found().local}>
+                      <TextField
+                        label={t.password}
+                        name="root-password"
+                        type="password"
+                        autocomplete="off"
+                        value={password()}
+                        onInput={setPassword}
+                        hint={
+                          found().blank === undefined
+                            ? `${t.passwordHint} ${t.passwordMaybe}`
+                            : t.passwordHint
+                        }
+                      />
+                    </Show>
                     <fieldset class="flex flex-col gap-2">
                       <legend class="mb-1 font-medium text-sm">{t.choice}</legend>
                       <Choice
@@ -381,7 +432,8 @@ export function RouterStep(props: {
                   searching() ||
                   (found().unsupported !== null && !anyway()) ||
                   found().adopted !== null ||
-                  (found().blank === false && password() === "")
+                  found().unreachable !== null ||
+                  (found().blank === false && !found().local && password() === "")
                 }
                 onClick={() => void adopt(found())}
               >
