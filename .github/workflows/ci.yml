@@ -146,11 +146,12 @@ jobs:
         run: scripts/gen-map.sh --check
       - name: Scripts
         run: |
-          shellcheck scripts/*.sh scripts/compat/*.sh node-agent/speedtest.sh node-agent/txn/txn node-agent/txn/uniwrt-guard node-agent/ztp/first-boot.sh node-agent/ztp/uniwrt-hello node-agent/adoption/lend.sh
+          shellcheck scripts/*.sh scripts/compat/*.sh scripts/hw-acceptance/*.sh node-agent/speedtest.sh node-agent/txn/txn node-agent/txn/uniwrt-guard node-agent/ztp/first-boot.sh node-agent/ztp/uniwrt-hello node-agent/adoption/lend.sh
           scripts/next-version.test.sh
           scripts/arch-check.test.sh
           scripts/perf.test.sh
           scripts/compat.test.sh
+          scripts/hw-acceptance.test.sh
       - name: Layering (arch-check)
         run: scripts/arch-check.sh
       - name: Clippy

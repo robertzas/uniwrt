@@ -75,6 +75,11 @@ pages:
 test-wifi *args:
     @scripts/wifi-lab.sh test {{ args }}
 
+# The hardware acceptance run (D-161) against the owner's real nodes: read-only checks first, each
+# change asked and undone; the report goes to data/hw-acceptance/ (options: scripts/hw-acceptance.sh)
+hw-acceptance *args:
+    @scripts/hw-acceptance.sh {{ args }}
+
 # Format Rust and web code in place
 fmt:
     cargo fmt --all
