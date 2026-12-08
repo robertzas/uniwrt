@@ -25,9 +25,11 @@ pub struct Node {
 }
 
 impl Node {
-    /// Whether this controller runs on the node (D-166): it reaches it over loopback.
+    /// Whether this controller runs on the node (D-166): it reaches it over loopback on a port
+    /// below 1024, where only the machine's own root may listen (a port forwarded to loopback,
+    /// as to a container, is a high one).
     pub fn is_local(&self) -> bool {
-        is_loopback(&self.host)
+        self.port < 1024 && is_loopback(&self.host)
     }
 }
 
@@ -92,7 +94,29 @@ pub struct HostKeyPin {
 mod tests {
     use serde_json::{json, to_value};
 
-    use super::{NodeMode, NodeRole};
+    use super::{Node, NodeMode, NodeRole, is_loopback};
+
+    #[test]
+    fn the_local_node_is_root_s_server_on_loopback() {
+        let node = |host: &str, port: u16| Node {
+            id: uniwrt_core::NodeId::new(1),
+            name: "gw".to_owned(),
+            mac: "02:00:00:00:00:01".parse().unwrap(),
+            board_name: "b".to_owned(),
+            host: host.to_owned(),
+            port,
+            role: NodeRole::Gateway,
+            mode: NodeMode::Observe,
+            created_at: uniwrt_core::Timestamp::from_unix_ms(0),
+            updated_at: uniwrt_core::Timestamp::from_unix_ms(0),
+        };
+        assert!(node("127.0.0.1", 22).is_local());
+        assert!(node("::1", 222).is_local());
+        assert!(node("localhost", 22).is_local());
+        assert!(!node("127.0.0.1", 32768).is_local(), "a forwarded port");
+        assert!(!node("192.168.1.1", 22).is_local());
+        assert!(is_loopback("127.0.0.2") && !is_loopback("router.lan"));
+    }
 
     #[test]
     fn serde_names() {
