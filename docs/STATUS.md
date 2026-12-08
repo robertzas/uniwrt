@@ -1,8 +1,8 @@
 # Status
 
 **Milestone:** M10 — Hygiene, the hardware proof and the controller as a gateway package (D-160; 2FA set aside, D-163). M9 is done but for the 1.0 tag, which follows the owner's hardware run (M1.7b/M1.8b acceptance): `just hw-acceptance` (M10.1) is ready for it.
-**Next WP:** M10.3b the signed feed (apk and usign keys, per-family indexes on GitHub Pages from the release workflow, the guide's install chapter; D-164).
-**Last done:** M10.3a the gateway packages (2026-12-08, D-164): `scripts/package.sh` builds an ipk (24.10) and an apk (25.12+) per CPU family from the static binaries (procd service, `/etc/config/uniwrt`, install check, keep list); `scripts/test-package.sh` installs, reconfigures, upgrades and removes them on OpenWrt containers (CI job `package`, artifact `openwrt-packages`).
+**Next WP:** M10.3c running on its own gateway (self-adoption over loopback, the self-upgrade in the package's layout and its interplay with `apk upgrade`/`opkg upgrade`, surviving sysupgrade/ASU, ⚠️ checks in `just hw-acceptance`; D-164). The guide says self-adoption isn't supported yet (`guide/install.md`, On the gateway): update it there.
+**Last done:** M10.3b the signed feed (2026-12-08, D-165): releases carry the packages; the `feed` job (environment `openwrt-feed`, main only) signs the indexes of the last three releases' packages (`scripts/feed.sh`), published with the guide at https://robertzas.github.io/uniwrt/openwrt/; the guide's install chapter has the steps.
 
 ## Open questions for the owner
 
@@ -17,8 +17,8 @@
 - CodeQL doesn't gate the release: look at new alerts at each checkpoint (`gh api repos/robertzas/uniwrt/code-scanning/alerts?state=open`).
 
 ## Session log (newest first; keep ≤ 5 entries)
+- 2026-12-08 — M10.3b done (owner's picks, D-165: agent-made keys in a main-only environment, offline copy in `~/.config/uniwrt/feed-keys/`; last 3 releases). Found: Alpine's `apk mkndx` refuses unsigned packages without `--allow-untrusted`; apk ignores bytes appended to a package (its index pins the control block, which hashes every file), so the tamper test swaps in a rebuilt package. No owner question.
 - 2026-12-08 — M10.3a done. Found: apk-tools 3 drops the caller's environment for scripts and installs despite a failed pre-install (REFERENCE.md, Package manager), so the install check's override is a file and a refusal keeps the service off; OpenWrt's apk can't build packages (Alpine's apk-tools 3.0.9 does). No owner question.
 - 2026-12-08 — Planning (owner's picks): 2FA set aside (D-163; M10.3 to the backlog), O-10 kept at 200 kB, and the gateway package (O-6 a) planned as M10.3 a | b | c (D-164). No owner question.
 - 2026-12-08 — M10.2 done. Found: an object spread in a string module is a side effect, so the barrel kept those sections in the start chunk (158.9 kB until rebuilt from plain references). vitest's setup-wizard test flakes under the full suite at HEAD too (FOLLOWUPS.md, Flakes). Owner question: O-10.
 - 2026-12-08 — M10.1 done (owner's picks, D-161: bash + API + SSH; report local). The lab found that a container's `/sys` is read-only, so the AP port's multicast_to_unicast reads 0 there (REFERENCE.md): the checks skip on a read-only mount. The local Wi-Fi lab comes up again (kernel 7.3.7). Owner question: the hardware run.
-- 2026-12-07 — Project review (owner's request): suggestions given; the owner picked all four (D-160), M10 planned. M10.0 done. No owner question open.

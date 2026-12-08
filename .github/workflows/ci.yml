@@ -153,6 +153,7 @@ jobs:
           scripts/compat.test.sh
           scripts/hw-acceptance.test.sh
           scripts/package.test.sh
+          scripts/feed.test.sh
       - name: Layering (arch-check)
         run: scripts/arch-check.sh
       - name: Clippy
@@ -712,17 +713,28 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: openwrt-packages
+          path: openwrt-packages
+      - name: The OpenWrt packages as assets
+        run: scripts/feed.sh assets openwrt-packages "$VERSION" dist
       - name: Checksums
         working-directory: dist
-        run: sha256sum uniwrt-*.tar.gz | tee SHA256SUMS
+        run: sha256sum uniwrt-*.tar.gz uniwrt-*-openwrt-* | tee SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/uniwrt-*.tar.gz
+          subject-path: |
+            dist/uniwrt-*.tar.gz
+            dist/uniwrt-*-openwrt-*
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -730,12 +742,52 @@ jobs:
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "v$VERSION" --generate-notes
 
+  # The signed OpenWrt feed (D-164, D-165; docs/dev/BUILD.md, OpenWrt packages): the last three
+  # releases' packages, checked against their SHA256SUMS, with indexes signed by the keys of the
+  # openwrt-feed environment (deployable from main only). pages publishes it with the guide.
+  feed:
+    needs: [version, release]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.release.result == 'skipped')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    environment:
+      name: openwrt-feed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The last three releases' packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.version.outputs.release }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          scripts/feed.sh releases in 3
+          if [[ $RELEASE == true ]]; then test -f "in/x86_64/uniwrt-$VERSION.apk"; fi
+      - name: Sign the feed
+        env:
+          APK_KEY: ${{ secrets.FEED_APK_KEY }}
+          USIGN_KEY: ${{ secrets.FEED_USIGN_KEY }}
+        run: |
+          keys=$(mktemp -d)
+          trap 'rm -rf "$keys"' EXIT
+          (umask 077 && printf '%s\n' "$APK_KEY" >"$keys/apk.pem" && printf '%s\n' "$USIGN_KEY" >"$keys/usign.sec")
+          FEED_APK_KEY=$keys/apk.pem FEED_USIGN_KEY=$keys/usign.sec scripts/feed.sh build in openwrt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openwrt-feed
+          path: openwrt
+          if-no-files-found: error
+          retention-days: 7
+
   # The user guide on GitHub Pages (D-151): screenshots of the release binary's demo mode in the
   # runner's Chrome (web/shots), and the guide rendered with them (web/guide/build-site.ts). On
   # each release once it is published; a manual run of the workflow on main publishes too.
   pages:
-    needs: [version, build, release]
-    if: ${{ !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/main' && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.release.result == 'skipped')) }}
+    needs: [version, build, release, feed]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.feed.result == 'success' && github.ref == 'refs/heads/main' && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.release.result == 'skipped')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -775,6 +827,10 @@ jobs:
             VERSION=${VERSION#v}
           fi
           bun guide/build-site.ts --images shots-out --out site --version "$VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: openwrt-feed
+          path: web/site/openwrt
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: web/site

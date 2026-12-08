@@ -1,6 +1,6 @@
 # Install and first start
 
-uniwrt is one program: a controller that runs on a computer in your home, such as a home server, a NAS or a Raspberry Pi, and manages your OpenWrt routers over SSH. You run it as a container or as a single static binary. Neither needs anything installed on your routers beforehand. This chapter covers installing it, creating the first admin, trusting its certificate and keeping its keys safe.
+uniwrt is one program: a controller that runs on a computer in your home, such as a home server, a NAS or a Raspberry Pi, and manages your OpenWrt routers over SSH. You run it as a container, as a single static binary, or as a package on your OpenWrt gateway. The first two need nothing installed on your routers beforehand. This chapter covers installing it, creating the first admin, trusting its certificate and keeping its keys safe.
 
 It runs on any Linux host with an x86_64, x86 (i686), arm32 (armv7) or arm64 CPU. It manages routers running OpenWrt 25.12, and 24.10 on a best-effort basis.
 
@@ -123,6 +123,60 @@ WantedBy=multi-user.target
 `Restart=always` matters for the same reason as a container's restart policy: a restore stops the controller and expects to be started again.
 
 The controller can update itself from its GitHub releases. It keeps the newer binary in `<data dir>/bin`, so the data directory must allow running programs (not mounted `noexec`). If a package manager owns the binary, start it with `--self-upgrade off`. See [Updates](updates.md).
+
+## Run it on your OpenWrt gateway
+
+The controller can also run on the gateway it manages, installed from uniwrt's signed package feed. The gateway needs:
+
+- OpenWrt 25.12 (apk) or 24.10 (opkg),
+- an arm64, armv7 (with hardware floating point) or x86_64 CPU,
+- at least 256 MB of RAM, and about 100 MB free for the program and its data.
+
+The install refuses a gateway that falls short. To install anyway, run `touch /tmp/uniwrt-force` first.
+
+### Add the feed and install
+
+Sign in to the gateway over SSH. The feed has one directory per CPU family, so find yours first:
+
+```sh
+. /etc/openwrt_release
+case $DISTRIB_ARCH in aarch64_*) F=aarch64 ;; arm_*) F=armv7 ;; x86_64) F=x86_64 ;; *) echo "no package for $DISTRIB_ARCH" ;; esac
+```
+
+On OpenWrt 25.12:
+
+```sh
+wget -O /etc/apk/keys/uniwrt.pem https://robertzas.github.io/uniwrt/openwrt/keys/uniwrt.pem
+echo "https://robertzas.github.io/uniwrt/openwrt/apk/$F/packages.adb" >>/etc/apk/repositories.d/customfeeds.list
+apk update
+apk add uniwrt
+```
+
+On OpenWrt 24.10:
+
+```sh
+wget -O /tmp/uniwrt.pub https://robertzas.github.io/uniwrt/openwrt/keys/uniwrt.usign.pub
+opkg-key add /tmp/uniwrt.pub
+echo "src/gz uniwrt https://robertzas.github.io/uniwrt/openwrt/ipk/$F" >>/etc/opkg/customfeeds.conf
+opkg update
+opkg install uniwrt
+```
+
+The key signs the feed's index, and the index holds each package's hash, so the package manager refuses any package uniwrt didn't publish. Check the key you downloaded against the one in the repository (`packaging/openwrt/keys/`):
+
+- 25.12: `sha256sum /etc/apk/keys/uniwrt.pem` prints `9433f1bd7ce6192b47d4f610200fa7cdedcd57baba2044cc4d9167d470180730`.
+- 24.10: `opkg-key add` stores the key as `/etc/opkg/keys/ca9a2e4c2f1219dc`, its fingerprint.
+
+### On the gateway
+
+The controller starts as soon as it is installed and at every boot. Open `https://<gateway>:8443` and [create the admin account](#create-the-admin-account). Its log is in the system log: `logread -e uniwrt`.
+
+Its settings are in `/etc/config/uniwrt`: the data directory (`/opt/uniwrt`), the listen addresses of the [ports](#ports), the log level, self-upgrade and extra names for its certificate. After a change, run `uci commit uniwrt && /etc/init.d/uniwrt reload`. Your changes survive an upgrade of the package.
+
+- **Upgrade:** `apk upgrade uniwrt`, or `opkg update && opkg upgrade uniwrt`. The feed holds the last three releases.
+- **Remove:** `apk del uniwrt` or `opkg remove uniwrt` stops the controller and keeps its data. Delete `/opt/uniwrt` as well to remove the data.
+
+The controller doesn't adopt the gateway it runs on yet. Adopt your access points from it, and manage the gateway as you did before.
 
 ## Create the admin account
 
@@ -268,6 +322,8 @@ Every tarball has a build provenance attestation and a line in `SHA256SUMS`:
 gh attestation verify uniwrt-<version>-<target>.tar.gz --repo robertzas/uniwrt
 sha256sum -c --ignore-missing SHA256SUMS
 ```
+
+The OpenWrt packages are release files too (`uniwrt-<version>-openwrt-<family>.apk` and `.ipk`), with the same attestation and checksums. Installed from the feed, they are checked against its signed index.
 
 ## Uninstall or start over
 

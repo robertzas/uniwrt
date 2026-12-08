@@ -104,6 +104,6 @@ Reviewed in a2a (2026-11-26). ☑ marks a checked item (with what was found or f
 
 ### 8. Supply chain and the container
 
-- **A poisoned dependency or build (A5).** Lockfiles, exact pins, cargo-deny, osv-scanner, Dependabot, zizmor over the workflows, CodeQL, cargo-auditable, SBOM, provenance and cosign signatures (features/security.md, Supply chain). The container runs as 65532 with a read-only root and no shell.
+- **A poisoned dependency or build (A5).** Lockfiles, exact pins, cargo-deny, osv-scanner, Dependabot, zizmor over the workflows, CodeQL, cargo-auditable, SBOM, provenance and cosign signatures (features/security.md, Supply chain); the OpenWrt feed's indexes signed with keys only the `feed` job on `main` can read (D-165). The container runs as 65532 with a read-only root and no shell.
 - **The release path.** ✅ the self-update downloads the tarball, checks its size and SHA-256 against GitHub's, and needs one attestation whose Rekor entry, Fulcio chain (code signing, at the entry's time), SAN URI (exactly `https://github.com/robertzas/uniwrt/.github/workflows/ci.yml@refs/heads/main`), OIDC issuer (GitHub Actions), DSSE signature and statement subject (the tarball's name and digest) all verify against the embedded trust root; only then is the binary extracted (bounded), run once (`version --json` must name the release and target) and staged; the download is removed either way.
 - **The container.** ✅ `FROM scratch`, the binary and `/data` (0700, 65532's) only, `USER 65532:65532`, no shell; base images and actions pinned by digest.

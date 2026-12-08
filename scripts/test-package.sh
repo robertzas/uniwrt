@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Installs the controller's OpenWrt packages on OpenWrt booted with procd (D-164; TESTING.md,
-# Packages): the ipk on 24.10, the apk on 25.12. For each release: the install check refuses
-# another CPU's package (aarch64's), which doesn't start (apk installs its files all the same); an install starts the service, which answers its health
-# check; a changed setting restarts it there; an upgrade keeps it running and enabled; removal
-# stops and disables it and keeps its data.
+# Installs the controller's OpenWrt packages on OpenWrt booted with procd (D-164, D-165; TESTING.md,
+# Packages): the ipk on 24.10, the apk on 25.12, from a feed signed with throwaway keys
+# (scripts/feed.sh). For each release: the install check refuses another CPU's package
+# (aarch64's), which doesn't start (apk installs its files all the same); the feed is refused
+# until its key is trusted, and a package that doesn't match its index is refused; an install
+# from the feed starts the service, which answers its health check; a changed setting restarts it
+# there; an upgrade from the feed keeps it running and enabled; removal stops and disables it and
+# keeps its data.
 # Usage: scripts/test-package.sh BIN_DIR [image…]   (BIN_DIR holds uniwrt-amd64 and uniwrt-arm64)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,9 +27,24 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Two versions of the same binary, for the upgrade.
+# Two versions of the same binary, for the upgrade, and the feeds: the first version, a tampered
+# copy (its packages swapped after signing for others of that name and version, from a changed
+# binary), then both versions.
 scripts/package.sh 0.0.0-dev.1 "$bin_dir" "$pkgs/1" x86_64 aarch64 >/dev/null
 scripts/package.sh 0.0.0-dev.2 "$bin_dir" "$pkgs/2" x86_64 >/dev/null
+scripts/feed.sh keys "$pkgs/keys" >/dev/null
+export FEED_KEYS=$pkgs/keys FEED_APK_KEY=$pkgs/keys/apk.pem FEED_USIGN_KEY=$pkgs/keys/usign.sec
+mkdir -p "$pkgs/in1/x86_64" "$pkgs/in2/x86_64"
+cp "$pkgs/1/x86_64/"* "$pkgs/in1/x86_64/"
+cp "$pkgs/1/x86_64/"* "$pkgs/2/x86_64/"* "$pkgs/in2/x86_64/"
+scripts/feed.sh build "$pkgs/in1" "$pkgs/feed1" >/dev/null
+scripts/feed.sh build "$pkgs/in2" "$pkgs/feed2" >/dev/null
+cp -r "$pkgs/feed1" "$pkgs/tampered"
+mkdir "$pkgs/evil-bin"
+cp "$bin_dir/uniwrt-amd64" "$pkgs/evil-bin/" && printf x >>"$pkgs/evil-bin/uniwrt-amd64"
+scripts/package.sh 0.0.0-dev.1 "$pkgs/evil-bin" "$pkgs/evil" x86_64 >/dev/null
+cp "$pkgs/evil/x86_64/uniwrt-0.0.0_git1.apk" "$pkgs/tampered/apk/x86_64/"
+cp "$pkgs/evil/x86_64/uniwrt_0.0.0_git1_all.ipk" "$pkgs/tampered/ipk/x86_64/"
 
 fail() {
   echo "FAIL ($image): $*" >&2
@@ -48,25 +66,38 @@ until_on() {
   done
   return 1
 }
+# FEED: the command that points the package manager at that feed and reads its index.
+# shellcheck disable=SC2059 # use_feed is the pattern
+feed() { printf "$use_feed" "$1"; }
 # The pid procd runs the service as, or nothing.
 pid() { on "ubus call service list '{\"name\":\"uniwrt\"}' | jsonfilter -e '@.uniwrt.instances.instance1.pid'" 2>/dev/null || true; }
 
 for image in "${images[@]}"; do
   echo "== $image"
   case ${image##*-} in
-  24.*) file=uniwrt_0.0.0_git%s_all.ipk install='opkg install' remove='opkg remove uniwrt' ;;
-  *) file=uniwrt-0.0.0_git%s.apk install='apk add --no-network --allow-untrusted' remove='apk del --no-network uniwrt' ;;
+  24.*)
+    file=uniwrt_0.0.0_git1_all.ipk install='opkg install' remove='opkg remove uniwrt'
+    # The guide's steps (guide/install.md), with a local feed in place of OpenWrt's own.
+    no_distfeeds='rm /etc/opkg/distfeeds.conf'
+    use_feed='echo "src/gz uniwrt file:///tmp/%s/ipk/x86_64" >/etc/opkg/customfeeds.conf && opkg update'
+    trust='opkg-key add /tmp/feed1/keys/uniwrt.usign.pub'
+    from_feed='opkg install uniwrt' upgrade='opkg upgrade uniwrt' installed='opkg list-installed uniwrt'
+    ;;
+  *)
+    file=uniwrt-0.0.0_git1.apk install='apk add --no-network --allow-untrusted' remove='apk del --no-network uniwrt'
+    no_distfeeds=': >/etc/apk/repositories.d/distfeeds.list'
+    use_feed='echo /tmp/%s/apk/x86_64/packages.adb >/etc/apk/repositories.d/customfeeds.list && apk update'
+    trust='cp /tmp/feed1/keys/uniwrt.pem /etc/apk/keys/uniwrt.pem'
+    from_feed='apk add uniwrt' upgrade='apk upgrade uniwrt' installed='apk list --installed uniwrt'
+    ;;
   esac
-  # shellcheck disable=SC2059 # the file name's pattern
-  first=$(printf "$file" 1) && second=$(printf "$file" 2)
   container=$(docker run -d --rm --network bridge --cap-add NET_ADMIN "$image" /sbin/init)
   until_on 'ubus call system board' 150 || fail "procd did not come up"
-  docker cp "$pkgs/1/x86_64/$first" "$container:/tmp/$first"
-  docker cp "$pkgs/2/x86_64/$second" "$container:/tmp/$second"
-  docker cp "$pkgs/1/aarch64/$first" "$container:/tmp/aarch64-$first"
+  docker cp "$pkgs/1/aarch64/$file" "$container:/tmp/aarch64-$file"
+  for f in feed1 feed2 tampered; do docker cp "$pkgs/$f" "$container:/tmp/$f"; done
 
   # Another CPU's package: refused, not started, removed.
-  if on "$install /tmp/aarch64-$first" >/dev/null 2>&1; then
+  if on "$install /tmp/aarch64-$file" >/dev/null 2>&1; then
     fail "installed the aarch64 package"
   fi
   sleep 1
@@ -74,8 +105,19 @@ for image in "${images[@]}"; do
   on "$remove" >/dev/null 2>&1 || true
   on 'test ! -e /usr/bin/uniwrt' || fail "the refused package's binary stayed"
 
-  # Installed: enabled, started, healthy, its data private, its log in logd.
-  quiet_on "$install /tmp/$first" || fail "the install failed"
+  # The feed: refused until its key is trusted; a package that isn't the one its index names, refused.
+  on "$no_distfeeds"
+  on "$(feed tampered)" >/dev/null 2>&1 || true
+  if on "$from_feed" >/dev/null 2>&1; then fail "installed from a feed whose key isn't trusted"; fi
+  on "$trust" >/dev/null
+  quiet_on "$(feed tampered)" || fail "the tampered feed's index was refused"
+  if on "$from_feed" >/dev/null 2>&1; then fail "installed a tampered package"; fi
+  on "$remove" >/dev/null 2>&1 || true
+  on 'test ! -e /usr/bin/uniwrt' || fail "a tampered package's binary is there"
+
+  # Installed from the feed: enabled, started, healthy, its data private, its log in logd.
+  quiet_on "$(feed feed1)" || fail "the feed's index was refused"
+  quiet_on "$from_feed" || fail "the install failed"
   until_on '/usr/bin/uniwrt healthcheck' || fail "no health after the install"
   on '/etc/init.d/uniwrt enabled' || fail "not enabled"
   [[ $(on 'ls -ld /opt/uniwrt | cut -c1-10') == drwx------ ]] || fail "the data directory isn't private"
@@ -87,8 +129,10 @@ for image in "${images[@]}"; do
   until_on '/usr/bin/uniwrt healthcheck --http-listen 127.0.0.1:8081' || fail "no health on the new port"
   [[ $(pid) != "$before" ]] || fail "the reload didn't restart it"
 
-  # Upgraded: still enabled and running, the changed setting kept.
-  quiet_on "$install /tmp/$second" || fail "the upgrade failed"
+  # Upgraded from the feed: still enabled and running, the changed setting kept.
+  quiet_on "$(feed feed2)" || fail "the second feed's index was refused"
+  quiet_on "$upgrade" || fail "the upgrade failed"
+  on "$installed" | grep -q 0.0.0_git2 || fail "the upgrade didn't install the second version"
   on '/etc/init.d/uniwrt enabled' || fail "the upgrade disabled it"
   until_on '/usr/bin/uniwrt healthcheck --http-listen 127.0.0.1:8081' || fail "no health after the upgrade"
   [[ $(on 'uci get uniwrt.main.http_listen') == 0.0.0.0:8081 ]] || fail "the upgrade lost the setting"
