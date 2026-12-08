@@ -3,7 +3,7 @@
 //! index ([`update`]), installing ([`install`]), and the installed packages read from the
 //! database without running the manager ([`inventory`], parsed by [`parse`]): opkg's status
 //! file, or apk's installed database plus its world file (the packages wanted on purpose). Only
-//! the fields needed are sent, through `grep`. The package manager UI (D-139) adds
+//! the fields needed are sent, through `grep`. [`retried`] tries a command up to three times. The package manager UI (D-139) adds
 //! [`upgrade`], [`uninstall`], what the feeds offer ([`catalog`]) and dry runs ([`dry_run`]). Detection is the agent's (`capabilities.uc`:
 //! the facts' `package_manager`). The wpad swap's offline commands stay in [`crate::wpad`]. The
 //! callers send every package manager command through [`via`] (D-147): the controller's feed
@@ -29,6 +29,33 @@ pub fn tool(manager: PackageManager) -> &'static str {
 /// Refreshes the index from the feeds.
 pub fn update(manager: PackageManager) -> Vec<String> {
     vec![tool(manager).to_owned(), "update".to_owned()]
+}
+
+/// Runs a command (`$@`) up to three times, 5 and then 10 s apart, until it succeeds: for an
+/// index update before anything changes, since OpenWrt's download server cuts off downloads now
+/// and then (seen for hours on 2026-12-08).
+pub const RETRY: &str =
+    r#"for wait in 5 10 0; do "$@" && exit 0; [ "$wait" = 0 ] && exit 1; sleep "$wait"; done"#;
+
+/// `argv` run by [`RETRY`].
+pub fn retried(argv: Vec<String>) -> Vec<String> {
+    ["sh", "-c", RETRY, "sh"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(argv)
+        .collect()
+}
+
+/// The command a [`retried`] one runs; `None` for another command.
+pub fn unretried(argv: &[String]) -> Option<&[String]> {
+    match argv {
+        [sh, c, script, name, command @ ..]
+            if sh == "sh" && c == "-c" && script == RETRY && name == "sh" =>
+        {
+            Some(command)
+        }
+        _ => None,
+    }
 }
 
 /// Installs `packages` from the feeds (refreshed first by [`update`]).
@@ -180,7 +207,7 @@ fn apk(installed: &str, world: &str) -> Vec<Package> {
 mod tests {
     use uniwrt_model::{facts::PackageManager, inventory::Package};
 
-    use super::{install, parse, uninstall, update, upgrade};
+    use super::{install, parse, retried, uninstall, unretried, update, upgrade};
 
     fn package(name: &str, version: &str, explicit: bool) -> Package {
         Package {
@@ -188,6 +215,35 @@ mod tests {
             version: version.to_owned(),
             explicit,
         }
+    }
+
+    #[test]
+    fn a_retried_command_runs_until_it_succeeds_three_times_at_most() {
+        let argv = retried(update(PackageManager::Apk));
+        assert_eq!(unretried(&argv), Some(&update(PackageManager::Apk)[..]));
+        assert_eq!(unretried(&update(PackageManager::Apk)), None);
+        let dir = std::env::temp_dir().join(format!("uniwrt-retry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let count = dir.join("count");
+        // Fails once, then succeeds: two runs, one wait of 5 s.
+        let flaky = format!("echo x >>{0}; [ $(wc -l <{0}) -ge 2 ]", count.display());
+        let ran = |script: &str| {
+            let mut argv = retried(vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()]);
+            let program = argv.remove(0);
+            std::process::Command::new(program)
+                .args(argv)
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(ran(&flaky));
+        assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 2);
+        std::fs::remove_file(&count).unwrap();
+        // Always fails: three runs, then the failure.
+        let failing = format!("echo x >>{}; false", count.display());
+        assert!(!ran(&failing));
+        assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

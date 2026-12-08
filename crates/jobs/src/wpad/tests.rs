@@ -99,7 +99,7 @@ fn play(setup: &Setup, plays: Plays) {
         Some(Ok(match argv {
             ["grep", _, _, "/usr/lib/opkg/status"] => ok(STATUS),
             ["df", "-k", _] => ok(DF),
-            ["opkg", "update"] if plays.fetch_fails => {
+            ["sh", "-c", _, "sh", "opkg", "update"] if plays.fetch_fails => {
                 failed("Failed to download the package list from https://downloads.openwrt.org/\n")
             }
             [
@@ -120,7 +120,9 @@ fn play(setup: &Setup, plays: Plays) {
                 }
                 ok("started\n")
             }
-            ["rm" | "mkdir", ..] | ["opkg", "update"] | ["sh", "-c", _, "sh", DIR, ..] => ok(""),
+            ["rm" | "mkdir", ..]
+            | ["sh", "-c", _, "sh", "opkg", "update"]
+            | ["sh", "-c", _, "sh", DIR, ..] => ok(""),
             ["cat", path] if *path == state_path => match state {
                 Some(_) if lost > 0 => {
                     lost -= 1;
@@ -144,6 +146,9 @@ async fn swap(setup: &Setup, id: NodeId) -> Job {
     assert_eq!(started.kind, JobKind::Wpad);
     finished(setup, started).await
 }
+
+/// The swap's index update, tried until it succeeds.
+const UPDATE: [&str; 6] = ["sh", "-c", uniwrt_node::pkg::RETRY, "sh", "opkg", "update"];
 
 fn ran(setup: &Setup, words: &[&str]) -> bool {
     setup
@@ -183,7 +188,7 @@ async fn the_full_wpad_takes_the_basic_ones_place() {
     );
     let check = job.steps[1].detail.as_deref().unwrap();
     assert_eq!(check, "wpad-mbedtls in place of wpad-basic-mbedtls");
-    assert!(ran(&setup, &["opkg", "update"]));
+    assert!(ran(&setup, &UPDATE));
     assert!(launched(&setup));
     // The packages go once 802.11v is there.
     let commands = setup.node.commands.lock().unwrap().clone();
@@ -210,7 +215,7 @@ async fn a_full_wpad_is_left_alone() {
         Some("Its wpad has 802.11v already")
     );
     assert!(job.steps[2..].iter().all(|s| s.state == StepState::Skipped));
-    assert!(!ran(&setup, &["opkg", "update"]));
+    assert!(!ran(&setup, &UPDATE));
 }
 
 #[tokio::test]

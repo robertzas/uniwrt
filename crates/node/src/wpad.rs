@@ -9,6 +9,7 @@
 //! left installed. hostapd's access points and the mesh come back on their own once the service
 //! runs again (checked on 24.10 and 25.12); the script brings Wi-Fi up where they don't.
 //!
+//! The index update is tried three times ([`crate::pkg::retried`]): nothing has changed yet.
 //! The downloads go through the controller's feed mirror ([`Via::wrap_in`], D-147), the shim kept
 //! in [`DIR`], and the swap runs the package manager through that shim: apk installs offline
 //! from the indexes of the repository URLs its fetch used.
@@ -99,7 +100,10 @@ pub fn fetch(swap: &Swap, via: &Via) -> Vec<Vec<String>> {
     match swap.manager {
         PackageManager::Apk => {
             commands.extend([
-                via.wrap_in(DIR, argv(&["apk", "--cache-dir", DIR, "update"])),
+                via.wrap_in(
+                    DIR,
+                    crate::pkg::retried(argv(&["apk", "--cache-dir", DIR, "update"])),
+                ),
                 via.wrap_in(
                     DIR,
                     argv(&[
@@ -133,7 +137,10 @@ pub fn fetch(swap: &Swap, via: &Via) -> Vec<Vec<String>> {
         }
         PackageManager::Opkg => {
             commands.extend([
-                via.wrap_in(DIR, crate::pkg::update(PackageManager::Opkg)),
+                via.wrap_in(
+                    DIR,
+                    crate::pkg::retried(crate::pkg::update(PackageManager::Opkg)),
+                ),
                 // `opkg download` writes to the current directory, under the feed's file
                 // names, which `--cache` looks for.
                 via.wrap_in(
@@ -330,7 +337,10 @@ mod tests {
             ]
         );
         let opkg = fetch(&swap(PackageManager::Opkg), &Via::default());
-        assert_eq!(opkg[2], ["opkg", "update"]);
+        assert_eq!(
+            crate::pkg::unretried(&opkg[2]),
+            Some(&["opkg".to_owned(), "update".to_owned()][..])
+        );
         assert_eq!(
             opkg[3][3..],
             [

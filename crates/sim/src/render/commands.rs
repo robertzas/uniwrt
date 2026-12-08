@@ -251,6 +251,12 @@ pub(crate) fn exec(node: &Node, request: &ExecRequest, disk: &mut Disk, now_ms: 
     if let Some((_, _, command)) = uniwrt_node::pkg::via::unwrap(&request.argv) {
         let mut inner = request.clone();
         inner.argv = command.to_vec();
+        return exec(node, &inner, disk, now_ms);
+    }
+    // A command tried until it succeeds (the wpad swap's index update): it does at once here.
+    if let Some(command) = uniwrt_node::pkg::unretried(&request.argv) {
+        let mut inner = request.clone();
+        inner.argv = command.to_vec();
         return answer(node, &inner, disk, now_ms);
     }
     answer(node, request, disk, now_ms)

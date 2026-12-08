@@ -96,10 +96,11 @@ mod tests {
             let state = vec!["cat".to_owned(), format!("{}/state", wpad::DIR)];
             assert!(!run(&state).status.success());
             // `opkg update` is the feeds' (`super::super::feeds`).
-            for argv in wpad::fetch(&swap, &Via::default())
-                .iter()
-                .filter(|argv| *argv != &["opkg", "update"])
-            {
+            for argv in wpad::fetch(&swap, &Via::default()) {
+                let argv = uniwrt_node::pkg::unretried(&argv).unwrap_or(&argv);
+                if argv == ["opkg", "update"] {
+                    continue;
+                }
                 assert!(run(argv).status.success(), "{argv:?}");
             }
             assert_eq!(run(&wpad::launch(&swap)).stdout, b"started\n");

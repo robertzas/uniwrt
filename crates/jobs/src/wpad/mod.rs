@@ -260,6 +260,7 @@ async fn fetch(
     progress.start(StepName::Fetch).await;
     for argv in swap::fetch(swap, via) {
         let command = unwrap(&argv).map_or(argv.as_slice(), |(_, _, command)| command);
+        let command = uniwrt_node::pkg::unretried(command).unwrap_or(command);
         let what = if command[0] == "sh" {
             "opkg download".to_owned()
         } else {
