@@ -38,13 +38,16 @@ impl Port {
 pub(crate) type Carried = (Option<u16>, Vec<u16>);
 
 /// What a port with `profile` (none: a trunk) carries.
-pub(crate) fn carried(profile: Option<&PortConfig>, nets: &[Net<'_>]) -> Carried {
+pub(crate) fn carried(profile: Option<&PortConfig>, vlans: Vlans<'_, '_>) -> Carried {
+    let (nets, lines) = vlans;
     let vid = |id: &str| nets.iter().find(|net| net.id() == id).map(|net| net.vid);
     let Some(profile) = profile else {
         let native = nets.iter().find(|net| !net.tagged()).map(|net| net.vid);
         let tagged = nets.iter().filter(|net| net.tagged()).map(|net| net.vid);
-        return (native, tagged.collect());
+        return (native, tagged.chain(lines.iter().copied()).collect());
     };
+    // A port that tags every network is a trunk: it carries the backup lines' VLANs too.
+    let lines = matches!(profile.tagged, TaggedNetworks::All).then_some(lines);
     let native = profile.native.as_deref().and_then(vid);
     let tagged = nets
         .iter()
@@ -54,9 +57,13 @@ pub(crate) fn carried(profile: Option<&PortConfig>, nets: &[Net<'_>]) -> Carried
             TaggedNetworks::None => false,
             TaggedNetworks::Only { networks } => networks.iter().any(|id| id == net.id()),
         })
-        .map(|net| net.vid);
+        .map(|net| net.vid)
+        .chain(lines.into_iter().flatten().copied());
     (native, tagged.collect())
 }
+
+/// The networks with their VLANs, and the backup lines' VLANs (D-169).
+pub(crate) type Vlans<'n, 'a> = (&'n [Net<'a>], &'n [u16]);
 
 /// The node's profile of `port`.
 pub(crate) fn profile<'a>(config: &'a NodeConfig, port: &str) -> Option<&'a PortConfig> {
@@ -69,17 +76,18 @@ pub(crate) fn profile<'a>(config: &'a NodeConfig, port: &str) -> Option<&'a Port
 pub(crate) fn ports(
     plan: (NodeRole, &NodeFacts, &NodeConfig),
     switch: Option<&SwitchLayout>,
-    nets: &[Net<'_>],
+    vlans: Vlans<'_, '_>,
     mesh: bool,
     claimed: &BTreeSet<&str>,
 ) -> Vec<Port> {
     let (role, facts, config) = plan;
+    let (nets, lines) = vlans;
     let mut ports: Vec<Port> = Vec::new();
     for name in ethernet(role, facts, switch) {
         if claimed.contains(name.as_str()) || ports.iter().any(|p| p.device == *name) {
             continue;
         }
-        let (native, tagged) = carried(profile(config, name), nets);
+        let (native, tagged) = carried(profile(config, name), vlans);
         if native.is_some() || !tagged.is_empty() {
             ports.push(Port {
                 device: name.clone(),
@@ -89,14 +97,15 @@ pub(crate) fn ports(
         }
     }
     if let Some(cpu) = switch.and_then(|s| s.lan_cpu.as_ref()) {
-        ports.extend(nets.iter().map(|net| Port {
-            device: format!("{}.{}", cpu.device, net.vid),
-            native: Some(net.vid),
+        let vids = nets.iter().map(|net| net.vid).chain(lines.iter().copied());
+        ports.extend(vids.map(|vid| Port {
+            device: format!("{}.{vid}", cpu.device),
+            native: Some(vid),
             tagged: Vec::new(),
         }));
     }
     if mesh {
-        let (native, tagged) = carried(None, nets);
+        let (native, tagged) = carried(None, vlans);
         ports.push(Port {
             device: BAT.to_owned(),
             native,
@@ -206,7 +215,7 @@ pub(crate) fn check(
         let Some(mgmt) = mgmt.filter(|_| role != NodeRole::Gateway) else {
             continue;
         };
-        let (native, tagged) = carried(Some(profile), nets);
+        let (native, tagged) = carried(Some(profile), (nets, &[]));
         let linked = facts
             .devices
             .iter()

@@ -21,7 +21,7 @@ pub(crate) fn sections(plan: &Plan<'_>) -> Vec<Section> {
         .into_iter()
         .map(|n| {
             let profile = ports::profile(plan.config, &PortConfig::switch_port(&switch.name, n));
-            (n, ports::carried(profile, &plan.nets))
+            (n, ports::carried(profile, (&plan.nets, &plan.line_vids)))
         })
         .collect();
     let vlan = |index: usize, vid: u16, members: Vec<String>, cpu: u8| {
@@ -38,20 +38,26 @@ pub(crate) fn sections(plan: &Plan<'_>) -> Vec<Section> {
             .with("reset", "1")
             .with("enable_vlan", "1"),
     ];
-    for (index, net) in plan.nets.iter().enumerate() {
+    let vids: Vec<u16> = plan
+        .nets
+        .iter()
+        .map(|net| net.vid)
+        .chain(plan.line_vids.iter().copied())
+        .collect();
+    for (index, &vid) in vids.iter().enumerate() {
         let members = user
             .iter()
             .filter_map(|(n, (native, tagged))| {
-                if *native == Some(net.vid) {
+                if *native == Some(vid) {
                     Some(n.to_string())
-                } else if tagged.contains(&net.vid) {
+                } else if tagged.contains(&vid) {
                     Some(format!("{n}t"))
                 } else {
                     None
                 }
             })
             .collect();
-        sections.push(vlan(index + 1, net.vid, members, lan_cpu.num));
+        sections.push(vlan(index + 1, vid, members, lan_cpu.num));
     }
     if let (Some((vid, tagged)), Some(wan_cpu)) = (
         plan.wan.as_ref().and_then(|wan| wan.switch_vlan),
@@ -68,7 +74,7 @@ pub(crate) fn sections(plan: &Plan<'_>) -> Vec<Section> {
                 }
             })
             .collect();
-        sections.push(vlan(plan.nets.len() + 1, vid, members, wan_cpu.num));
+        sections.push(vlan(vids.len() + 1, vid, members, wan_cpu.num));
     }
     sections
 }

@@ -1,0 +1,323 @@
+---
+source: crates/render/tests/lines.rs
+expression: show(&result)
+---
+services: dnsmasq off, firewall on, odhcpd off
+requires: kmod-usb-net-rndis, kmod-usb-net-cdc-ether
+warning: wlans/home/roaming: The node's hostapd has no 802.11v (BSS transition): install the full wpad for it
+warning: node/radios/radio0: The node can't choose 5 GHz channels itself (its hostapd has no ACS): the radio stays on channel 36
+warning: wlans/things/roaming: The node's hostapd has no 802.11v (BSS transition): install the full wpad for it
+warning: node/radios/radio1: The node can't choose 2.4 GHz channels itself (its hostapd has no ACS): the radio stays on channel 6
+
+# system
+
+config system
+	option hostname 'ap-garden'
+	option timezone 'MST7MDT,M3.2.0,M11.1.0'
+	option zonename 'America/Denver'
+	option ttylogin '0'
+	option log_size '128'
+	option urandom_seed '0'
+
+config timeserver 'ntp'
+	option enabled '1'
+	option enable_server '0'
+	list server '0.openwrt.pool.ntp.org'
+	list server '1.openwrt.pool.ntp.org'
+	list server '2.openwrt.pool.ntp.org'
+	list server '3.openwrt.pool.ntp.org'
+
+
+# network
+
+config interface 'loopback'
+	option device 'lo'
+	option proto 'static'
+	list ipaddr '127.0.0.1/8'
+
+config globals 'globals'
+	option ula_prefix 'fd12:3456:789a::/48'
+	option dhcp_default_duid '0004b1bdbfa2e391406aa5c928b467d1710b'
+
+config device
+	option name 'br-lan'
+	option type 'bridge'
+	list ports 'eth0.1'
+	list ports 'eth0.30'
+	list ports 'eth0.40'
+	list ports 'eth0.4000'
+	option igmp_snooping '1'
+
+config bridge-vlan
+	option device 'br-lan'
+	option vlan '1'
+	list ports 'eth0.1:u*'
+
+config bridge-vlan
+	option device 'br-lan'
+	option vlan '30'
+	list ports 'eth0.30:u*'
+
+config bridge-vlan
+	option device 'br-lan'
+	option vlan '40'
+	list ports 'eth0.40:u*'
+
+config bridge-vlan
+	option device 'br-lan'
+	option vlan '4000'
+	list ports 'eth0.4000:u*'
+
+config switch
+	option name 'switch0'
+	option reset '1'
+	option enable_vlan '1'
+
+config switch_vlan
+	option device 'switch0'
+	option vlan '1'
+	option vid '1'
+	option ports '2 3 4 5 1 0t'
+
+config switch_vlan
+	option device 'switch0'
+	option vlan '2'
+	option vid '30'
+	option ports '2t 3t 4t 5t 1t 0t'
+
+config switch_vlan
+	option device 'switch0'
+	option vlan '3'
+	option vid '40'
+	option ports '2t 3t 4t 5t 1t 0t'
+
+config switch_vlan
+	option device 'switch0'
+	option vlan '4'
+	option vid '4000'
+	option ports '2t 3t 4t 5t 1t 0t'
+
+config interface 'lan'
+	option device 'br-lan.1'
+	option proto 'dhcp'
+
+config interface 'iot'
+	option device 'br-lan.30'
+	option proto 'none'
+
+config interface 'guest'
+	option device 'br-lan.40'
+	option proto 'none'
+
+config interface 'uw_tr'
+	option device 'br-lan.4000'
+	option proto 'static'
+	list ipaddr '172.31.255.10/30'
+
+config interface 'uw_up'
+	option device 'usb0'
+	option proto 'dhcp'
+	option peerdns '0'
+	option ip4table '100'
+
+config rule
+	option in 'uw_tr'
+	option lookup '100'
+
+config route
+	option interface 'uw_tr'
+	option type 'unreachable'
+	option target '0.0.0.0/0'
+	option table '100'
+	option metric '65535'
+
+
+# wireless
+
+config wifi-device 'radio0'
+	option type 'mac80211'
+	option path 'pci0000:00/0000:00:00.0'
+	option band '5g'
+	option channel '36'
+	option htmode 'VHT80'
+	option country 'US'
+	option txpower '14'
+
+config wifi-device 'radio1'
+	option type 'mac80211'
+	option path 'platform/ahb/18100000.wmac'
+	option band '2g'
+	option channel '6'
+	option htmode 'HT20'
+	option country 'US'
+
+config wifi-iface 'uw_home_5g'
+	option device 'radio0'
+	option network 'lan'
+	option mode 'ap'
+	option ssid 'Home'
+	option encryption 'sae-mixed'
+	option key 'correct horse battery'
+	option ieee80211w '1'
+	option ieee80211r '1'
+	option mobility_domain 'c98b'
+	option ft_over_ds '0'
+	option ft_psk_generate_local '0'
+	list r0kh 'ff:ff:ff:ff:ff:ff,*,homehomehomehomehomehomehomehomehomehomehomehomehomehomehomehome'
+	list r1kh '00:00:00:00:00:00,00:00:00:00:00:00,homehomehomehomehomehomehomehomehomehomehomehomehomehomehomehome'
+	option ieee80211k '1'
+
+config wifi-iface 'uw_guest_5g'
+	option device 'radio0'
+	option network 'guest'
+	option mode 'ap'
+	option ssid 'Guest'
+	option encryption 'owe'
+	option ieee80211w '2'
+	option isolate '1'
+
+config wifi-iface 'uw_home_2g'
+	option device 'radio1'
+	option network 'lan'
+	option mode 'ap'
+	option ssid 'Home'
+	option encryption 'sae-mixed'
+	option key 'correct horse battery'
+	option ieee80211w '1'
+	option ieee80211r '1'
+	option mobility_domain 'c98b'
+	option ft_over_ds '0'
+	option ft_psk_generate_local '0'
+	list r0kh 'ff:ff:ff:ff:ff:ff,*,homehomehomehomehomehomehomehomehomehomehomehomehomehomehomehome'
+	list r1kh '00:00:00:00:00:00,00:00:00:00:00:00,homehomehomehomehomehomehomehomehomehomehomehomehomehomehomehome'
+	option ieee80211k '1'
+
+config wifi-iface 'uw_things_2g'
+	option device 'radio1'
+	option network 'iot'
+	option mode 'ap'
+	option ssid 'Things'
+	option encryption 'psk2'
+	option key 'things-only-2024'
+	option ieee80211r '1'
+	option mobility_domain 'a687'
+	option ft_over_ds '0'
+	option ft_psk_generate_local '1'
+	option ieee80211k '1'
+
+config wifi-iface 'uw_guest_2g'
+	option device 'radio1'
+	option network 'guest'
+	option mode 'ap'
+	option ssid 'Guest'
+	option encryption 'owe'
+	option ieee80211w '2'
+	option isolate '1'
+
+
+# dhcp
+
+config dnsmasq
+	option domainneeded '1'
+	option boguspriv '1'
+	option filterwin2k '0'
+	option localise_queries '1'
+	option rebind_protection '1'
+	option rebind_localhost '1'
+	option local '/lan/'
+	option domain 'lan'
+	option expandhosts '1'
+	option nonegcache '0'
+	option cachesize '1000'
+	option authoritative '1'
+	option readethers '1'
+	option leasefile '/tmp/dhcp.leases'
+	option resolvfile '/tmp/resolv.conf.d/resolv.conf.auto'
+	option nonwildcard '1'
+	option localservice '1'
+	option ednspacket_max '1232'
+
+config dhcp 'lan'
+	option interface 'lan'
+	option ignore '1'
+
+config dhcp 'iot'
+	option interface 'iot'
+	option ignore '1'
+
+config dhcp 'guest'
+	option interface 'guest'
+	option ignore '1'
+
+config odhcpd 'odhcpd'
+	option maindhcp '0'
+	option leasetrigger '/usr/sbin/odhcpd-update'
+	option loglevel '4'
+	option leasefile '/tmp/odhcpd.leases'
+	option piodir '/tmp/odhcpd-piodir'
+	option hostsdir '/tmp/hosts'
+
+
+# firewall
+
+config defaults
+	option syn_flood '1'
+	option input 'ACCEPT'
+	option output 'ACCEPT'
+	option forward 'REJECT'
+
+config zone
+	option name 'lan'
+	list network 'lan'
+	option input 'ACCEPT'
+	option output 'ACCEPT'
+	option forward 'REJECT'
+
+config zone
+	option name 'uw_tr'
+	list network 'uw_tr'
+	option input 'REJECT'
+	option output 'ACCEPT'
+	option forward 'REJECT'
+
+config zone
+	option name 'uw_up'
+	list network 'uw_up'
+	option input 'DROP'
+	option output 'ACCEPT'
+	option forward 'REJECT'
+	option masq '1'
+	option mtu_fix '1'
+
+config forwarding
+	option src 'uw_tr'
+	option dest 'uw_up'
+
+config rule
+	option name 'Allow-uw_tr-Ping'
+	option src 'uw_tr'
+	option proto 'icmp'
+	list icmp_type 'echo-request'
+	option family 'ipv4'
+	option target 'ACCEPT'
+
+config rule
+	option name 'Allow-uw_up-DHCP-Renew'
+	option src 'uw_up'
+	option proto 'udp'
+	option dest_port '68'
+	option family 'ipv4'
+	option target 'ACCEPT'
+
+config rule
+	option name 'Reject-uw_tr-upstream-LAN'
+	option src 'uw_tr'
+	option dest 'uw_up'
+	list dest_ip '10.0.0.0/8'
+	list dest_ip '172.16.0.0/12'
+	list dest_ip '192.168.0.0/16'
+	list dest_ip '100.64.0.0/10'
+	list dest_ip '169.254.0.0/16'
+	option proto 'all'
+	option family 'ipv4'
+	option target 'REJECT'

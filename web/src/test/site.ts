@@ -115,6 +115,8 @@ export function siteConfig(): SiteConfig {
       preset: null,
       sqm: null,
       failover: null,
+      lines: [],
+      transit: "172.31.255.0/24",
     },
     firewall: {
       policies: [],

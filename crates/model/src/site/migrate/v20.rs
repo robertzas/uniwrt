@@ -57,6 +57,17 @@ pub(super) fn v19_to_v20(value: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+/// v23 (M11.1a, D-169): the WAN gains lines at access points (none) and their transit.
+pub(super) fn v22_to_v23(value: &mut Value) -> Result<(), String> {
+    let wan = value
+        .get_mut("wan")
+        .and_then(Value::as_object_mut)
+        .ok_or("the document has no WAN")?;
+    wan.insert("lines".to_owned(), json!([]));
+    wan.insert("transit".to_owned(), json!("172.31.255.0/24"));
+    Ok(())
+}
+
 /// v22 (M9.6b, D-157): WLANs gain per-band security overrides, none.
 pub(super) fn v21_to_v22(value: &mut Value) -> Result<(), String> {
     let wlans = value

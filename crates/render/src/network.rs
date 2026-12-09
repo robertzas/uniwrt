@@ -28,13 +28,15 @@ pub(crate) fn render(plan: &Plan<'_>) -> Package {
     ];
     sections.push(bridge(plan));
     if plan.vlan_aware {
-        sections.extend(plan.nets.iter().map(|net| bridge_vlan(plan, net)));
+        sections.extend(plan.nets.iter().map(|net| bridge_vlan(plan, net.vid)));
+        sections.extend(plan.line_vids.iter().map(|&vid| bridge_vlan(plan, vid)));
     }
     sections.extend(wan::devices(plan));
     sections.extend(switch::sections(plan));
     sections.extend(plan.nets.iter().map(|net| interface(plan, net)));
     sections.extend(wan::interfaces(plan));
     sections.extend(failover::network(plan));
+    sections.extend(crate::lines::network(plan));
     sections.extend(crate::adoption::network(plan));
     sections.extend(mesh::interfaces(plan));
     sections.extend(crate::wireguard::network(plan));
@@ -56,14 +58,14 @@ fn bridge(plan: &Plan<'_>) -> Section {
         )
 }
 
-/// A network's VLAN on the bridge: the ports whose native VLAN it is carry it untagged (as
+/// A network's VLAN (or a backup line's, D-169) on the bridge: the ports whose native VLAN it is carry it untagged (as
 /// their PVID), the ones that tag it tagged; trunks carry the untagged network untagged and the
 /// others tagged.
-fn bridge_vlan(plan: &Plan<'_>, net: &Net<'_>) -> Section {
+fn bridge_vlan(plan: &Plan<'_>, vid: u16) -> Section {
     let ports = plan.ports.iter().filter_map(|port: &Port| {
-        if port.native == Some(net.vid) {
+        if port.native == Some(vid) {
             Some(format!("{}:u*", port.device))
-        } else if port.tagged.contains(&net.vid) {
+        } else if port.tagged.contains(&vid) {
             Some(format!("{}:t", port.device))
         } else {
             None
@@ -71,7 +73,7 @@ fn bridge_vlan(plan: &Plan<'_>, net: &Net<'_>) -> Section {
     });
     Section::anonymous("bridge-vlan")
         .with("device", BRIDGE)
-        .with("vlan", net.vid.to_string())
+        .with("vlan", vid.to_string())
         .list("ports", ports)
 }
 

@@ -129,9 +129,9 @@ impl Node<'_, '_> {
             Some(format!("{port} already has another job"))
         } else if profile.is_some_and(|p| !p.backhaul) {
             Some(format!("{port} is kept out of the wired backhaul"))
-        } else if profile
-            .is_some_and(|p| ports::carried(Some(p), self.nets) != ports::carried(None, self.nets))
-        {
+        } else if profile.is_some_and(|p| {
+            ports::carried(Some(p), (self.nets, &[])) != ports::carried(None, (self.nets, &[]))
+        }) {
             Some(format!(
                 "{port} isn't a trunk, so it can't carry the wired backhaul"
             ))
@@ -164,7 +164,7 @@ pub fn backhaul_ports<'p>(
         .unwrap_or(&default);
     let nets = plan::nets(site);
     // A backup line's port counts as taken whether or not it renders.
-    let claimed = plan::claimed(site, config, target.role == NodeRole::Gateway);
+    let claimed = plan::claimed(site, config, (target.role == NodeRole::Gateway, None));
     let node = Node {
         role: target.role,
         facts,

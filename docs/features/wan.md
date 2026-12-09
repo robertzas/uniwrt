@@ -1,7 +1,7 @@
 # WAN & ISP setup
 
 Read this when working on the gateway's internet connection: ISP presets, WAN types, IPv6, connectivity tests, SQM or failover.
-Milestones: M4.1 (presets, WAN, wizard, SQM, failover), M4.3 (first-run).
+Milestones: M4.1 (presets, WAN, wizard, SQM, failover), M4.3 (first-run), M11 (lines at access points).
 
 ## Wizard flow
 
@@ -109,6 +109,20 @@ The test fails (`no_internet`) when IPv4 doesn't reach the internet (steps 1–5
 `wan.failover` adds a backup line: a port of the gateway taken out of the LAN (an LTE router, a second ISP; on a VLAN when tagged; not a port of a swconfig switch), or a phone or modem tethered over USB (RNDIS or CDC Ethernet, usually `usb0`; the install step adds the drivers), by DHCP or static. It renders `wanb` (metric 20; `wan` gets 10), adds it to the WAN zone, and mwan3: both lines tracked against the health targets the connectivity test also uses (9.9.9.9, 1.1.1.1) by ping every 5 s, offline after 3 lost and online after 3 answered, members in a `failover` policy for all IPv4 (`last_resort default`: both checks failing keeps the routing table). IPv6 stays on the primary line. An IPv6-only WAN has no failover.
 
 **WAN status timeline:** the Internet page charts the `wan` events (the default route lost and back, address changes) with mwan3track's `is offline` / `is online` lines, which the log patterns `mwan3-offline` and `mwan3-online` make events.
+
+## Lines at access points [M11] (D-169)
+
+`wan.lines` adds backup lines that enter the site at an access point instead of the gateway: a neighbour's Wi-Fi that the AP joins as a client, a second ISP's modem or an LTE router on one of the AP's ports, or a phone or modem tethered to its USB. The AP NATs the line and hands it to the gateway over a VLAN of its own across the mesh. The gateway's mwan3 treats it as one more line, so routing, the firewall and failover stay on the gateway. A line covers a lost WAN, not a lost gateway.
+
+- **Which nodes:** a managed node in the `ap` role, one line per AP, at most 8 lines. The list's order is the failover order, after the WAN and `wanb`: only one line carries IPv4 at a time, and IPv6 stays on the WAN. Lines work with or without `wan.failover`, and an IPv6-only WAN has none.
+- **Uplinks:** *Wi-Fi client*: an SSID with its security (open, WPA2, WPA3 or WPA2/WPA3), an optional BSSID, and the passphrase in the vault, on a radio of the AP that doesn't carry the mesh. That radio's channel follows the upstream's, so the RF planner leaves it alone, and the AP's own SSIDs on it move with it. *Port*: a port of the AP taken out of its bridge, on a VLAN when tagged, as with `wanb`. *USB*: RNDIS or CDC Ethernet, whose drivers the install step adds. Each uplink is DHCP or static, IPv4 only.
+- **Transit:** each line has its own VLAN (`vlan`; the API picks the highest one free below the wired backhaul's) and a /30 from `wan.transit` (172.31.255.0/24 by default) by the line's `id`: the gateway takes 4·id+1 and the AP 4·id+2. Every node carries the VLAN as it carries a network's (tagged on `bat0` and the trunks), with an interface only at the two ends. Validation refuses a VLAN or subnet that a network, the VPN or the wired backhaul uses, and IPAM never suggests them.
+- **On the gateway:** the interface `wanl<id>` on `br-lan.<vid>` (static, the AP as its gateway, metric 30+id, no IPv6) joins the WAN zone, so it applies in the WAN round. mwan3 tracks it like the others (the same targets, every 5 s, 3 lost or 3 answered), and its member follows `wanb` in the `failover` policy.
+- **On the AP:** `uw_tr` on `br-lan.<vid>` (static, no IPv6) and `uw_up` on the uplink (`peerdns 0`, `ip4table 100`). A rule sends what arrives on `uw_tr` to table 100, which ends in an `unreachable` default, so a line that's down never loops back to the gateway. The AP's own traffic (the controller, NTP, DNS) stays on the management network. The AP's firewall turns on with three zones: the management network (input accepted, so the controller keeps it; nothing forwarded), `uw_tr` (ping only; forwarded to `uw_up`), and `uw_up` (input dropped but DHCP renewals, nothing forwarded, masquerade, MSS clamping). A rule rejects what `uw_tr` sends to private, shared, link-local and ULA ranges, so the site reaches the internet only: never the upstream's LAN, and the upstream never reaches the site. Bridged traffic isn't filtered (no `br_netfilter`), so the AP's networks pass as before.
+- **Status:** each line's state from mwan3 on the gateway, with the AP's side (the uplink's address, and for Wi-Fi the association, signal and rate). An uplink address inside a network of the site or the transit raises `uplink_overlap`. mwan3's offline and online lines for `wanl<id>` become `wan` events named after the line.
+- **Removing a line, or demoting, decommissioning or replacing its AP** takes it out of mwan3 first (the gateway's WAN round), then off the AP; a demotion or a decommission of an AP that carries a line asks first.
+
+⚠️ To verify on hardware: the AP's own SSIDs keep running on the client's radio while it isn't associated (it is in the hwsim lab).
 
 ## Install step (D-076)
 

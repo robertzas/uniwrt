@@ -4,6 +4,7 @@
 use super::{
     SecretRef, SiteConfig,
     gateway::WanProto,
+    lines::Uplink,
     node,
     vpn::{is_key, tailscale},
 };
@@ -36,6 +37,14 @@ impl SiteConfig {
                 path: "wan/password".to_owned(),
                 value: password.as_ref(),
             });
+        }
+        for line in &self.wan.lines {
+            if let Uplink::Wifi { passphrase, .. } = &line.uplink {
+                slots.push(SecretSlot {
+                    path: format!("wan/lines/{}/passphrase", line.id),
+                    value: passphrase.as_ref(),
+                });
+            }
         }
         slots.extend(self.services.ddns.iter().map(|ddns| SecretSlot {
             path: format!("services/ddns/{}/secret", ddns.id),
@@ -86,6 +95,14 @@ impl SiteConfig {
             WanProto::Pppoe { password, .. } => password.as_mut(),
             _ => None,
         };
+        let lines = self
+            .wan
+            .lines
+            .iter_mut()
+            .filter_map(|line| match &mut line.uplink {
+                Uplink::Wifi { passphrase, .. } => passphrase.as_mut(),
+                _ => None,
+            });
         let raw = self
             .nodes
             .iter_mut()
@@ -117,6 +134,7 @@ impl SiteConfig {
         for secret in wlans
             .chain(self.mesh.key.as_mut())
             .chain(wan)
+            .chain(lines)
             .chain(ddns)
             .chain(vpn)
             .chain(tailscale)
@@ -142,6 +160,15 @@ impl SiteConfig {
                 WanProto::Pppoe { password, .. } => Some(password),
                 _ => None,
             },
+            ["wan", "lines", id, "passphrase"] => self
+                .wan
+                .lines
+                .iter_mut()
+                .find(|line| line.id.to_string() == *id)
+                .and_then(|line| match &mut line.uplink {
+                    Uplink::Wifi { passphrase, .. } => Some(passphrase),
+                    _ => None,
+                }),
             ["services", "ddns", id, "secret"] => self
                 .services
                 .ddns
@@ -261,7 +288,7 @@ pub fn check_secret(path: &str, value: &str) -> Result<(), &'static str> {
             Ok(())
         };
     }
-    let raw_psk = path.starts_with("wlans/")
+    let raw_psk = (path.starts_with("wlans/") || path.starts_with("wan/lines/"))
         && value.len() == 64
         && value.bytes().all(|b| b.is_ascii_hexdigit());
     if raw_psk || ((8..=63).contains(&value.len()) && printable(value)) {

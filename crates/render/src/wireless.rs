@@ -76,6 +76,7 @@ pub(crate) fn render(plan: &mut Plan<'_>) -> Package {
             devices.push(device);
         }
     }
+    ifaces.extend(crate::lines::wifi_iface(plan));
     let mut package = Package::new("wireless");
     package.sections = devices;
     package.sections.append(&mut ifaces);

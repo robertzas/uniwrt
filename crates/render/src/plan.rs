@@ -16,6 +16,7 @@ use uniwrt_model::{
         SiteConfig,
         adoption::AdoptionPort,
         gateway::{BackupLink, Failover, WanProto},
+        lines::ApLine,
         network::Network,
         node::NodeConfig,
         wireless::Channel,
@@ -49,6 +50,12 @@ pub(crate) struct Plan<'a> {
     pub backup: Option<crate::failover::Backup>,
     /// The gateway's adoption port.
     pub adoption: Option<&'a AdoptionPort>,
+    /// The VLANs of the backup lines at access points, which every node carries (D-169).
+    pub line_vids: Vec<u16>,
+    /// On the gateway, those lines.
+    pub lines: Vec<&'a ApLine>,
+    /// On an access point, the line it carries.
+    pub line: Option<crate::lines::Line<'a>>,
     pub mesh: Option<Mesh<'a>>,
     /// The gateway's WireGuard server, when it is on.
     pub vpn: Option<crate::wireguard::Tunnel<'a>>,
@@ -133,6 +140,7 @@ impl<'a> Plan<'a> {
             _ => None,
         };
         let mesh = mesh(site, secrets, config, facts, &mut errors, &mut warnings);
+        let line = crate::lines::plan(site, config, target.role, facts, mesh.as_ref(), &mut errors);
         let backup = match &site.wan.failover {
             Some(failover) if target.role == NodeRole::Gateway => {
                 backup(failover, facts, switch, &mut errors, &mut warnings)
@@ -144,8 +152,7 @@ impl<'a> Plan<'a> {
         } else {
             None
         };
-        let mut claimed = claimed(site, config, backup.is_some());
-        claimed.extend(adoption.map(|a| a.port.as_str()));
+        let mut claimed = claimed(site, config, (backup.is_some(), adoption));
         let at = backhaul::Node {
             role: target.role,
             facts,
@@ -163,7 +170,8 @@ impl<'a> Plan<'a> {
         // its own and keep them after the cable leaves the bridge (D-098).
         let bridged = mesh.is_some() || backhaul::exclusive(&backhaul).next().is_some();
         let node = (target.role, facts, config);
-        let ports = ports::ports(node, switch, &nets, bridged, &claimed);
+        let vids = crate::lines::vids(site);
+        let ports = ports::ports(node, switch, (&nets, &vids), bridged, &claimed);
         let mgmt = crate::management_network(site).map_or("lan", |n| n.id.as_str());
         warnings.extend(ports::check(
             node,
@@ -180,13 +188,11 @@ impl<'a> Plan<'a> {
         }
         let (wan, wan_password) = if target.role == NodeRole::Gateway {
             let at = (site, secrets, facts, switch);
+            errors.extend(upstream_overlaps(site, facts));
             uplink(at, &nets, &mut errors, &mut warnings)
         } else {
             (None, None)
         };
-        if target.role == NodeRole::Gateway {
-            errors.extend(upstream_overlaps(site, facts));
-        }
         let vpn = crate::wireguard::plan(site, secrets, target.role, &mut errors);
         if !errors.is_empty() {
             return Err(errors);
@@ -197,7 +203,7 @@ impl<'a> Plan<'a> {
             config,
             role: target.role,
             facts,
-            vlan_aware: !tagged.is_empty(),
+            vlan_aware: !tagged.is_empty() || !site.wan.lines.is_empty(),
             nets,
             ports,
             switch,
@@ -205,6 +211,9 @@ impl<'a> Plan<'a> {
             wan_password,
             backup,
             adoption,
+            lines: crate::lines::of_gateway(site, target.role),
+            line_vids: crate::lines::vids(site),
+            line,
             mesh,
             vpn,
             tailscale: crate::tailscale::plan(site, target.role),
@@ -368,7 +377,12 @@ fn uplink(
 /// The networks, in document order, with their VLAN on the bridge: the untagged one takes the
 /// lowest VLAN ID no network is tagged with.
 pub(crate) fn nets(site: &SiteConfig) -> Vec<Net<'_>> {
-    let tagged: BTreeSet<u16> = site.networks.iter().filter_map(|n| n.vlan).collect();
+    let tagged: BTreeSet<u16> = site
+        .networks
+        .iter()
+        .filter_map(|n| n.vlan)
+        .chain(site.wan.lines.iter().map(|line| line.vlan))
+        .collect();
     let untagged_vid = (1..4095).find(|vid| !tagged.contains(vid)).unwrap_or(1);
     site.networks
         .iter()
@@ -383,7 +397,7 @@ pub(crate) fn nets(site: &SiteConfig) -> Vec<Net<'_>> {
 pub(crate) fn claimed<'a>(
     site: &'a SiteConfig,
     config: &'a NodeConfig,
-    backup: bool,
+    (backup, adoption): (bool, Option<&'a AdoptionPort>),
 ) -> BTreeSet<&'a str> {
     let mut claimed: BTreeSet<&str> = config
         .raw
@@ -403,6 +417,8 @@ pub(crate) fn claimed<'a>(
     {
         claimed.insert(port.as_str());
     }
+    claimed.extend(adoption.map(|a| a.port.as_str()));
+    claimed.extend(crate::lines::port(site, config.node));
     claimed
 }
 

@@ -40,7 +40,7 @@ The primary user is a technically minded home owner or prosumer running 1 gatewa
 | Area | Capabilities | Milestones | Spec |
 |---|---|---|---|
 | Adoption | adopt existing nodes (observe) · ZTP images · adoption port · one-liner · gateway first-run · pending-adoption inbox · roles (gateway/AP/bridge) | M1.7, M4.3, M5.4 | features/adoption.md |
-| Internet | ISP presets · DHCP/PPPoE/static/VLAN/6rd/DHCPv6-PD · live connectivity test · SQM · failover | M4.1 | features/wan.md |
+| Internet | ISP presets · DHCP/PPPoE/static/VLAN/6rd/DHCPv6-PD · live connectivity test · SQM · failover · backup lines at access points | M4.1, M11 | features/wan.md |
 | Networks | 10.0.0.0/16 IPAM · VLAN networks (LAN/IoT/Guest) · DHCP and reservations · local DNS · IPv6 · firewall matrix · port forwards · UPnP · WireGuard · DNS filtering · DDNS · mDNS · WoL | M4.2, M8.1–M8.2 | features/network.md |
 | Wi-Fi | SSIDs and security · 802.11r/k/v · steering · RF insight · auto channel/width/power · floor-plan heatmap | M2.6, M5.1–M5.2, M6 | features/wifi.md |
 | Mesh | batman-adv over 802.11s and wired links · VLANs over the mesh · mesh health and single-point-of-failure detection | M2, M5.3 | features/mesh.md |

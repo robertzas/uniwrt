@@ -133,6 +133,12 @@ Known gaps, untested paths and flakes, one section per area, moved out of STATUS
 
 - Only the read-only checks and the client watcher ran against real OpenWrt (the Wi-Fi lab, 24.10 and 25.12; `ap-force` scans there hear probe responses, not beacons); the site save, apply and put-back that `ft-apply` uses ran against `serve --demo`. The changing checks (`dsa-carrier`, `csa`, `ft-apply`, `wpad-swap`, `reboot`, `retrust`) and `adoption-clean` first run on the owner's hardware: expect fixes from that run. `csa` can't finish in the lab (no beacons, REFERENCE ⚠️). `dot` needs a busybox `nslookup` with `-port` (it skips without). `adoption-clean` lists the overlay's files newer than the node's record, so the owner's own edits since adoption show as failures to review. The run needs the owner's SSH key on every node (`HW_SSH` for another login); after `retrust`, `ssh-keygen -R <address>`. Not scripted: a sysupgrade of a node other than the controller's gateway (`local-upgrade` flashes that one), a backup restored onto a router, decommission, a radio restart after a plan, DS-Lite.
 
+## Lines at access points (D-169, M11.1a1)
+
+- Unverified on OpenWrt until M11.1d's labs: netifd's `unreachable` route in table 100 on `uw_tr`, `ip4table` on a DHCP client (its default route in that table only), fw4 on an AP leaving bridged traffic alone, and the AP's own SSIDs on the client's radio while it isn't associated.
+- A swconfig node carries a line's VLAN through its CPU port like a network's; untested on hardware.
+- Import drops lines until M11.1a2, so importing a fleet that holds one leaves residuals on the gateway and the AP.
+
 ## TLS provider (D-168)
 
 - No post-quantum key exchange: ring has no ML-KEM, so neither the HTTPS listener nor the outbound clients (feeds, firmware, DNS, notifiers) offer X25519MLKEM768. Revisit when rustls 0.24 splits out its providers or ring gains ML-KEM; aws-lc-rs would need its C build proven on all four musl targets and the size budget (D-149). The `#[expect(deprecated)]` at each `ring::default_provider` call (`rg 'D-168' crates`) fails the build once the deprecation goes, which flags the revisit.

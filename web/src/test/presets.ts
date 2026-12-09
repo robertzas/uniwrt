@@ -44,4 +44,6 @@ export const DEFAULT_WAN: WanConfig = {
   preset: null,
   sqm: null,
   failover: null,
+  lines: [],
+  transit: "172.31.255.0/24",
 };

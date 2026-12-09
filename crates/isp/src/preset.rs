@@ -240,6 +240,8 @@ impl Preset {
             preset: Some(self.id.clone()),
             sqm: None,
             failover: None,
+            lines: Vec::new(),
+            transit: uniwrt_model::site::lines::TRANSIT,
         })
     }
 

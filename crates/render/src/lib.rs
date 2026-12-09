@@ -35,7 +35,9 @@
 //!   interface with its peers, its zone and the WAN's rule) and Tailscale ([`tailscale`](mod@tailscale):
 //!   its zone and the WAN's rule; D-140); a network overlapping the subnet its uplink holds now is an issue.
 //!   APs bridge only: a DHCP client on the management network, and dnsmasq, odhcpd and the
-//!   firewall off.
+//!   firewall off. A backup line at an AP ([`lines`](mod@lines), D-169) rides a VLAN every node
+//!   carries: the gateway's mwan3 tracks it as `wanl<id>`, and that AP NATs it with its firewall
+//!   on.
 //! - **Staging** ([`staging`], D-107): a factory-default device's packages made safe on any LAN
 //!   (a DHCP client on its bridge, no DHCP server, Wi-Fi off, the WAN bridged), the
 //!   first transaction of an adoption through the adoption port.
@@ -74,6 +76,7 @@ pub mod explorer;
 mod ext;
 mod failover;
 mod firewall;
+mod lines;
 mod mdns;
 mod mesh;
 mod network;
@@ -312,15 +315,16 @@ fn feed_package(
             (sqm::render(plan, held)?, "sqm", on, sqm::REQUIRES.to_vec())
         }
         ManagedPackage::Mwan3 => {
-            let usb = matches!(
-                plan.site.wan.failover.as_ref().map(|f| &f.link),
-                Some(uniwrt_model::site::gateway::BackupLink::Usb { .. })
-            );
+            let usb = plan.backup.is_some()
+                && matches!(
+                    plan.site.wan.failover.as_ref().map(|f| &f.link),
+                    Some(uniwrt_model::site::gateway::BackupLink::Usb { .. })
+                );
             let mut requires = vec![failover::REQUIRES];
             if usb {
                 requires.extend(failover::USB_REQUIRES);
             }
-            let on = plan.backup.is_some();
+            let on = failover::on(plan);
             (failover::render(plan, held)?, "mwan3", on, requires)
         }
         ManagedPackage::Upnpd => {
@@ -405,7 +409,11 @@ pub fn render(
                 dhcp::render(&plan)
             }
             ManagedPackage::Firewall => {
-                services.insert("firewall", plan.role == NodeRole::Gateway);
+                // An AP's firewall runs only to NAT its backup line (D-169).
+                services.insert(
+                    "firewall",
+                    plan.role == NodeRole::Gateway || plan.line.is_some(),
+                );
                 firewall::render(&plan)
             }
             ManagedPackage::Usteer => {
@@ -455,6 +463,7 @@ pub fn render(
         packages.insert(*package, rendered);
     }
     requires.extend(vpn_requires(&plan, &packages));
+    requires.extend(lines::requires(&plan));
     let patched = patch(config, &packages, secrets, target, &mut plan, &mut errors);
     errors.append(&mut plan.errors);
     if errors.is_empty() {

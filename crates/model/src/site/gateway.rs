@@ -10,6 +10,7 @@ use uniwrt_core::{Ipv4Net, Ipv6Net, MacAddr};
 use super::{
     SecretRef,
     blocking::Blocking,
+    lines::ApLine,
     services::{Ddns, Upstream},
 };
 
@@ -35,6 +36,13 @@ pub struct WanConfig {
     pub sqm: Option<Sqm>,
     /// A backup line mwan3 fails over to while this one is down; unset, none.
     pub failover: Option<Failover>,
+    /// Backup lines at access points, tried in order after `failover` (schema v23, D-169).
+    #[serde(default)]
+    pub lines: Vec<ApLine>,
+    /// The subnet each line's /30 to its AP comes from (schema v23).
+    #[serde(default = "super::lines::transit")]
+    #[cfg_attr(feature = "ts", ts(as = "String"))]
+    pub transit: Ipv4Net,
 }
 
 impl Default for WanConfig {
@@ -50,6 +58,8 @@ impl Default for WanConfig {
             preset: None,
             sqm: None,
             failover: None,
+            lines: Vec::new(),
+            transit: super::lines::TRANSIT,
         }
     }
 }

@@ -162,6 +162,7 @@ fn radios_follow_their_band_ports_their_name_and_the_reservation_the_mac() {
             radios: vec!["radio2 (5 GHz)".to_owned()],
             ports: vec!["lan4".to_owned()],
             raw: 1,
+            lines: Vec::new(),
         }
     );
     assert_eq!(replaced.dropped.lines().len(), 3);

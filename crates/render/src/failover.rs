@@ -96,7 +96,7 @@ pub(crate) fn network(plan: &Plan<'_>) -> Vec<Section> {
 /// off and no package on the node.
 pub(crate) fn render(plan: &Plan<'_>, held: bool) -> Option<Package> {
     plan.wan.as_ref()?;
-    let on = plan.backup.is_some();
+    let on = on(plan);
     if !on && !held {
         return None;
     }
@@ -108,13 +108,24 @@ pub(crate) fn render(plan: &Plan<'_>, held: bool) -> Option<Package> {
             .with("loglevel", "notice"),
     );
     if on {
+        let mut members = vec!["wan_m1".to_owned()];
+        package.sections.push(track("wan"));
+        if plan.backup.is_some() {
+            package.sections.push(track(WANB));
+            members.push("wanb_m2".to_owned());
+        }
+        let first = u32::try_from(members.len()).unwrap_or(2) + 1;
+        let (tracks, line_members, names) = crate::lines::mwan3(plan, first);
+        package.sections.extend(tracks);
+        package.sections.push(member("wan_m1", "wan", "1"));
+        if plan.backup.is_some() {
+            package.sections.push(member("wanb_m2", WANB, "2"));
+        }
+        package.sections.extend(line_members);
+        members.extend(names);
         package.sections.extend([
-            track("wan"),
-            track(WANB),
-            member("wan_m1", "wan", "1"),
-            member("wanb_m2", WANB, "2"),
             Section::named("policy", "failover")
-                .with("use_member", ["wan_m1", "wanb_m2"])
+                .with("use_member", members)
                 // Both checks failing (the targets blocked, say) falls back to the routing
                 // table rather than to no route at all.
                 .with("last_resort", "default"),
@@ -129,7 +140,7 @@ pub(crate) fn render(plan: &Plan<'_>, held: bool) -> Option<Package> {
 
 /// A line's health check: a ping to each target every 5 s; offline after 3 lost in a row with
 /// none of the targets answering, online again after 3 answered.
-fn track(interface: &str) -> Section {
+pub(crate) fn track(interface: &str) -> Section {
     Section::named("interface", interface)
         .with("enabled", "1")
         .with("family", "ipv4")
@@ -146,7 +157,7 @@ fn track(interface: &str) -> Section {
         .with("up", "3")
 }
 
-fn member(name: &str, interface: &str, metric: &str) -> Section {
+pub(crate) fn member(name: &str, interface: &str, metric: &str) -> Section {
     Section::named("member", name)
         .with("interface", interface)
         .with("metric", metric)
@@ -154,10 +165,16 @@ fn member(name: &str, interface: &str, metric: &str) -> Section {
 }
 
 /// The networks the WAN's firewall zone covers.
-pub(crate) fn zone_networks(plan: &Plan<'_>) -> Vec<&'static str> {
-    let mut networks = vec!["wan", "wan6"];
+pub(crate) fn zone_networks(plan: &Plan<'_>) -> Vec<String> {
+    let mut networks = vec!["wan".to_owned(), "wan6".to_owned()];
     if plan.backup.is_some() {
-        networks.push(WANB);
+        networks.push(WANB.to_owned());
     }
+    networks.extend(plan.lines.iter().map(|line| line.interface()));
     networks
+}
+
+/// Whether mwan3 runs on the gateway: with a backup line there or at an access point (D-169).
+pub(crate) fn on(plan: &Plan<'_>) -> bool {
+    plan.backup.is_some() || !plan.lines.is_empty()
 }

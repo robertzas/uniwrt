@@ -5,8 +5,8 @@ use uniwrt_core::{MacAddr, NodeId};
 
 use super::{SiteConfig, wireless::NodeScope};
 
-/// Drops everything `config` says about `node`: its overrides, its place in WLAN scopes, its
-/// radios in the RF plan, and the DHCP reservations of `macs` (its management address). A WLAN
+/// Drops everything `config` says about `node`: its overrides, its backup line, its place in WLAN
+/// scopes, its radios in the RF plan, and the DHCP reservations of `macs` (its management address). A WLAN
 /// scoped to that node alone stays scoped to no node, as it was for the others. True when
 /// anything changed.
 pub fn remove_node(config: &mut SiteConfig, node: NodeId, macs: &[MacAddr]) -> bool {
@@ -16,6 +16,8 @@ pub fn remove_node(config: &mut SiteConfig, node: NodeId, macs: &[MacAddr]) -> b
         kept
     };
     config.nodes.retain(|entry| keep(entry.node != node));
+    // Its backup line goes with it (D-169).
+    config.wan.lines.retain(|line| keep(line.node != node));
     for wlan in &mut config.wlans {
         if let NodeScope::Only(nodes) | NodeScope::Except(nodes) = &mut wlan.nodes {
             nodes.retain(|&listed| keep(listed != node));

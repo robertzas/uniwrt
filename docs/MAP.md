@@ -629,6 +629,8 @@ The uniwrt domain model: what the controller observes on nodes, what it records 
 - `src/site/ipam.rs`: The address plan's suggestions (features/network.md, Address plan; D-077): each network a /24 whose third octet is its VLAN ID (10.0.30.0/24 for VLAN 30), its gateway the first host, its pool .100–.249, and reservations .32–.99 ("Fix IP").
 - `src/site/ipam/tests.rs`: (no header comment)
 - `src/site/lan_tests.rs`: Validating the LAN's parts that M4.2a added: port profiles, DHCP options, IPv6 clients and the controller's record.
+- `src/site/lines.rs`: Backup lines that enter the site at an access point (features/wan.md, Lines at access points; D-169): the AP NATs its uplink (a neighbour's Wi-Fi, a port or a USB tether) and hands it to the gateway over a VLAN of its own, where mwan3 fails over to it after the WAN and [`Failover`](super::gateway::Failover)'s backup, in the list's order.
+- `src/site/lines_tests.rs`: Backup lines at access points (D-169): their validation, transit addresses, secret slots, migration, and what removing or replacing their AP does to them.
 - `src/site/migrate/mod.rs`: Schema migrations: forward-only steps that bring a stored document to [`SCHEMA_VERSION`].
 - `src/site/migrate/v20.rs`: The schema steps from v20 on, kept apart so the module stays small.
 - `src/site/mod.rs`: Desired state (features/lifecycle.md, Desired state & revisions): the one typed document the controller owns, [`SiteConfig`], and its history of [`revision`]s.
@@ -653,6 +655,7 @@ The uniwrt domain model: what the controller observes on nodes, what it records 
 - `src/site/validate/dhcp.rs`: A pool's DHCP options: servers, the domain, network boot and custom options, which dnsmasq's init script writes into its configuration line by line.
 - `src/site/validate/firewall.rs`: The firewall: the policy between networks, port forwards, the DMZ host and UPnP.
 - `src/site/validate/gateway.rs`: The WAN, services and the adoption port.
+- `src/site/validate/lines.rs`: Backup lines at access points (features/wan.md, Lines at access points; D-169): each line's id, AP, VLAN and uplink, and the transit their /30s come from.
 - `src/site/validate/mod.rs`: Validating a [`SiteConfig`]: errors refuse a save, warnings are shown with it.
 - `src/site/validate/names.rs`: The names a document holds: ids, host and DNS names.
 - `src/site/validate/network.rs`: The address plan and the networks: ids, VLANs, subnets, DHCP pools and reservations.
@@ -828,6 +831,7 @@ Render (features/lifecycle.md, Render → diff → apply): a site's desired stat
 - `src/failover.rs`: Failover to a backup line (features/wan.md, Failover; D-076): `wanb` in the `network` package (on a port taken out of the LAN, a VLAN of one, or a USB tether), and the `mwan3` package, which checks both lines against [`HEALTH_TARGETS`] and routes IPv4 over the backup while the WAN fails.
 - `src/firewall.rs`: The `firewall` package (fw4; features/network.md, Firewall policy): a zone per network and one for the WAN, a forwarding for each allowed cell of the policy matrix ([`matrix`](self::matrix)), OpenWrt's stock WAN rules, and on the zones that don't reach the gateway freely the rules that let their clients get addresses and names. fw4 accepts replies to allowed connections in every direction, so "block" and "established" both render as no forwarding.
 - `src/lib.rs`: Render (features/lifecycle.md, Render → diff → apply): a site's desired state and one node's facts become the UCI packages the controller owns on that node.
+- `src/lines.rs`: Backup lines at access points (features/wan.md, Lines at access points; D-169).
 - `src/mdns.rs`: The `mdns_repeater` package (features/network.md, Other services; D-136): the gateway's `mdns-repeater` reflects mDNS (IPv4) between the networks that have it on and an address on the gateway, at most [`MDNS_NETWORKS`] (validation refuses more).
 - `src/mesh.rs`: The mesh backhaul (features/mesh.md, D-013): batman-adv's `bat0` in the `network` package, a bridge trunk like the Ethernet ports, and an 802.11s mesh point as its hard interface in `wireless`, and the wired backhaul's hard interfaces ([`backhaul`](crate::backhaul)).
 - `src/network.rs`: The `network` package: loopback, the ULA, the bridge every network joins and its VLANs, the swconfig switch, one interface per network, the WAN, the adoption port and the mesh.
@@ -855,6 +859,7 @@ Render (features/lifecycle.md, Render → diff → apply): a site's desired stat
 - `tests/backhaul.rs`: The wired backhaul (features/mesh.md, Wired backhaul; D-094): batman-adv over a cable on the backhaul VLAN, beside the networks (overlay) or alone (exclusive), and the cables a node can't give it.
 - `tests/blocking.rs`: DNS filtering on the gateway (features/network.md, Blocklists; D-133): the main dnsmasq's conf directory, and with clients bypassing the filter the named instances, the unfiltered one and the firewall's redirects to it.
 - `tests/golden.rs`: Golden tests (docs/dev/TESTING.md): each role × feature × capability set renders into a snapshot under `tests/snapshots/`.
+- `tests/lines.rs`: Backup lines at access points (D-169): the gateway's `wanl<id>` and mwan3, the line's AP (transit, uplink, routing table, firewall, Wi-Fi client), and the VLAN every other node carries.
 - `tests/multicast.rs`: Multicast (features/network.md, Other services; D-136): the gateway's mDNS repeater between the networks that reflect mDNS, the firewall's way in for the untrusted ones, and each WLAN's multicast to unicast.
 - `tests/rf_plan.rs`: The RF plan the site follows (M6.1 b1a, D-112): render takes its channel, width and power where the site leaves a radio on Auto, and the mesh's channel on every node.
 - `tests/services.rs`: The gateway's network services (features/network.md; D-132): the upstream DNS in dnsmasq, its layers (D-146), https-dns-proxy for DoH, stubby for DoT, ddns-scripts for DDNS, the NTP server, and what is left when they go off.
@@ -1217,7 +1222,7 @@ ucode modules, embedded in the binary and installed on nodes by hash (`crates/no
 Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds the shared setup.
 
 - top level: index.css, main.tsx
-- `api/gen/`: TypeScript types generated from Rust DTOs by `just gen` (566 files); never edit
+- `api/gen/`: TypeScript types generated from Rust DTOs by `just gen` (569 files); never edit
 - `app/`: AccountMenu.tsx, AlertsBell.tsx, App.tsx, AppearanceMenu.tsx, CommandPalette.tsx, DriftChip.tsx, HealthBadge.tsx, NotFound.tsx, Palette.tsx, PendingChanges.tsx, SectionPage.tsx, Shell.tsx, Sidebar.tsx, SkinPicker.tsx, ThemeToggle.tsx, TopBar.tsx, commands.ts, nav.ts, routes.tsx
 - `app/setup/`: CardSteps.tsx, DeviceRows.tsx, DevicesStep.tsx, InternetStep.tsx, NetworksStep.tsx, ReviewStep.tsx, RouterStep.tsx, SetupWizard.tsx, WifiStep.tsx, plan.ts
 - `dev/`: Gallery.tsx

@@ -4,7 +4,7 @@
 //! the gateway freely the rules that let their clients get addresses and names. fw4 accepts
 //! replies to allowed connections in every direction, so "block" and "established" both
 //! render as no forwarding. APs run no firewall: theirs has only its defaults, which accept
-//! input. Port forwards and the DMZ host are `redirect`s ([`redirect`](crate::redirect)), and
+//! input, unless it carries a backup line, whose zones [`lines`](crate::lines) adds (D-169). Port forwards and the DMZ host are `redirect`s ([`redirect`](crate::redirect)), and
 //! the untrusted zones that UPnP serves may reach miniupnpd ([`upnp`](crate::upnp)), and those
 //! that reflect mDNS the gateway's repeater ([`mdns`](crate::mdns)). The wired
 //! backhaul's interfaces have a zone of their own ([`backhaul`](crate::backhaul)), and so has the
@@ -35,6 +35,7 @@ pub(crate) fn render(plan: &Plan<'_>) -> Package {
             .with("output", "ACCEPT")
             .with("forward", "REJECT"),
     ];
+    sections.extend(crate::lines::zones(plan));
     if gateway {
         for net in &plan.nets {
             let open = trusted(net.network.purpose);

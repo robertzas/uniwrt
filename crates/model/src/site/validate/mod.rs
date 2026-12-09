@@ -9,6 +9,7 @@ mod blocking;
 mod dhcp;
 mod firewall;
 mod gateway;
+mod lines;
 mod names;
 mod network;
 mod nodes;
@@ -100,6 +101,7 @@ pub fn validate(config: &SiteConfig, nodes: &BTreeSet<NodeId>) -> Vec<Issue> {
     wireless::radio(config, &mut issues);
     wireless::steering(config, &mut issues);
     gateway::wan(config, &mut issues);
+    lines::lines(config, nodes, &mut issues);
     firewall::firewall(config, &mut issues);
     gateway::services(config, &mut issues);
     services::upstream(config, &mut issues);

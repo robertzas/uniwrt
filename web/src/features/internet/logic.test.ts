@@ -26,6 +26,8 @@ describe("the WAN form", () => {
         preset: "us-lumen-ipoe",
         sqm: { download_kbps: 450000, upload_kbps: 95000, overhead: 44, autotune: true },
         failover: { link: { kind: "usb", device: "usb0" }, proto: { kind: "dhcp" } },
+        lines: [],
+        transit: "172.31.255.0/24",
       },
       {
         ...DEFAULT_WAN,

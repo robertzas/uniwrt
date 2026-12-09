@@ -135,7 +135,13 @@ const PRINTABLE: &str = "Use printable characters only";
 
 /// A non-empty value without control characters.
 /// A static IPv4 address, its gateway and DNS servers, under `at`.
-fn static_ipv4(at: &str, address: Ipv4Net, gateway: Ipv4Addr, dns: &[IpAddr], issues: &mut Issues) {
+pub(super) fn static_ipv4(
+    at: &str,
+    address: Ipv4Net,
+    gateway: Ipv4Addr,
+    dns: &[IpAddr],
+    issues: &mut Issues,
+) {
     let subnet = address.trunc();
     if address.prefix_len() > 30
         || address.addr() == subnet.network()
@@ -263,7 +269,7 @@ pub(super) fn adoption_port(config: &SiteConfig, issues: &mut Issues) {
 }
 
 /// A Linux interface name netifd accepts.
-fn device_name(name: &str) -> bool {
+pub(super) fn device_name(name: &str) -> bool {
     (1..=15).contains(&name.len())
         && name
             .bytes()

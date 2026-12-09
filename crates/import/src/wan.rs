@@ -102,6 +102,9 @@ pub(crate) fn import(
         preset: None,
         sqm: None,
         failover: None,
+        // Lines at access points aren't imported yet (M11.1a2).
+        lines: Vec::new(),
+        transit: site.wan.transit,
     };
 }
 

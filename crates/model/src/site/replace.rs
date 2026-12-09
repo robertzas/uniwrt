@@ -1,13 +1,14 @@
 //! A node's device replaced (features/lifecycle.md, Replace / RMA / decommission; D-131): the
 //! new device takes over the node's settings. Radio overrides and the RF plan follow the band
 //! (the n-th radio of a band on the old device becomes the n-th of that band on the new one),
-//! port profiles the port's name, DHCP reservations the new MAC; what has no match is dropped
+//! port profiles the port's name, a backup line its port or band (D-169), DHCP reservations the
+//! new MAC; what has no match is dropped
 //! and listed. Raw sections described the old device's own configuration and go (Manage
 //! imports the new device's); the managed packages and the hostname stay.
 
 use uniwrt_core::{MacAddr, NodeId};
 
-use super::SiteConfig;
+use super::{SiteConfig, lines::Uplink};
 use crate::{facts::NodeFacts, wifi::Band};
 
 /// What the remap needs to know about a device.
@@ -67,11 +68,13 @@ pub struct Dropped {
     pub ports: Vec<String>,
     /// How many raw sections went.
     pub raw: usize,
+    /// Backup lines whose port or radio went, by the gateway's interface (`wanl1`; D-169).
+    pub lines: Vec<String>,
 }
 
 impl Dropped {
     pub fn is_empty(&self) -> bool {
-        self.radios.is_empty() && self.ports.is_empty() && self.raw == 0
+        self.radios.is_empty() && self.ports.is_empty() && self.raw == 0 && self.lines.is_empty()
     }
 
     /// One line per kind, for people.
@@ -87,6 +90,12 @@ impl Dropped {
             lines.push(format!(
                 "no port named {}: the profile is dropped",
                 self.ports.join(", ")
+            ));
+        }
+        if !self.lines.is_empty() {
+            lines.push(format!(
+                "no port or radio for backup line {}: the line is dropped",
+                self.lines.join(", ")
             ));
         }
         if self.raw > 0 {
@@ -148,6 +157,19 @@ pub fn replace_node(config: &mut SiteConfig, node: NodeId, old: &Device, new: &D
         entry.raw.clear();
         out.changed |= *entry != before;
     }
+    config.wan.lines.retain(|line| {
+        let kept = line.node != node
+            || match &line.uplink {
+                Uplink::Port { port, .. } => new.ports.contains(port),
+                Uplink::Wifi { band, .. } => new.radios.iter().any(|(_, b)| b == band),
+                Uplink::Usb { .. } => true,
+            };
+        if !kept {
+            out.dropped.lines.push(line.interface());
+            out.changed = true;
+        }
+        kept
+    });
     let plan = &mut config.radio.plan.radios;
     let before = plan.clone();
     plan.retain_mut(|planned| {

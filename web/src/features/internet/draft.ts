@@ -225,8 +225,10 @@ export function wanOf(draft: Draft, current: WanConfig): WanConfig {
     mac: optional(draft.mac)?.toLowerCase() ?? null,
     ipv6,
     preset: draft.preset,
-    // The wizard sets the line; SQM and failover have their own cards.
+    // The wizard sets the line; SQM, failover and the lines at APs have their own cards.
     sqm: current.sqm,
     failover: current.failover,
+    lines: current.lines,
+    transit: current.transit,
   };
 }
