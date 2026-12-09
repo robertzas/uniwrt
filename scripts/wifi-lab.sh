@@ -94,6 +94,23 @@ READY='for i in wwan wwan5; do ubus -S call network.interface.$i status | grep -
 READY_GW='mesh=$(iw dev | awk "/Interface/ { i = \$2 } /type mesh point/ { print i }")
   [ -n "$mesh" ] && iw dev "$mesh" station dump | grep -q "mesh plink:.*ESTAB" &&
   [ "$(batctl meshif bat0 n -H | wc -l)" -ge 2 ]'
+# Whether the client $0 answers a BSS transition request (802.11v) from the access point it is
+# on, run on the node serving it: a request without candidates, which a client rejects at once,
+# and hostapd logs the answer within 3 s. 25.12's wpa_supplicant comes up about 1 lab in 4
+# without its action-frame registrations on c's first radio: the kernel then hands every request
+# back to the access point, and the BTM tests fail (FOLLOWUPS.md, Flakes).
+# shellcheck disable=SC2016
+ANSWERS_BTM='for obj in $(ubus list "hostapd.*"); do
+    ubus call "$obj" get_clients | grep -q "\"$0\"" || continue
+    before=$(logread | grep -c "BSS-TM-RESP $0")
+    ubus call "$obj" bss_transition_request "{\"addr\":\"$0\",\"dialog_token\":1,\"validity_period\":100,\"abridged\":false,\"neighbors\":[],\"disassociation_imminent\":false,\"disassociation_timer\":0,\"mbo_reason\":0,\"cell_pref\":1,\"reassoc_delay\":0}" >/dev/null || exit 1
+    for _ in 1 2 3; do
+      sleep 1
+      [ "$(logread | grep -c "BSS-TM-RESP $0")" -gt "$before" ] && exit 0
+    done
+    exit 1
+  done
+  exit 1'
 
 # Waits until every hwsim radio is back in the host's namespace: containers just removed hand
 # theirs back asynchronously, and moving one that hasn't arrived fails (`iw`: -2).
@@ -111,9 +128,23 @@ radios_home() {
   exit 1
 }
 
+# Starts the lab: up to 4 times while client c answers no transition request (ANSWERS_BTM). A
+# fresh start is the repair: restarting one of c's radios in place also stopped b's mesh point.
 up() {
   modules
   images
+  local try
+  for try in 1 2 3 4; do
+    boot && return
+    ((try < 4)) && echo "client c answers no transition request: starting the lab again ($try of 3)" >&2
+  done
+  echo "the lab did not come up: client c answers no transition request" >&2
+  diagnose >&2
+  exit 1
+}
+
+# One start of the lab; fails when the client answers no transition request.
+boot() {
   down_containers
   radios_home
   local password moves='' role
@@ -141,6 +172,7 @@ up() {
   for _ in $(seq 120); do
     if docker exec uniwrt-wifi-c /bin/sh -c "$READY" 2>/dev/null &&
       docker exec uniwrt-wifi-a /bin/sh -c "$READY_GW" 2>/dev/null; then
+      client_answers_btm || return 1
       local port_a port_b
       port_a=$(docker port uniwrt-wifi-a 22/tcp | head -n1 | sed 's/.*://')
       port_b=$(docker port uniwrt-wifi-b 22/tcp | head -n1 | sed 's/.*://')
@@ -154,6 +186,13 @@ up() {
   echo "the lab did not come up: client c has no addresses, or a's mesh is not up" >&2
   diagnose >&2
   exit 1
+}
+
+# Whether client c answers transition requests on both uplinks: a's 2g access point serves one,
+# b's 5g one the other.
+client_answers_btm() {
+  docker exec uniwrt-wifi-a /bin/sh -c "$ANSWERS_BTM" 02:00:00:00:04:00 &&
+    docker exec uniwrt-wifi-b /bin/sh -c "$ANSWERS_BTM" 02:00:00:00:05:00
 }
 
 # What each node's radios, mesh and uplinks look like, for a lab that did not come up or a test
