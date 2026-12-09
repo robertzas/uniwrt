@@ -7,7 +7,8 @@
 //! configuration needs, [`install`]) → stage (stage and check every transaction)
 //! → apply (leaves → gateway, each with its dead-man timer; where mesh links drop, every node
 //! at one instant instead, [`cutover`], D-114) → verify (all at once, each over a
-//! new login at the address it moves to, against its health before) → confirm (all) → settle
+//! new login at the address it moves to, against its health before; the gateway this controller
+//! runs on also proves its LAN, [`proof`], D-166) → confirm (all) → settle
 //! and wan (the gateway's later transactions, D-081: dropping the old address of this
 //! controller's network once it reaches the new one, and the WAN's change last) → channels (the
 //! nodes whose radios' channels and widths alone change, one at a time, by a channel switch
@@ -33,6 +34,7 @@ mod later;
 mod mesh_change;
 pub(crate) mod order;
 pub(crate) mod plan;
+mod proof;
 mod round;
 mod run;
 mod ssh;
@@ -41,7 +43,7 @@ pub(crate) mod survey;
 pub(crate) mod tests;
 mod verify;
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, net::IpAddr, sync::Arc, time::Duration};
 
 use tracing::{info, warn};
 use uniwrt_core::UserId;
@@ -150,16 +152,18 @@ pub(crate) fn job(revision: &Revision, nodes: &[Node], by: Option<UserId>) -> Ne
     }
 }
 
-/// The plan of applying `revision` now; nothing changes on the nodes.
+/// The plan of applying `revision` now, for an admin at `browser`; nothing changes on the
+/// nodes.
 pub(crate) async fn plan(
     shared: &Shared,
     revision: &Revision,
     nodes: Vec<Node>,
+    browser: Option<IpAddr>,
 ) -> Result<ApplyPlan, JobError> {
     let (managed, observing) = survey::managed(nodes);
     let (logins, failed) = survey::connect_all(shared, managed).await;
     let Survey { plan, members, .. } =
-        survey::plan_all(shared, revision, logins, failed, observing).await?;
+        survey::plan_all(shared, revision, logins, failed, observing, browser).await?;
     for member in members {
         member.login.remote.close().await;
     }
@@ -170,9 +174,10 @@ pub(crate) async fn run(
     shared: Arc<Shared>,
     revision: Revision,
     nodes: Vec<Node>,
+    browser: Option<IpAddr>,
     mut progress: Progress,
 ) {
-    let result = apply(&shared, &revision, nodes, &mut progress).await;
+    let result = apply(&shared, &revision, nodes, browser, &mut progress).await;
     match &result {
         Ok(()) => info!(revision = %revision.meta.id, "applied"),
         Err(err) => warn!(revision = %revision.meta.id, code = ?err.code, "{}", err.message),
@@ -184,6 +189,7 @@ async fn apply(
     shared: &Shared,
     revision: &Revision,
     nodes: Vec<Node>,
+    browser: Option<IpAddr>,
     progress: &mut Progress,
 ) -> Result<(), JobError> {
     let (managed, observing) = survey::managed(nodes);
@@ -213,7 +219,7 @@ async fn apply(
         members,
         secrets,
         probes,
-    } = survey::plan_all(shared, revision, logins, Vec::new(), observing).await?;
+    } = survey::plan_all(shared, revision, logins, Vec::new(), observing, browser).await?;
     if !plan.ready() {
         for member in members {
             member.login.remote.close().await;

@@ -42,6 +42,7 @@ impl Jobs {
             return Err(Error::Unavailable);
         }
         let node = self.held(node, false).await?;
+        crate::runner::not_local(&node, super::LEAVES)?;
         request.port = None;
         request.replace = Some(Replace {
             node: node.id,
@@ -113,6 +114,7 @@ impl Jobs {
             return Err(Error::Unavailable);
         }
         let node = self.held(node, true).await?;
+        crate::runner::not_local(&node, super::LEAVES)?;
         let job = NewJob {
             kind: JobKind::Reset,
             target: node.name.clone(),

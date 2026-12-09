@@ -62,7 +62,7 @@ pub(crate) async fn adopted(
         }
     })?;
     let job = progress.job_id();
-    let result = super::apply(shared, revision, nodes, &mut progress).await;
+    let result = super::apply(shared, revision, nodes, None, &mut progress).await;
     match &result {
         Ok(()) => info!(%job, revision = %revision.meta.id, "applied to the adopted node"),
         Err(err) => warn!(%job, code = ?err.code, "{}", err.message),

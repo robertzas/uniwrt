@@ -63,6 +63,7 @@ impl Jobs {
             return Err(Error::Unavailable);
         }
         let node = self.leaving(node).await?;
+        crate::runner::not_local(&node, LEAVES)?;
         let job = job(&node, JobKind::Decommission, by.as_ref());
         self.spawn(keys(&node), job, move |shared, progress| {
             run(shared, node, Some(firstboot), by, progress)
@@ -258,3 +259,8 @@ async fn watch_again(shared: &Shared, node: &Node) {
     };
     shared.watch.moved(node, host_key).await;
 }
+
+/// Why the router this controller runs on can't be decommissioned, reset or replaced (D-166):
+/// the controller would go with it.
+pub(crate) const LEAVES: &str = "decommissioning, resetting or replacing it would take the \
+     controller with it. Move the controller to another host first, or forget it here";

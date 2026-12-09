@@ -6,6 +6,7 @@ import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import type { IconNode } from "../../../ui/Icon";
 import * as strings from "../strings";
+import { runsHere } from "./local";
 import { type Removal, RemoveDialog } from "./RemoveDialog";
 import { ReplaceDialog } from "./ReplaceDialog";
 
@@ -23,13 +24,15 @@ const actions: { action: Action; icon: IconNode }[] = [
 /**
  * A device's lifecycle actions for admins (lifecycle.md, Replace / RMA / decommission; D-131):
  * replace its device, reset it to its defaults to be adopted back, decommission it or forget it.
- * The gateway can only be replaced while other devices depend on it; the server's other
- * refusals (a rollout still to upgrade it, a job running for it) show in the dialogs.
+ * The gateway can only be replaced while other devices depend on it, and the router this
+ * controller runs on only forgotten (D-166); the server's other refusals (a rollout still to
+ * upgrade it, a job running for it) show in the dialogs.
  */
 export function LifecycleCard(props: { node: Node }) {
   const live = useContext(LiveContext);
   const [open, setOpen] = createSignal<Action>();
   const held = () => props.node.role === "gateway" && live.fleet.nodes.length > 1;
+  const local = () => runsHere(props.node);
   const removal = () => {
     const action = open();
     return action === "replace" ? undefined : action;
@@ -41,7 +44,8 @@ export function LifecycleCard(props: { node: Node }) {
         <For each={actions}>
           {(entry) => {
             const t = l[entry.action];
-            const disabled = () => entry.action !== "replace" && held();
+            const disabled = () =>
+              (entry.action !== "replace" && held()) || (entry.action !== "forget" && local());
             return (
               <li class="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
                 <div class="min-w-0 flex-1 basis-60">
@@ -64,6 +68,9 @@ export function LifecycleCard(props: { node: Node }) {
       </ul>
       <Show when={held()}>
         <p class="px-4 pb-4 text-fg-subtle text-xs">{l.gatewayHeld}</p>
+      </Show>
+      <Show when={local()}>
+        <p class="px-4 pb-4 text-fg-subtle text-xs">{l.localHeld}</p>
       </Show>
       <ReplaceDialog
         node={props.node}

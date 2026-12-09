@@ -2,7 +2,8 @@
 //! each network's pool and reservations and the local DNS records, and odhcpd advertises IPv6
 //! as each network's clients mode says; on APs every network is ignored, as their DHCP services
 //! are off. The gateway's dnsmasq resolves `uniwrt.<domain>` to the controller when it sits on
-//! one of the networks. Its upstream is the site's layers ([`upstream`](crate::upstream));
+//! one of the networks, or to the gateway's own address on the management network when the
+//! controller runs on it (its login comes from loopback, D-166). Its upstream is the site's layers ([`upstream`](crate::upstream));
 //! pools without NTP servers hand out the gateway while it
 //! serves time.
 
@@ -197,9 +198,18 @@ fn boot(net: &Net<'_>) -> Option<Section> {
     )
 }
 
-/// The controller's address, when it sits in one of the networks the gateway serves.
+/// The controller's address, when it sits in one of the networks the gateway serves; the
+/// gateway's address on the management network when the controller runs on the gateway.
 fn controller(plan: &Plan<'_>) -> Option<IpAddr> {
     let ip = plan.controller?;
+    if ip.is_loopback() {
+        let net = plan.net(plan.mgmt)?;
+        return net
+            .network
+            .ipv4
+            .as_ref()
+            .map(|v4| IpAddr::V4(v4.address.addr()));
+    }
     let inside = plan.nets.iter().any(|net| {
         net.network.ipv4.as_ref().is_some_and(|v4| match ip {
             IpAddr::V4(ip) => v4.address.trunc().contains(&ip),

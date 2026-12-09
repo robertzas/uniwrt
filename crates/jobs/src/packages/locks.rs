@@ -1,6 +1,6 @@
 //! What keeps an installed package in place (D-139): what the node's configuration requires
 //! (render's requirements for the latest revision, D-076) and what is essential to it
-//! ([`uniwrt_model::packages::essential`]).
+//! ([`uniwrt_model::packages::essential`]), `uniwrt` itself on the gateway it runs on (D-166).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,6 +21,7 @@ pub(crate) fn needs(node: &Node, facts: &NodeFacts, site: Option<&SiteConfig>) -
         gateway: node.role == NodeRole::Gateway,
         radios: !facts.radios.is_empty(),
         mesh: site.is_some_and(|site| site.mesh.enabled),
+        controller: node.is_local(),
     }
 }
 

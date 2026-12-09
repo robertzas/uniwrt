@@ -1,7 +1,8 @@
 //! Where the controller finds a node once an apply renumbers it (the owner's choice: follow the
 //! new address, features/lifecycle.md). The gateway's address is its static one on the
 //! network that holds it now; an access point's comes from DHCP on the management network,
-//! so it stays only while that subnet holds it, else it is the node's reservation. And whether
+//! so it stays only while that subnet holds it, else it is the node's reservation. The gateway
+//! this controller runs on stays at loopback whatever its networks become (D-166). And whether
 //! the network the controller itself sits on moves ([`renumbering`]), which the apply does
 //! make-before-break (D-081).
 
@@ -87,6 +88,9 @@ pub(crate) fn expected(
     let Ok(ip) = node.host.parse::<Ipv4Addr>() else {
         return Ok(None);
     };
+    if node.is_local() {
+        return Ok(None);
+    }
     let moved = |new: Ipv4Addr| Ok((new != ip).then_some(new));
     if node.role == NodeRole::Gateway {
         let Some(iface) = facts
@@ -214,6 +218,12 @@ mod tests {
         );
         let named = node(NodeRole::Gateway, "router.home.arpa");
         assert_eq!(expected(&named, &NodeFacts::default(), &site()), Ok(None));
+        // The controller on its own gateway reaches it over loopback, wherever its LAN goes.
+        let local = node(NodeRole::Gateway, "127.0.0.1");
+        assert_eq!(
+            expected(&local, &facts("loopback", "127.0.0.1/8"), &site()),
+            Ok(None)
+        );
     }
 
     #[test]

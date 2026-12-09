@@ -233,3 +233,53 @@ fn the_running_servers_are_checked_against_the_file() {
     let off = uniwrt_uci::parse("dropbear", "config dropbear\n\toption enable '0'\n").unwrap();
     assert_eq!(SshServers::of(&off), None);
 }
+
+#[test]
+fn the_controller_on_its_own_gateway_keeps_a_server_on_loopback() {
+    // Its login comes from loopback (D-166): bound, with a server of render's on `loopback`.
+    let loopback = "127.0.0.1".parse().ok();
+    let site = hardened(on(true, true));
+    let rendered = run_at(&site, GATEWAY, NodeRole::Gateway, loopback, &current());
+    let gateway = uniwrt_render::management_network(&site)
+        .and_then(|net| net.ipv4.as_ref())
+        .map(|v4| v4.address.addr())
+        .unwrap();
+    let dhcp = rendered.as_ref().unwrap().packages[&ManagedPackage::Dhcp].to_file();
+    assert!(
+        dhcp.contains(&format!(
+            "\toption name 'uniwrt'\n\toption ip '{gateway}'\n"
+        )),
+        "the record names the gateway: {dhcp}"
+    );
+    let text = dropbear(rendered);
+    assert!(text.contains("\toption DirectInterface 'lan'\n"), "{text}");
+    assert!(
+        text.ends_with(
+            "\nconfig dropbear 'uniwrt_loopback'\n\toption enable '1'\n\
+             \toption PasswordAuth 'off'\n\toption RootPasswordAuth 'off'\n\toption Port '22'\n\
+             \toption DirectInterface 'loopback'\n\n"
+        ),
+        "{text}"
+    );
+    let servers = SshServers::of(&uniwrt_uci::parse("dropbear", &text).unwrap()).unwrap();
+    assert!(servers.bound);
+
+    // Rendered again over what it holds: the same file, the server once.
+    let mut held = current();
+    held.insert(
+        "dropbear".to_owned(),
+        uniwrt_uci::parse("dropbear", &text).unwrap(),
+    );
+    let again = dropbear(run_at(&site, GATEWAY, NodeRole::Gateway, loopback, &held));
+    assert_eq!(again, text);
+
+    // Unbound, or with the controller elsewhere, the loopback server goes: every server then
+    // listens everywhere, or on the management network.
+    let open = hardened(on(true, false));
+    let text = dropbear(run_at(&open, GATEWAY, NodeRole::Gateway, loopback, &held));
+    assert!(!text.contains("uniwrt_loopback"), "{text}");
+    assert!(!text.contains("DirectInterface"), "{text}");
+    let elsewhere = "10.0.0.20".parse().ok();
+    let text = dropbear(run_at(&site, GATEWAY, NodeRole::Gateway, elsewhere, &held));
+    assert!(!text.contains("uniwrt_loopback"), "{text}");
+}

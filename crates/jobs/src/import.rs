@@ -174,7 +174,13 @@ fn scoped(
         role: node.role,
         facts: &reading.facts,
         current: &reading.packages,
-        controller: uniwrt_render::held_controller(&reading.packages),
+        // The controller on its own gateway logs in from loopback (D-166); its record names
+        // the gateway, which isn't where the controller's login comes from.
+        controller: if node.is_local() {
+            Some(std::net::Ipv4Addr::LOCALHOST.into())
+        } else {
+            uniwrt_render::held_controller(&reading.packages)
+        },
         backhaul: &[],
     };
     let rendered = render(&trial, secrets, target).map_err(|issues| {

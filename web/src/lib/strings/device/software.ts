@@ -4,6 +4,8 @@ export const lifecycle = {
   title: "Replace or remove",
   hint: "When the device fails, starts over from its defaults or leaves the network.",
   gatewayHeld: "The other devices depend on the gateway: remove them first, or replace its device.",
+  localHeld:
+    "This controller runs on this router, so replacing, resetting or decommissioning it would take the controller with it. Move the controller to another host first.",
   cancel: "Cancel",
   close: "Close",
   replace: {

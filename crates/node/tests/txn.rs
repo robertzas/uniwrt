@@ -686,6 +686,18 @@ async fn hardened_ssh_takes_keys_alone_and_a_lockout_rolls_back() {
     assert!(ps.contains(r#""-s""#) && ps.contains(r#""-g""#), "{ps}");
     let fresh = key_login(&node).await;
     assert_eq!(run(&fresh, &["echo", "in"]).await, "in\n");
+    // Bound to lan's bridge alone, nothing answers on loopback: the controller on its own
+    // gateway needs a server there too (D-166).
+    let silent = run(
+        &fresh,
+        &[
+            "sh",
+            "-c",
+            "(sleep 1) | nc 127.0.0.1 22 2>/dev/null | head -c 8",
+        ],
+    )
+    .await;
+    assert_eq!(silent, "", "a server answered on loopback");
     let refused = login(&node, &password()).await;
     assert!(
         matches!(refused, Err(Error::AuthRejected { .. })),
@@ -703,6 +715,46 @@ async fn hardened_ssh_takes_keys_alone_and_a_lockout_rolls_back() {
         run(&session, &["cat", "/etc/config/dropbear"]).await,
         before
     );
+    let start = Instant::now();
+    while let Err(err) = login(&node, &password()).await {
+        assert!(start.elapsed() < Duration::from_secs(15), "{err}");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    // On the gateway it runs on, the controller keeps a server on loopback beside the bound one
+    // (D-166): two servers on one port, each bound to its device; both take a login.
+    let id = TxnId::new("loopback").unwrap();
+    let both = format!(
+        "{}config dropbear 'uniwrt_loopback'\n\toption enable '1'\n\toption PasswordAuth 'off'\n\
+         \toption RootPasswordAuth 'off'\n\toption Port '22'\n\toption DirectInterface 'loopback'\n\n",
+        hardened_dropbear("lan")
+    );
+    apply_dropbear(&session, &id, both, r#""-l","lo""#).await;
+    let ps = run(
+        &session,
+        &["sh", "-c", &format!("{DROPBEAR} | tr -d ' \\t\\n'")],
+    )
+    .await;
+    assert!(ps.contains(r#""-l","br-lan""#), "{ps}");
+    let fresh = key_login(&node).await;
+    let start = Instant::now();
+    loop {
+        let banner = run(
+            &fresh,
+            // BusyBox's nc has no timeout: a second of input keeps it reading.
+            &["sh", "-c", "(sleep 1) | nc 127.0.0.1 22 | head -c 8"],
+        )
+        .await;
+        if banner == "SSH-2.0-" {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "nothing answers SSH on loopback: {banner:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    exec(&session, &txn::rollback(&id)).await.unwrap();
     let start = Instant::now();
     while let Err(err) = login(&node, &password()).await {
         assert!(start.elapsed() < Duration::from_secs(15), "{err}");

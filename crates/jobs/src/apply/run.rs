@@ -68,6 +68,8 @@ pub(crate) struct Live {
     pub(crate) held: BTreeMap<String, String>,
     /// The cables batman-adv runs over, at the stage its part brings them to.
     pub(crate) backhaul: Vec<Backhaul>,
+    /// What proves its LAN after each transaction, on the gateway this controller runs on.
+    pub(super) proof: Option<super::proof::Proof>,
 }
 
 impl From<Member> for Live {
@@ -94,6 +96,7 @@ impl From<Member> for Live {
                 member.part.held.clone()
             },
             backhaul: member.backhaul,
+            proof: member.proof,
             part: member.part,
         }
     }

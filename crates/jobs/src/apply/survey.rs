@@ -32,6 +32,7 @@ use super::{
     mesh_change::{self, MeshChange},
     order,
     plan::{self, Part, Report},
+    proof::{self, Proof, Witness},
 };
 use crate::{
     Remote,
@@ -81,6 +82,8 @@ pub(crate) struct Member {
     pub(crate) reading: Reading,
     /// The cables batman-adv runs over, at the stage its part brings them to.
     pub(crate) backhaul: Vec<Backhaul>,
+    /// What proves its LAN after a change, on the gateway this controller runs on (D-166).
+    pub(crate) proof: Option<Proof>,
 }
 
 /// The plan, the members that carry it out, in its order, and the vault's values the later
@@ -392,13 +395,16 @@ pub(crate) async fn secrets(shared: &Shared, site: &SiteConfig) -> Result<VaultS
 }
 
 /// Reads every logged-in node and plans `revision` for it; `failed` nodes (and those it can't
-/// read) are refused, and the nodes in observe mode skipped.
+/// read) are refused, and the nodes in observe mode skipped. A change to the gateway this
+/// controller runs on needs witnesses of its LAN ([`Proof`]; the admin's `browser` may be one),
+/// or is refused.
 pub(crate) async fn plan_all(
     shared: &Shared,
     revision: &Revision,
     logins: Vec<Login>,
     failed: Vec<(Node, String)>,
     observing: Vec<Node>,
+    browser: Option<IpAddr>,
 ) -> Result<Survey, JobError> {
     let site = &revision.config;
     let secrets = secrets(shared, site).await?;
@@ -469,18 +475,19 @@ pub(crate) async fn plan_all(
             part,
             reading,
             backhaul,
+            proof: None,
         });
     }
     for (node, why) in failed {
         plans.push(plan::idle(&node, PlanAction::Refused, why));
     }
-    for node in observing {
-        plans.push(plan::idle(
-            &node,
+    plans.extend(observing.iter().map(|node| {
+        plan::idle(
+            node,
             PlanAction::Skipped,
             "Observe mode: turn management on to apply to it",
-        ));
-    }
+        )
+    }));
     let air = order::over_the_air_only(&topology);
     order_and_review(
         &mut plans,
@@ -489,6 +496,7 @@ pub(crate) async fn plan_all(
         &air,
         shared.timing.verify_uplink,
     );
+    prove_local(shared, &mut plans, &mut members, &observing, browser).await;
     Ok(Survey {
         plan: ApplyPlan {
             revision: revision.meta.id,
@@ -498,6 +506,64 @@ pub(crate) async fn plan_all(
         secrets,
         probes: found.probes,
     })
+}
+
+/// Finds the witnesses of the LAN of the gateway this controller runs on, where it changes
+/// (D-166): its proof, and a warning saying how; else its plan is refused.
+async fn prove_local(
+    shared: &Shared,
+    plans: &mut [NodePlan],
+    members: &mut [Member],
+    observed: &[Node],
+    browser: Option<IpAddr>,
+) {
+    let Some(i) = members.iter().position(|member| {
+        member.login.node.is_local() && member.part.plan.action == PlanAction::Change
+    }) else {
+        return;
+    };
+    let witnesses = members
+        .iter()
+        .enumerate()
+        .filter(|&(j, _)| j != i)
+        .map(|(_, member)| Witness {
+            node: member.login.node.clone(),
+            hosts: member
+                .part
+                .address
+                .iter()
+                .map(ToString::to_string)
+                .chain([member.login.node.host.clone()])
+                .collect(),
+        })
+        .chain(observed.iter().map(|node| Witness {
+            node: node.clone(),
+            hosts: vec![node.host.clone()],
+        }))
+        .collect();
+    let member = &mut members[i];
+    let proof = Proof::gather(
+        shared,
+        member.login.remote.as_ref(),
+        &member.reading.facts,
+        witnesses,
+        browser,
+    )
+    .await;
+    let plan = &mut member.part.plan;
+    if let Some(proof) = &proof {
+        plan.warnings.push(PlanIssue {
+            path: "node".to_owned(),
+            message: proof.describe(),
+        });
+    } else {
+        plan.action = PlanAction::Refused;
+        plan.reason = Some(proof::UNPROVABLE.to_owned());
+    }
+    if let Some(entry) = plans.iter_mut().find(|entry| entry.node == plan.node) {
+        entry.clone_from(plan);
+    }
+    member.proof = proof;
 }
 
 /// The health a node is verified against: as read now, without the mesh neighbors where

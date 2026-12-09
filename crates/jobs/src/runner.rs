@@ -253,15 +253,6 @@ impl Jobs {
             .node(node)
             .await?
             .ok_or(Error::NoNode(node))?;
-        // Until an apply proves the LAN after a change to it (M10.3c2, D-166): over loopback the
-        // controller always reaches it, so its usual check would confirm a cut-off LAN.
-        if enable && node.is_local() {
-            return Err(Error::Refused(
-                "Managing the router this controller runs on isn't supported yet: it stays in \
-                 observe mode, which reads it and changes nothing"
-                    .to_owned(),
-            ));
-        }
         let job = manage::job(&node, enable, by);
         self.spawn(
             vec![manage::target(node.id)],
@@ -320,6 +311,11 @@ impl Jobs {
         if found.mode != uniwrt_model::node::NodeMode::Managed {
             return Err(Error::Observed(found.id));
         }
+        not_local(
+            &found,
+            "restoring a backup onto it isn't supported yet, since nothing would prove its LAN \
+             afterwards. Restore a revision of the configuration in Settings and apply it instead",
+        )?;
         let job = backup::restore::job(&found, &kept, by);
         self.spawn(
             vec![manage::target(found.id)],
@@ -403,6 +399,7 @@ impl Jobs {
             if node.mode != uniwrt_model::node::NodeMode::Managed {
                 return Err(Error::Observed(id));
             }
+            not_local(node, UNTIL_RESUME)?;
             if !chosen.contains(&id) {
                 chosen.push(id);
             }
@@ -436,6 +433,7 @@ impl Jobs {
         if node.mode != uniwrt_model::node::NodeMode::Managed {
             return Err(Error::Observed(node.id));
         }
+        not_local(&node, UNTIL_RESUME)?;
         if request.images.is_empty() {
             return Err(Error::Failed("the upgrade has no image".to_owned()));
         }
@@ -451,6 +449,12 @@ impl Jobs {
     /// The plan of applying the site's latest revision now: what each node would get, read
     /// fresh from the nodes. Nothing changes on them.
     pub async fn plan(&self) -> Result<ApplyPlan> {
+        self.plan_for(None).await
+    }
+
+    /// [`Self::plan`] for an admin whose browser is at `browser`: on the gateway this
+    /// controller runs on, an address that may prove its LAN after a change (D-166).
+    pub async fn plan_for(&self, browser: Option<std::net::IpAddr>) -> Result<ApplyPlan> {
         if self.shared.dial.is_none() {
             return Err(Error::Unavailable);
         }
@@ -461,7 +465,7 @@ impl Jobs {
             .await?
             .ok_or(Error::NoRevision)?;
         let nodes = self.shared.store.nodes().await?;
-        apply::plan(&self.shared, &revision, nodes)
+        apply::plan(&self.shared, &revision, nodes, browser)
             .await
             .map_err(|err| Error::Failed(err.message))
     }
@@ -493,6 +497,17 @@ impl Jobs {
     /// reviewed), to every managed node, and returns the job as it starts. One apply at a
     /// time, and none while another job runs on a managed node.
     pub async fn apply(&self, revision: RevisionId, by: Option<UserId>) -> Result<Job> {
+        self.apply_for(revision, by, None).await
+    }
+
+    /// [`Self::apply`] for an admin whose browser is at `browser`, which may prove the LAN of
+    /// the gateway this controller runs on after the change (D-166).
+    pub async fn apply_for(
+        &self,
+        revision: RevisionId,
+        by: Option<UserId>,
+        browser: Option<std::net::IpAddr>,
+    ) -> Result<Job> {
         if self.shared.dial.is_none() {
             return Err(Error::Unavailable);
         }
@@ -519,7 +534,7 @@ impl Jobs {
             )
             .collect();
         self.spawn(keys, job, move |shared, progress| {
-            apply::run(shared, head, nodes, progress)
+            apply::run(shared, head, nodes, browser, progress)
         })
         .await
     }
@@ -919,4 +934,21 @@ fn interrupted() -> JobError {
         code: JobErrorCode::Interrupted,
         message: "The controller stopped while the job ran".to_owned(),
     }
+}
+
+/// Why a restart or a firmware upgrade of the router this controller runs on is refused, until
+/// the controller resumes such a job after it comes back (M10.3c4, D-166).
+pub(crate) const UNTIL_RESUME: &str = "restarting it or upgrading its firmware from here isn't \
+     supported yet, since the controller stops with it. Restart or upgrade it from its own \
+     console for now";
+
+/// Refuses what `node` can't take while this controller runs on it (D-166), saying `why`.
+pub(crate) fn not_local(node: &uniwrt_model::node::Node, why: &str) -> Result<()> {
+    if node.is_local() {
+        return Err(Error::Refused(format!(
+            "{} runs this controller: {why}",
+            node.name
+        )));
+    }
+    Ok(())
 }

@@ -178,7 +178,7 @@ Its settings are in `/etc/config/uniwrt`: the data directory (`/opt/uniwrt`), th
 
 The controller adopts the gateway it runs on in one step: the setup wizard offers it first (*Runs this controller*), and so does the **Devices** page until it is adopted. It logs in over loopback with its own key, so there is no password to type and no host key to compare. If dropbear answers only on one network (its `Interface` or `DirectInterface` option) or on a port from 1024 up, the controller says so; change that in `/etc/config/dropbear` first.
 
-For now the gateway stays in observe mode: the controller reads it and changes nothing. Managing it comes with a later release, once an apply can prove that your LAN still works after a change. Until then, adopt and manage your access points from it, and change the gateway as you did before.
+It starts in observe mode, like every device; turn management on from its Config tab. Over loopback the controller always reaches its own router, so each apply that changes the gateway proves your LAN still works: it logs in to your other adopted devices again, or, with none, pings your browser's address or another host on the LAN that answered before the change, and rolls back if nothing answers. With no access point adopted and nothing on the LAN answering pings, the review refuses the change and says so. For now, restart the gateway and upgrade its firmware from its own console: the controller stops with it, so it can't follow those jobs yet.
 
 ## Create the admin account
 

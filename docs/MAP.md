@@ -465,6 +465,7 @@ Jobs (ARCHITECTURE.md, Job runner): what the controller does on nodes step by st
 - `src/apply/order.rs`: The order an apply goes through its nodes: leaves → gateway (features/lifecycle.md, Plan), by wired and mesh hops from the gateway in the topology the nodes' facts describe, so that no node's change cuts the controller off from one not applied yet.
 - `src/apply/plan.rs`: One node's part of an apply, planned from what it reported (pure): render the revision, diff each package against the node's file (D-066: only a semantic change rewrites one), switch the services whose start at boot differs, find where the controller will reach it, and mask secrets for the review screen.
 - `src/apply/plan_tests.rs`: Planning a node's part from what it reports, on the facts of OpenWrt 24.10 in a container.
+- `src/apply/proof.rs`: The LAN proof of an apply that changes the gateway this controller runs on (features/ lifecycle.md, Render → diff → apply; D-166).
 - `src/apply/round.rs`: The gateway's transactions within one apply (D-081; features/lifecycle.md, Make-before-break), planned (pure): the first becomes the bridge when the network this controller sits on moves (the old address beside the new one, short leases, the ports to bounce), and leaves the WAN out when it changes among other things; a [`Round`] names each transaction that follows, the wired backhaul's last.
 - `src/apply/round_tests.rs`: The gateway's rounds, planned on the facts of OpenWrt 24.10 in a container: each round's transaction is confirmed onto what the node holds, and the next is planned from that.
 - `src/apply/run.rs`: The transaction phases of an apply, after the survey (features/lifecycle.md, Render → diff → apply, steps 3–5): stage and check on every node, apply leaves → gateway with the dead-man timers armed, verify every node at once over new connections, then confirm all; any failure before a confirm rolls every applied node back.
@@ -479,12 +480,13 @@ Jobs (ARCHITECTURE.md, Job runner): what the controller does on nodes step by st
 - `src/apply/tests/fleet.rs`: A scripted fleet for the apply job: each node answers at its addresses with the simulated transaction tool (`uniwrt_sim::txn`), the agent's collect from a 24.10 container, and its dnsmasq's answers; faults break it once a transaction is open.
 - `src/apply/tests/install.rs`: The apply's install step (D-076) over a scripted gateway: what SQM needs is installed before anything is staged, its service kept off until the transaction switches it on; a failed install changes nothing.
 - `src/apply/tests/jobs.rs`: Applies over the scripted fleet: the two-phase commit, its failures and rollbacks.
+- `src/apply/tests/local.rs`: The gateway this controller runs on, managed over loopback (D-166): its address stays loopback, and its LAN proves itself after a change, by the other nodes, else the admin's browser, else rolling back; without a witness the plan refuses it.
 - `src/apply/tests/mod.rs`: The apply job's tests: unit-test facts, and jobs over scripted nodes that run the simulated transaction tool.
 - `src/apply/tests/radios.rs`: A fake node's radios for the Channels round (D-113): hostapd's `switch_chan` (taken, refused or stuck), the kernel's channel the agent's `radios` set reports (nl80211's), netifd's channel left behind by a switch until a restart (D-113's catching up, D-116), and `wifi reload`, which restarts the radios on what they were switched to.
 - `src/apply/tests/roaming.rs`: The 802.11r keys an apply renders with (D-085): one per WLAN that fast-roams, derived from the controller's roaming key, which is made only once some WLAN needs it.
 - `src/apply/tests/rounds.rs`: The gateway's later transactions (D-081) over the scripted fleet: the network this controller sits on renumbers make-before-break, and the WAN changes last and alone.
 - `src/apply/tests/ssh.rs`: SSH hardening through the apply (features/security.md, Node hardening; D-150): it applies like any change, and a node whose dropbear doesn't run as the file asks rolls back.
-- `src/apply/verify.rs`: The verify phase of an apply (features/lifecycle.md, Render → diff → apply, step 4): every node at once over a new login at the address it moves to; it applied and reloaded, its timer is extended, its SSH servers run as applied and take a new login where it rewrote them ([`ssh`](super::ssh), D-150), the bridging gateway sees this controller come from the new subnet (D-081), and its health holds against the baseline.
+- `src/apply/verify.rs`: The verify phase of an apply (features/lifecycle.md, Render → diff → apply, step 4): every node at once over a new login at the address it moves to; it applied and reloaded, its timer is extended, its SSH servers run as applied and take a new login where it rewrote them ([`ssh`](super::ssh), D-150), the bridging gateway sees this controller come from the new subnet (D-081), its health holds against the baseline, and on the gateway this controller runs on its LAN proves itself ([`proof`](super::proof), D-166).
 - `src/backup/mod.rs`: Configuration backups of nodes (features/lifecycle.md, Backups; D-126).
 - `src/backup/restore.rs`: Restoring a backup's configuration onto its node (features/lifecycle.md, Backups; D-126): the UCI packages the backup holds (`/etc/config/*`) go back through the transaction tool, so a node that doesn't come back as healthy rolls back by itself.
 - `src/backup/take.rs`: Taking a node's configuration backup over a login and keeping it, sealed (D-126): the Backup step of the backup, restore, apply and upgrade jobs.
@@ -505,7 +507,7 @@ Jobs (ARCHITECTURE.md, Job runner): what the controller does on nodes step by st
 - `src/manage.rs`: The manage and unmanage jobs (directive 8; D-069): management goes on only when the user asks, node by node.
 - `src/manage_tests.rs`: Management on and off over the scripted node of [`crate::testing`], once it is adopted.
 - `src/packages/check.rs`: The Check step (D-139): the changes asked for, against the node as it is.
-- `src/packages/locks.rs`: What keeps an installed package in place (D-139): what the node's configuration requires (render's requirements for the latest revision, D-076) and what is essential to it ([`uniwrt_model::packages::essential`]).
+- `src/packages/locks.rs`: What keeps an installed package in place (D-139): what the node's configuration requires (render's requirements for the latest revision, D-076) and what is essential to it ([`uniwrt_model::packages::essential`]), `uniwrt` itself on the gateway it runs on (D-166).
 - `src/packages/mod.rs`: The package manager's job (features/network.md, Other services; D-139): an admin's installs, removals and upgrades on one managed node.
 - `src/packages/tests.rs`: The package manager's job over the scripted node of [`crate::testing`] (24.10, opkg), adopted and managed, with opkg's words as 24.10 prints them.
 - `src/progress.rs`: [`Progress`]: a running job's record, saved and announced at each change of a step.
@@ -1221,7 +1223,7 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `features/devices/`: ClientsCard.tsx, DeviceCharts.tsx, DevicePage.tsx, DevicesPage.tsx, SteeringCard.tsx, status.tsx, strings.ts
 - `features/devices/adopt/`: AdoptDialog.tsx, BatchDialog.tsx, DiscoveredCard.tsx, HostKey.tsx, LocalCard.tsx, address.ts
 - `features/devices/config/`: BackupsCard.tsx, ConfigTab.tsx, DriftCard.tsx, FirmwareCard.tsx, ManagementCard.tsx, PackagesCard.tsx, RoleCard.tsx, RootPasswordCard.tsx, SchedulesCard.tsx, SshCard.tsx, WpadCard.tsx, backups.ts, packages.ts, schedules.ts, ssh.ts
-- `features/devices/lifecycle/`: AwaitingCard.tsx, LifecycleCard.tsx, RemoveDialog.tsx, Removed.tsx, ReplaceDialog.tsx, RetrustDialog.tsx
+- `features/devices/lifecycle/`: AwaitingCard.tsx, LifecycleCard.tsx, RemoveDialog.tsx, Removed.tsx, ReplaceDialog.tsx, RetrustDialog.tsx, local.ts
 - `features/devices/mesh/`: MeshTab.tsx, mesh.ts
 - `features/devices/ports/`: AdoptionPortCard.tsx, PortsTab.tsx, adoption.ts, ports.ts
 - `features/devices/radios/`: RadioDialog.tsx, RadiosCard.tsx, radios.ts

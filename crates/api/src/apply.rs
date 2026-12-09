@@ -39,10 +39,15 @@ pub struct ApplyBody {
     pub revision: i64,
 }
 
-pub(crate) async fn plan(State(api): State<Api>, user: CurrentUser) -> ApiResult<Json<ApplyPlan>> {
+pub(crate) async fn plan(
+    State(api): State<Api>,
+    user: CurrentUser,
+    client: Client,
+) -> ApiResult<Json<ApplyPlan>> {
     admin(&user, "plan applies")?;
     ensure_first_revision(&api, None).await?;
-    Ok(Json(api.jobs().plan().await.map_err(apply_error)?))
+    let plan = api.jobs().plan_for(Some(client.ip)).await;
+    Ok(Json(plan.map_err(apply_error)?))
 }
 
 pub(crate) async fn start(
@@ -55,7 +60,11 @@ pub(crate) async fn start(
     let Json(ApplyBody { revision }) = body?;
     let job = api
         .jobs()
-        .apply(RevisionId::new(revision), Some(user.user.id))
+        .apply_for(
+            RevisionId::new(revision),
+            Some(user.user.id),
+            Some(client.ip),
+        )
         .await
         .map_err(apply_error)?;
     let detail = format!("applied revision {revision}, job {}", job.id);

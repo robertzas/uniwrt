@@ -13,6 +13,12 @@
 //! (a preview, an import), it is bound, and the apply, which always reads it, checks; its verify
 //! logs in anew to the server that runs then before it confirms. An AP holds an address only on
 //! the management network, so whatever route reaches it arrives there.
+//!
+//! The gateway this controller runs on (its login comes from loopback, D-166) is bound like any
+//! other, and render adds a server of its own bound to `loopback` ([`LOOPBACK`], on the port the
+//! node's first enabled server listens on), since `DirectInterface` binds one device and the
+//! controller reaches its gateway over `lo`. Render owns that section whole: it drops it whenever
+//! the servers aren't bound or the controller isn't local.
 
 use std::net::IpAddr;
 
@@ -24,6 +30,10 @@ use crate::{Issue, plan::Plan};
 const PACKAGE: &str = "dropbear";
 const SECTION: &str = "dropbear";
 
+/// The name of the `dropbear` section render adds for the controller on its own gateway: a
+/// server bound to `loopback`, beside the ones bound to the management network.
+pub const LOOPBACK: &str = "uniwrt_loopback";
+
 pub(crate) fn render(plan: &mut Plan<'_>, current: Option<&Package>) -> Option<Package> {
     let ssh = plan.config.ssh;
     let held = current.filter(|held| held.sections_of(SECTION).next().is_some());
@@ -32,6 +42,13 @@ pub(crate) fn render(plan: &mut Plan<'_>, current: Option<&Package>) -> Option<P
     }
     let bound = ssh.management_only && reachable(plan);
     let mut package = held.cloned().unwrap_or_else(stock);
+    package.sections.retain(|s| !is_loopback(s));
+    let port = package
+        .sections_of(SECTION)
+        .find(|s| flag(s.option("enable"), true))
+        .and_then(|s| s.option("Port"))
+        .unwrap_or("22")
+        .to_owned();
     let on_off = |off: bool| if off { "off" } else { "on" };
     for section in package.sections.iter_mut().filter(|s| s.kind == SECTION) {
         section.set("PasswordAuth", on_off(ssh.key_only));
@@ -42,7 +59,22 @@ pub(crate) fn render(plan: &mut Plan<'_>, current: Option<&Package>) -> Option<P
             section.remove("DirectInterface");
         }
     }
+    if bound && plan.controller.is_some_and(|ip| ip.is_loopback()) {
+        package.sections.push(
+            Section::named(SECTION, LOOPBACK)
+                .with("enable", "1")
+                .with("PasswordAuth", on_off(ssh.key_only))
+                .with("RootPasswordAuth", on_off(ssh.key_only))
+                .with("Port", port)
+                .with("DirectInterface", "loopback"),
+        );
+    }
     Some(package)
+}
+
+/// Whether `section` is the server render adds on loopback ([`LOOPBACK`]).
+pub fn is_loopback(section: &Section) -> bool {
+    section.kind == SECTION && section.name.as_deref() == Some(LOOPBACK)
 }
 
 /// OpenWrt's own file, without its commented-out options.
@@ -82,6 +114,8 @@ fn reachable(plan: &mut Plan<'_>) -> bool {
     };
     match plan.controller {
         None => true,
+        // The controller on its own gateway keeps a server on loopback.
+        Some(ip) if ip.is_loopback() => true,
         Some(IpAddr::V4(ip)) if subnet.contains(&ip) => true,
         Some(from) => {
             plan.errors.push(Issue::new(

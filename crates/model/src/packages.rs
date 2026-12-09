@@ -193,10 +193,13 @@ fn listed(list: &[&str], name: &str) -> bool {
 
 /// What a node is, as far as which packages it can't do without.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "a node's traits")]
 pub struct Needs {
     pub gateway: bool,
     pub radios: bool,
     pub mesh: bool,
+    /// This controller runs on the node (D-166): its own package, `uniwrt`, stays.
+    pub controller: bool,
 }
 
 /// Whether removing `name` from a node that `needs` it could cut it off or break its role.
@@ -205,7 +208,11 @@ pub fn essential(name: &str, needs: Needs) -> bool {
         || (needs.radios && listed(RADIOS, name))
         || (needs.mesh && listed(MESH, name))
         || (needs.gateway && listed(GATEWAY, name))
+        || (needs.controller && name == CONTROLLER)
 }
+
+/// The package this controller runs from on its own gateway (D-164).
+const CONTROLLER: &str = "uniwrt";
 
 /// Whether `name` comes with the firmware: a new version must come with a firmware upgrade.
 pub fn with_firmware(name: &str) -> bool {
@@ -283,6 +290,14 @@ mod tests {
             }
         ));
         assert!(!essential("ppp-mod-pppoe", ap));
+        let local = Needs {
+            gateway: true,
+            controller: true,
+            ..Needs::default()
+        };
+        assert!(essential("uniwrt", local));
+        assert!(!essential("uniwrt", ap));
+        assert!(!essential("uniwrt-extra", local));
     }
 
     #[test]

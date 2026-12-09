@@ -259,7 +259,7 @@ pub use self::{
         held_backhauls, meshes_over_radio,
     },
     blocking::BYPASS_PREFIX as DNS_BYPASS_PREFIX,
-    dropbear::SshServers,
+    dropbear::{LOOPBACK as SSH_LOOPBACK, SshServers, is_loopback as is_ssh_loopback},
     firewall::seeded,
     mesh::MESH_IFACE,
     peer_conf::{PeerKeys, peer_conf},

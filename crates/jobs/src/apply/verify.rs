@@ -2,7 +2,8 @@
 //! node at once over a new login at the address it moves to; it applied and reloaded, its
 //! timer is extended, its SSH servers run as applied and take a new login where it rewrote them
 //! ([`ssh`](super::ssh), D-150), the bridging gateway sees this controller come from the new
-//! subnet (D-081), and its health holds against the baseline. The first failure stops the others
+//! subnet (D-081), its health holds against the baseline, and on the gateway this controller runs
+//! on its LAN proves itself ([`proof`](super::proof), D-166). The first failure stops the others
 //! and rolls everything back.
 
 use std::{
@@ -237,12 +238,49 @@ async fn check(
             vec!["Its login dropped".to_owned()]
         };
         if problems.is_empty() {
-            return Ok(());
+            break;
         }
         if late() {
             return Err(problems.join("; "));
         }
         sleep(timing.poll).await;
+    }
+
+    proven(shared, live, &candidates, until, stop).await
+}
+
+/// Waits until `live`'s LAN proves itself, on the gateway this controller runs on, which
+/// loopback always reaches (D-166); at once elsewhere.
+async fn proven(
+    shared: &Shared,
+    live: &mut Live,
+    candidates: &[String],
+    until: Instant,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let Some(proof) = live.proof.clone() else {
+        return Ok(());
+    };
+    let stopped = || stop.load(Ordering::SeqCst);
+    loop {
+        if stopped() {
+            return Err(STOPPED.to_owned());
+        }
+        let missing = if let Some(remote) = live.remote.as_deref() {
+            proof.missing(shared, remote).await
+        } else {
+            live.reconnect(shared, candidates).await;
+            Some("Its login dropped".to_owned())
+        };
+        let Some(missing) = missing else {
+            return Ok(());
+        };
+        if Instant::now() >= until {
+            return Err(format!(
+                "This controller runs on it, and its LAN isn't proven since it applied: {missing}"
+            ));
+        }
+        sleep(shared.timing.poll).await;
     }
 }
 

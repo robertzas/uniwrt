@@ -96,12 +96,21 @@ async fn the_router_it_runs_on_is_adopted_over_loopback_with_the_key_in_its_file
     assert!(node.is_local());
     let (_, adopted) = setup.jobs.local_gateway(&host).await.unwrap().unwrap();
     assert_eq!(adopted, Some(node.id));
-    // Until an apply can prove the LAN over loopback (M10.3c2).
-    let err = setup.jobs.manage(node.id, true, None).await.unwrap_err();
-    assert!(
-        matches!(&err, Error::Refused(why) if why.contains("observe mode")),
-        "{err}"
-    );
+    // Managed like any other (M10.3c2), but it can't leave: the controller would go with it.
+    for err in [
+        setup.jobs.reset(node.id, None).await.unwrap_err(),
+        setup
+            .jobs
+            .decommission(node.id, true, None)
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(
+            matches!(&err, Error::Refused(why) if why.contains("runs this controller")),
+            "{err}"
+        );
+    }
+    assert!(setup.jobs.manage(node.id, true, None).await.is_ok());
 }
 
 #[tokio::test]
