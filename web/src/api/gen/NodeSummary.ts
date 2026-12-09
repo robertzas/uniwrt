@@ -38,4 +38,8 @@ collected_at: Timestamp | null,
 /**
  * Its hostapd lacks 802.11v: the basic wpad, which the full one replaces (D-089).
  */
-basic_wpad: boolean, };
+basic_wpad: boolean, 
+/**
+ * This controller runs on it (D-166): restarting it stops the controller too.
+ */
+local: boolean, };

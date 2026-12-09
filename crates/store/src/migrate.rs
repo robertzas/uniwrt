@@ -47,6 +47,7 @@ const MIGRATIONS: &[Migration] = migrations![
     "0027_dns_queries",
     "0028_dns_domains",
     "0029_inventory_feeds",
+    "0030_job_resume",
 ];
 
 /// The schema version this uniwrt migrates to.

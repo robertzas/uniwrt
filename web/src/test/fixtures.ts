@@ -26,6 +26,7 @@ export function summary(id: number, name: string, extra: Partial<NodeSummary> = 
     clients: 2,
     collected_at: 0,
     basic_wpad: false,
+    local: false,
     ...extra,
   };
 }

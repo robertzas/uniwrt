@@ -9,8 +9,13 @@
 //! → stage (the packages that differ, checked by `uci`) → apply (the dead-man timer of an uplink
 //! change) → verify (a new login at its address, as healthy as before within the uplink's
 //! verify time; else rolled back) → confirm.
+//!
+//! On the gateway this controller runs on, which loopback always reaches, the check also finds
+//! the witnesses of its LAN as an apply does (D-166: the other adopted nodes, else the admin's
+//! browser, else a LAN neighbour; none refuses the restore), and the verify waits for their
+//! proof too.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, net::IpAddr, sync::Arc};
 
 use tokio::time::Instant;
 use tracing::{info, warn};
@@ -26,11 +31,16 @@ use uniwrt_node::{
     proto::ops::Set,
     txn::{self, TxnId, current},
 };
+use uniwrt_store::NodeRepo as _;
 
 use super::take;
 use crate::{
     Remote,
-    apply::{health::Health, survey},
+    apply::{
+        health::Health,
+        proof::{self, Proof, Witness},
+        survey,
+    },
     errors::{chain, internal, txn_error},
     manage,
     progress::Progress,
@@ -68,8 +78,14 @@ pub(crate) fn job(node: &Node, backup: &Backup, by: Option<UserId>) -> NewJob {
     }
 }
 
-pub(crate) async fn run(shared: Arc<Shared>, node: Node, backup: BackupId, mut progress: Progress) {
-    let result = restore(&shared, &node, backup, &mut progress).await;
+pub(crate) async fn run(
+    shared: Arc<Shared>,
+    node: Node,
+    backup: BackupId,
+    browser: Option<IpAddr>,
+    mut progress: Progress,
+) {
+    let result = restore(&shared, &node, backup, browser, &mut progress).await;
     match &result {
         Ok(()) => info!(node = %node.id, %backup, "backup restored"),
         Err(err) => warn!(node = %node.id, code = ?err.code, "{}", err.message),
@@ -84,20 +100,23 @@ fn refused(message: impl Into<String>) -> JobError {
     }
 }
 
-/// The packages to put back, and how healthy the node is before.
+/// The packages to put back, how healthy the node is before, and what proves its LAN after
+/// (the gateway this controller runs on).
 struct Checked {
     changed: BTreeMap<String, String>,
     baseline: Health,
+    proof: Option<Proof>,
 }
 
 async fn restore(
     shared: &Shared,
     node: &Node,
     backup: BackupId,
+    browser: Option<IpAddr>,
     progress: &mut Progress,
 ) -> Result<(), JobError> {
     let remote = manage::connect(shared, node, progress).await?;
-    let checked = check(shared, node, backup, remote.as_ref(), progress).await;
+    let checked = check(shared, node, backup, browser, remote.as_ref(), progress).await;
     let checked = match checked {
         Ok(Some(checked)) => checked,
         Ok(None) => {
@@ -151,7 +170,7 @@ async fn restore(
             timer.as_secs()
         )))
         .await;
-    let remote = verify(shared, node, &checked.baseline, &txn, progress).await?;
+    let remote = verify(shared, node, &checked, &txn, progress).await?;
     progress.start(StepName::Confirm).await;
     let command = txn::confirm(&txn);
     let confirmed = remote
@@ -175,6 +194,7 @@ async fn check(
     shared: &Shared,
     node: &Node,
     backup: BackupId,
+    browser: Option<IpAddr>,
     remote: &dyn Remote,
     progress: &mut Progress,
 ) -> Result<Option<Checked>, JobError> {
@@ -225,10 +245,34 @@ async fn check(
             .await;
         return Ok(None);
     }
-    let facts = survey::collect(shared, remote, &SETS, &[Set::Board])
+    let local = node.is_local();
+    let sets = if local {
+        [&SETS[..], &[Set::Neighbors]].concat()
+    } else {
+        SETS.to_vec()
+    };
+    let facts = survey::collect(shared, remote, &sets, &[Set::Board])
         .await
         .map_err(refused)?;
     let baseline = Health::measure(node.role, &facts, survey::dns(remote, node.role).await);
+    let proof = if local {
+        let witnesses = shared
+            .store
+            .nodes()
+            .await
+            .map_err(|err| internal("reading the nodes", &err))?
+            .into_iter()
+            .filter(|other| other.id != node.id)
+            .map(|other| Witness {
+                hosts: vec![other.host.clone()],
+                node: other,
+            })
+            .collect();
+        let found = Proof::gather(shared, remote, &facts, witnesses, browser).await;
+        Some(found.ok_or_else(|| refused(proof::unprovable("restore again")))?)
+    } else {
+        None
+    };
     progress
         .done(Some(format!(
             "{} of the backup's {} packages differ: {}",
@@ -237,7 +281,11 @@ async fn check(
             changed.keys().cloned().collect::<Vec<_>>().join(", ")
         )))
         .await;
-    Ok(Some(Checked { changed, baseline }))
+    Ok(Some(Checked {
+        changed,
+        baseline,
+        proof,
+    }))
 }
 
 /// The Stage step: the packages staged and checked by `uci`.
@@ -266,12 +314,12 @@ async fn stage(
     Ok(())
 }
 
-/// The Verify step: a new login, and the health of before within the uplink's verify time;
-/// else the transaction rolls back. Returns the login to confirm over.
+/// The Verify step: a new login, and the health of before (and the LAN's proof) within the
+/// uplink's verify time; else the transaction rolls back. Returns the login to confirm over.
 async fn verify(
     shared: &Shared,
     node: &Node,
-    baseline: &Health,
+    checked: &Checked,
     txn: &TxnId,
     progress: &mut Progress,
 ) -> Result<Box<dyn Remote>, JobError> {
@@ -282,11 +330,14 @@ async fn verify(
         tokio::time::sleep(shared.timing.poll).await;
         match manage::login(shared, node).await {
             Ok(remote) => {
-                match healthy(shared, node, baseline, remote.as_ref()).await {
+                match healthy(shared, node, checked, remote.as_ref()).await {
                     Ok(()) => {
-                        progress
-                            .done(Some("Reachable and as healthy as before".to_owned()))
-                            .await;
+                        let done = if checked.proof.is_some() {
+                            "Reachable, as healthy as before, and its LAN proven"
+                        } else {
+                            "Reachable and as healthy as before"
+                        };
+                        progress.done(Some(done.to_owned())).await;
                         return Ok(remote);
                     }
                     Err(regressions) => why = regressions,
@@ -309,17 +360,21 @@ async fn verify(
 async fn healthy(
     shared: &Shared,
     node: &Node,
-    baseline: &Health,
+    checked: &Checked,
     remote: &dyn Remote,
 ) -> Result<(), String> {
     let facts: NodeFacts = survey::collect(shared, remote, &SETS, &[Set::Board]).await?;
     let dns = survey::dns(remote, node.role).await;
-    let regressions = Health::measure(node.role, &facts, dns).regressions(baseline);
-    if regressions.is_empty() {
-        Ok(())
-    } else {
-        Err(regressions.join(", "))
+    let regressions = Health::measure(node.role, &facts, dns).regressions(&checked.baseline);
+    if !regressions.is_empty() {
+        return Err(regressions.join(", "));
     }
+    if let Some(proof) = &checked.proof
+        && let Some(missing) = proof.missing(shared, remote).await
+    {
+        return Err(format!("its LAN isn't proven: {missing}"));
+    }
+    Ok(())
 }
 
 /// Whether the rollback was done at once.

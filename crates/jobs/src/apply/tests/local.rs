@@ -10,7 +10,7 @@ use uniwrt_model::{
     node::{NodeMode, NodeRole},
 };
 use uniwrt_node::txn::TOOL;
-use uniwrt_store::NodeRepo as _;
+use uniwrt_store::{BackupRepo as _, NodeRepo as _};
 
 use super::fleet::{Fleet, fleet, output};
 
@@ -170,4 +170,53 @@ async fn alone_the_browser_proves_it_or_the_plan_refuses() {
         .ends(fleet.jobs.apply_for(revision, None, browser))
         .await;
     assert_eq!(job.state, JobState::Succeeded, "{job:#?}");
+}
+
+#[tokio::test]
+async fn a_backup_restored_onto_it_proves_its_lan_or_is_refused() {
+    let fleet = fleet(&[LOCAL]).await;
+    let gw = fleet.nodes[0].0.id;
+    let revision = fleet.head().await.meta.id;
+    let browser = BROWSER.parse().ok();
+    local(&fleet, &answering(&[BROWSER]), Cut::Nothing);
+    let job = fleet
+        .ends(fleet.jobs.apply_for(revision, None, browser))
+        .await;
+    assert_eq!(job.state, JobState::Succeeded, "{job:#?}");
+    let before = fleet.store.backups(gw).await.unwrap()[0].id;
+
+    // Nothing to prove its LAN with: refused before anything changes.
+    let applied = fleet.fake(0).file("network");
+    local(&fleet, &answering(&[]), Cut::Nothing);
+    let job = fleet.ends(fleet.jobs.restore(gw, before, None, None)).await;
+    let error = job.error.unwrap();
+    assert_eq!(error.code, JobErrorCode::Refused, "{error:?}");
+    assert!(
+        error.message.ends_with("then restore again"),
+        "{}",
+        error.message
+    );
+    assert_eq!(fleet.fake(0).file("network"), applied);
+
+    // The browser answers before but not after: rolled back.
+    local(&fleet, &answering(&[BROWSER]), Cut::Pings);
+    let job = fleet
+        .ends(fleet.jobs.restore(gw, before, browser, None))
+        .await;
+    let error = job.error.unwrap();
+    assert_eq!(error.code, JobErrorCode::RolledBack, "{error:?}");
+    assert!(
+        error.message.contains("its LAN isn't proven"),
+        "{}",
+        error.message
+    );
+    assert_eq!(fleet.fake(0).file("network"), applied);
+
+    // It answers throughout: restored.
+    local(&fleet, &answering(&[BROWSER]), Cut::Nothing);
+    let job = fleet
+        .ends(fleet.jobs.restore(gw, before, browser, None))
+        .await;
+    assert_eq!(job.state, JobState::Succeeded, "{job:#?}");
+    assert_ne!(fleet.fake(0).file("network"), applied);
 }

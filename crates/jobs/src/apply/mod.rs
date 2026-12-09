@@ -34,7 +34,7 @@ mod later;
 mod mesh_change;
 pub(crate) mod order;
 pub(crate) mod plan;
-mod proof;
+pub(crate) mod proof;
 mod round;
 mod run;
 mod ssh;

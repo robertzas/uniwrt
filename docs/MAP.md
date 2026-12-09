@@ -512,6 +512,8 @@ Jobs (ARCHITECTURE.md, Job runner): what the controller does on nodes step by st
 - `src/packages/tests.rs`: The package manager's job over the scripted node of [`crate::testing`] (24.10, opkg), adopted and managed, with opkg's words as 24.10 prints them.
 - `src/progress.rs`: [`Progress`]: a running job's record, saved and announced at each change of a step.
 - `src/reboot.rs`: Restarting nodes (features/network.md, Other services; M8.1b2a, D-137): one node at a time, as an apply orders them (farthest from the gateway first, the gateway last), each back before the next goes down, so its neighbors carry the clients.
+- `src/reboot/local.rs`: Restarting the router this controller runs on (features/network.md, Restarts; D-166).
+- `src/reboot/local_tests.rs`: Restarting the router this controller runs on (D-166), over the scripted node of [`crate::testing`] adopted at loopback: the controller stops with it (`Jobs::shutdown`), and a new [`Jobs`] on the same store resumes the job.
 - `src/reboot/tests.rs`: Restarts over the scripted node of [`crate::testing`], adopted and managed: `reboot` takes it down for a few tries of reaching it, or not at all.
 - `src/remote.rs`: How jobs reach nodes: [`Dial`] reads banners, probes and logs in, and a [`Remote`] is one login.
 - `src/restart.rs`: Restarting the radios still catching up after a channel switch (features/wifi.md, RF planner: Apply, step 4; M6.1 b3b, D-113, D-116).

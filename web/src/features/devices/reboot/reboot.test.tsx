@@ -14,7 +14,7 @@ import { Toaster } from "../../../ui/Toast";
 import { defaultPick, rebootOrder, runningReboot } from "./reboot";
 
 const FLEET = [
-  summary(1, "Gateway", { role: "gateway", mode: "managed" }),
+  summary(1, "Gateway", { role: "gateway", mode: "managed", local: true }),
   summary(2, "Living room", { mode: "managed" }),
   summary(3, "Garage", { mode: "managed", status: { state: "offline", since: 0, reasons: [] } }),
   summary(4, "Attic"),
@@ -146,8 +146,12 @@ describe("Restarting devices", () => {
     expect(dialog).toHaveTextContent(
       "While the gateway restarts, the whole network has no internet.",
     );
+    expect(dialog).toHaveTextContent(
+      "This controller runs on Gateway, so it stops too and this page loses its connection",
+    );
 
     await user.click(box("Gateway"));
+    expect(dialog).not.toHaveTextContent("This controller runs on Gateway");
     expect(dialog).not.toHaveTextContent("While the gateway restarts");
     await user.click(within(dialog).getByRole("button", { name: "Restart" }));
     await waitFor(() =>

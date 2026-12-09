@@ -135,12 +135,16 @@ impl Proof {
     }
 }
 
-/// Why the plan refuses a change to the gateway this controller runs on when nothing can prove
-/// its LAN.
-pub(crate) const UNPROVABLE: &str = "This controller runs on it, so after a change only a host \
-     on its LAN can prove the LAN still works, and none answered: no other adopted device takes \
-     a login, and neither your browser nor a LAN neighbour answers a ping from it. Adopt an \
-     access point, or let a wired host answer pings, then review again";
+/// Why a change to the gateway this controller runs on is refused when nothing can prove its
+/// LAN, ending with what to do then (`review again`).
+pub(crate) fn unprovable(then: &str) -> String {
+    format!(
+        "This controller runs on it, so after a change only a host on its LAN can prove the LAN \
+         still works, and none answered: no other adopted device takes a login, and neither your \
+         browser nor a LAN neighbour answers a ping from it. Adopt an access point, or let a \
+         wired host answer pings, then {then}"
+    )
+}
 
 /// Whether `node` takes a login at one of `hosts`.
 async fn logs_in(shared: &Shared, node: &Node, hosts: &[String]) -> bool {

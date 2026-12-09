@@ -163,7 +163,7 @@ pub(crate) async fn restore(
     admin(&user, "restore backups")?;
     let job = api
         .jobs()
-        .restore(node, backup, Some(user.id))
+        .restore(node, backup, Some(client.ip), Some(user.id))
         .await
         .map_err(|err| match err {
             uniwrt_jobs::Error::Observed(_) => ApiError::Conflict(

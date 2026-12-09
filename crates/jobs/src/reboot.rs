@@ -6,8 +6,13 @@
 //! uptime shorter than the time since the command. Nothing changes on the node, so nothing
 //! rolls back; the first node that fails ends the job and leaves the others as they are.
 
+mod local;
+#[cfg(test)]
+mod local_tests;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use local::resume;
 
 use std::{fmt::Write as _, sync::Arc, time::Duration};
 
@@ -89,7 +94,12 @@ async fn reboot_all(
         progress
             .node(node.id, JobNodeState::Applied, "Restarting")
             .await;
-        match reboot(shared, node).await {
+        let restarted = if node.is_local() {
+            local::reboot(shared, node, progress).await
+        } else {
+            reboot(shared, node).await
+        };
+        match restarted {
             Ok(back) => {
                 let detail = format!("Back after {} s", back.as_secs().max(1));
                 progress.node(node.id, JobNodeState::Verified, detail).await;
@@ -112,13 +122,19 @@ async fn reboot_all(
             }
         }
     }
-    let done = if nodes.len() == 1 {
-        format!("{} restarted", nodes[0].name)
-    } else {
-        format!("Restarted {}, one at a time", count(nodes.len()))
-    };
-    progress.done(Some(done)).await;
+    progress
+        .done(Some(summary(nodes.len(), &nodes[0].name)))
+        .await;
     Ok(())
+}
+
+/// The step's outcome: `count` nodes restarted, the first of them `first`.
+fn summary(count: usize, first: &str) -> String {
+    if count == 1 {
+        format!("{first} restarted")
+    } else {
+        format!("Restarted {}, one at a time", self::count(count))
+    }
 }
 
 /// Restarts `node` and waits for it; how long it took to accept a login again.
@@ -157,27 +173,30 @@ async fn reboot(shared: &Shared, node: &Node) -> Result<Duration, JobError> {
                 remote.close().await;
                 return checked.map(|()| back);
             }
-            Err(err) if err.code == JobErrorCode::HostKeyMismatch => {
-                return Err(JobError {
-                    code: JobErrorCode::HostKeyMismatch,
-                    message: "It came back with another host key. Make sure it is the device, \
-                              then read its key again."
-                        .to_owned(),
-                });
-            }
-            Err(_) if start.elapsed() >= timing.back => {
-                return Err(JobError {
-                    code: JobErrorCode::NotBack,
-                    message: format!(
-                        "It didn't come back within {} min of the restart. Check its power and \
-                         cables; if it doesn't boot, its failsafe mode recovers it (its OpenWrt \
-                         wiki page tells how).",
-                        timing.back.as_secs().div_ceil(60)
-                    ),
-                });
-            }
+            Err(err) if err.code == JobErrorCode::HostKeyMismatch => return Err(other_key()),
+            Err(_) if start.elapsed() >= timing.back => return Err(not_back(timing)),
             Err(_) => tokio::time::sleep(timing.poll).await,
         }
+    }
+}
+
+fn other_key() -> JobError {
+    JobError {
+        code: JobErrorCode::HostKeyMismatch,
+        message: "It came back with another host key. Make sure it is the device, then read its \
+                  key again."
+            .to_owned(),
+    }
+}
+
+fn not_back(timing: &RebootTiming) -> JobError {
+    JobError {
+        code: JobErrorCode::NotBack,
+        message: format!(
+            "It didn't come back within {} min of the restart. Check its power and cables; if it \
+             doesn't boot, its failsafe mode recovers it (its OpenWrt wiki page tells how).",
+            timing.back.as_secs().div_ceil(60)
+        ),
     }
 }
 

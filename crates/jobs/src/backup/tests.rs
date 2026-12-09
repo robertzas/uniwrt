@@ -91,7 +91,9 @@ async fn a_restore_puts_the_backup_s_packages_back_as_a_confirmed_transaction() 
     assert_eq!(before.reason, BackupReason::Apply);
     let applied = fleet.fake(0).file("network").unwrap();
 
-    let job = fleet.ends(fleet.jobs.restore(gw, before.id, None)).await;
+    let job = fleet
+        .ends(fleet.jobs.restore(gw, before.id, None, None))
+        .await;
     assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
     assert_eq!(job.kind, JobKind::Restore);
     assert!(job.steps.iter().all(|step| step.state == StepState::Done));
@@ -115,7 +117,9 @@ async fn a_restore_puts_the_backup_s_packages_back_as_a_confirmed_transaction() 
     assert_eq!(reasons, [BackupReason::Restore, BackupReason::Apply]);
 
     // Again: it holds the backup's packages already.
-    let again = fleet.ends(fleet.jobs.restore(gw, before.id, None)).await;
+    let again = fleet
+        .ends(fleet.jobs.restore(gw, before.id, None, None))
+        .await;
     assert_eq!(again.state, JobState::Succeeded);
     let skipped: Vec<_> = again
         .steps
@@ -135,7 +139,7 @@ async fn a_restore_that_hurts_the_node_s_health_rolls_back() {
     let applied = fleet.fake(0).file("network").unwrap();
     *fleet.fake(0).fault.lock().unwrap() = Some(Fault::DnsDown);
 
-    let job = fleet.ends(fleet.jobs.restore(gw, before, None)).await;
+    let job = fleet.ends(fleet.jobs.restore(gw, before, None, None)).await;
     assert_eq!(job.state, JobState::Failed);
     let error = job.error.unwrap();
     assert_eq!(error.code, JobErrorCode::RolledBack, "{}", error.message);
@@ -155,7 +159,7 @@ async fn a_restore_needs_management_and_the_node_s_own_backup() {
     let gw = fleet.nodes[0].0.id;
     let missing = uniwrt_core::BackupId::new(999);
     assert!(matches!(
-        fleet.jobs.restore(gw, missing, None).await,
+        fleet.jobs.restore(gw, missing, None, None).await,
         Err(Error::NoBackup(node, backup)) if node == gw && backup == missing
     ));
 }

@@ -161,7 +161,7 @@ The page has seven tabs: **Overview**, **Ports**, **Mesh**, **Config**, **Tools*
 - One device: press **Restart** on its page, then confirm.
 - Several: on **Devices**, press **Restart…**, check the **Devices to restart**, and press **Restart N devices**.
 
-Devices restart one at a time, farthest from the gateway first and the gateway last. Each is back before the next goes down, and the first device that doesn't come back stops the restarts. You can close the dialog; the top bar shows the restarts. While the gateway restarts, the whole network has no internet.
+Devices restart one at a time, farthest from the gateway first and the gateway last. Each is back before the next goes down, and the first device that doesn't come back stops the restarts. You can close the dialog; the top bar shows the restarts. While the gateway restarts, the whole network has no internet. If the controller runs on the gateway, it stops too: the page loses its connection for a few minutes, reconnects when the controller is back, and the restart finishes then.
 
 - Only managed devices that answer can be restarted. Only admins restart devices.
 

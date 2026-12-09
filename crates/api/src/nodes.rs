@@ -49,6 +49,8 @@ pub struct NodeSummary {
     pub collected_at: Option<Timestamp>,
     /// Its hostapd lacks 802.11v: the basic wpad, which the full one replaces (D-089).
     pub basic_wpad: bool,
+    /// This controller runs on it (D-166): restarting it stops the controller too.
+    pub local: bool,
 }
 
 /// One node in full: its record, its status and its latest facts.
@@ -96,6 +98,7 @@ impl NodeSummary {
                 let wifi = &facts.capabilities.wifi;
                 !wifi.is_empty() && !wifi.contains(&WifiFeature::BssTransition)
             }),
+            local: node.is_local(),
         }
     }
 }

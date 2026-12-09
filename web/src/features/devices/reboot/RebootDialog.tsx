@@ -132,6 +132,9 @@ export function RebootDialog(props: {
                 <Show when={pickedNodes().some((node) => node.role === "gateway")}>
                   <p>{r.confirmGateway}</p>
                 </Show>
+                <Show when={pickedNodes().find((node) => node.local)}>
+                  {(node) => <p>{r.confirmLocal(node().name)}</p>}
+                </Show>
                 <Show when={picked().length > 1}>
                   <p class="text-fg-muted">{r.stops}</p>
                 </Show>

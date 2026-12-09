@@ -2,8 +2,11 @@
 
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
+use tracing::warn;
 use uniwrt_core::{JobId, NodeId, RevisionId, Timestamp, UserId};
-use uniwrt_model::job::{Job, JobError, JobNodeState, JobState, NewJob, Step, StepState};
+use uniwrt_model::job::{
+    Job, JobError, JobNodeState, JobResume, JobState, NewJob, Step, StepState,
+};
 
 use super::JobRepo;
 use crate::{
@@ -93,7 +96,9 @@ impl JobRepo for Store {
             let updated = conn
                 .prepare_cached(
                     "UPDATE jobs SET state = ?2, node_id = ?3, finished_at = ?4, steps = ?5,
-                     error = ?6, nodes = ?7 WHERE id = ?1",
+                     error = ?6, nodes = ?7,
+                     resume = CASE WHEN ?2 = 'running' THEN resume ELSE NULL END
+                     WHERE id = ?1",
                 )?
                 .execute(params![
                     id.get(),
@@ -142,13 +147,58 @@ impl JobRepo for Store {
         let now = self.now();
         self.write(move |conn| interrupt(conn, now, &error)).await
     }
+
+    async fn set_job_resume(&self, id: JobId, resume: Option<JobResume>) -> Result<()> {
+        let resume = resume
+            .as_ref()
+            .map(|resume| encode("job resume", resume))
+            .transpose()?;
+        self.write(move |conn| {
+            let updated = conn
+                .prepare_cached("UPDATE jobs SET resume = ?2 WHERE id = ?1 AND state = 'running'")?
+                .execute(params![id.get(), resume])?;
+            if updated == 0 {
+                return Err(Error::NotFound {
+                    what: "running job",
+                    key: id.to_string(),
+                });
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn resumable_jobs(&self) -> Result<Vec<(Job, JobResume)>> {
+        self.write(|conn| {
+            let found: Vec<(Job, String)> = conn
+                .prepare_cached(&format!(
+                    "SELECT {COLUMNS}, resume FROM jobs
+                     WHERE state = 'running' AND resume IS NOT NULL ORDER BY id"
+                ))?
+                .query_map([], |row| Ok((job_from_row(row)?, row.get(12)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut resumable = Vec::with_capacity(found.len());
+            for (job, text) in found {
+                match serde_json::from_str(&text) {
+                    Ok(resume) => resumable.push((job, resume)),
+                    Err(err) => {
+                        warn!(job_id = %job.id, %err, "cannot read the job's resume record");
+                        conn.prepare_cached("UPDATE jobs SET resume = NULL WHERE id = ?1")?
+                            .execute([job.id.get()])?;
+                    }
+                }
+            }
+            Ok(resumable)
+        })
+        .await
+    }
 }
 
 /// Fails every running job, and its running step, with `error`.
 fn interrupt(conn: &Connection, now: Timestamp, error: &JobError) -> Result<usize> {
     let running: Vec<Job> = conn
         .prepare_cached(&format!(
-            "SELECT {COLUMNS} FROM jobs WHERE state = 'running'"
+            "SELECT {COLUMNS} FROM jobs WHERE state = 'running' AND resume IS NULL"
         ))?
         .query_map([], job_from_row)?
         .collect::<rusqlite::Result<_>>()?;
@@ -197,8 +247,8 @@ mod tests {
 
     use uniwrt_core::{Clock as _, JobId, NodeId, RevisionId, UserId};
     use uniwrt_model::job::{
-        JobError, JobErrorCode, JobKind, JobNode, JobNodeState, JobState, NewJob, StepName,
-        StepState,
+        JobError, JobErrorCode, JobKind, JobNode, JobNodeState, JobResume, JobState, NewJob,
+        StepName, StepState,
     };
 
     use crate::{JobRepo as _, testing};
@@ -311,5 +361,54 @@ mod tests {
         assert_eq!(nodes, [JobNodeState::RolledBack, JobNodeState::Unchanged]);
         assert_eq!(store.job(done.id).await.unwrap(), Some(done));
         assert_eq!(store.interrupt_jobs(error).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_job_with_a_resume_record_outlives_a_stop_until_it_ends() {
+        let (_dir, store, _clock) = testing::open().await;
+        let resume = JobResume::Reboot {
+            node: NodeId::new(1),
+            boot_id: "4b1c".to_owned(),
+        };
+        let mut kept = store.create_job(new_job("gateway")).await.unwrap();
+        store
+            .set_job_resume(kept.id, Some(resume.clone()))
+            .await
+            .unwrap();
+        let unreadable = store.create_job(new_job("other")).await.unwrap();
+        store
+            .set_job_resume(unreadable.id, Some(resume.clone()))
+            .await
+            .unwrap();
+        store
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE jobs SET resume = '{\"kind\":\"teleport\"}' WHERE id = ?1",
+                    [unreadable.id.get()],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let resumable = store.resumable_jobs().await.unwrap();
+        assert_eq!(resumable, [(kept.clone(), resume.clone())]);
+        let error = JobError {
+            code: JobErrorCode::Interrupted,
+            message: "The controller stopped".to_owned(),
+        };
+        // The unreadable record is cleared, so its job is interrupted like any other.
+        assert_eq!(store.interrupt_jobs(error).await.unwrap(), 1);
+        let job = store.job(unreadable.id).await.unwrap().unwrap();
+        assert_eq!(job.state, JobState::Failed);
+
+        // Progress keeps the record; the end clears it.
+        kept.steps[0].state = StepState::Running;
+        store.update_job(&kept).await.unwrap();
+        assert_eq!(store.resumable_jobs().await.unwrap().len(), 1);
+        kept.state = JobState::Succeeded;
+        store.update_job(&kept).await.unwrap();
+        assert_eq!(store.resumable_jobs().await.unwrap(), Vec::new());
+        assert!(store.set_job_resume(kept.id, Some(resume)).await.is_err());
     }
 }

@@ -561,7 +561,7 @@ async fn prove_local(
         });
     } else {
         plan.action = PlanAction::Refused;
-        plan.reason = Some(proof::UNPROVABLE.to_owned());
+        plan.reason = Some(proof::unprovable("review again"));
     }
     if let Some(entry) = plans.iter_mut().find(|entry| entry.node == plan.node) {
         entry.clone_from(plan);

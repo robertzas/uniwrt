@@ -16,6 +16,8 @@ export const devices = {
     confirm:
       "Each device is offline for a few minutes. Its clients move to the others meanwhile, if they can.",
     confirmGateway: "While the gateway restarts, the whole network has no internet.",
+    confirmLocal: (name: string) =>
+      `This controller runs on ${name}, so it stops too and this page loses its connection for a few minutes. When it's back, the page reconnects and the restart finishes.`,
     stops: "The first device that doesn't come back stops the restarts.",
     cancel: "Cancel",
     close: "Close",

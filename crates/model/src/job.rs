@@ -44,6 +44,17 @@ pub struct NewJob {
     pub nodes: Vec<JobNode>,
 }
 
+/// What a job needs to go on after this controller restarts (ARCHITECTURE.md, Job runner;
+/// D-166), saved before a step that stops the controller, such as
+/// restarting the router it runs on. Kept with the job while it runs, never shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JobResume {
+    /// A restart of the router this controller runs on: the kernel's boot id from before it,
+    /// which another one proves the router restarted.
+    Reboot { node: NodeId, boot_id: String },
+}
+
 /// One node of a job on several.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

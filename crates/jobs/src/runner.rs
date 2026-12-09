@@ -18,7 +18,7 @@ use uniwrt_model::{
     discovery::DiscoveryReport,
     facts::NodeFacts,
     inventory::BackupReason,
-    job::{Job, JobError, JobErrorCode, JobKind, NewJob},
+    job::{Job, JobError, JobErrorCode, JobKind, JobResume, NewJob},
     node::Node,
 };
 use uniwrt_node::{ControllerKey, HostKey, Target, pkg::via::Via};
@@ -172,11 +172,12 @@ impl Jobs {
     /// [`start`](Self::start) with the apply's `timing`, for tests that can't wait
     /// production's timers.
     pub async fn start_with(config: JobsConfig, timing: apply::ApplyTiming) -> Result<Self> {
+        let resumable = config.store.resumable_jobs().await?;
         let interrupted = config.store.interrupt_jobs(interrupted()).await?;
         if interrupted > 0 {
             warn!(interrupted, "jobs were interrupted by the last stop");
         }
-        Ok(Self {
+        let jobs = Self {
             shared: Arc::new(Shared {
                 store: config.store,
                 vault: config.vault,
@@ -191,7 +192,25 @@ impl Jobs {
                 updates: broadcast::channel(UPDATES).0,
                 running: Mutex::default(),
             }),
-        })
+        };
+        for (job, resume) in resumable {
+            jobs.resume(&job, resume);
+        }
+        Ok(jobs)
+    }
+
+    /// Goes on with a job the last stop left running with a resume record (D-166).
+    fn resume(&self, job: &Job, resume: JobResume) {
+        info!(job_id = %job.id, kind = ?job.kind, "resuming a job after the controller's restart");
+        match resume {
+            JobResume::Reboot { node, boot_id } => {
+                let keys = job.nodes.iter().map(|n| manage::target(n.node)).collect();
+                let names = job.nodes.len();
+                self.run_job(keys, job, move |shared, progress| {
+                    crate::reboot::resume(shared, node, boot_id, names, progress)
+                });
+            }
+        }
     }
 
     /// Whether a job holds `node` now (one job at a time per node).
@@ -289,8 +308,15 @@ impl Jobs {
     }
 
     /// Starts restoring `backup`'s configuration onto its managed node as a transaction
-    /// (D-126) and returns the job as it starts.
-    pub async fn restore(&self, node: NodeId, backup: BackupId, by: Option<UserId>) -> Result<Job> {
+    /// (D-126) and returns the job as it starts. On the gateway this controller runs on, the
+    /// admin's `browser` may prove its LAN (D-166).
+    pub async fn restore(
+        &self,
+        node: NodeId,
+        backup: BackupId,
+        browser: Option<std::net::IpAddr>,
+        by: Option<UserId>,
+    ) -> Result<Job> {
         if self.shared.dial.is_none() {
             return Err(Error::Unavailable);
         }
@@ -311,16 +337,11 @@ impl Jobs {
         if found.mode != uniwrt_model::node::NodeMode::Managed {
             return Err(Error::Observed(found.id));
         }
-        not_local(
-            &found,
-            "restoring a backup onto it isn't supported yet, since nothing would prove its LAN \
-             afterwards. Restore a revision of the configuration in Settings and apply it instead",
-        )?;
         let job = backup::restore::job(&found, &kept, by);
         self.spawn(
             vec![manage::target(found.id)],
             job,
-            move |shared, progress| backup::restore::run(shared, found, backup, progress),
+            move |shared, progress| backup::restore::run(shared, found, backup, browser, progress),
         )
         .await
     }
@@ -399,12 +420,19 @@ impl Jobs {
             if node.mode != uniwrt_model::node::NodeMode::Managed {
                 return Err(Error::Observed(id));
             }
-            not_local(node, UNTIL_RESUME)?;
             if !chosen.contains(&id) {
                 chosen.push(id);
             }
         }
-        let order = crate::rollout::order::sort(&adopted, &chosen, None).map_err(Error::Refused)?;
+        let mut order =
+            crate::rollout::order::sort(&adopted, &chosen, None).map_err(Error::Refused)?;
+        // The router this controller runs on goes last: the controller stops with it, and
+        // resumes the job once it is back (D-166).
+        order.sort_by_key(|id| {
+            adopted
+                .iter()
+                .any(|(node, _)| node.id == *id && node.is_local())
+        });
         let found: Vec<_> = order
             .iter()
             .filter_map(|id| adopted.iter().find(|(node, _)| node.id == *id))
@@ -612,6 +640,17 @@ impl Jobs {
         Fut: Future<Output = ()> + Send + 'static,
     {
         let job = self.shared.create(&keys, new).await?;
+        self.run_job(keys, &job, run);
+        Ok(job)
+    }
+
+    /// Runs the recorded `job` in its own task, holding `keys` (its targets) meanwhile.
+    fn run_job<F, Fut>(&self, keys: Vec<String>, job: &Job, run: F)
+    where
+        F: FnOnce(Arc<Shared>, Progress) -> Fut,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.shared.running().targets.extend(keys.iter().cloned());
         let progress = Progress::new(job.clone(), Arc::clone(&self.shared));
         let work = run(Arc::clone(&self.shared), progress);
         let span = info_span!("job", job_id = %job.id);
@@ -628,7 +667,6 @@ impl Jobs {
         running
             .tasks
             .insert(job.id, (keys, Some(task.abort_handle())));
-        Ok(job)
     }
 
     /// The OpenWrt devices that the `adopted` nodes (each with its latest facts) see and that
@@ -936,11 +974,10 @@ fn interrupted() -> JobError {
     }
 }
 
-/// Why a restart or a firmware upgrade of the router this controller runs on is refused, until
-/// the controller resumes such a job after it comes back (M10.3c4, D-166).
-pub(crate) const UNTIL_RESUME: &str = "restarting it or upgrading its firmware from here isn't \
-     supported yet, since the controller stops with it. Restart or upgrade it from its own \
-     console for now";
+/// Why a firmware upgrade of the router this controller runs on is refused, until the
+/// controller resumes such a job after it comes back (M10.3c4b, D-166).
+pub(crate) const UNTIL_RESUME: &str = "upgrading its firmware from here isn't supported yet, \
+     since the controller stops with it. Upgrade it from its own console for now";
 
 /// Refuses what `node` can't take while this controller runs on it (D-166), saying `why`.
 pub(crate) fn not_local(node: &uniwrt_model::node::Node, why: &str) -> Result<()> {

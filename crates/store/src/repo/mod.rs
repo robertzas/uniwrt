@@ -53,7 +53,7 @@ use uniwrt_model::{
     facts::NodeFacts,
     floor::{Floor, FloorFields, FloorImage, ImageKind, Placement, Wall},
     inventory::Inventory,
-    job::{Job, JobError, NewJob},
+    job::{Job, JobError, JobResume, NewJob},
     log::{LogBucket, LogFilter, LogRecord, LogSources, NewLog, SavedSearch},
     metric::{Entity, Metric, Point, Resolution, Sample},
     node::{HostKeyPin, NewNode, Node, NodeMode, NodeRole},
@@ -328,8 +328,21 @@ pub trait JobRepo: Send + Sync {
     fn jobs(&self, limit: usize) -> impl Future<Output = Result<Vec<Job>>> + Send;
 
     /// Fails every job still running, and its running step, with `error`: at startup, the jobs
-    /// that a stop interrupted. Returns how many.
+    /// that a stop interrupted. A job with a resume record is left running. Returns how many.
     fn interrupt_jobs(&self, error: JobError) -> impl Future<Output = Result<usize>> + Send;
+
+    /// Keeps what `id` needs to go on after the controller restarts (D-166), or clears it. The
+    /// record goes when the job ends, too.
+    fn set_job_resume(
+        &self,
+        id: JobId,
+        resume: Option<JobResume>,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    /// The running jobs with a resume record, oldest first: at startup, before
+    /// [`interrupt_jobs`](Self::interrupt_jobs). A record this version can't read is cleared,
+    /// so that its job is interrupted instead.
+    fn resumable_jobs(&self) -> impl Future<Output = Result<Vec<(Job, JobResume)>>> + Send;
 }
 
 /// Rolling firmware upgrades (D-125), kept as history and resumed after a restart.
