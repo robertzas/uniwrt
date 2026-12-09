@@ -84,6 +84,7 @@ async fn restarted(setup: &Setup) -> Jobs {
             dial: Some(Arc::new(FakeDial(Arc::clone(&setup.node))) as Arc<dyn Dial>),
             watch: Arc::clone(&setup.watched) as Arc<dyn Watch>,
             via: setup.via.clone(),
+            own_files: Vec::new(),
         },
         timing(Duration::from_secs(60)),
     )

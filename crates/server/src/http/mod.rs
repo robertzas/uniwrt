@@ -99,6 +99,7 @@ pub(crate) async fn test_api() -> (tempfile::TempDir, Api) {
             demo: None,
         }),
         via: uniwrt_node::pkg::via::Via::default(),
+        own_files: Vec::new(),
     })
     .await
     .unwrap();

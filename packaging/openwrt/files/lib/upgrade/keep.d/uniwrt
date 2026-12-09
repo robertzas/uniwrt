@@ -1,5 +1,22 @@
+# What sysupgrade keeps of uniwrt (D-164, D-166): the package's files, this list and the settings
+# (sysupgrade keeps only changed conffiles), the feed's key and line, and the controller's data in
+# the default data directory: its database, master key, the launcher's state and the releases it
+# staged, not its caches or backups. Before upgrading the router it runs on, the controller checks
+# that `sysupgrade -l` lists its files; with another data directory, add them to
+# /etc/sysupgrade.conf.
 /usr/bin/uniwrt
 /etc/init.d/uniwrt
 /etc/rc.d/S99uniwrt
 /etc/rc.d/K10uniwrt
-/opt/uniwrt/
+/etc/config/uniwrt
+/lib/upgrade/keep.d/uniwrt
+/etc/apk/keys/uniwrt.pem
+/etc/apk/repositories.d/customfeeds.list
+/etc/opkg/keys/ca9a2e4c2f1219dc
+/etc/opkg/customfeeds.conf
+/opt/uniwrt/uniwrt.db
+/opt/uniwrt/uniwrt.db-wal
+/opt/uniwrt/uniwrt.db-shm
+/opt/uniwrt/master.key
+/opt/uniwrt/bin/state.json
+/opt/uniwrt/bin/uniwrt-*

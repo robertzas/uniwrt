@@ -49,7 +49,8 @@ pub struct NodeSummary {
     pub collected_at: Option<Timestamp>,
     /// Its hostapd lacks 802.11v: the basic wpad, which the full one replaces (D-089).
     pub basic_wpad: bool,
-    /// This controller runs on it (D-166): restarting it stops the controller too.
+    /// This controller runs on it (D-166): restarting it or flashing its firmware stops the
+    /// controller too.
     pub local: bool,
 }
 

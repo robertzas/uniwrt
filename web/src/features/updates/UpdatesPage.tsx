@@ -286,6 +286,7 @@ export function UpdatesPage() {
               repo={row().firmware.repo}
               source={row().firmware.source}
               managed={row().node?.mode === "managed"}
+              local={row().node?.local ?? false}
             />
           )}
         </Show>

@@ -100,6 +100,22 @@ fn done_but_set_password(job: &Job) {
     }
 }
 
+/// The job runner over `store`, dialing the node over SSH.
+async fn start(store: &Store, vault: &Vault, key: &ControllerKey, watched: &Arc<Watched>) -> Jobs {
+    Jobs::start(JobsConfig {
+        store: store.clone(),
+        vault: vault.clone(),
+        clock: Arc::new(SystemClock),
+        key: key.clone(),
+        dial: Some(Arc::new(SshDial::default())),
+        watch: Arc::clone(watched) as Arc<dyn Watch>,
+        via: uniwrt_node::pkg::via::Via::default(),
+        own_files: Vec::new(),
+    })
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 #[ignore = "needs OpenWrt at UNIWRT_NODE; run by `just test-agent`"]
 async fn adoption_changes_only_authorized_keys() {
@@ -118,17 +134,7 @@ async fn adoption_changes_only_authorized_keys() {
         .unwrap();
     let key = ControllerKey::generate().unwrap();
     let watched = Arc::new(Watched::default());
-    let jobs = Jobs::start(JobsConfig {
-        store: store.clone(),
-        vault: vault.clone(),
-        clock,
-        key: key.clone(),
-        dial: Some(Arc::new(SshDial::default())),
-        watch: Arc::clone(&watched) as Arc<dyn Watch>,
-        via: uniwrt_node::pkg::via::Via::default(),
-    })
-    .await
-    .unwrap();
+    let jobs = start(&store, &vault, &key, &watched).await;
 
     // What the user confirms, and a mark to find what changes after it.
     let host_key = jobs.probe(&target).await.unwrap();

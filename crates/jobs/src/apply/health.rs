@@ -19,7 +19,7 @@ pub(crate) const SETS: [Set; 3] = [Set::Interfaces, Set::Radios, Set::Batman];
 pub(crate) const DNS: [&str; 2] = ["localhost", "openwrt.org"];
 
 /// What the checks found on a node.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Health {
     /// The gateway's WAN is up with a default route.
     pub(crate) wan: bool,

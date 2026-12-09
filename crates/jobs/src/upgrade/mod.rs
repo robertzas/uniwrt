@@ -21,6 +21,9 @@ mod after;
 mod before;
 mod flash;
 mod image;
+pub(crate) mod local;
+#[cfg(test)]
+mod local_tests;
 mod packages;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -107,6 +110,7 @@ const STEPS: [StepName; 11] = [
 pub(crate) const STAGED: &str = "/var/run/uniwrt-upgrade.img";
 
 /// What the node was like before: what must hold again after.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Baseline {
     pub(crate) role: NodeRole,
     pub(crate) release: String,
@@ -114,6 +118,19 @@ pub(crate) struct Baseline {
     pub(crate) clients: usize,
     /// The log patterns (error or worse) the node matched in the hour before, read over the login.
     pub(crate) patterns: BTreeSet<String>,
+}
+
+/// What the steps after the reboot need: the image flashed, what the node must run and install
+/// after it, and its baseline. The resume record keeps it while the router this controller runs on
+/// flashes (D-166).
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct After {
+    pub(crate) image: FirmwareImage,
+    /// [`UpgradeRequest::to`].
+    pub(crate) to: Option<String>,
+    /// [`UpgradeRequest::packages`].
+    pub(crate) packages: Vec<String>,
+    pub(crate) baseline: Baseline,
 }
 
 pub(crate) fn job(node: &Node, request: &UpgradeRequest, by: Option<UserId>) -> NewJob {
@@ -164,13 +181,27 @@ async fn upgrade(
             return Err(err);
         }
     };
-    let flashing = tokio::time::Instant::now();
-    let started = flash::flash(remote.as_ref(), progress).await;
-    remote.close().await;
-    started?;
-    let timing = &shared.timing.upgrade;
-    let remote = flash::reboot(shared, node, &baseline.release, flashing, timing, progress).await?;
-    let outcome = after::after(shared, node, request, &image, &baseline, remote, progress).await;
+    let after = After {
+        image,
+        to: request.to.clone(),
+        packages: request.packages.clone(),
+        baseline,
+    };
+    let remote = if node.is_local() {
+        // The controller stops for the flash: `local::resume` normally goes on after it.
+        let back = local::flash(shared, node, &after, remote.as_ref(), progress).await;
+        remote.close().await;
+        back?
+    } else {
+        let flashing = tokio::time::Instant::now();
+        let started = flash::flash(remote.as_ref(), progress).await;
+        remote.close().await;
+        started?;
+        let timing = &shared.timing.upgrade;
+        let release = &after.baseline.release;
+        flash::reboot(shared, node, release, flashing, timing, progress).await?
+    };
+    let outcome = after::after(shared, node, &after, remote, progress).await;
     outcome.map_err(|err| flashed(node, err))
 }
 

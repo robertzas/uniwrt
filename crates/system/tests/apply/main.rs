@@ -231,6 +231,7 @@ async fn lab_with(extra: &[&str]) -> Lab {
             dial: Some(Arc::new(dial.clone())),
             watch: Arc::clone(&moves) as _,
             via: uniwrt_node::pkg::via::Via::default(),
+            own_files: Vec::new(),
         },
         timing(),
     )

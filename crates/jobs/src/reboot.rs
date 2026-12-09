@@ -12,7 +12,7 @@ mod local_tests;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use local::resume;
+pub(crate) use local::{boot_id, resume};
 
 use std::{fmt::Write as _, sync::Arc, time::Duration};
 

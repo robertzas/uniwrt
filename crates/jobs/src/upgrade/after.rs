@@ -18,8 +18,9 @@ use uniwrt_node::{
 };
 
 use super::{
-    Baseline, UpgradeRequest,
+    After, Baseline,
     before::{SETS, error_patterns, read_log},
+    local,
     packages::after_image,
 };
 use crate::{
@@ -46,33 +47,41 @@ fn failed(message: impl Into<String>) -> JobError {
 pub(crate) async fn after(
     shared: &Shared,
     node: &Node,
-    request: &UpgradeRequest,
-    image: &FirmwareImage,
-    baseline: &Baseline,
+    after: &After,
     remote: Box<dyn Remote>,
     progress: &mut Progress,
 ) -> Result<(), JobError> {
-    let mut remote = install(shared, node, request, remote, progress).await?;
+    let mut remote = install(shared, node, after, remote, progress).await?;
     let result = async {
-        let facts = verify(shared, request, baseline, remote.as_ref(), progress).await?;
-        soak(shared, node, baseline, &mut remote, progress).await?;
-        record(shared, node, image, &facts, remote.as_ref(), progress).await
+        let facts = verify(shared, after, remote.as_ref(), progress).await?;
+        soak(shared, node, &after.baseline, &mut remote, progress).await?;
+        record(
+            shared,
+            node,
+            &after.image,
+            &facts,
+            remote.as_ref(),
+            progress,
+        )
+        .await
     }
     .await;
     remote.close().await;
     result
 }
 
-/// Installs an official image's packages; what fails is a warning (the step fails, the job
+/// Installs an official image's packages, and on the router this controller runs on puts the
+/// `uniwrt` package back when the image lacks it; what fails is a warning (the step fails, the job
 /// goes on). Hands back a login: the wpad swap may have logged in again.
 async fn install(
     shared: &Shared,
     node: &Node,
-    request: &UpgradeRequest,
+    after: &After,
     remote: Box<dyn Remote>,
     progress: &mut Progress,
 ) -> Result<Box<dyn Remote>, JobError> {
-    if request.packages.is_empty() {
+    let local = node.is_local();
+    if after.packages.is_empty() && !local {
         progress
             .skip(StepName::Install, "The image holds its packages")
             .await;
@@ -95,7 +104,7 @@ async fn install(
             return Ok(remote);
         }
     };
-    let plan = after_image(&request.packages, &installed);
+    let plan = after_image(&after.packages, &installed);
     let mut problems = Vec::new();
     let via = &shared.via;
     let added = add(remote.as_ref(), via, manager, &plan.install, &mut problems).await;
@@ -117,16 +126,37 @@ async fn install(
             problems.push(format!("the full wpad isn't in ({})", err.message));
         }
     }
-    let summary = format!(
-        "{added} installed, {removed} removed{}",
-        if plan.full_wpad {
-            ", the full wpad"
-        } else {
-            ""
+    // Last: a newer package restarts this controller, which resumes the job (D-166).
+    let mut parts = Vec::new();
+    if !after.packages.is_empty() {
+        parts.push(format!(
+            "{added} installed, {removed} removed{}",
+            if plan.full_wpad {
+                ", the full wpad"
+            } else {
+                ""
+            }
+        ));
+    }
+    if local {
+        match local::reinstall(shared, remote.as_ref(), manager, &installed, &read).await {
+            local::Reinstall::Installed if parts.is_empty() => {
+                parts.push("The image holds its packages, uniwrt's too".to_owned());
+            }
+            local::Reinstall::Installed => {}
+            local::Reinstall::Reinstalled => {
+                parts.push("uniwrt reinstalled from its feed".to_owned());
+            }
+            local::Reinstall::Failed(why) => {
+                problems.push(format!("uniwrt isn't reinstalled ({why})"));
+            }
         }
-    );
+    }
+    let summary = parts.join("; ");
     if problems.is_empty() {
         progress.done(Some(summary)).await;
+    } else if summary.is_empty() {
+        progress.fail(problems.join("; ")).await;
     } else {
         progress
             .fail(format!("{summary}; {}", problems.join("; ")))
@@ -191,16 +221,16 @@ async fn run(remote: &dyn Remote, via: &Via, argv: Vec<String>) -> Result<(), St
 /// `settle`. Returns its facts.
 async fn verify(
     shared: &Shared,
-    request: &UpgradeRequest,
-    baseline: &Baseline,
+    after: &After,
     remote: &dyn Remote,
     progress: &mut Progress,
 ) -> Result<NodeFacts, JobError> {
+    let baseline = &after.baseline;
     progress.start(StepName::Verify).await;
     let timing = &shared.timing.upgrade;
     let mut facts = read(shared, remote).await?;
     let running = &facts.board.release.version;
-    if let Some(to) = &request.to
+    if let Some(to) = &after.to
         && running != to
     {
         return Err(failed(format!(

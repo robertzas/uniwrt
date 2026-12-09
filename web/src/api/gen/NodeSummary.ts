@@ -40,6 +40,7 @@ collected_at: Timestamp | null,
  */
 basic_wpad: boolean, 
 /**
- * This controller runs on it (D-166): restarting it stops the controller too.
+ * This controller runs on it (D-166): restarting it or flashing its firmware stops the
+ * controller too.
  */
 local: boolean, };

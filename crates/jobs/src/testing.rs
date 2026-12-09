@@ -42,6 +42,12 @@ pub(crate) const OPKG_STATUS: &str = "Package: dropbear\nVersion: 2024.86-r3\nSt
                            Package: luci\nVersion: 25.1\nStatus: install user installed\n";
 pub(crate) const BOARD: &str = r#"{"model":"QEMU Standard PC (Q35 + ICH9, 2009)","hostname":"OpenWrt","board_name":"qemu-standard-pc-q35-ich9-2009"}"#;
 pub(crate) const TARBALL: &[u8] = b"\x1f\x8b\x08\x00 etc/config/network";
+/// The controller's own files, as the OpenWrt package lays them out ([`JobsConfig::own_files`]).
+pub(crate) const OWN_FILES: [&str; 3] = [
+    "/opt/uniwrt/uniwrt.db",
+    "/opt/uniwrt/master.key",
+    "/usr/bin/uniwrt",
+];
 
 /// A node as the job sees it over SSH.
 pub(crate) struct FakeNode {
@@ -457,6 +463,7 @@ pub(crate) async fn setup_timed(dial: bool, timing: crate::ApplyTiming) -> Setup
             dial: dial.then(|| Arc::new(FakeDial(Arc::clone(&node))) as Arc<dyn Dial>),
             watch: Arc::clone(&watched) as Arc<dyn Watch>,
             via: via.clone(),
+            own_files: OWN_FILES.iter().map(std::path::PathBuf::from).collect(),
         },
         timing,
     )

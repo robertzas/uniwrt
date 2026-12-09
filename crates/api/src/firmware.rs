@@ -344,7 +344,7 @@ pub(crate) async fn read(
     let manager = facts.capabilities.package_manager.ok_or_else(|| {
         ApiError::Conflict("The node has no package manager uniwrt knows".to_owned())
     })?;
-    let inventory = api
+    let mut inventory = api
         .jobs()
         .read_packages(id, manager)
         .await
@@ -352,6 +352,13 @@ pub(crate) async fn read(
             uniwrt_jobs::Error::Failed(why) => ApiError::BadGateway(why),
             other => jobs_error(other),
         })?;
+    // The controller's own package, on the router it runs on: never in OpenWrt's feeds, so ASU
+    // can't build it in; the upgrade puts it back from its feed after the flash (D-166).
+    if node.is_local() {
+        inventory
+            .packages
+            .retain(|package| package.name != uniwrt_jobs::CONTROLLER_PACKAGE);
+    }
     Ok((node, facts, inventory))
 }
 

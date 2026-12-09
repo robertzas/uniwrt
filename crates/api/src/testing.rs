@@ -295,6 +295,7 @@ pub(crate) async fn api_full(
         dial,
         watch: Arc::new(NoWatch),
         via: uniwrt_node::pkg::via::Via::default(),
+        own_files: Vec::new(),
     })
     .await
     .unwrap();

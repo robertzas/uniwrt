@@ -381,6 +381,7 @@ pub(crate) async fn fleet(members: &[(NodeRole, &str)]) -> Fleet {
             dial: Some(Arc::new(dial)),
             watch: Arc::clone(&watched) as _,
             via: uniwrt_node::pkg::via::Via::default(),
+            own_files: Vec::new(),
         },
         ApplyTiming {
             poll: Duration::from_millis(5),

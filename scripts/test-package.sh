@@ -10,7 +10,10 @@
 # launcher under procd (M10.3c3): a staged release's trial is confirmed; the launcher killed
 # outright takes its controller along and procd starts both again; a stop stops both;
 # self-upgrade off keeps the staged release running; a trial without room to copy the database
-# is rejected unstarted while the confirmed release runs on. /opt/uniwrt is a small tmpfs.
+# is rejected unstarted while the confirmed release runs on. A firmware upgrade with an image that
+# lacks the package (D-166): sysupgrade keeps the controller's files but not its caches, and the
+# package goes back in from the feed over the files restored without it. /opt/uniwrt is a small
+# tmpfs.
 # Usage: scripts/test-package.sh BIN_DIR [image…]   (BIN_DIR holds uniwrt-amd64 and uniwrt-arm64)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -43,7 +46,7 @@ cp "$pkgs/1/x86_64/"* "$pkgs/in1/x86_64/"
 cp "$pkgs/1/x86_64/"* "$pkgs/2/x86_64/"* "$pkgs/in2/x86_64/"
 scripts/feed.sh build "$pkgs/in1" "$pkgs/feed1" >/dev/null
 scripts/feed.sh build "$pkgs/in2" "$pkgs/feed2" >/dev/null
-cp -r "$pkgs/feed1" "$pkgs/tampered"
+cp -R "$pkgs/feed1" "$pkgs/tampered"
 mkdir "$pkgs/evil-bin"
 cp "$bin_dir/uniwrt-amd64" "$pkgs/evil-bin/" && printf x >>"$pkgs/evil-bin/uniwrt-amd64"
 scripts/package.sh 0.0.0-dev.1 "$pkgs/evil-bin" "$pkgs/evil" x86_64 >/dev/null
@@ -148,6 +151,7 @@ for image in "${images[@]}"; do
     use_feed='echo "src/gz uniwrt file:///tmp/%s/ipk/x86_64" >/etc/opkg/customfeeds.conf && opkg update'
     trust='opkg-key add /tmp/feed1/keys/uniwrt.usign.pub'
     from_feed='opkg install uniwrt' upgrade='opkg upgrade uniwrt' installed='opkg list-installed uniwrt'
+    reinstall='opkg install --force-overwrite uniwrt' feed_line=/etc/opkg/customfeeds.conf
     ;;
   *)
     file=uniwrt-0.0.0_git1.apk install='apk add --no-network --allow-untrusted' remove='apk del --no-network uniwrt'
@@ -155,6 +159,7 @@ for image in "${images[@]}"; do
     use_feed='echo /tmp/%s/apk/x86_64/packages.adb >/etc/apk/repositories.d/customfeeds.list && apk update'
     trust='cp /tmp/feed1/keys/uniwrt.pem /etc/apk/keys/uniwrt.pem'
     from_feed='apk add uniwrt' upgrade='apk upgrade uniwrt' installed='apk list --installed uniwrt'
+    reinstall='apk add uniwrt' feed_line=/etc/apk/repositories.d/customfeeds.list
     ;;
   esac
   container=$(docker run -d --rm --network bridge --cap-add NET_ADMIN \
@@ -199,7 +204,7 @@ for image in "${images[@]}"; do
   # Upgraded from the feed: still enabled and running, the changed setting kept.
   quiet_on "$(feed feed2)" || fail "the second feed's index was refused"
   quiet_on "$upgrade" || fail "the upgrade failed"
-  on "$installed" | grep -q 0.0.0_git2 || fail "the upgrade didn't install the second version"
+  grep -q 0.0.0_git2 <<<"$(on "$installed")" || fail "the upgrade didn't install the second version"
   on '/etc/init.d/uniwrt enabled' || fail "the upgrade disabled it"
   until_on '/usr/bin/uniwrt healthcheck --http-listen 127.0.0.1:8081' || fail "no health after the upgrade"
   [[ $(on 'uci get uniwrt.main.http_listen') == 0.0.0.0:8081 ]] || fail "the upgrade lost the setting"
@@ -209,6 +214,32 @@ for image in "${images[@]}"; do
   else
     echo "the launcher's checks skipped: a development build"
   fi
+
+  # A firmware upgrade with an image that lacks the package (ASU's, OpenWrt's own; D-166):
+  # sysupgrade keeps the controller's files, not its caches or backups. Restored without the
+  # package, as the first boot after a flash restores sysupgrade's backup, they start the
+  # controller, and the package goes back in over them from the feed, its data kept.
+  health='/usr/bin/uniwrt healthcheck --http-listen 127.0.0.1:8081'
+  key_sum=$(on 'sha256sum /opt/uniwrt/master.key')
+  on 'mkdir -p /opt/uniwrt/backups /opt/uniwrt/catalog && touch /opt/uniwrt/backups/b /opt/uniwrt/catalog/c'
+  kept=$(on 'sysupgrade -l')
+  for f in /usr/bin/uniwrt /etc/init.d/uniwrt /etc/config/uniwrt /lib/upgrade/keep.d/uniwrt \
+    /opt/uniwrt/uniwrt.db /opt/uniwrt/master.key "$feed_line"; do
+    grep -qx "$f" <<<"$kept" || fail "sysupgrade doesn't keep $f"
+  done
+  if grep -qE '^/opt/uniwrt/(backups|catalog)/' <<<"$kept"; then fail "sysupgrade keeps the caches"; fi
+  quiet_on '/etc/init.d/uniwrt stop && sysupgrade -b /tmp/kept.tar.gz' || fail "sysupgrade's backup failed"
+  quiet_on "$remove" || fail "the removal before the flash's restore failed"
+  # Docker bind-mounts these, so they can't be replaced.
+  on 'mkdir /tmp/kept && tar -xzf /tmp/kept.tar.gz -C /tmp/kept &&
+    rm -f /tmp/kept/etc/hosts /tmp/kept/etc/hostname /tmp/kept/etc/resolv.conf &&
+    cp -a /tmp/kept/. / && /etc/init.d/uniwrt start'
+  until_on "$health" || fail "the kept files don't start the controller"
+  quiet_on "$reinstall" || fail "the package didn't go back in over the kept files"
+  grep -q 0.0.0_git2 <<<"$(on "$installed")" || fail "the reinstall didn't install the package"
+  on '/etc/init.d/uniwrt enabled' || fail "not enabled after the reinstall"
+  until_on "$health" || fail "no health after the reinstall"
+  [[ $(on 'sha256sum /opt/uniwrt/master.key') == "$key_sum" ]] || fail "the reinstall changed the master key"
 
   # Removed: stopped, disabled, its files gone, its data kept.
   quiet_on "$remove" || fail "the removal failed"

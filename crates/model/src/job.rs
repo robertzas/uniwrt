@@ -53,6 +53,15 @@ pub enum JobResume {
     /// A restart of the router this controller runs on: the kernel's boot id from before it,
     /// which another one proves the router restarted.
     Reboot { node: NodeId, boot_id: String },
+    /// A firmware upgrade of the router this controller runs on, flashed once the controller
+    /// stopped: the kernel's boot id from before the flash, which another one proves the router
+    /// came back on its new firmware, and what the upgrade's steps after the reboot need (the job
+    /// runner's own record of the request and the health baseline).
+    Upgrade {
+        node: NodeId,
+        boot_id: String,
+        after: serde_json::Value,
+    },
 }
 
 /// One node of a job on several.

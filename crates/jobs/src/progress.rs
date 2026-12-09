@@ -67,6 +67,15 @@ impl Progress {
         self.save().await;
     }
 
+    /// The step running now, if one is: a resumed job's, left running by the stop.
+    pub(crate) fn running(&self) -> Option<StepName> {
+        self.job
+            .steps
+            .iter()
+            .find(|step| step.state == StepState::Running)
+            .map(|step| step.name)
+    }
+
     pub(crate) fn job_id(&self) -> JobId {
         self.job.id
     }

@@ -39,6 +39,7 @@ mod launcher;
 mod logging;
 mod master_key;
 mod nightly;
+mod own_files;
 mod private;
 #[cfg(feature = "profiling")]
 mod profiling;

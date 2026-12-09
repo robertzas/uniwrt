@@ -80,6 +80,8 @@ pub(crate) struct Fleet {
     demo_adopted: Vec<uniwrt_core::NodeId>,
     /// How nodes fetch packages through the feed mirror (D-147).
     via: Via,
+    /// What a firmware upgrade of the router this controller runs on must keep (D-166).
+    own_files: Vec<std::path::PathBuf>,
     /// The catalog the feed mirror reads the upgrades on offer from.
     asu: Option<uniwrt_firmware::Asu>,
 }
@@ -143,6 +145,7 @@ impl Fleet {
             sim: None,
             demo_adopted: Vec::new(),
             via: Via::default(),
+            own_files: Vec::new(),
             asu: None,
         })
     }
@@ -230,6 +233,7 @@ impl Fleet {
             sim: Some((sim, dial)),
             demo_adopted,
             via: Via::default(),
+            own_files: Vec::new(),
             asu: None,
         })
     }
@@ -469,6 +473,12 @@ impl Fleet {
         self.via = Via::new(port);
     }
 
+    /// The controller's own files, which a firmware upgrade of the router it runs on must keep
+    /// (D-166; empty unless it runs from the OpenWrt package). Before [`Fleet::jobs`].
+    pub(crate) fn keep_own_files(&mut self, files: Vec<std::path::PathBuf>) {
+        self.own_files = files;
+    }
+
     /// The feed mirror keeps what the upgrades `asu` offers would need (D-147). Before
     /// [`Fleet::record_events`].
     pub(crate) fn keep_upgrades_from(&mut self, asu: Option<uniwrt_firmware::Asu>) {
@@ -567,6 +577,7 @@ impl Fleet {
                 demo,
             }),
             via: self.via.clone(),
+            own_files: self.own_files.clone(),
         })
         .await
         .context("cannot start the jobs")

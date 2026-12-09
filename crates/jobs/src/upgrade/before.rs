@@ -96,7 +96,12 @@ pub(crate) async fn check(
                     .map_or_else(String::new, |fs| format!(", {fs}"))
             ))
         })?;
-    tmp_room(&facts, &image)?;
+    let keeps = if node.is_local() {
+        Some(super::local::keeps(shared, remote, &facts, &image).await?)
+    } else {
+        tmp_room(&facts, &image)?;
+        None
+    };
     let logged = read_log(remote, node.id).await;
     let since = logged
         .last()
@@ -108,14 +113,16 @@ pub(crate) async fn check(
         patterns: error_patterns(logged.iter().filter(|entry| Some(entry.time) >= since)),
         release,
     };
-    progress
-        .done(Some(format!(
-            "{} → {}: {}",
-            baseline.release,
-            request.to.as_deref().unwrap_or("another build"),
-            image.name
-        )))
-        .await;
+    let mut detail = format!(
+        "{} → {}: {}",
+        baseline.release,
+        request.to.as_deref().unwrap_or("another build"),
+        image.name
+    );
+    if let Some(keeps) = keeps {
+        detail = format!("{detail}; {keeps}");
+    }
+    progress.done(Some(detail)).await;
     Ok((image, baseline))
 }
 

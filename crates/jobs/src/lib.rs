@@ -94,7 +94,11 @@
 //!   packages; failures are warnings; the full wpad through the swap) → verify (the release, the
 //!   transaction tool, the baseline met again) → soak (3 min, no new error patterns in its log)
 //!   → record (its packages). A failure before the flash deletes the staged image; after it,
-//!   nothing rolls back and the error says so.
+//!   nothing rolls back and the error says so. On the router this controller runs on
+//!   (`upgrade/local.rs`, D-166) the check also reads `sysupgrade -l` (its own files and the
+//!   package's listed; `/tmp` room for the backup too), the flash keeps a resume record and stops
+//!   the controller from a detached script, the next start goes on after the reboot (another boot
+//!   id), and the install step puts `uniwrt` back from its feed.
 //! - **Restart** (`reboot.rs`, D-137): the managed nodes in an apply's order (farthest first,
 //!   the gateway last), one at a time: log in → `reboot` → down within 1 min → a login with
 //!   the pinned host key within 10 min → if never seen down, an uptime shorter than the time
@@ -182,7 +186,9 @@ pub use revise::Author;
 pub use rollout::{CanaryRequest, RolloutImages, RolloutRequest, RolloutTiming, Rollouts};
 pub use runner::{Jobs, JobsConfig, Watch};
 pub use speed_test::SpeedTestRequest;
-pub use upgrade::{FetchImage, UpgradeRequest, UpgradeTiming};
+pub use upgrade::{
+    FetchImage, UpgradeRequest, UpgradeTiming, local::PACKAGE as CONTROLLER_PACKAGE,
+};
 pub use wan_test::WanTest;
 pub use ztp::ZtpScript;
 

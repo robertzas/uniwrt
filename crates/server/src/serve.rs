@@ -36,6 +36,7 @@ use uniwrt_node::ControllerKey;
 use uniwrt_sim::SimConfig;
 use uniwrt_store::{Store, Vault, controller_backup::ControllerBackups};
 
+use crate::own_files::own_files;
 use crate::{
     auto_update::AutoUpdate,
     build_info,
@@ -153,6 +154,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<bool> {
         fleet.fetch_packages_through(args.https_listen.port());
         let asu = asu(&args.asu_url, &state_dir)?;
         fleet.keep_upgrades_from(asu.clone());
+        fleet.keep_own_files(own_files(&data_dir, &key_file, args.demo));
         let jobs = fleet
             .jobs(&store, vault.clone(), &controller_key, Arc::clone(&clock))
             .await?;

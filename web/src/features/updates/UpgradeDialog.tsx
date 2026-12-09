@@ -54,6 +54,8 @@ export function UpgradeDialog(props: {
   source: NodeSource;
   /** Management is on: only then is the upgrade installed from here. */
   managed: boolean;
+  /** This controller runs on it (D-166): it stops for the flash and finishes the job after. */
+  local?: boolean;
 }) {
   const [picked, setPicked] = createSignal<string>();
   const [source, setSource] = createSignal<Source>(untrack(() => openwrtSource(props.source)));
@@ -280,6 +282,11 @@ export function UpgradeDialog(props: {
               </Match>
             </Switch>
           )}
+        </Show>
+        <Show when={props.local && props.managed}>
+          <p class="rounded-control border border-warn/40 bg-warn/10 px-3 py-2.5 text-sm">
+            {d.local(props.name)}
+          </p>
         </Show>
         <InstallStatus
           install={install}

@@ -69,6 +69,10 @@ pub struct JobsConfig {
     /// How nodes fetch packages through the controller's feed mirror (D-147); the default never
     /// does.
     pub via: Via,
+    /// The controller's own files that a firmware upgrade of the router it runs on must keep (its
+    /// database, master key file and binary; D-166), when it runs from the OpenWrt package;
+    /// empty otherwise, which refuses that upgrade.
+    pub own_files: Vec<std::path::PathBuf>,
 }
 
 /// The job runner. Clones share it.
@@ -85,6 +89,7 @@ pub(crate) struct Shared {
     pub(crate) dial: Option<Arc<dyn Dial>>,
     pub(crate) watch: Arc<dyn Watch>,
     pub(crate) via: Via,
+    pub(crate) own_files: Vec<std::path::PathBuf>,
     pub(crate) adoptions: Semaphore,
     pub(crate) timing: apply::ApplyTiming,
     discovery: Discovery,
@@ -187,6 +192,7 @@ impl Jobs {
                 dial: config.dial,
                 watch: config.watch,
                 via: config.via,
+                own_files: config.own_files,
                 adoptions: Semaphore::new(ADOPTIONS),
                 timing,
                 updates: broadcast::channel(UPDATES).0,
@@ -208,6 +214,16 @@ impl Jobs {
                 let names = job.nodes.len();
                 self.run_job(keys, job, move |shared, progress| {
                     crate::reboot::resume(shared, node, boot_id, names, progress)
+                });
+            }
+            JobResume::Upgrade {
+                node,
+                boot_id,
+                after,
+            } => {
+                let keys = vec![manage::target(node)];
+                self.run_job(keys, job, move |shared, progress| {
+                    upgrade::local::resume(shared, node, boot_id, after, progress)
                 });
             }
         }
@@ -461,7 +477,7 @@ impl Jobs {
         if node.mode != uniwrt_model::node::NodeMode::Managed {
             return Err(Error::Observed(node.id));
         }
-        not_local(&node, UNTIL_RESUME)?;
+        upgrade::local::packaged(&self.shared, &node)?;
         if request.images.is_empty() {
             return Err(Error::Failed("the upgrade has no image".to_owned()));
         }
@@ -973,11 +989,6 @@ fn interrupted() -> JobError {
         message: "The controller stopped while the job ran".to_owned(),
     }
 }
-
-/// Why a firmware upgrade of the router this controller runs on is refused, until the
-/// controller resumes such a job after it comes back (M10.3c4b, D-166).
-pub(crate) const UNTIL_RESUME: &str = "upgrading its firmware from here isn't supported yet, \
-     since the controller stops with it. Upgrade it from its own console for now";
 
 /// Refuses what `node` can't take while this controller runs on it (D-166), saying `why`.
 pub(crate) fn not_local(node: &uniwrt_model::node::Node, why: &str) -> Result<()> {

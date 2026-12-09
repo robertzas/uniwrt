@@ -203,6 +203,8 @@ export const firmware = {
         ? `The official image is ${image}; this one is a little larger.`
         : `The official image is ${image}; this one is a little larger. ${free} free in /tmp, where it is staged.`,
     tight: "Little room in /tmp for the image: the upgrade may fail. Free some memory first.",
+    local: (name: string) =>
+      `This controller runs on ${name}, so it stops for the flash and this page loses its connection for several minutes. When ${name} is back on its new firmware, the controller starts again, puts its own package back if the image lacks it, and finishes the upgrade.`,
     build: "Build the image",
     building: "Asking ASU…",
     ready: "The image is ready to install.",
@@ -333,6 +335,8 @@ export const firmware = {
       order: "Order",
       orderHint:
         "Expected: the controller orders the devices between the canary and the gateway by their distance from it, farthest first.",
+      local: (name: string) =>
+        `This controller runs on ${name}: it stops for that flash, and finishes the rollout when ${name} is back.`,
       canary: "Canary",
       canaryHint:
         "Upgrade one device first and watch it: it must stay online, accept a login and run its new release before the rest go on.",

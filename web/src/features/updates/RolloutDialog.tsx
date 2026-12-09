@@ -82,6 +82,7 @@ export function RolloutDialog(props: {
       node: row.firmware.node,
       name: nameOf(row),
       gateway: row.node?.role === "gateway",
+      local: row.node?.local ?? false,
     }));
   const several = () => chosen().length > 1;
   const canary = () => several() && (canaryOn() ?? true);
@@ -184,6 +185,9 @@ export function RolloutDialog(props: {
             </ol>
             <Show when={chosen().length > 2 || (canary() && pickedCanary() === null)}>
               <p class="text-fg-subtle text-xs">{r.orderHint}</p>
+            </Show>
+            <Show when={entries().find((entry) => entry.local)}>
+              {(entry) => <p class="text-fg-muted text-xs">{r.local(entry().name)}</p>}
             </Show>
           </section>
         </Show>

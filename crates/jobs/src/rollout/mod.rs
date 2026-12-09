@@ -210,7 +210,7 @@ impl Rollouts {
             if node.mode != NodeMode::Managed {
                 return Err(Error::Observed(*id));
             }
-            crate::runner::not_local(node, crate::runner::UNTIL_RESUME)?;
+            crate::upgrade::local::packaged(&self.inner.jobs.shared, node)?;
             nodes.push(RolloutNode {
                 node: *id,
                 name: node.name.clone(),

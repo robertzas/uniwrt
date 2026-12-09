@@ -167,7 +167,8 @@ async fn back(
     }
 }
 
-async fn boot_id(remote: &dyn Remote) -> Result<String, JobError> {
+/// The kernel's boot id, which changes at every boot.
+pub(crate) async fn boot_id(remote: &dyn Remote) -> Result<String, JobError> {
     let output = remote
         .exec(ExecRequest::new(["cat", BOOT_ID]))
         .await
