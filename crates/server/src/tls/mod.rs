@@ -70,6 +70,10 @@ pub(crate) async fn start(
     configured: Vec<TlsName>,
     listen: Vec<SocketAddr>,
 ) -> anyhow::Result<(Tls, Renewer)> {
+    #[expect(
+        deprecated,
+        reason = "ring has no post-quantum key exchange; kept for the cross builds (D-168)"
+    )]
     let provider = Arc::new(provider::default_provider());
     let wanted = Names::wanted(&configured, &listen, &Host::detect());
     let ca = if let Some(ca) = load::<Ca>(&vault, CA_SECRET).await? {
@@ -117,6 +121,10 @@ impl Tls {
     /// A CA and leaf made in memory, for tests of what serves them.
     #[cfg(test)]
     pub(crate) fn for_tests() -> Self {
+        #[expect(
+            deprecated,
+            reason = "ring has no post-quantum key exchange; kept for the cross builds (D-168)"
+        )]
         let provider = Arc::new(provider::default_provider());
         let now = uniwrt_core::SystemClock.now();
         let names = Names::wanted(&[], &[], &Host::default());

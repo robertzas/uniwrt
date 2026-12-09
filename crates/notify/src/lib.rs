@@ -131,6 +131,10 @@ impl Sender {
                 .add(cert.clone())
                 .map_err(|err| SendError::Invalid(format!("TLS: {err}")))?;
         }
+        #[expect(
+            deprecated,
+            reason = "ring has no post-quantum key exchange; kept for the cross builds (D-168)"
+        )]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let tls = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

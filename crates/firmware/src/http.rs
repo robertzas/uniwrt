@@ -44,6 +44,10 @@ impl Http {
         let roots = RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         };
+        #[expect(
+            deprecated,
+            reason = "ring has no post-quantum key exchange; kept for the cross builds (D-168)"
+        )]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let tls = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

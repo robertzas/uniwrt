@@ -13,7 +13,7 @@ This is the source of truth for how uniwrt is built and shipped. It is implement
 ## A scratch-ready binary
 
 - **Linking:** fully static (musl, with SQLite bundled). No shell or external tools; it writes only under the data dir.
-- **TLS:** rustls with the `ring` provider, which cross-compiles cleanly to i686 and armv7. Mozilla CA roots are embedded (webpki-roots).
+- **TLS:** rustls with the `ring` provider, which cross-compiles cleanly to i686 and armv7. rustls 0.23.48 deprecates it (no post-quantum key exchange); it stays, and each call site expects the warning (D-168). Mozilla CA roots are embedded (webpki-roots).
 - **Time zones:** an embedded tzdb, because scratch has no `/usr/share/zoneinfo`.
 - **SSH:** the client is in-process (russh); uploads stream over exec channels.
 - **UI assets:** embedded and precompressed (brotli + gzip) at build time; see [Embedded UI](#embedded-ui). If `web/dist` is missing, a placeholder page is embedded, so Rust-only work never needs Node.

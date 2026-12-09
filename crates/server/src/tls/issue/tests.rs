@@ -27,6 +27,10 @@ fn names(configured: &[&str]) -> Names {
 
 /// Verifies the leaf for `name` at `at`, as a client that trusts only the CA.
 fn verify(ca: &Ca, leaf: &super::Leaf, name: &str, at: Timestamp) -> Result<(), rustls::Error> {
+    #[expect(
+        deprecated,
+        reason = "ring has no post-quantum key exchange; kept for the cross builds (D-168)"
+    )]
     let provider = Arc::new(ring::default_provider());
     let mut roots = RootCertStore::empty();
     roots.add(ca.der().unwrap()).unwrap();
@@ -69,6 +73,18 @@ fn the_leaf_verifies_for_each_of_its_names() {
     }
     for name in ["other.lan", "192.168.1.11"] {
         assert!(verify(&ca, &leaf, name, NOW).is_err(), "{name}");
+    }
+}
+
+/// ECDSA P-256 for both (D-039), whatever rcgen's default (P-384 since 0.14.11).
+#[test]
+fn the_ca_and_the_leaf_have_p256_keys() {
+    let wanted = names(&[]);
+    let ca = Ca::create(Permitted::for_ca(&wanted), NOW).unwrap();
+    let leaf = ca.issue(&wanted, NOW).unwrap();
+    for pem in [&ca.key, &leaf.key] {
+        let key = rcgen::KeyPair::from_pem(pem).unwrap();
+        assert!(key.is_compatible(&rcgen::PKCS_ECDSA_P256_SHA256));
     }
 }
 
@@ -148,9 +164,12 @@ fn the_stored_forms_round_trip_and_serve() {
     let ca: Ca = serde_json::from_slice(&serde_json::to_vec(&ca).unwrap()).unwrap();
     let leaf: super::Leaf = serde_json::from_slice(&serde_json::to_vec(&leaf).unwrap()).unwrap();
     assert_eq!(leaf.renewal(&ca.name, &wanted, NOW), None);
-    let key = leaf
-        .certified_key(ca.der().unwrap(), &ring::default_provider())
-        .unwrap();
+    #[expect(
+        deprecated,
+        reason = "ring has no post-quantum key exchange; kept for the cross builds (D-168)"
+    )]
+    let provider = ring::default_provider();
+    let key = leaf.certified_key(ca.der().unwrap(), &provider).unwrap();
     assert_eq!(key.cert.len(), 2);
     assert_eq!(key.cert[1], ca.der().unwrap());
 }

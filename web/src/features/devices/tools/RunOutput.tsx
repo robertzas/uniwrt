@@ -163,6 +163,7 @@ function Lines(props: { run: DiagRun }) {
       </Show>
       <pre
         ref={setPane}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling log must be reachable by keyboard (WCAG 2.1.1).
         tabindex="0"
         role="log"
         aria-label={t.output.label}

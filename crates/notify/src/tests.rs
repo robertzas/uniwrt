@@ -36,6 +36,10 @@ fn pki() -> (CertificateDer<'static>, TlsAcceptor) {
         .unwrap()
         .signed_by(&key, &issuer)
         .unwrap();
+    #[expect(
+        deprecated,
+        reason = "ring has no post-quantum key exchange; kept for the cross builds (D-168)"
+    )]
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     let config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

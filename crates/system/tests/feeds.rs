@@ -108,14 +108,17 @@ async fn tls() -> Tls {
     let issued =
         rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("a certificate");
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der()));
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("TLS versions")
-    .with_no_client_auth()
-    .with_single_cert(vec![issued.cert.der().clone()], key)
-    .expect("the certificate serves");
+    #[expect(
+        deprecated,
+        reason = "ring has no post-quantum key exchange; kept for the cross builds (D-168)"
+    )]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("TLS versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![issued.cert.der().clone()], key)
+        .expect("the certificate serves");
     Tls {
         tcp: TcpListener::bind("127.0.0.1:0").await.expect("a port"),
         acceptor: TlsAcceptor::from(Arc::new(config)),

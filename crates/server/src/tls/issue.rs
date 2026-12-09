@@ -9,7 +9,7 @@ use anyhow::Context as _;
 use rcgen::{
     BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType,
     ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose,
-    NameConstraints, SanType, SerialNumber,
+    NameConstraints, PKCS_ECDSA_P256_SHA256, SanType, SerialNumber,
 };
 use ring::rand::{SecureRandom as _, SystemRandom};
 use rustls::{
@@ -64,7 +64,7 @@ impl Ca {
             .fill(&mut id)
             .map_err(|_| anyhow::anyhow!("the system's random number generator failed"))?;
         let name = format!("uniwrt local CA {}", hex(&id));
-        let key = KeyPair::generate()?;
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
         let mut params = Self::params(&name, &permitted);
         let not_after = now.saturating_add(CA_LIFETIME);
         params.not_before = datetime(now.saturating_sub(BACKDATE))?;
@@ -103,7 +103,7 @@ impl Ca {
             Self::params(&self.name, &self.permitted),
             KeyPair::from_pem(&self.key).context("the CA's key is unreadable")?,
         );
-        let key = KeyPair::generate()?;
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
         let mut params = CertificateParams::default();
         params.distinguished_name = distinguished_name("uniwrt.lan");
         params.subject_alt_names = names
