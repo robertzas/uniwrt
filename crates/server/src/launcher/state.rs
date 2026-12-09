@@ -53,7 +53,7 @@ pub(crate) struct Choice {
 #[derive(Clone, Debug)]
 pub(crate) struct Bin {
     pub(crate) dir: PathBuf,
-    data: PathBuf,
+    pub(crate) data: PathBuf,
 }
 
 impl Bin {
@@ -93,10 +93,15 @@ impl Bin {
         std::fs::rename(&part, self.dir.join(STATE))
     }
 
-    /// What to run: the trial when one is pending, else the confirmed binary, each only while
-    /// newer than the image's `builtin` and present; else the image's. Clears what no longer
-    /// applies (an image newer than the staged binary wins) and removes binaries nothing names.
-    pub(crate) fn choose(&self, state: &mut State, builtin: Version) -> Choice {
+    /// What to run: the trial when one is pending and `trials` allows it (self-upgrade on), else
+    /// the confirmed binary, each only while newer than the image's `builtin` and present; else
+    /// the image's. Clears what no longer applies (an image as new as the staged binary or newer
+    /// wins; a trial while self-upgrade is off is dropped, not rejected) and removes binaries
+    /// nothing names.
+    pub(crate) fn choose(&self, state: &mut State, builtin: Version, trials: bool) -> Choice {
+        if !trials && let Some(trial) = state.trial.take() {
+            tracing::info!(%trial, "self-upgrade is off: not trying the release staged before");
+        }
         let usable = |name: &Option<String>| -> Option<Version> {
             let version: Version = name.as_deref()?.parse().ok()?;
             (version > builtin
@@ -158,18 +163,27 @@ impl Bin {
         }
     }
 
-    /// Copies the database's files to `rollback/` (the controller is stopped).
-    pub(crate) fn snapshot(&self) -> io::Result<()> {
+    /// Copies the database's files to `rollback/` (the controller is stopped), when they fit
+    /// with [`RESERVE`](super::room::RESERVE) to spare; else why not. A copy cut short is removed.
+    pub(crate) fn snapshot(&self) -> Result<(), String> {
         let rollback = self.dir.join(ROLLBACK);
         let _ = std::fs::remove_dir_all(&rollback);
-        std::fs::create_dir_all(&rollback)?;
-        for name in DATABASE_FILES {
-            let from = self.data.join(name);
-            if from.is_file() {
-                std::fs::copy(&from, rollback.join(name))?;
+        let need = super::room::to_copy(super::room::database(&self.data));
+        super::room::check(&self.data, need, "its copy")?;
+        let copy = || -> io::Result<()> {
+            std::fs::create_dir_all(&rollback)?;
+            for name in DATABASE_FILES {
+                let from = self.data.join(name);
+                if from.is_file() {
+                    std::fs::copy(&from, rollback.join(name))?;
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        };
+        copy().map_err(|err| {
+            let _ = std::fs::remove_dir_all(&rollback);
+            format!("{}: {err}", rollback.display())
+        })
     }
 
     /// Puts the database back as the snapshot has it: its files copied back, the others removed.

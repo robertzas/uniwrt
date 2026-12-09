@@ -87,6 +87,7 @@ type Server = Pin<Box<dyn Future<Output = io::Result<()>> + Send>>;
 /// Serves; returns the exit code: 0, or [`launcher::RESTART`] when an install asked for it.
 pub(crate) fn run(args: ServeArgs) -> anyhow::Result<u8> {
     logging::init(&args.log)?;
+    launcher::follow_launcher()?;
     #[cfg(feature = "profiling")]
     let profile = crate::profiling::start(args.profile_cpu.clone())?;
     let mut runtime = tokio::runtime::Builder::new_multi_thread();

@@ -102,8 +102,10 @@ pub(crate) struct ServeArgs {
     pub(crate) master_key_file: Option<PathBuf>,
     /// Whether the controller may upgrade itself from its GitHub releases (D-121, D-123): `on`
     /// runs `serve` under a small launcher that starts the newest verified binary staged in
-    /// `<data dir>/bin` and falls back to this one when it fails its health check; `off` serves
-    /// directly (a package manager owns the binary). Off in demo mode and in development builds.
+    /// `<data dir>/bin` and falls back to this one when it fails its health check; `off` installs
+    /// nothing and serves directly (a package manager owns the binary), unless a release installed
+    /// while it was on is newer than this binary: that one runs on until this one is as new.
+    /// Off in demo mode and in development builds.
     #[arg(
         long,
         env = "UNIWRT_SELF_UPGRADE",

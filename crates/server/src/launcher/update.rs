@@ -27,7 +27,7 @@ use uniwrt_firmware::{
 };
 use uniwrt_model::controller::{InstallProgress, TrialFailure};
 
-use super::{Bin, SUPERVISED};
+use super::{Bin, SUPERVISED, package::Package, room};
 use crate::{build_info, cli::ServeArgs};
 
 /// How long the new binary may take to answer `version --json`.
@@ -85,7 +85,12 @@ impl Updater {
             inner: Arc::new(Inner {
                 github,
                 bin: Bin::new(data),
-                blocked: Self::blocked(build_info::VERSION, args.demo, supervised()),
+                blocked: Self::blocked(
+                    build_info::VERSION,
+                    args.demo,
+                    args.self_upgrade && supervised(),
+                    Package::installed(),
+                ),
                 progress: Mutex::default(),
                 restart,
             }),
@@ -93,19 +98,32 @@ impl Updater {
     }
 
     /// Why a controller of `version` can't install releases itself: only one the launcher runs
-    /// (a release build, not in demo mode, self-upgrade on) can.
-    pub(crate) fn blocked(version: &str, demo: bool, supervised: bool) -> Option<String> {
+    /// with self-upgrade on (`installs`; a release build, not in demo mode) can. Otherwise the
+    /// `package` it came from, if any, upgrades it.
+    pub(crate) fn blocked(
+        version: &str,
+        demo: bool,
+        installs: bool,
+        package: Option<Package>,
+    ) -> Option<String> {
         if version.parse::<Version>().is_err() {
             Some(format!(
                 "This is a development build ({version}): it doesn't install releases"
             ))
         } else if demo {
             Some("Demo mode doesn't install releases".to_owned())
-        } else if !supervised {
-            Some(
-                "Self-upgrade is off (--self-upgrade off): update the container's image instead"
-                    .to_owned(),
-            )
+        } else if !installs {
+            Some(match package {
+                Some(package) => format!(
+                    "Self-upgrade is off (option self_upgrade in /etc/config/uniwrt): upgrade \
+                     the package instead ({})",
+                    package.upgrade()
+                ),
+                None => {
+                    "Self-upgrade is off (--self-upgrade off): update the container's image instead"
+                        .to_owned()
+                }
+            })
         } else {
             None
         }
@@ -121,6 +139,12 @@ impl Updater {
 
     async fn run(&self, release: &ControllerRelease) -> Result<(), String> {
         let version = release.version;
+        let data = &self.inner.bin.data;
+        room::check(
+            data,
+            room::to_install(release.size, room::database(data)),
+            &format!("installing {version} (its download, its binary and a copy of the database)"),
+        )?;
         let root = TrustedRoot::embedded()
             .map_err(|err| format!("the embedded Sigstore trust root is unusable: {err}"))?;
         let staged = self
@@ -142,7 +166,14 @@ impl Updater {
         self.set(InstallProgress::Checking {
             version: version.to_string(),
         });
-        if let Err(why) = check(&staged.path, version).await {
+        let checked = check(&staged.path, version).await.and_then(|()| {
+            room::check(
+                data,
+                room::to_copy(room::database(data)),
+                "the copy of the database its trial starts from",
+            )
+        });
+        if let Err(why) = checked {
             let _ = tokio::fs::remove_file(&staged.path).await;
             return Err(why);
         }
@@ -286,21 +317,29 @@ mod tests {
     #[test]
     fn only_a_supervised_release_build_installs() {
         assert!(
-            Updater::blocked("0.0.0-dev.3+abc", false, true)
+            Updater::blocked("0.0.0-dev.3+abc", false, true, None)
                 .unwrap()
                 .contains("development")
         );
         assert!(
-            Updater::blocked("1.2.3", true, true)
+            Updater::blocked("1.2.3", true, true, None)
                 .unwrap()
                 .contains("Demo")
         );
         assert!(
-            Updater::blocked("1.2.3", false, false)
+            Updater::blocked("1.2.3", false, false, None)
                 .unwrap()
                 .contains("--self-upgrade off")
         );
-        assert_eq!(Updater::blocked("1.2.3", false, true), None);
+        // Installed by a package manager: that one upgrades it.
+        let packaged = Updater::blocked("1.2.3", false, false, Some(Package::Opkg)).unwrap();
+        assert!(packaged.contains("/etc/config/uniwrt"), "{packaged}");
+        assert!(packaged.contains("opkg upgrade uniwrt"), "{packaged}");
+        assert_eq!(Updater::blocked("1.2.3", false, true, None), None);
+        assert_eq!(
+            Updater::blocked("1.2.3", false, true, Some(Package::Apk)),
+            None
+        );
     }
 
     #[tokio::test]

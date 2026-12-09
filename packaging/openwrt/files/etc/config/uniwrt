@@ -11,7 +11,8 @@ config uniwrt 'main'
 	# The nodes' syslog; 'off' to turn the receiver off.
 	option syslog_listen '0.0.0.0:5514'
 	option log 'info'
-	# 'off' leaves upgrades to the package manager (D-123, D-164).
+	# 'off' leaves upgrades to the package manager (D-123, D-164); a release the controller
+	# installed itself runs on until the package is as new.
 	option self_upgrade 'on'
 	# More names for its HTTPS certificate, such as a DNS name of the gateway.
 	#list tls_name 'gateway.home.arpa'

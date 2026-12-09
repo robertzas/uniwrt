@@ -29,7 +29,7 @@ Each night, in that one-hour window and while no job runs, the controller instal
 
 From uniwrt 1.0 on, every 1.x release upgrades in place from any earlier 1.x, keeping your data, and site files and backups from 1.0 on restore on any later 1.x. Automatic installs stay within the major version you run: a 2.0 waits for you to install it.
 
-A controller can't install releases when it is a development build, runs in demo mode, or was started with `--self-upgrade off` (`UNIWRT_SELF_UPGRADE=off`). The card says which. Then update the container image instead (see [Install and first start](install.md)).
+A controller can't install releases when it is a development build, runs in demo mode, or was started with `--self-upgrade off` (`UNIWRT_SELF_UPGRADE=off`). The card says which. Then update the container image instead (see [Install and first start](install.md)). On an OpenWrt gateway with `option self_upgrade 'off'`, upgrade the package instead (`apk update && apk upgrade uniwrt`, or `opkg update && opkg upgrade uniwrt`); a release the controller installed before keeps running until the package is as new. An install also needs room in the data directory, about 80 MB; when there isn't enough, it stops before it changes anything and says how much is missing.
 
 ## Firmware
 

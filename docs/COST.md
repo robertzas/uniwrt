@@ -10,6 +10,7 @@ One row per work package, appended at its checkpoint (AGENTS.md, session protoco
 | 2026-12-08 | M10.3c1 | opus-5.5 | 356 | 17.4M | 98% | 89k | $7.39 | /clear |
 | 2026-12-09 | BTM lab flake (one-off: 7 CI repro runs, local lab down) | opus-5.5 | 375 | 34.5M | 98% | 288.5k | $18.86 | /clear |
 | 2026-12-09 | M10.3c2 | opus-5.5 | 507 | 41.8M | 98% | 260.8k | $19.82 | /clear |
+| 2026-12-09 | M10.3c3 | opus-5.5 | 255 | 15.9M | 96% | 239.4k | $12.44 | /clear |
 
 - Take the numbers from `just cost` at the checkpoint (the newest session transcript; it needs the token-optimization plugin, 0.4.1 or later). Prompt tokens are input + cache writes + cache reads; Cached is the reads' share.
 - A session that spans several WPs gets one row per WP: subtract the previous row's session totals.

@@ -6,7 +6,11 @@
 # until its key is trusted, and a package that doesn't match its index is refused; an install
 # from the feed starts the service, which answers its health check; a changed setting restarts it
 # there; an upgrade from the feed keeps it running and enabled; removal stops and disables it and
-# keeps its data.
+# keeps its data. With a release build (a development build serves without the launcher), the
+# launcher under procd (M10.3c3): a staged release's trial is confirmed; the launcher killed
+# outright takes its controller along and procd starts both again; a stop stops both;
+# self-upgrade off keeps the staged release running; a trial without room to copy the database
+# is rejected unstarted while the confirmed release runs on. /opt/uniwrt is a small tmpfs.
 # Usage: scripts/test-package.sh BIN_DIR [image…]   (BIN_DIR holds uniwrt-amd64 and uniwrt-arm64)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -71,6 +75,68 @@ until_on() {
 feed() { printf "$use_feed" "$1"; }
 # The pid procd runs the service as, or nothing.
 pid() { on "ubus call service list '{\"name\":\"uniwrt\"}' | jsonfilter -e '@.uniwrt.instances.instance1.pid'" 2>/dev/null || true; }
+# PID: the first child of that process, or nothing.
+child() { on "grep -l '^PPid:[[:space:]]*$1\$' /proc/[0-9]*/status 2>/dev/null | head -n 1 | cut -d/ -f3" || true; }
+# PID: the binary that process runs.
+exe() { on "readlink /proc/$1/exe" 2>/dev/null || true; }
+# PID: waits until procd runs the service as another process.
+until_restarted() {
+  for _ in $(seq 120); do
+    [[ -n $(pid) && $(pid) != "$1" ]] && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+# The launcher under procd (D-123, M10.3c3), once the service listens on 8081. 99.0.0 and 99.0.1
+# are copies of the package's binary, staged as the controller would stage newer releases.
+launcher_checks() {
+  local health='/usr/bin/uniwrt healthcheck --http-listen 127.0.0.1:8081' state=/opt/uniwrt/bin/state.json
+  local launcher controller
+  on "mkdir -p /opt/uniwrt/bin && cp /usr/bin/uniwrt /opt/uniwrt/bin/uniwrt-99.0.0 &&
+    echo '{\"trial\": \"99.0.0\"}' >$state && /etc/init.d/uniwrt restart"
+  until_on "grep -q '\"current\": \"99.0.0\"' $state" 480 || fail "the staged release's trial wasn't confirmed"
+  until_on "$health" || fail "no health on the staged release"
+  launcher=$(pid)
+  controller=$(child "$launcher")
+  [[ -n $controller && $(exe "$controller") == /opt/uniwrt/bin/uniwrt-99.0.0 ]] ||
+    fail "the launcher doesn't run the staged release"
+
+  # Killed outright: its controller follows it, and procd starts both again.
+  on "kill -9 $launcher"
+  until_on "[ ! -e /proc/$controller ] || grep -q '^State:[[:space:]]*Z' /proc/$controller/status" 20 ||
+    fail "the controller outlived its launcher"
+  until_restarted "$launcher" || fail "procd didn't start the launcher again"
+  until_on "$health" || fail "no health after procd started the launcher again"
+
+  # A stop stops both.
+  on '/etc/init.d/uniwrt stop'
+  until_on '! pidof uniwrt uniwrt-99.0.0' 40 || fail "a stop left a process"
+  on '/etc/init.d/uniwrt start'
+  until_on "$health" || fail "no health after a start"
+
+  # Self-upgrade off: no more installs, but the release installed while it was on runs on.
+  launcher=$(pid)
+  on 'uci set uniwrt.main.self_upgrade=off && uci commit uniwrt && /etc/init.d/uniwrt reload'
+  until_restarted "$launcher" || fail "turning self-upgrade off didn't restart it"
+  until_on "$health" || fail "no health with self-upgrade off"
+  [[ $(exe "$(child "$(pid)")") == /opt/uniwrt/bin/uniwrt-99.0.0 ]] ||
+    fail "self-upgrade off didn't keep the installed release"
+  on 'uci set uniwrt.main.self_upgrade=on && uci commit uniwrt && /etc/init.d/uniwrt reload'
+
+  # A trial without room for the database's copy: rejected unstarted, 99.0.0 runs on.
+  on "cp /usr/bin/uniwrt /opt/uniwrt/bin/uniwrt-99.0.1 &&
+    sed -i 's/\"trial\": null/\"trial\": \"99.0.1\"/' $state &&
+    free=\$(df -k /opt/uniwrt | awk 'NR == 2 { print \$4 }') &&
+    dd if=/dev/zero of=/opt/uniwrt/filler bs=1024 count=\$((free - 8192)) 2>/dev/null &&
+    /etc/init.d/uniwrt restart"
+  until_on "grep -q 'be copied before its trial' $state" 60 || fail "a trial without room wasn't rejected"
+  until_on "$health" || fail "no health after a trial without room"
+  [[ $(exe "$(child "$(pid)")") == /opt/uniwrt/bin/uniwrt-99.0.0 ]] ||
+    fail "the confirmed release didn't run on after a trial without room"
+  on 'rm -f /opt/uniwrt/filler'
+  echo "the launcher's checks passed"
+}
 
 for image in "${images[@]}"; do
   echo "== $image"
@@ -91,7 +157,8 @@ for image in "${images[@]}"; do
     from_feed='apk add uniwrt' upgrade='apk upgrade uniwrt' installed='apk list --installed uniwrt'
     ;;
   esac
-  container=$(docker run -d --rm --network bridge --cap-add NET_ADMIN "$image" /sbin/init)
+  container=$(docker run -d --rm --network bridge --cap-add NET_ADMIN \
+    --tmpfs /opt/uniwrt:rw,exec,size=256m "$image" /sbin/init)
   until_on 'ubus call system board' 150 || fail "procd did not come up"
   docker cp "$pkgs/1/aarch64/$file" "$container:/tmp/aarch64-$file"
   for f in feed1 feed2 tampered; do docker cp "$pkgs/$f" "$container:/tmp/$f"; done
@@ -137,9 +204,15 @@ for image in "${images[@]}"; do
   until_on '/usr/bin/uniwrt healthcheck --http-listen 127.0.0.1:8081' || fail "no health after the upgrade"
   [[ $(on 'uci get uniwrt.main.http_listen') == 0.0.0.0:8081 ]] || fail "the upgrade lost the setting"
 
+  if [[ $(on '/usr/bin/uniwrt version --json | jsonfilter -e @.version') =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    launcher_checks
+  else
+    echo "the launcher's checks skipped: a development build"
+  fi
+
   # Removed: stopped, disabled, its files gone, its data kept.
   quiet_on "$remove" || fail "the removal failed"
-  until_on '! pidof uniwrt' 40 || fail "still running after the removal"
+  until_on '! pidof uniwrt uniwrt-99.0.0' 40 || fail "still running after the removal"
   on 'test ! -e /usr/bin/uniwrt && test ! -e /etc/init.d/uniwrt' || fail "files left after the removal"
   on '! ls /etc/rc.d | grep -q uniwrt' || fail "still enabled after the removal"
   on 'test -f /opt/uniwrt/master.key' || fail "the removal took the data"

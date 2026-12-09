@@ -11,6 +11,9 @@ use tokio::{process::Child, sync::mpsc, time::Instant};
 
 /// The variable that tells a controller it runs under the launcher (and may ask for a restart).
 pub(crate) const SUPERVISED: &str = "UNIWRT_SUPERVISED";
+/// The launcher's pid, so its child can tell whether the launcher died before the child asked
+/// to follow it ([`follow_launcher`]). Launchers before M10.3c3 don't set it.
+pub(crate) const LAUNCHER_PID: &str = "UNIWRT_LAUNCHER_PID";
 
 /// A blocking probe of the controller's health (`GET /api/v1/health` on loopback).
 pub(crate) type Probe = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -40,8 +43,36 @@ pub(crate) fn spawn(program: &Path, args: &[OsString]) -> std::io::Result<Child>
     tokio::process::Command::new(program)
         .args(args)
         .env(SUPERVISED, "1")
+        .env(LAUNCHER_PID, std::process::id().to_string())
         .kill_on_drop(true)
         .spawn()
+}
+
+/// In the supervised controller, before anything starts (M10.3c3): asks the kernel for a SIGTERM
+/// when the launcher dies, so the controller stops as it does on any SIGTERM instead of keeping
+/// the ports and the database without a launcher (procd kills a launcher that outlives its stop
+/// timeout, the OOM killer may pick one; a launcher started next would then find the ports
+/// taken). The kernel sends it when the launcher's thread that started the child ends, so the
+/// launcher runs on one thread. Fails when the launcher died before: the controller would run
+/// orphaned.
+pub(crate) fn follow_launcher() -> anyhow::Result<()> {
+    if std::env::var_os(SUPERVISED).is_none() {
+        return Ok(());
+    }
+    if let Err(err) = rustix::process::set_parent_process_death_signal(Some(Signal::TERM)) {
+        tracing::warn!(error = %err, "cannot ask to be stopped with the launcher");
+        return Ok(());
+    }
+    let launcher = std::env::var(LAUNCHER_PID)
+        .ok()
+        .and_then(|pid| pid.parse::<i32>().ok());
+    let parent = Pid::as_raw(rustix::process::getppid());
+    match launcher {
+        Some(launcher) if launcher != parent => {
+            anyhow::bail!("the launcher (pid {launcher}) stopped before the controller started")
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Sends `signal` to the child, if it still runs.

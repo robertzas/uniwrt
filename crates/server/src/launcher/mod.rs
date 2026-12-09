@@ -14,10 +14,20 @@
 //! - **Installs** ([`Updater`], M7.1b2): the controller's side of an upgrade: the release
 //!   staged and verified, run once, named the trial, then the restart request ([`Restart`]).
 //!   A restart asked for while a stop signal came is a stop.
-//! - **Not supervised:** a child (`UNIWRT_SUPERVISED` set), `--self-upgrade off`, demo mode and
-//!   development builds (their version isn't `X.Y.Z`) serve directly.
+//! - **Self-upgrade off** (`--self-upgrade off`, a package manager's binary; M10.3c3): no
+//!   installs and no trials, but a binary installed while it was on and newer than the image's
+//!   still runs under the launcher (the database may be too new for the image's), until an
+//!   image as new or newer replaces it; without one, `serve` runs directly.
+//! - **Not supervised:** a child (`UNIWRT_SUPERVISED` set), demo mode and development builds
+//!   (their version isn't `X.Y.Z`) serve directly.
+//! - **Under procd** (the OpenWrt package, D-164): procd stops the launcher, which stops its
+//!   child; a launcher killed outright takes its child along ([`follow_launcher`]), so procd's
+//!   respawn finds the ports free. Room for an install and for the trial's copy of the database
+//!   is checked first (`room`): a gateway's overlay is small.
 
 mod child;
+mod package;
+mod room;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -33,8 +43,8 @@ use tokio::{
 };
 use uniwrt_firmware::Version;
 
-pub(crate) use child::SUPERVISED;
 use child::{Gate, Probe, Timing};
+pub(crate) use child::{SUPERVISED, follow_launcher};
 pub(crate) use state::{Bin, State};
 pub(crate) use update::{Restart, Updater};
 
@@ -48,7 +58,11 @@ pub(crate) fn run(args: ServeArgs) -> anyhow::Result<u8> {
     let builtin = build_info::VERSION.parse::<Version>().ok();
     let supervised = std::env::var_os(SUPERVISED).is_some();
     match builtin {
-        Some(builtin) if args.self_upgrade && !args.demo && !supervised => {
+        Some(builtin)
+            if !args.demo
+                && !supervised
+                && (args.self_upgrade || keeps_staged(&args.data_dir, builtin)) =>
+        {
             logging::init(&args.log)?;
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -58,6 +72,22 @@ pub(crate) fn run(args: ServeArgs) -> anyhow::Result<u8> {
         }
         _ => serve::run(args),
     }
+}
+
+/// With self-upgrade off: whether a binary installed while it was on still runs (confirmed and
+/// newer than the image's). Clears what no longer applies, as the launcher does.
+fn keeps_staged(data_dir: &std::path::Path, builtin: Version) -> bool {
+    let Ok(data) = std::path::absolute(data_dir) else {
+        return false;
+    };
+    let bin = Bin::new(&data);
+    let mut state = bin.load();
+    let before = state.clone();
+    let staged = bin.choose(&mut state, builtin, false).staged.is_some();
+    if state != before {
+        let _ = bin.save(&state);
+    }
+    staged
 }
 
 async fn supervise(args: &ServeArgs, builtin: Version) -> anyhow::Result<u8> {
@@ -73,6 +103,7 @@ async fn supervise(args: &ServeArgs, builtin: Version) -> anyhow::Result<u8> {
         args: std::env::args_os().skip(1).collect(),
         probe,
         timing: Timing::DEFAULT,
+        trials: args.self_upgrade,
     };
     supervisor.run(forward_signals()?).await
 }
@@ -106,19 +137,28 @@ pub(crate) struct Supervisor {
     pub(crate) args: Vec<OsString>,
     pub(crate) probe: Probe,
     pub(crate) timing: Timing,
+    /// Whether pending trials start (self-upgrade on).
+    pub(crate) trials: bool,
 }
 
 impl Supervisor {
     pub(crate) async fn run(&self, mut signals: mpsc::Receiver<Signal>) -> anyhow::Result<u8> {
         loop {
             let mut state = self.bin.load();
-            let choice = self.bin.choose(&mut state, self.builtin);
+            let choice = self.bin.choose(&mut state, self.builtin, self.trials);
             if choice.trial && state.snapshot != state.trial {
                 // Before the trial's first start only: a later start finds the database it
                 // may already have migrated.
-                self.bin
-                    .snapshot()
-                    .context("cannot copy the database before the trial")?;
+                if let Err(why) = self.bin.snapshot() {
+                    // Not started: nothing to put back.
+                    state.snapshot = None;
+                    self.failed(
+                        &mut state,
+                        choice.version,
+                        format!("the database couldn't be copied before its trial: {why}"),
+                    );
+                    continue;
+                }
                 state.snapshot.clone_from(&state.trial);
             }
             self.save(&state);

@@ -173,7 +173,8 @@ The controller starts as soon as it is installed and at every boot. Open `https:
 
 Its settings are in `/etc/config/uniwrt`: the data directory (`/opt/uniwrt`), the listen addresses of the [ports](#ports), the log level, self-upgrade and extra names for its certificate. After a change, run `uci commit uniwrt && /etc/init.d/uniwrt reload`. Your changes survive an upgrade of the package.
 
-- **Upgrade:** `apk upgrade uniwrt`, or `opkg update && opkg upgrade uniwrt`. The feed holds the last three releases.
+- **Upgrade:** the controller updates itself from the **Updates** page, as anywhere else (see [Updates](updates.md)), or the package manager does: `apk upgrade uniwrt`, or `opkg update && opkg upgrade uniwrt`. The feed holds the last three releases. Whichever is newer runs: a package as new as the release the controller installed replaces it. To leave upgrades to the package manager, set `option self_upgrade 'off'`; a release the controller installed before keeps running until the package catches up.
+- **Room:** a self-update needs about 80 MB free in `/opt/uniwrt` (the download, the new binary and a copy of the database, plus 16 MB to spare). With less, the install stops before it changes anything and says how much is missing: free some room, or point `data_dir` at a USB disk (copy `/opt/uniwrt` there first, with the controller stopped).
 - **Remove:** `apk del uniwrt` or `opkg remove uniwrt` stops the controller and keeps its data. Delete `/opt/uniwrt` as well to remove the data.
 
 The controller adopts the gateway it runs on in one step: the setup wizard offers it first (*Runs this controller*), and so does the **Devices** page until it is adopted. It logs in over loopback with its own key, so there is no password to type and no host key to compare. If dropbear answers only on one network (its `Interface` or `DirectInterface` option) or on a port from 1024 up, the controller says so; change that in `/etc/config/dropbear` first.
