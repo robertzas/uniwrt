@@ -15,7 +15,6 @@
 - Environment notes for the owner's machine (toolchain, the docker wrapper, the Wi-Fi lab, local-only failures, visual checks): `docs/dev/ENVIRONMENT.md`. Read it before running containers, labs, e2e or screenshots locally.
 - Known gaps, untested paths and flakes, one section per area: `docs/FOLLOWUPS.md`. Read only the sections the WP touches.
 - CodeQL doesn't gate the release: look at new alerts at each checkpoint (`gh api repos/robertzas/uniwrt/code-scanning/alerts?state=open`).
-- Dependabot #43 (web group) was red on `agent` at this checkpoint: look again at the next WP's finish (D-030).
 
 ## Session log (newest first; keep ≤ 5 entries)
 - 2026-12-09 — M11.1a2 done, so M11.1a. Found: the networks import took `wanl<id>` for a LAN (it's static on `br-lan.<vid>`); render leaves a static uplink's DNS off the AP, so the import keeps the base's. No owner question.
