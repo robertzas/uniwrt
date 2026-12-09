@@ -136,11 +136,12 @@ check_wpad_swap() {
   fail "$node" 'the job succeeded, but the node still reports the basic wpad after 3 minutes'
 }
 
-# D-137 (FOLLOWUPS.md, Wake-on-LAN & restarts): the reboot job restarts a node and sees it back.
+# D-137 (FOLLOWUPS.md, Wake-on-LAN & restarts): the reboot job restarts a node and sees it back
+# (not the gateway the controller runs on: local-reboot).
 check_reboot() {
   needs_api || return 0
-  local node job result start nodes
-  mapfile -t nodes < <(up_nodes)
+  local node job result start nodes=()
+  for node in $(up_nodes); do [[ ${N_LOCAL[$node]-} == 1 ]] || nodes+=("$node"); done
   node=$(choose 'Which node restarts (best: an access point)?' "${nodes[@]}") || {
     skip - 'no node chosen'
     return

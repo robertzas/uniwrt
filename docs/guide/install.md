@@ -181,6 +181,33 @@ The controller adopts the gateway it runs on in one step: the setup wizard offer
 
 It starts in observe mode, like every device; turn management on from its Config tab. Over loopback the controller always reaches its own router, so each apply that changes the gateway proves your LAN still works: it logs in to your other adopted devices again, or, with none, pings your browser's address or another host on the LAN that answered before the change, and rolls back if nothing answers. With no access point adopted and nothing on the LAN answering pings, the review refuses the change and says so. Restarting the gateway works from the controller too: the controller stops with it, and when both are back it finishes the restart (the page reconnects by itself). Restoring one of the gateway's backups proves the LAN the same way an apply does. Upgrading its firmware works from the controller too, alone or last in a rollout: the controller stops for the flash (the page loses its connection for several minutes), and when the gateway is back on its new firmware it starts again, puts its own package back from the feed if the image lacks it (the gateway needs internet then), and finishes the upgrade. It checks first that sysupgrade keeps its files: with a data directory other than `/opt/uniwrt`, add its `uniwrt.db`, `master.key` and `bin/` files to `/etc/sysupgrade.conf`.
 
+### Upgrade the gateway's firmware by hand
+
+The controller upgrades the gateway it runs on by itself (above). To flash it yourself instead, stop the controller first: sysupgrade copies the controller's database into its backup, and only a stopped controller leaves it whole.
+
+- **With sysupgrade:**
+
+  ```sh
+  /etc/init.d/uniwrt stop
+  sysupgrade /tmp/<image>.bin
+  ```
+
+- **With owut** (an image with your packages, built by ASU): no OpenWrt feed carries `uniwrt`, so leave it out of the build. The controller stays stopped while ASU builds the image, a few minutes.
+
+  ```sh
+  /etc/init.d/uniwrt stop
+  owut upgrade --remove uniwrt
+  ```
+
+If either stops before it flashes, start the controller again: `/etc/init.d/uniwrt start`.
+
+sysupgrade keeps the controller's program, settings and data, and the feed's key and line, so the controller starts again with the new firmware. Then put its package back, so that the package manager knows it again and upgrades it:
+
+- 25.12: `apk update && apk add uniwrt`
+- 24.10: `opkg update && opkg install --force-overwrite uniwrt` (without `--force-overwrite`, opkg won't write over the kept files)
+
+Moving from 24.10 to 25.12, add the feed for apk first, as in [Add the feed and install](#add-the-feed-and-install). sysupgrade's backup sits in RAM and holds the controller's database and program (about 40 MB each): `df -h /tmp` should show room for the image and half of what `sysupgrade -l` lists.
+
 ## Create the admin account
 
 uniwrt has no default password. A controller that starts with no users opens a setup window for 10 minutes. Its log says so: `no users yet: create the admin in the web UI within 10 minutes`.

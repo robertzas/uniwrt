@@ -11,9 +11,11 @@ hw_die() {
 }
 
 # The nodes, by name: address, SSH port, role, mode, controller id, release, model, adoption
-# time (Unix seconds) and whether it runs the basic wpad. NODES keeps their order.
+# time (Unix seconds), whether it runs the basic wpad, and whether the controller runs on it
+# (D-166: the controller reaches it over loopback, this run at --gateway-host). NODES keeps
+# their order.
 NODES=()
-declare -A N_HOST=() N_PORT=() N_ROLE=() N_MODE=() N_ID=() N_VERSION=() N_MODEL=() N_ADOPTED=() N_BASIC_WPAD=()
+declare -A N_HOST=() N_PORT=() N_ROLE=() N_MODE=() N_ID=() N_VERSION=() N_MODEL=() N_ADOPTED=() N_BASIC_WPAD=() N_LOCAL=()
 
 # add_node NAME HOST [ROLE] [PORT]
 add_node() {
@@ -27,7 +29,25 @@ add_node() {
   N_MODEL[$1]=''
   N_ADOPTED[$1]=''
   N_BASIC_WPAD[$1]=''
+  N_LOCAL[$1]=''
 }
+
+# url_host URL: the host of an http(s) URL, without brackets or port.
+url_host() {
+  local host=${1#*://}
+  host=${host%%/*}
+  host=${host##*@}
+  if [[ $host == \[* ]]; then
+    host=${host#[}
+    host=${host%%]*}
+  else
+    host=${host%:*}
+  fi
+  printf '%s\n' "$host"
+}
+
+# is_loopback HOST
+is_loopback() { [[ $1 == localhost || $1 == ::1 || $1 =~ ^127\. ]]; }
 
 # sq VALUE: VALUE single-quoted for a POSIX shell.
 sq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }

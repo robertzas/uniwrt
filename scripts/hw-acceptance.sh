@@ -9,6 +9,8 @@
 # usage: scripts/hw-acceptance.sh [option…]
 #   --controller URL   the controller (default $HW_CONTROLLER, else https://127.0.0.1:8443), signed
 #                      in as --user NAME (default $HW_USER, else admin) with $HW_PASSWORD or a prompt
+#   --gateway-host H   where this machine reaches the gateway the controller runs on, when it
+#                      runs on one (D-166; default: the host of --controller)
 #   --cacert FILE      verify the controller's certificate against FILE (Settings → Certificate's
 #                      local CA) instead of not checking it
 #   --no-api           without the controller: only the nodes given by --node, no controller checks
@@ -24,7 +26,7 @@
 # shellcheck disable=SC2034,SC2004 # the globals and associative arrays are lib.sh's, read by the parts
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-for part in lib read wifi clients change controller; do
+for part in lib read wifi clients change controller gateway; do
   # shellcheck source=/dev/null # the parts, in scripts/hw-acceptance/
   source "$here/hw-acceptance/$part.sh"
 done
@@ -59,17 +61,27 @@ CATALOG=(
   "wpad-swap|change|the wpad swap on a meshed access point|D-089"
   "reboot|change|the reboot job restarts a node and sees it back|D-137"
   "retrust|change|a node whose host key changed is re-trusted, keeping its mode|D-154"
+  "local-ssh|read|on the controller's gateway, SSH bound to the LAN keeps a server on lo too|D-166 (c2)"
+  "local-launcher|read|procd runs the package's launcher, which runs the controller|D-166 (c3)"
+  "local-keep|read|sysupgrade -l keeps the controller's files, not its caches|D-166 (c4b)"
+  "local-room|change|a copy of the binary measures the overlay against the room check|D-166 (c3)"
+  "local-backup|change|sysupgrade's backup in /tmp against the upgrade's estimate|D-166 (c4b)"
+  "local-kill|change|the launcher killed outright takes its controller along; procd starts both|D-166 (c3)"
+  "local-reboot|change|restarting the controller's gateway: the job resumes when both are back|D-166 (c4a)"
+  "local-upgrade|change|flashing the controller's gateway: the job resumes, the package is reinstalled|D-166 (c4b)"
 )
 
 controller=${HW_CONTROLLER:-https://127.0.0.1:8443}
 user=${HW_USER:-admin}
 out_dir=data/hw-acceptance
+gateway_host=''
 read_only='' only='' expect=4 no_api=''
 nodes_given=()
 while (($#)); do
   case $1 in
   --controller) controller=$2 && shift ;;
   --user) user=$2 && shift ;;
+  --gateway-host) gateway_host=$2 && shift ;;
   --cacert) HW_CURL_TLS=(--cacert "$2") && shift ;;
   --no-api) no_api=1 ;;
   --node) nodes_given+=("$2") && shift ;;
@@ -114,12 +126,18 @@ else
     hw_die "cannot sign in to $HW_API as $user"
   unset password
   version=$(api GET /health | jq -r '.version // empty' 2>/dev/null || true)
-  while IFS=$'\t' read -r name host port role mode id ver model adopted basic; do
+  while IFS=$'\t' read -r name host port role mode id ver model adopted basic local; do
     name=$(key "$name")
+    if [[ $local == true ]]; then
+      # The controller reaches its own gateway over loopback; this machine needs its LAN address.
+      host=${gateway_host:-$(url_host "$HW_API")}
+      ! is_loopback "$host" || hw_die "the controller runs on its gateway: give --gateway-host, its address on your network"
+    fi
     add_node "$name" "$host" "$role" "$port"
     N_MODE[$name]=$mode N_ID[$name]=$id N_VERSION[$name]=$ver N_MODEL[$name]=$model
     N_ADOPTED[$name]=$adopted N_BASIC_WPAD[$name]=$basic
-  done < <(api GET /nodes | jq -r '.[] | [.name, .host, 22, .role, .mode, .id, (.version // ""), (.model // ""), "", .basic_wpad] | @tsv')
+    [[ $local != true ]] || N_LOCAL[$name]=1
+  done < <(api GET /nodes | jq -r '.[] | [.name, .host, 22, .role, .mode, .id, (.version // ""), (.model // ""), "", .basic_wpad, (.local // false)] | @tsv')
   # The port and the adoption time are in each node's record.
   for node in "${NODES[@]}"; do
     detail=$(api GET "/nodes/${N_ID[$node]}")

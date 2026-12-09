@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 here=scripts
 HW_WORK=$(mktemp -d)
 trap 'rm -rf "$HW_WORK"' EXIT
-for part in lib read wifi clients change controller; do
+for part in lib read wifi clients change controller gateway; do
   # shellcheck source=/dev/null # the parts, in scripts/hw-acceptance/
   source "$here/hw-acceptance/$part.sh"
 done
@@ -75,6 +75,63 @@ eq 'sec 153/80' "$(sec_offset 153 80)" '-1'
 # The partner's carrier log: lan1 dropped for 9 s, eth0 never.
 eq 'carrier_drops' "$(printf '%s\n' '100 eth0=1 lan1=1' '101 eth0=1 lan1=0' '110 eth0=1 lan1=1' | carrier_drops)" 'lan1 9'
 eq 'no drop' "$(printf '%s\n' '100 lan1=0' '101 lan1=1' | carrier_drops)" ''
+
+# The controller's address, for the gateway it runs on.
+eq 'url_host' "$(url_host https://192.168.1.1:8443/)" '192.168.1.1'
+eq 'url_host name' "$(url_host https://gw.home.arpa)" 'gw.home.arpa'
+eq 'url_host v6' "$(url_host 'https://[fd00::1]:8443')" 'fd00::1'
+if ! is_loopback 127.0.0.1 || is_loopback 192.168.1.1; then eq 'is_loopback' no yes; fi
+
+# The controller's own gateway: its dropbear servers, as procd lists them (shortened).
+binds=$(dropbear_binds <<<'{"dropbear":{"instances":{
+  "instance1":{"running":true,"command":["/usr/sbin/dropbear","-F","-P","/var/run/dropbear.1.pid","-p","22","-K","300","-T","3","-l","br-lan"]},
+  "instance2":{"running":true,"command":["/usr/sbin/dropbear","-F","-p","22","-l","lo"]},
+  "instance3":{"running":true,"command":["/usr/sbin/dropbear","-F","-p","2222"]}}}}' | paste -sd' ')
+eq 'dropbear_binds' "$binds" 'br-lan lo *'
+eq 'ssh ok' "$(local_ssh_verdict 'br-lan lo' 'SSH-2.0-')" ''
+eq 'ssh no lo' "$(local_ssh_verdict 'br-lan' 'SSH-2.0-')" 'no server bound to lo'
+eq 'ssh unbound' "$(local_ssh_verdict '* lo' '')" 'no server bound to the management network;loopback answers nothing, not SSH'
+
+# The launcher under procd.
+eq 'launcher' "$(launcher_verdict '812|/usr/bin/uniwrt|830|/opt/uniwrt/bin/uniwrt-1.0.1')" \
+  'pass procd → launcher /usr/bin/uniwrt (812) → controller /opt/uniwrt/bin/uniwrt-1.0.1 (830)'
+eq 'no launcher' "$(launcher_verdict '812|/usr/bin/uniwrt||')" 'fail no launcher: /usr/bin/uniwrt serves by itself (a development build?)'
+eq 'no service' "$(launcher_verdict none)" 'fail procd runs no uniwrt instance'
+
+# What sysupgrade keeps.
+keep=$(printf '%s\n' 'dir /opt/uniwrt' 'have /opt/uniwrt/bin/state.json' 'have /opt/uniwrt/bin/uniwrt-1.0.1' \
+  'keep 4 /etc/config/uniwrt' 'keep 9000 /opt/uniwrt/uniwrt.db' 'keep 1 /opt/uniwrt/master.key' 'keep 1 /etc/init.d/uniwrt' \
+  'keep 40000 /usr/bin/uniwrt' 'keep 1 /opt/uniwrt/bin/state.json' 'keep 40000 /opt/uniwrt/bin/uniwrt-1.0.1' 'tmp 90000')
+eq 'keep ok' "$(keep_verdict /opt/uniwrt <<<"$keep")" ''
+eq 'keep missing' "$(grep -v 'uniwrt-1.0.1$' <<<"$keep" | sed '/^have/d; /state.json/d' | grep -v '^keep 1 /opt/uniwrt/master.key' |
+  sed '$a have /opt/uniwrt/bin/state.json' | keep_verdict /opt/uniwrt)" 'not kept: /opt/uniwrt/bin/state.json /opt/uniwrt/master.key'
+eq 'keep caches' "$(printf '%s\n' "$keep" 'keep 9 /opt/uniwrt/backups/b' | keep_verdict /opt/uniwrt)" 'caches kept: /opt/uniwrt/backups/b'
+
+# Room and backup measurements.
+eq 'room ubifs' "$(room_verdict $((40 << 20)) 60000 40000 ubifs)" \
+  'pass ubifs: a 40 MB binary took 48% of its size in the free space df and statvfs show (the room check errs toward refusing)'
+eq 'room short' "$(room_verdict $((40 << 20)) 60000 10000 jffs2 | cut -d' ' -f1-8)" 'fail jffs2: a 40 MB binary took 122%'
+eq 'backup ok' "$(backup_verdict 90000 120000 30000 | cut -d' ' -f1-9)" 'pass the backup took 29 MB, the estimate 43'
+eq 'backup over' "$(backup_verdict 90000 120000 50000 | cut -d' ' -f1)" 'fail'
+
+# The images on offer for the gateway: ASU's only while it answers.
+catalog='{"error":null,"uploads":[{"sha256":"ab12","name":"own.bin"}],"nodes":[{"node":1,"offers":[{"release":"25.12.1","profile":"x"},{"release":"26.1.0","profile":null}],"uploads":["ab12"]},{"node":2,"offers":[],"uploads":[]}]}'
+eq 'upgrade_options' "$(upgrade_options 1 <<<"$catalog" | paste -sd,)" 'asu 25.12.1,official 25.12.1,upload ab12 own.bin'
+eq 'upgrade_options no ASU' "$(jq -c '.error = "off"' <<<"$catalog" | upgrade_options 1 | paste -sd,)" 'official 25.12.1,upload ab12 own.bin'
+
+# Waiting through the controller's own restart: requests fail while it is away, then the
+# resumed job ends.
+# shellcheck disable=SC2329 # the stand-ins are called by job_wait_away
+if ! (
+  api() {
+    echo x >>"$HW_WORK/calls"
+    (($(wc -l <"$HW_WORK/calls") > 2)) && echo '{"state":"succeeded"}'
+  }
+  sleep() { :; }
+  hw_log() { :; }
+  job_wait_away 7 60 >/dev/null
+); then eq 'job_wait_away' failed succeeded; fi
+eq 'job_wait_away polled through' "$(wc -l <"$HW_WORK/calls")" 3
 
 # The run without a terminal: nodes it can't reach fail `reach`, the rest skip, nothing asks.
 run_out=$(HW_SSH='false' scripts/hw-acceptance.sh --no-api --node gw=192.0.2.1:gateway --out "$HW_WORK/out" \
