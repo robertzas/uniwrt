@@ -10,12 +10,13 @@ function power(dbm: number | null): TxPower {
 
 /**
  * The site's document following the band's plan (features/wifi.md, RF planner: Apply; D-112):
- * the band's entries replaced by every radio the controller may change (observed ones keep what
- * they run, so they aren't stored), and the mesh's channel and width from its group. Where the
+ * the band's entries replaced by every radio the controller may change (observed ones and a
+ * backup line's Wi-Fi client keep what they run, so they aren't stored), and the mesh's channel
+ * and width from its group. Where the
  * plan has no mesh radio (all down), the mesh keeps the channel stored before.
  */
 export function withBandPlan(config: SiteConfig, plan: BandPlan): SiteConfig {
-  const ours = plan.radios.filter((r) => !r.reasons.some((reason) => reason.kind === "observed"));
+  const ours = plan.radios.filter(movable);
   const radios: PlannedRadio[] = [
     ...config.radio.plan.radios.filter((r) => r.band !== plan.band),
     ...ours.map((r) => ({
@@ -44,5 +45,10 @@ export function withBandPlan(config: SiteConfig, plan: BandPlan): SiteConfig {
 
 /** Whether the plan has a radio the controller may change. */
 export function usable(plan: BandPlan): boolean {
-  return plan.radios.some((r) => !r.reasons.some((reason) => reason.kind === "observed"));
+  return plan.radios.some(movable);
+}
+
+/** Whether the controller may change the radio (it isn't kept as it runs). */
+function movable(radio: BandPlan["radios"][number]): boolean {
+  return !radio.reasons.some((reason) => reason.kind === "observed" || reason.kind === "uplink");
 }

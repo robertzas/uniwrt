@@ -235,6 +235,9 @@ pub enum StepName {
     Settle,
     /// Apply the WAN's change last, in its own transaction (D-081).
     Wan,
+    /// Take the backup lines off their access points, once the WAN step has taken them out of
+    /// the gateway's mwan3 (D-169).
+    Lines,
     /// Move the radios whose channel or width alone changes, one node at a time: by a channel
     /// switch where they can, else a reload (D-113).
     Channels,

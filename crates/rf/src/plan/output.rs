@@ -106,6 +106,8 @@ pub enum Reason {
     PinnedPower,
     /// Its node is in observe mode, or the site doesn't manage its Wi-Fi: it keeps what it runs.
     Observed,
+    /// It carries a backup line's Wi-Fi client (D-169): it keeps the channel the upstream sets.
+    Uplink,
     /// It carries the mesh, so it takes the channel of the band's `radios` mesh radios.
     MeshGroup { radios: u16 },
     /// Its pin differs from the mesh's, which follows another mesh radio's pin.

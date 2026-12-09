@@ -8,6 +8,8 @@ use uniwrt_model::{
     rf::DfsPolicy,
     site::{
         SiteConfig,
+        gateway::BackupProto,
+        lines::{ApLine, Uplink, UplinkSecurity},
         node::{ManagedPackage, NodeConfig, RadioOverride},
         wireless::{Channel, TxPower},
     },
@@ -17,7 +19,7 @@ use uniwrt_model::{
 use super::{Gathered, Sources, gather};
 use crate::{
     build::tests::{built, facts, iface, radio, scan},
-    plan::{Reason, plan},
+    plan::{Reason, nightly::movable, plan},
 };
 
 const ONE: NodeId = NodeId::new(1);
@@ -266,4 +268,53 @@ fn channels_and_widths_the_band_hasn_t_are_left_out() {
     assert_eq!(one.channels.len(), 6);
     assert!(one.channels.iter().all(|c| c.number != 999));
     assert!(!one.widths.contains(&ChannelWidth::Mhz320));
+}
+
+#[test]
+fn a_line_s_wifi_client_keeps_the_channel_its_upstream_sets() {
+    // Node 1's second 5 GHz radio, beside the mesh's, carries a line's client (D-169).
+    let mut site = site(&[ONE]);
+    band_channel(&mut site, Band::G5, Channel::Fixed(44));
+    site.wan.lines.push(ApLine {
+        id: 1,
+        node: ONE,
+        vlan: 4093,
+        uplink: Uplink::Wifi {
+            band: Band::G5,
+            ssid: "Neighbour".to_owned(),
+            bssid: None,
+            security: UplinkSecurity::Open,
+            passphrase: None,
+        },
+        proto: BackupProto::Dhcp,
+    });
+    let mut tri = facts(1);
+    let mut high = radio(1, Band::G5, None);
+    high.name = "radio2".to_owned();
+    high.ifaces = vec![iface(WifiIfaceMode::Sta, "phy1-sta0", "02:01:00:00:00:09")];
+    let runs = (high.channel, high.width);
+    tri.radios.push(high);
+    let gathered = run(&site, &[(tri, NodeMode::Managed)]);
+    let pins: Vec<_> = gathered
+        .radios
+        .iter()
+        .map(|r| (r.radio.as_str(), r.uplink, r.observed, r.pin, r.pin_width))
+        .collect();
+    assert_eq!(
+        pins,
+        [
+            ("radio1", false, false, Some(44), None),
+            ("radio2", true, false, runs.0, runs.1)
+        ]
+    );
+    let planned = plan(&gathered.inputs());
+    let client = planned.bands[0]
+        .radios
+        .iter()
+        .find(|r| r.radio == "radio2")
+        .unwrap();
+    assert_eq!(client.reasons, [Reason::Uplink]);
+    assert!(!client.changed);
+    // The nightly optimizer and a saved plan leave it out.
+    assert!(!movable(client));
 }

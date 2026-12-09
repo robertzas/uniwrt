@@ -11,7 +11,8 @@
 //!   carries the mesh, the band's channel doesn't pin the radio that doesn't (as render keeps it
 //!   off the mesh's channel). A radio the controller may not change (its node in observe mode,
 //!   or its Wi-Fi not managed) is pinned to what it runs and `observed`; one that is down is
-//!   left out (it neither transmits nor can be changed).
+//!   left out (it neither transmits nor can be changed). So is the radio of a backup line's
+//!   Wi-Fi client (`uplink`, D-169), whose channel the upstream sets.
 //! - **Links:** the report's inter-node matrix, live mesh links marked.
 //! - **Heard:** the report's networks that aren't the site's own (lookalikes take air too), once
 //!   per node that heard them, as it heard them loudest.
@@ -190,8 +191,21 @@ fn plan_radio(
         mesh,
         clients: clients(facts, radio),
         observed: !managed,
+        uplink: false,
     };
-    if !managed {
+    // A line's Wi-Fi client follows the upstream's channel, which render leaves it on.
+    planned.uplink = managed
+        && site
+            .wan
+            .lines
+            .iter()
+            .filter(|line| line.node == node)
+            .filter_map(|line| {
+                let mesh = facts.radios.iter().find(|r| carries_mesh(r));
+                line.client_radio(&facts.radios, mesh.map(|r| r.name.as_str()))
+            })
+            .any(|client| client.name == radio.name);
+    if !managed || planned.uplink {
         let current = current?;
         planned.pin = Some(current.channel);
         planned.pin_width = Some(current.width);

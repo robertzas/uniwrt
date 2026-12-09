@@ -214,9 +214,13 @@ fn start(model: &Model<'_>, u: usize, costs: &[f32]) -> usize {
 fn reasons(model: &Model<'_>, i: usize, choice: Choice, power: &Power) -> Vec<Reason> {
     let radio = model.radios[i];
     let unit = &model.units[model.unit_of[i]];
-    if radio.observed {
+    if radio.observed || radio.uplink {
         // Pinned to what it runs: the pins are the controller's, not the site's.
-        let mut out = vec![Reason::Observed];
+        let mut out = vec![if radio.observed {
+            Reason::Observed
+        } else {
+            Reason::Uplink
+        }];
         if radio.mesh {
             out.push(Reason::MeshGroup {
                 radios: u16::try_from(unit.radios.len()).unwrap_or(u16::MAX),

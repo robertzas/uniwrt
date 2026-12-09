@@ -17,7 +17,7 @@ const GW: (NodeRole, &str) = (NodeRole::Gateway, "192.168.1.1");
 const AP: (NodeRole, &str) = (NodeRole::Ap, "192.168.1.21");
 
 /// A fleet holding its first revision.
-async fn applied(members: &[(NodeRole, &str)]) -> Fleet {
+pub(super) async fn applied(members: &[(NodeRole, &str)]) -> Fleet {
     let fleet = fleet(members).await;
     let job = fleet.apply().await;
     assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
@@ -25,7 +25,7 @@ async fn applied(members: &[(NodeRole, &str)]) -> Fleet {
 }
 
 /// Commits the head with `edit` on it.
-async fn edit(fleet: &Fleet, edit: impl FnOnce(&mut SiteConfig)) {
+pub(super) async fn edit(fleet: &Fleet, edit: impl FnOnce(&mut SiteConfig)) {
     let head = fleet.head().await;
     let mut site = head.config.clone();
     edit(&mut site);
@@ -75,7 +75,7 @@ fn gateway_commands(fleet: &Fleet, from: usize) -> Vec<String> {
         .collect()
 }
 
-fn step(job: &Job, name: StepName) -> StepState {
+pub(super) fn step(job: &Job, name: StepName) -> StepState {
     states(job)
         .into_iter()
         .find(|(step, _)| *step == name)

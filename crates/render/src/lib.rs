@@ -264,6 +264,7 @@ pub use self::{
     blocking::BYPASS_PREFIX as DNS_BYPASS_PREFIX,
     dropbear::{LOOPBACK as SSH_LOOPBACK, SshServers, is_loopback as is_ssh_loopback},
     firewall::seeded,
+    lines::TRANSIT as LINE_TRANSIT,
     mesh::MESH_IFACE,
     peer_conf::{PeerKeys, peer_conf},
     plan::{BAT, BRIDGE},

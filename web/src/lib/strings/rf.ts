@@ -198,6 +198,7 @@ export const rf = {
       pinned_width: "Width fixed for this radio",
       pinned_power: "Power fixed in the settings",
       observed: "Observe mode: kept as it runs",
+      uplink: "A backup line's Wi-Fi client: the upstream sets its channel",
       mesh_group: (others: number) =>
         `Shares the mesh's channel with ${others} other ${others === 1 ? "radio" : "radios"}`,
       pin_conflict: (radio: string) => `Its fixed channel yields to ${radio}'s, for the mesh`,

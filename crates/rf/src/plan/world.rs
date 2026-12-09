@@ -133,6 +133,7 @@ pub(super) fn radio(
         pin_width: None,
         tx_power: TxPower::Auto,
         observed: false,
+        uplink: false,
         mesh: false,
         clients: 0,
     }

@@ -33,6 +33,7 @@ use super::{
     ApplyTiming, address,
     address::Bridge,
     air::{self, Air},
+    line_off::{self, LineOff},
     mesh_change::{self, MeshChange},
     round::{Round, WAN_PACKAGES, bridge_ports, bridge_round, wan_last},
 };
@@ -86,6 +87,8 @@ pub(crate) struct Part {
     pub(crate) air: Option<Air>,
     /// The radios this transaction moves by a channel switch: it reloads nothing.
     pub(crate) live: Vec<String>,
+    /// Its line goes: the Lines round applies what this transaction leaves out (D-169).
+    pub(crate) line_off: Option<LineOff>,
 }
 
 impl Part {
@@ -107,7 +110,17 @@ impl Part {
             mesh: MeshChange::Same,
             air: None,
             live: Vec::new(),
+            line_off: None,
         }
+    }
+
+    /// Nothing to apply in any round.
+    fn nothing(&self) -> bool {
+        self.files.is_empty()
+            && self.services.is_empty()
+            && self.installs.is_none()
+            && self.air.is_none()
+            && self.line_off.is_none()
     }
 
     /// Nothing to apply, but an address to follow: an access point whose network renumbers
@@ -261,6 +274,7 @@ pub(crate) fn plan(
         Err(_) => {}
     }
     air::split(&rendered.packages, &current, report, &mut part);
+    line_off::defer(&current, &rendered.packages, report, &mut part);
     part.uplink = uplink;
     part.timeout = if uplink {
         timing.timer_uplink
@@ -270,11 +284,7 @@ pub(crate) fn plan(
     part.plan.timeout_s = u32::try_from(part.timeout.as_secs()).unwrap_or(u32::MAX);
     part.plan.action = if !part.plan.issues.is_empty() {
         PlanAction::Refused
-    } else if part.files.is_empty()
-        && part.services.is_empty()
-        && part.installs.is_none()
-        && part.air.is_none()
-    {
+    } else if part.nothing() {
         PlanAction::Unchanged
     } else {
         PlanAction::Change

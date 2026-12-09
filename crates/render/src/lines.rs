@@ -31,7 +31,7 @@ use crate::{
 };
 
 /// The AP's interface on the transit.
-pub(crate) const TRANSIT: &str = "uw_tr";
+pub const TRANSIT: &str = "uw_tr";
 /// The AP's interface on the uplink, and its Wi-Fi client's section.
 pub(crate) const UPLINK: &str = "uw_up";
 /// The ranges the site never reaches over a line: private, shared (CGNAT) and link-local.
@@ -135,21 +135,14 @@ pub(crate) fn plan<'a>(
         radio: None,
     };
     match &line.uplink {
-        Uplink::Wifi { band, .. } => {
-            let radio = facts
-                .radios
-                .iter()
-                .filter(|radio| radio.band == *band)
-                .find(|radio| Some(radio.name.as_str()) != mesh);
-            match radio {
-                Some(radio) => planned.radio = Some(radio),
-                None => fail(
-                    "The node has no radio of the line's band that the mesh doesn't use: the \
+        Uplink::Wifi { .. } => match line.client_radio(&facts.radios, mesh) {
+            Some(radio) => planned.radio = Some(radio),
+            None => fail(
+                "The node has no radio of the line's band that the mesh doesn't use: the \
                      line's radio follows the upstream's channel"
-                        .to_owned(),
-                ),
-            }
-        }
+                    .to_owned(),
+            ),
+        },
         Uplink::Port { port, vlan } => {
             if !crate::ports::port_names(role, facts).contains(port) || port.contains(':') {
                 fail(format!("The node has no Ethernet port {port} of its own"));

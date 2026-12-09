@@ -35,7 +35,10 @@ pub enum Nightly {
 
 /// Whether the controller may change the radio (it isn't kept as it runs).
 pub fn movable(radio: &RadioPlan) -> bool {
-    !radio.reasons.contains(&Reason::Observed)
+    !radio
+        .reasons
+        .iter()
+        .any(|reason| matches!(reason, Reason::Observed | Reason::Uplink))
 }
 
 /// Whether the nightly optimizer applies the band's plan: it improves by

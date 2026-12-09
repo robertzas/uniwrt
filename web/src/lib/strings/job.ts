@@ -44,6 +44,7 @@ export const job = {
     confirm: "Confirm",
     settle: "Drop the old address",
     wan: "Change the WAN",
+    lines: "Take the backup lines off their access points",
     channels: "Move the radio channels",
     backhaul: "Bring the cables over to the mesh",
     link: "Link on the WAN port",

@@ -67,7 +67,11 @@ async fn an_apply_stages_everywhere_then_applies_leaves_first_and_confirms_all()
     assert!(states(&job).iter().all(|(name, state)| *state
         == if matches!(
             name,
-            StepName::Install | StepName::Settle | StepName::Channels | StepName::Backhaul
+            StepName::Install
+                | StepName::Settle
+                | StepName::Lines
+                | StepName::Channels
+                | StepName::Backhaul
         ) {
             StepState::Skipped
         } else {

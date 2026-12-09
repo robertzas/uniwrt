@@ -121,12 +121,19 @@ fn device(
     };
     let policy = plan.site.radio.bands.iter().find(|p| p.band == radio.band);
     let phy = phy_band(plan, radio);
+    // A line's Wi-Fi client follows the upstream's channel: the RF plan has no say (D-169).
+    let client = plan
+        .line
+        .as_ref()
+        .and_then(|line| line.radio)
+        .is_some_and(|r| r.name == radio.name);
     let planned = plan
         .site
         .radio
         .plan
         .radios
         .iter()
+        .filter(|_| !client)
         .find(|p| p.node == plan.config.node && p.radio == radio.name && p.band == radio.band);
     let channel = channel(plan, radio, tweak, phy, planned, &at);
     // The plan's width goes with its channel: the mesh's on every node, else the radio's own.

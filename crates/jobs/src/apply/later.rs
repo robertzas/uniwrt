@@ -131,7 +131,13 @@ impl Run<'_> {
     /// The first round as the Stage, Apply, Verify and Confirm steps, with the installs before.
     async fn first(&mut self, progress: &mut Progress) -> Result<(), JobError> {
         if self.active().is_empty() {
-            // Only channels move (D-113): the Channels round has every node, one at a time.
+            // Only channels move (D-113): the Channels round has every node, one at a time; or
+            // only lines come off their APs, after the gateway's WAN (D-169).
+            let why = if self.lives.iter().any(|live| live.part.air.is_some()) {
+                "Only radio channels change: they move one device at a time"
+            } else {
+                "Only backup lines come off their access points, after the WAN"
+            };
             for step in [
                 StepName::Install,
                 StepName::Stage,
@@ -139,12 +145,7 @@ impl Run<'_> {
                 StepName::Verify,
                 StepName::Confirm,
             ] {
-                progress
-                    .skip(
-                        step,
-                        "Only radio channels change: they move one device at a time",
-                    )
-                    .await;
+                progress.skip(step, why).await;
             }
         } else {
             self.install(progress).await?;
@@ -203,6 +204,10 @@ impl Run<'_> {
         if round == Round::Wan && part.next.contains(&Round::Wan) {
             // Only the WAN was left: something else changed on it meanwhile.
             return Err("Its configuration changed under the apply".to_owned());
+        }
+        let mut part = part;
+        if round == Round::Lines {
+            super::line_off::restore(&mut part);
         }
         live.part = part;
         live.part.next.retain(|next| *next > round);
@@ -310,6 +315,11 @@ async fn skip_unran(ran: &[Round], progress: &mut Progress) {
     if !ran.contains(&Round::Wan) {
         progress
             .skip(StepName::Wan, "The WAN doesn't change among other things")
+            .await;
+    }
+    if !ran.contains(&Round::Lines) {
+        progress
+            .skip(StepName::Lines, "No backup line comes off an access point")
             .await;
     }
     if !ran.contains(&Round::Air) {

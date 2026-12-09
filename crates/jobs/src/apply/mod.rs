@@ -31,6 +31,7 @@ mod cutover;
 pub(crate) mod health;
 mod install;
 mod later;
+mod line_off;
 mod mesh_change;
 pub(crate) mod order;
 pub(crate) mod plan;
@@ -66,7 +67,7 @@ use crate::{errors::internal, progress::Progress, runner::Shared};
 /// The key that keeps one apply at a time.
 pub(crate) const TARGET: &str = "apply";
 
-const STEPS: [StepName; 13] = [
+const STEPS: [StepName; 14] = [
     StepName::Connect,
     StepName::Plan,
     StepName::Backup,
@@ -77,6 +78,7 @@ const STEPS: [StepName; 13] = [
     StepName::Confirm,
     StepName::Settle,
     StepName::Wan,
+    StepName::Lines,
     StepName::Channels,
     StepName::Backhaul,
     StepName::Record,

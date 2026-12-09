@@ -52,6 +52,9 @@ pub struct PlanRadio {
     /// Its node is in observe mode (or the site doesn't manage its Wi-Fi): the controller can't
     /// change it, so it comes pinned to what it runs, and its reasons say why.
     pub observed: bool,
+    /// It carries a backup line's Wi-Fi client (D-169), whose upstream sets its channel: it
+    /// comes pinned to what it runs, and its reasons say why.
+    pub uplink: bool,
 }
 
 /// A radio's operating channel and power.

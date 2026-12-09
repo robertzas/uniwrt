@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use uniwrt_core::{Ipv4Net, MacAddr, NodeId};
 
 use super::{SecretRef, gateway::BackupProto};
-use crate::wifi::Band;
+use crate::{facts::RadioFacts, wifi::Band};
 
 /// The most lines a site has.
 pub const MAX_LINES: usize = 8;
@@ -63,6 +63,23 @@ impl ApLine {
     /// The gateway's interface for it.
     pub fn interface(&self) -> String {
         format!("wanl{}", self.id)
+    }
+
+    /// The radio a Wi-Fi line's client goes on, of the AP's `radios`: the first of its band
+    /// that isn't `mesh`, the radio carrying the mesh. Render puts the client there and the RF
+    /// planner leaves it alone, as the upstream sets its channel. `None` for another uplink.
+    pub fn client_radio<'a>(
+        &self,
+        radios: &'a [RadioFacts],
+        mesh: Option<&str>,
+    ) -> Option<&'a RadioFacts> {
+        let Uplink::Wifi { band, .. } = &self.uplink else {
+            return None;
+        };
+        radios
+            .iter()
+            .filter(|radio| radio.band == *band)
+            .find(|radio| Some(radio.name.as_str()) != mesh)
     }
 }
 

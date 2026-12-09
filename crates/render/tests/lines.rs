@@ -16,8 +16,9 @@ use uniwrt_model::{
         gateway::{BackupLink, BackupProto, Failover},
         lines::{ApLine, Uplink, UplinkSecurity},
         node::ManagedPackage,
+        wireless::{PlannedRadio, TxPower},
     },
-    wifi::Band,
+    wifi::{Band, ChannelWidth},
 };
 use uniwrt_render::{Issue, Rendered};
 
@@ -144,6 +145,30 @@ fn ap_swconfig_with_a_usb_line() {
             .any(|r| r.package == "kmod-usb-net-rndis")
     );
     assert_snapshot!("ap_swconfig_with_a_usb_line", show(&result));
+}
+
+#[test]
+fn the_line_s_client_radio_ignores_the_rf_plan() {
+    let facts = gateway_facts();
+    let mut site = site();
+    let client = site.wan.lines[0]
+        .client_radio(&facts.radios, None)
+        .unwrap()
+        .clone();
+    let wireless = |site: &SiteConfig| {
+        ok(run(site, AP, NodeRole::Ap, &facts)).packages[&ManagedPackage::Wireless].clone()
+    };
+    let before = wireless(&site);
+    site.radio.plan.radios.push(PlannedRadio {
+        node: AP,
+        radio: client.name.clone(),
+        band: client.band,
+        channel: 11,
+        width: ChannelWidth::Mhz20,
+        tx_power: TxPower::Dbm(5),
+    });
+    // The upstream sets its channel: a plan saved before the line has no say.
+    assert_eq!(wireless(&site), before);
 }
 
 #[test]

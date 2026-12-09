@@ -75,9 +75,11 @@ pub(crate) struct Live {
 impl From<Member> for Live {
     fn from(member: Member) -> Self {
         // A node with nothing to change before the backhaul round sits the first rounds out, as
-        // does one whose radios' channels alone change (the Channels round's, D-113).
+        // does one whose radios' channels alone change (the Channels round's, D-113) and an AP
+        // whose line goes (the Lines round's, D-169).
         let changes = member.part.plan.action == PlanAction::Change || member.part.follows();
-        let first = changes && !(member.part.air.is_some() && member.part.files.is_empty());
+        let later = member.part.air.is_some() || member.part.line_off.is_some();
+        let first = changes && !(later && member.part.files.is_empty());
         Self {
             host: member.login.node.host.clone(),
             node: member.login.node,
