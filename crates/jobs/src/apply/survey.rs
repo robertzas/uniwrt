@@ -481,13 +481,7 @@ pub(crate) async fn plan_all(
     for (node, why) in failed {
         plans.push(plan::idle(&node, PlanAction::Refused, why));
     }
-    plans.extend(observing.iter().map(|node| {
-        plan::idle(
-            node,
-            PlanAction::Skipped,
-            "Observe mode: turn management on to apply to it",
-        )
-    }));
+    plans.extend(observing.iter().map(skipped));
     let air = order::over_the_air_only(&topology);
     order_and_review(
         &mut plans,
@@ -506,6 +500,15 @@ pub(crate) async fn plan_all(
         secrets,
         probes: found.probes,
     })
+}
+
+/// The plan of a node in observe mode: skipped.
+fn skipped(node: &Node) -> NodePlan {
+    plan::idle(
+        node,
+        PlanAction::Skipped,
+        "Observe mode: turn management on to apply to it",
+    )
 }
 
 /// Finds the witnesses of the LAN of the gateway this controller runs on, where it changes
