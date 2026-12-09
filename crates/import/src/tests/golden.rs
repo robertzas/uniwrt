@@ -31,6 +31,38 @@ pub(super) fn round_trip(
     round_trip_from(site, nodes, None)
 }
 
+/// A node as render's golden site renders it, onto OpenWrt's stock packages.
+pub(super) fn render_found(
+    site: &SiteConfig,
+    node: NodeId,
+    role: NodeRole,
+    facts: NodeFacts,
+) -> Found {
+    let rendered = uniwrt_render::render(
+        site,
+        &secrets(),
+        Target {
+            node,
+            role,
+            facts: &facts,
+            current: &stock(),
+            controller: None,
+            backhaul: &[],
+        },
+    )
+    .expect("the golden site renders");
+    Found {
+        node,
+        role,
+        facts,
+        packages: rendered
+            .packages
+            .into_values()
+            .map(|p| (p.name.clone(), p))
+            .collect(),
+    }
+}
+
 /// [`round_trip`] of an apply made from `controller`.
 fn round_trip_from(
     site: &SiteConfig,

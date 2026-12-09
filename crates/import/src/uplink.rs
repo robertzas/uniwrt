@@ -10,6 +10,8 @@ use uniwrt_model::site::{
     gateway::{BackupLink, BackupProto, Failover, Sqm},
 };
 
+use uniwrt_uci::{Package, Section};
+
 use crate::{Source, read};
 
 /// The name render gives the queue.
@@ -56,11 +58,20 @@ fn failover(gateway: &Source<'_>) -> Option<Failover> {
     if !tracked {
         return None;
     }
-    let device = wanb.option("device")?;
+    let link = link(network, wanb.option("device")?)?;
+    Some(Failover {
+        link,
+        proto: proto(wanb)?,
+    })
+}
+
+/// The port (on a VLAN when an 802.1Q device of that name is declared) or USB tether that
+/// `device` names: a backup line's, here or at an access point.
+pub(crate) fn link(network: &Package, device: &str) -> Option<BackupLink> {
     let declared = network
         .sections_of("device")
         .find(|d| d.option("name") == Some(device) && d.option("type") == Some("8021q"));
-    let link = match declared {
+    Some(match declared {
         Some(vlan) => BackupLink::Port {
             port: vlan.option("ifname")?.to_owned(),
             vlan: vlan.option("vid")?.parse().ok(),
@@ -72,18 +83,21 @@ fn failover(gateway: &Source<'_>) -> Option<Failover> {
             port: device.to_owned(),
             vlan: None,
         },
-    };
-    let proto = match wanb.option("proto")? {
+    })
+}
+
+/// How a backup line's interface gets its address: DHCP, or static with its gateway.
+pub(crate) fn proto(interface: &Section) -> Option<BackupProto> {
+    Some(match interface.option("proto")? {
         "dhcp" => BackupProto::Dhcp,
         "static" => BackupProto::Static {
-            address: read::ipv4(wanb)?,
-            gateway: wanb.option("gateway")?.parse().ok()?,
-            dns: read::items(wanb, "dns")
+            address: read::ipv4(interface)?,
+            gateway: interface.option("gateway")?.parse().ok()?,
+            dns: read::items(interface, "dns")
                 .into_iter()
                 .filter_map(|d| d.parse::<IpAddr>().ok())
                 .collect(),
         },
         _ => return None,
-    };
-    Some(Failover { link, proto })
+    })
 }

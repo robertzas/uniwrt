@@ -34,11 +34,14 @@ pub(crate) fn import(site: &SiteConfig, source: &Source<'_>) -> Vec<PortConfig> 
     let Some((carried, listed)) = carried else {
         return Vec::new();
     };
-    // Render gives the untagged network the lowest VLAN no network has.
+    // Render gives the untagged network the lowest VLAN no network and no line has.
     let untagged_vid = listed
         .iter()
         .copied()
-        .filter(|vid| !site.networks.iter().any(|n| n.vlan == Some(*vid)))
+        .filter(|vid| {
+            !site.networks.iter().any(|n| n.vlan == Some(*vid))
+                && !site.wan.lines.iter().any(|line| line.vlan == *vid)
+        })
         .min();
     let net = |vid: u16| {
         site.networks

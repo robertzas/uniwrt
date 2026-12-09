@@ -42,7 +42,7 @@ pub(crate) fn import(site: &mut SiteConfig, gateway: &Source<'_>, renames: &mut 
         let Some(name) = section.name.as_deref() else {
             continue;
         };
-        if RESERVED.contains(&name) || !matches!(section.option("proto"), Some("static" | "none")) {
+        if !lan(section, name, gateway) {
             continue;
         }
         let Some(device) = section.option("device") else {
@@ -262,6 +262,14 @@ fn one_untagged(mut vlans: BTreeMap<u16, bool>) -> BTreeMap<u16, bool> {
 }
 
 /// A network's purpose from its interface's name; the default one is chosen apart.
+/// Whether an interface may be a network: static or unaddressed, and none of render's own
+/// (the WAN's, the adoption port's, a line's `wanl<id>`).
+fn lan(section: &Section, name: &str, gateway: &Source<'_>) -> bool {
+    !RESERVED.contains(&name)
+        && matches!(section.option("proto"), Some("static" | "none"))
+        && !crate::lines::is_line(section, gateway)
+}
+
 fn purpose(interface: &str) -> Purpose {
     let name = interface.to_ascii_lowercase();
     if name.contains("guest") {

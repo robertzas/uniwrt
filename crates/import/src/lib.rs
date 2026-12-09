@@ -10,14 +10,15 @@
 //!   [`NodeImport`]: each section's [`Fate`], the residual (what applying the import would
 //!   still change), render's issues and a confidence score.
 //! - **Method:** the gateway gives the site-wide parts (site settings, networks with their DHCP
-//!   options and IPv6 modes, WAN, firewall, DNS with its upstream, the NTP server and DDNS),
+//!   options and IPv6 modes, WAN, the lines at access points with their APs ([`lines`](mod@lines)),
+//!   firewall, DNS with its upstream, the NTP server and DDNS),
 //!   every node its WLANs, radios, mesh, port profiles and SSH hardening ([`ssh`](mod@ssh)), and the first node holding usteer the steering profile. Each node is then rendered with the result
 //!   and its sections are paired with the rendered ones, by name or by their type's key
 //!   ([`uniwrt_render::raw::key`]), after the renames render's naming needs (`uw_<wlan>_<band>`,
 //!   `uw_mesh`, network ids, zones named by their network). A paired section is the model's:
 //!   the options render doesn't write are kept as a raw merge, the ones it writes differently
 //!   are the residual. An unpaired section is kept whole as a raw section. On access points the
-//!   firewall (off, D-067) keeps only its defaults.
+//!   firewall (off, D-067) keeps only its defaults, unless the AP carries a line.
 //! - **Invariants:** pure: no IO, no clock. Rendering the import gives the node's own packages
 //!   up to the renames and the residual (`render(import(x)) ≡ x`, D-072). A config uniwrt
 //!   rendered imports with nothing raw and no residual; importing an import's rendering gives the
@@ -43,6 +44,7 @@ mod dhcp;
 mod dumb;
 mod firewall;
 mod fit;
+mod lines;
 mod networks;
 mod ports;
 mod read;
@@ -141,6 +143,7 @@ pub fn import(
         networks::import(&mut site, gateway, &mut renames);
         wan::import(&mut site, gateway, &mut renames, &mut seal);
         uplink::import(&mut site, base, gateway, &mut renames);
+        lines::import(&mut site, base, gateway, sources, &mut seal);
         adoption::import(&mut site, gateway);
         firewall::import(&mut site, gateway, &mut renames);
         services::import(&mut site, gateway, &mut seal);

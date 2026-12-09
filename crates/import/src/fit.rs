@@ -88,8 +88,17 @@ pub(crate) fn node(
         Err(issues) => return failed(issues),
     };
     rename_wifi(&mut original, &rendered);
-    let (sections, mut raws, confidence) =
-        classify(&mut original, &names, &rendered, renames, source);
+    // An access point's firewall is off (D-067) unless it carries a line, which turns it on.
+    let ap_firewall = source.role != NodeRole::Gateway
+        && !site.wan.lines.iter().any(|line| line.node == source.node);
+    let (sections, mut raws, confidence) = classify(
+        &mut original,
+        &names,
+        &rendered,
+        renames,
+        source,
+        ap_firewall,
+    );
     seal(&mut raws, secrets, mint);
     node_config(site, source.node).raw = raws;
     let rendered = match trial(site, secrets, source) {
@@ -124,10 +133,10 @@ fn classify(
     rendered: &Rendered,
     renames: &Renames,
     source: &Source<'_>,
+    ap_firewall: bool,
 ) -> (Vec<SectionImport>, Vec<RawSection>, u8) {
     let role = source.role;
     let wan = source.facts.board.layout.wan.as_deref();
-    let ap_firewall = role != NodeRole::Gateway;
     let mut sections = Vec::new();
     let mut raws = Vec::new();
     let (mut total, mut modeled) = (0_usize, 0_usize);
@@ -278,8 +287,9 @@ enum Pairing {
     Dropped,
 }
 
-/// Pairs each section with an unpaired rendered one: of the same name and type, or of the
-/// same type and key options ([`raw::key`]; MAC addresses in either case).
+/// Pairs each section with an unpaired rendered one: of the same name and type, of the same
+/// type and key options ([`raw::key`]; MAC addresses in either case), or for an anonymous
+/// type without keys (a line's routing rule and route), the same options.
 fn pair(before: &Package, after: &Package, renames: &Renames, drop: bool) -> Vec<Pairing> {
     let mut used = vec![false; after.sections.len()];
     let mut pairs = Vec::new();
@@ -316,7 +326,22 @@ fn pair(before: &Package, after: &Package, renames: &Renames, drop: bool) -> Vec
                 })
                 .map(|(i, _)| i)
         };
-        match by_name.or_else(by_key) {
+        let by_options = || {
+            if name.is_some() || raw::key(&before.name, &section.kind).is_some() {
+                return None;
+            }
+            candidates()
+                .find(|(_, s)| {
+                    s.name.is_none()
+                        && s.options.len() == section.options.len()
+                        && section
+                            .options
+                            .iter()
+                            .all(|e| s.get(&e.name) == Some(&e.value))
+                })
+                .map(|(i, _)| i)
+        };
+        match by_name.or_else(by_key).or_else(by_options) {
             Some(index) => {
                 used[index] = true;
                 pairs.push(Pairing::With(index));

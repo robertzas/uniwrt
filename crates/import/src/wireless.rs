@@ -472,7 +472,7 @@ fn width(htmode: &str) -> Option<ChannelWidth> {
     ChannelWidth::try_from(digits.parse::<u16>().ok()?).ok()
 }
 
-fn serde_band(band: &str) -> Option<Band> {
+pub(crate) fn serde_band(band: &str) -> Option<Band> {
     match band {
         "2g" => Some(Band::G2),
         "5g" => Some(Band::G5),
