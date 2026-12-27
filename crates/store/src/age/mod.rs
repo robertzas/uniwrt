@@ -17,7 +17,10 @@
 pub mod armor;
 mod stream;
 
-use std::io::{self, BufRead, Write as _};
+use std::{
+    io::{self, BufRead, Write as _},
+    path::{Path, PathBuf},
+};
 
 use data_encoding::BASE64_NOPAD;
 use ring::{
@@ -37,6 +40,11 @@ use crate::{Error, Result};
 pub const LOG_N: u8 = 18;
 /// The highest work factor read (N = 2²⁰, 1 GiB): what a small controller can still afford.
 pub const MAX_LOG_N: u8 = 20;
+/// scrypt's block size (r) and parallelisation (p) as age's scrypt stanza defines them.
+const SCRYPT_R: u32 = 8;
+const SCRYPT_P: u32 = 1;
+/// Extra memory kept free beside scrypt's allocation: a quarter plus this much.
+const SCRYPT_MARGIN_BASE: u64 = 16 << 20;
 
 const VERSION: &[u8] = b"age-encryption.org/v1";
 const SCRYPT_LABEL: &[u8] = b"age-encryption.org/v1/scrypt";
@@ -50,6 +58,100 @@ const COLUMNS: usize = 64;
 const MAX_LINE: usize = 256;
 
 type FileKey = Zeroizing<[u8; FILE_KEY]>;
+
+/// The bytes scrypt with work factor `log_n` (N = 2 to the `log_n`) and block size `r`
+/// allocates: 128 · r · N. `None` when that does not fit in a `u64`.
+fn scrypt_memory(log_n: u8, r: u32) -> Option<u64> {
+    let n = 1u64.checked_shl(u32::from(log_n))?;
+    u64::from(r).checked_mul(n)?.checked_mul(128)
+}
+
+/// The memory the host must have free to run scrypt at `log_n`: its allocation plus a safety
+/// margin (a quarter of it, and at least 16 MiB).
+fn scrypt_budget(log_n: u8, r: u32) -> Option<u64> {
+    let required = scrypt_memory(log_n, r)?;
+    let margin = (required / 4).saturating_add(SCRYPT_MARGIN_BASE);
+    required.checked_add(margin)
+}
+
+/// Whether the host with `available` bytes free can afford `log_n`; `None` when it cannot say.
+fn scrypt_fits(log_n: u8, r: u32, available: Option<u64>) -> bool {
+    let Some(budget) = scrypt_budget(log_n, r) else {
+        return false;
+    };
+    available.is_none_or(|available| available >= budget)
+}
+
+/// Reads `MemAvailable` from `/proc/meminfo`'s text.
+fn parse_meminfo(text: &str) -> Option<u64> {
+    text.lines().find_map(|line| {
+        let rest = line.strip_prefix("MemAvailable:")?;
+        let mut fields = rest.split_whitespace();
+        let kb: u64 = fields.next()?.parse().ok()?;
+        (fields.next()? == "kB")
+            .then(|| kb.checked_mul(1024))
+            .flatten()
+    })
+}
+
+/// Available bytes from a cgroup's memory limit and current usage (`max` means unlimited).
+fn parse_cgroup_available(limit: &str, usage: &str) -> Option<u64> {
+    let limit = limit.trim();
+    if limit == "max" {
+        return None;
+    }
+    let limit: u64 = limit.parse().ok()?;
+    let usage: u64 = usage.trim().parse().ok()?;
+    Some(limit.saturating_sub(usage))
+}
+
+fn cgroup_available_in(dir: &Path) -> Option<u64> {
+    let limit = std::fs::read_to_string(dir.join("memory.max"))
+        .or_else(|_| std::fs::read_to_string(dir.join("memory.limit_in_bytes")))
+        .ok()?;
+    let usage = std::fs::read_to_string(dir.join("memory.current"))
+        .or_else(|_| std::fs::read_to_string(dir.join("memory.usage_in_bytes")))
+        .ok()?;
+    parse_cgroup_available(&limit, &usage)
+}
+
+fn cgroup_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(text) = std::fs::read_to_string("/proc/self/cgroup") {
+        for line in text.lines() {
+            let mut parts = line.splitn(3, ':');
+            let (Some(_), Some(controllers), Some(path)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let path = path.trim_start_matches('/');
+            if controllers.is_empty() {
+                dirs.push(Path::new("/sys/fs/cgroup").join(path));
+            } else if controllers.split(',').any(|c| c == "memory") {
+                dirs.push(Path::new("/sys/fs/cgroup/memory").join(path));
+            }
+        }
+    }
+    dirs.push(PathBuf::from("/sys/fs/cgroup"));
+    dirs
+}
+
+/// The host's available memory in bytes: `/proc/meminfo` and any cgroup limit, whichever is
+/// smaller. `None` when neither can be read.
+fn available_memory() -> Option<u64> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| parse_meminfo(&text));
+    let cgroup = cgroup_dirs()
+        .iter()
+        .filter_map(|dir| cgroup_available_in(dir))
+        .min();
+    match (meminfo, cgroup) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
 
 fn random(bytes: &mut [u8]) -> Result<()> {
     SystemRandom::new().fill(bytes).map_err(|_| Error::Random)
@@ -78,13 +180,29 @@ fn chacha(key: &[u8; 32]) -> LessSafeKey {
     LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).expect("a 32-byte key"))
 }
 
-/// The key that wraps the file key: scrypt of the passphrase.
+/// The key that wraps the file key: scrypt of the passphrase, within the host's memory.
 fn wrapping_key(passphrase: &[u8], salt: &[u8; SALT], log_n: u8) -> Result<LessSafeKey> {
+    wrapping_key_within(passphrase, salt, log_n, available_memory())
+}
+
+fn wrapping_key_within(
+    passphrase: &[u8],
+    salt: &[u8; SALT],
+    log_n: u8,
+    available: Option<u64>,
+) -> Result<LessSafeKey> {
+    if !scrypt_fits(log_n, SCRYPT_R, available) {
+        let budget = scrypt_budget(log_n, SCRYPT_R).unwrap_or(u64::MAX);
+        return Err(malformed(&format!(
+            "the scrypt work factor 2^{log_n} needs about {} MiB of memory, more than this host has available",
+            budget.div_ceil(1 << 20)
+        )));
+    }
     let mut label = Vec::with_capacity(SCRYPT_LABEL.len() + SALT);
     label.extend_from_slice(SCRYPT_LABEL);
     label.extend_from_slice(salt);
-    let params =
-        scrypt::Params::new(log_n, 8, 1).map_err(|_| malformed("bad scrypt work factor"))?;
+    let params = scrypt::Params::new(log_n, SCRYPT_R, SCRYPT_P)
+        .map_err(|_| malformed("bad scrypt work factor"))?;
     let mut key = Zeroizing::new([0; 32]);
     scrypt::scrypt(passphrase, &label, &params, key.as_mut())
         .map_err(|_| malformed("bad scrypt output length"))?;
@@ -131,6 +249,14 @@ fn header_key(file_key: &FileKey) -> hmac::Key {
 
 /// Reads and checks the header, then unwraps the file key with `passphrase`.
 fn open_header(input: &mut impl BufRead, passphrase: &[u8]) -> Result<FileKey> {
+    open_header_within(input, passphrase, available_memory())
+}
+
+fn open_header_within(
+    input: &mut impl BufRead,
+    passphrase: &[u8],
+    available: Option<u64>,
+) -> Result<FileKey> {
     let mut header = Vec::with_capacity(160);
     if line(input, &mut header)? != VERSION {
         return Err(malformed("not an age file"));
@@ -165,7 +291,7 @@ fn open_header(input: &mut impl BufRead, passphrase: &[u8]) -> Result<FileKey> {
     };
     let mac = decode(mac)?;
     header.truncate(covered);
-    let file_key = wrapping_key(passphrase, &salt, log_n)?
+    let file_key = wrapping_key_within(passphrase, &salt, log_n, available)?
         .open_in_place(
             aead::Nonce::assume_unique_for_key([0; 12]),
             Aad::empty(),

@@ -84,6 +84,71 @@ async fn a_backup_holds_the_database_and_key_and_unpacks_whole() {
     assert!(unpack(cut.as_slice(), PASS, out.path()).is_err());
 }
 
+#[test]
+fn a_blocking_clone_keeps_the_backup_busy_until_it_finishes() {
+    let backups = ControllerBackups::new(std::path::PathBuf::from("/tmp/unused"), None);
+    let caller = backups.try_busy().unwrap();
+    let blocking = caller.clone();
+    assert!(backups.running());
+    // The async caller is dropped/cancelled while its blocking task is still running.
+    drop(caller);
+    assert!(
+        backups.running(),
+        "busy was released while a blocking clone still ran"
+    );
+    assert!(backups.try_busy().is_none());
+    drop(blocking);
+    assert!(!backups.running());
+    assert!(backups.try_busy().is_some());
+}
+
+#[tokio::test]
+async fn leftovers_are_swept_from_both_directories_and_symlinks_are_not_followed() {
+    use std::os::unix::fs::symlink;
+
+    let (dir, store, _) = testing::open().await;
+    let (key, _vault) = vault_with_a_secret(&store).await;
+    let local = dir.path().join("b");
+    let extra = dir.path().join("c");
+    fs::create_dir_all(&local).unwrap();
+    fs::create_dir_all(&extra).unwrap();
+    let victim = dir.path().join("victim");
+    fs::write(&victim, b"keep").unwrap();
+    fs::write(local.join(".snapshot-1.db"), "x").unwrap();
+    fs::write(local.join("uniwrt-backup-old.tar.gz.age.part"), "x").unwrap();
+    fs::write(extra.join(".snapshot-2.db"), "x").unwrap();
+    let symlink_name = "uniwrt-backup-2026-10-27T000000Z.tar.gz.age.part";
+    symlink(&victim, local.join(symlink_name)).unwrap();
+    symlink(&victim, extra.join(symlink_name)).unwrap();
+    let backups = ControllerBackups::new(local.clone(), Some(extra.clone())).with_work_factor(4);
+    backups.clean_leftovers();
+    assert!(!local.join(".snapshot-1.db").exists());
+    assert!(!local.join("uniwrt-backup-old.tar.gz.age.part").exists());
+    assert!(!extra.join(".snapshot-2.db").exists());
+    assert!(!local.join(symlink_name).exists());
+    assert!(!extra.join(symlink_name).exists());
+    assert_eq!(fs::read(&victim).unwrap(), b"keep");
+
+    // Even with a symlink left at the expected `.part` path, creating the temporary file picks
+    // a fresh name with `create_new` rather than following or truncating the link.
+    let target = extra.join("uniwrt-backup-2026-10-27T000000Z.tar.gz.age");
+    symlink(&victim, target.with_extension("age.part")).unwrap();
+    let (_file, part) = super::create_part(&target).unwrap();
+    assert_ne!(part, super::part_path(&target));
+    assert_eq!(fs::read(&victim).unwrap(), b"keep");
+    fs::remove_file(&part).unwrap();
+    fs::remove_file(extra.join(symlink_name)).unwrap();
+
+    // `take` itself sweeps both directories and copies the backup without touching the victim.
+    symlink(&victim, extra.join(symlink_name)).unwrap();
+    let taken = backups.take(&store, &key, PASS, "1").await.unwrap();
+    assert_eq!(taken.copy_error, None);
+    assert_eq!(fs::read(&victim).unwrap(), b"keep");
+    assert!(extra.join(&taken.backup.name).is_file());
+    assert_eq!(fs::read_dir(&local).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&extra).unwrap().count(), 1);
+}
+
 #[tokio::test]
 async fn backups_taken_in_the_same_second_get_distinct_names() {
     let (dir, store, _clock) = testing::open().await;
@@ -184,6 +249,23 @@ async fn a_restore_is_staged_from_an_upload_once_its_passphrase_opens_it() {
 
     staging.discard().await;
     assert_eq!(staging.state().await, RestoreState::None);
+}
+
+#[tokio::test]
+async fn staging_sweeps_ready_part_and_migration_snapshots_on_state() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().join("restore");
+    std::fs::create_dir_all(root.join("ready/migration-snapshots")).unwrap();
+    std::fs::create_dir_all(root.join("ready.part")).unwrap();
+    std::fs::write(root.join("ready/migration-snapshots/old.db"), "secret").unwrap();
+    std::fs::write(root.join("ready.part/partial.db"), "secret").unwrap();
+    std::fs::write(root.join("apply.json.tmp"), "{}").unwrap();
+    let staging = Staging::new(data.path());
+    let _ = staging.state().await;
+    assert!(!root.join("ready.part").exists());
+    assert!(!root.join("ready/migration-snapshots").exists());
+    assert!(!root.join("apply.json.tmp").exists());
+    assert!(root.join("ready").is_dir());
 }
 
 #[tokio::test]

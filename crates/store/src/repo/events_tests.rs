@@ -232,3 +232,42 @@ async fn pruning_never_drops_the_latest_raised_condition_so_its_clear_still_fire
     store.prune_events(prune).await.unwrap();
     assert_eq!(store.raised_conditions().await.unwrap(), []);
 }
+
+#[tokio::test]
+async fn protected_conditions_are_computed_from_the_condition_index() {
+    let (_dir, store, _clock) = open().await;
+    store
+        .record_events(inserts(vec![offline(GW, 1), offline(AP, 2), joined(3)]))
+        .await
+        .unwrap();
+    let plan: Vec<String> = store
+        .read(|conn| {
+            let mut statement = conn.prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT id FROM events
+                 WHERE cond_raised = 1
+                   AND id IN (SELECT max(id) FROM events
+                              WHERE cond_key IS NOT NULL GROUP BY cond_key)",
+            )?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(3))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|detail| detail.contains("COVERING INDEX events_condition")),
+        "{plan:?}"
+    );
+    assert!(
+        plan.iter().all(|detail| !detail.contains("SCAN events\n")),
+        "{plan:?}"
+    );
+    // Pruning still keeps the latest raised event of each condition.
+    let prune = EventsPrune {
+        before: at(100),
+        max_events: 0,
+    };
+    assert_eq!(store.prune_events(prune).await.unwrap(), 1);
+    assert_eq!(store.raised_conditions().await.unwrap().len(), 2);
+}

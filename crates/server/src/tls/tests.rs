@@ -22,8 +22,12 @@ struct Setup {
 }
 
 async fn setup() -> Setup {
+    setup_at(NOW).await
+}
+
+async fn setup_at(now: Timestamp) -> Setup {
     let dir = tempfile::tempdir().unwrap();
-    let clock = ManualClock::new(NOW);
+    let clock = ManualClock::new(now);
     let store = Store::open(dir.path().join("uniwrt.db"), Arc::new(clock.clone()))
         .await
         .unwrap();
@@ -142,18 +146,19 @@ async fn a_wall_clock_jump_is_noticed_within_one_tick_and_reissues_an_invalid_le
 }
 
 #[tokio::test]
-async fn a_backward_clock_jump_reissues_a_leaf_not_yet_valid_at_the_new_time() {
+async fn a_backward_clock_jump_reissues_both_when_the_ca_is_not_yet_valid() {
     let setup = setup().await;
     let (tls, renewals) = start_with(&setup, &[]).await;
     let first = tls.info();
-    // The leaf is backdated one day; move the clock three days back and it is not yet valid.
+    // The CA and leaf are backdated one day; move the clock three days back and both are not
+    // yet valid, so the CA and its leaf are replaced.
     setup
         .clock
         .set(NOW.saturating_sub(Duration::from_hours(3 * 24)));
     assert!(renewals.check().await.unwrap());
     let renewed = tls.info();
     assert_ne!(renewed.not_after, first.not_after);
-    assert_eq!(renewed.ca_sha256, first.ca_sha256);
+    assert_ne!(renewed.ca_sha256, first.ca_sha256);
     setup.store.close().await;
 }
 
@@ -204,5 +209,55 @@ async fn the_renewer_checks_after_its_interval_and_on_a_clock_jump() {
         .await
         .expect("the renewer stops promptly")
         .unwrap();
+    setup.store.close().await;
+}
+
+#[tokio::test]
+async fn a_ca_created_at_epoch_zero_is_replaced_once_the_clock_reaches_2026() {
+    let setup = setup_at(Timestamp::from_unix_ms(0)).await;
+    let (tls, _) = start_with(&setup, &[]).await;
+    let epoch = tls.info();
+    assert_eq!(epoch.ca_not_after, "1980-01-01T00:00:00Z");
+    // The router gets NTP after booting at 1970: the old CA is expired, so both are replaced.
+    setup.clock.set(NOW);
+    let (tls, _) = start_with(&setup, &[]).await;
+    let rotated = tls.info();
+    assert_ne!(rotated.ca_sha256, epoch.ca_sha256);
+    assert_eq!(rotated.ca_not_after, "2036-10-29T00:00:00Z");
+    assert_eq!(rotated.not_after, "2027-12-01T00:00:00Z");
+    // The new CA is the one kept for later starts.
+    let (again, _) = start_with(&setup, &[]).await;
+    assert_eq!(again.info().ca_sha256, rotated.ca_sha256);
+    setup.store.close().await;
+}
+
+#[tokio::test]
+async fn the_renewer_replaces_an_expired_ca_and_its_leaf() {
+    let setup = setup().await;
+    let (tls, renewals) = start_with(&setup, &[]).await;
+    let first = tls.info();
+    // Ten years and two days: the CA has expired while the controller kept running.
+    setup.clock.advance(Duration::from_hours((3_652 + 2) * 24));
+    assert!(renewals.check().await.unwrap());
+    let renewed = tls.info();
+    assert_ne!(renewed.ca_sha256, first.ca_sha256);
+    assert!(renewed.ca_not_after > renewed.not_after);
+    assert_eq!(renewed.ca_not_after, "2046-10-31T00:00:00Z");
+    assert!(!renewals.check().await.unwrap());
+    setup.store.close().await;
+}
+
+#[tokio::test]
+async fn the_renewer_replaces_a_ca_with_less_than_a_year_left() {
+    let setup = setup().await;
+    let (tls, renewals) = start_with(&setup, &[]).await;
+    let first = tls.info();
+    // About nine and a half years: the CA is still valid but has under a year left.
+    setup
+        .clock
+        .advance(Duration::from_hours(3_652 * 24 - 30 * 24));
+    assert!(renewals.check().await.unwrap());
+    let renewed = tls.info();
+    assert_ne!(renewed.ca_sha256, first.ca_sha256);
     setup.store.close().await;
 }

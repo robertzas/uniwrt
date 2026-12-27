@@ -90,6 +90,7 @@ pub(crate) fn record(
     ])?;
     if let Some(backup) = backup {
         insert_backup(conn, node, &backup)?;
+        super::backups::prune_backups(conn, node)?;
     }
     Ok(())
 }
@@ -229,14 +230,15 @@ mod tests {
     use uniwrt_core::{BackupId, MacAddr};
     use uniwrt_model::{
         facts::NodeFacts,
-        inventory::{BackupReason, Inventory, NodeFeed, Package},
+        inventory::{BACKUPS_KEPT, BackupReason, Inventory, NodeFeed, Package},
         node::HostKeyPin,
     };
+    use zeroize::Zeroizing;
 
     use super::Adoption;
     use crate::{
         BackupRepo as _, Error, FactsRepo as _, HostKeyRepo as _, InventoryRepo as _, MasterKey,
-        NodeRepo as _, Vault, repo::nodes::tests::new_node, testing,
+        NodeRepo as _, Vault, VaultRepo as _, repo::nodes::tests::new_node, testing,
     };
 
     fn adoption(vault: &Vault, last_octet: u8, tarball: &[u8]) -> Adoption {
@@ -436,6 +438,78 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn replacing_a_node_clears_its_old_vault_secrets_but_not_another_nodes() {
+        let (_dir, store, _clock) = testing::open().await;
+        let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+            .await
+            .unwrap();
+        let old = store.adopt_node(adoption(&vault, 2, b"old")).await.unwrap();
+        let other = store
+            .adopt_node(adoption(&vault, 3, b"other"))
+            .await
+            .unwrap();
+        let old_secret = format!("node/{}/root_password", old.id.get());
+        let other_secret = format!("node/{}/root_password", other.id.get());
+        vault
+            .put_secret(&old_secret, Zeroizing::new(b"old-device-password".to_vec()))
+            .await
+            .unwrap();
+        vault
+            .put_secret(
+                &other_secret,
+                Zeroizing::new(b"other-device-password".to_vec()),
+            )
+            .await
+            .unwrap();
+
+        store
+            .replace_node(old.id, adoption(&vault, 9, b"new"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            vault.secret(&old_secret).await.unwrap(),
+            None,
+            "the replaced device's secret must not be revealed to the new one"
+        );
+        assert_eq!(
+            vault.secret(&other_secret).await.unwrap().as_deref(),
+            Some(&b"other-device-password".to_vec())
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_replaces_keep_adoption_backups_bounded() {
+        let (_dir, store, _clock) = testing::open().await;
+        let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+            .await
+            .unwrap();
+        let old = store
+            .adopt_node(adoption(&vault, 2, b"init"))
+            .await
+            .unwrap();
+        for step in 0..BACKUPS_KEPT + 5 {
+            let octet = u8::try_from(10 + step % 100).unwrap();
+            let tarball = format!("replacement {step}");
+            store
+                .replace_node(old.id, adoption(&vault, octet, tarball.as_bytes()))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let backups = store.backups(old.id).await.unwrap();
+        assert!(
+            backups.len() <= BACKUPS_KEPT + 1,
+            "repeated replaces grew backups to {}",
+            backups.len()
+        );
+        assert_eq!(backups[0].reason, BackupReason::Adoption);
+        for backup in &backups {
+            assert!(vault.open_backup(backup.id).await.unwrap().is_some());
+        }
     }
 
     #[tokio::test]

@@ -8,7 +8,7 @@ use uniwrt_model::log::{LogEntry, LogFilter, LogVia, NewLog, Severity};
 
 use super::fts_terms;
 use crate::{
-    Error, LogRepo as _, LogsPrune,
+    Error, LogRepo as _, LogsPrune, SettingsRepo as _,
     testing::{START, open},
 };
 
@@ -508,4 +508,82 @@ async fn pruning_takes_at_most_one_batch() {
     assert_eq!(store.prune_logs(prune).await.unwrap(), batch);
     assert_eq!(store.prune_logs(prune).await.unwrap(), 25);
     assert_eq!(store.prune_logs(prune).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_burst_of_huge_old_rows_is_pruned_within_the_byte_budget() {
+    let (_dir, store, _clock) = open().await;
+    let huge = "x".repeat(4_096);
+    let mut logs = Vec::new();
+    for i in 0..50u64 {
+        logs.push(log(Some(GW), i, Severity::Info, "p", &huge));
+    }
+    for i in 50..150u64 {
+        logs.push(log(Some(GW), i, Severity::Info, "p", "small"));
+    }
+    store.record_logs(logs).await.unwrap();
+    let small_size = 2 * (5 + 1) + super::ROW_OVERHEAD;
+    let cap = 100 * small_size;
+    let prune = LogsPrune {
+        before: at(0),
+        max_bytes: cap,
+    };
+    // One call scans the oldest batch and drops enough huge old rows to fit the cap even
+    // though the newest rows are tiny.
+    assert!(store.prune_logs(prune).await.unwrap() > 0);
+    let actual: u64 = store
+        .read(|conn| {
+            let bytes: i64 = conn.query_row(
+                &format!(
+                    "SELECT COALESCE(SUM({}), 0) FROM logs",
+                    super::ROW_BYTES_SQL
+                ),
+                [],
+                |row| row.get(0),
+            )?;
+            Ok(u64::try_from(bytes).unwrap_or(0))
+        })
+        .await
+        .unwrap();
+    assert!(actual <= cap, "retained {actual} bytes > cap {cap}");
+    let left = store.logs(LogFilter::default(), None, 1_000).await.unwrap();
+    assert_eq!(left.len(), 100);
+    assert!(left.iter().all(|record| record.entry.message != huge));
+    assert_eq!(left[0].entry.message, "small", "newest rows survive");
+    // The maintained total matches the actual retained rows.
+    let total = store
+        .setting("logs/bytes")
+        .await
+        .unwrap()
+        .and_then(|value| value.as_u64())
+        .unwrap();
+    assert_eq!(total, actual);
+    assert_eq!(store.prune_logs(prune).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn pruning_bounds_use_scalar_index_lookups_not_a_full_scan() {
+    let (_dir, store, _clock) = open().await;
+    store
+        .record_logs(vec![log(Some(GW), 1, Severity::Info, "p", "x")])
+        .await
+        .unwrap();
+    let plan: Vec<String> = store
+        .read(|conn| {
+            let mut statement = conn.prepare(
+                "EXPLAIN QUERY PLAN SELECT (SELECT min(id) FROM logs), (SELECT max(id) FROM logs)",
+            )?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(3))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap();
+    assert!(
+        plan.iter().all(|detail| !detail.contains("SCAN logs")),
+        "{plan:?}"
+    );
+    assert!(
+        plan.iter().any(|detail| detail.contains("SEARCH logs")),
+        "{plan:?}"
+    );
 }

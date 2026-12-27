@@ -85,19 +85,33 @@ pub(crate) async fn start(
         reason = "ring has no post-quantum key exchange; kept for the cross builds (D-168)"
     )]
     let provider = Arc::new(provider::default_provider());
+    let now = clock.now();
     let wanted = Names::wanted(&configured, &listen, &Host::detect());
     let ca = if let Some(ca) = load::<Ca>(&vault, CA_SECRET).await? {
-        ca
+        if let Some(why) = ca.replacement(now) {
+            let next = Ca::create(Permitted::for_ca(&wanted), now)?;
+            store(&vault, CA_SECRET, &next).await?;
+            warn!(
+                old = %ca.name,
+                new = %next.name,
+                why,
+                "replaced the controller's local CA ({why}); clients must download \
+                 /api/v1/tls/ca.crt again to trust the controller"
+            );
+            next
+        } else {
+            ca
+        }
     } else {
-        let ca = Ca::create(Permitted::for_ca(&wanted), clock.now())?;
+        let ca = Ca::create(Permitted::for_ca(&wanted), now)?;
         store(&vault, CA_SECRET, &ca).await?;
         info!(ca = %ca.name, "created the controller's local CA; download it from /api/v1/tls/ca.crt to trust it");
         ca
     };
     let names = signable(&ca, &wanted);
     let leaf = match load::<Leaf>(&vault, LEAF_SECRET).await? {
-        Some(leaf) if leaf.renewal(&ca.name, &names, clock.now()).is_none() => leaf,
-        _ => issue(&vault, &ca, &names, clock.now()).await?,
+        Some(leaf) if leaf.renewal(&ca.name, &names, now).is_none() => leaf,
+        _ => issue(&vault, &ca, &names, now).await?,
     };
     let tls = Tls {
         current: Arc::new(RwLock::new(Current::new(&ca, leaf, &provider)?)),
@@ -233,23 +247,41 @@ impl Renewer {
         }
     }
 
-    /// Reissues the leaf if it is due; true when it did.
+    /// Reissues the leaf if it is due, or replaces the CA and leaf when the CA is no longer
+    /// valid or lacks remaining lifetime; true when it did.
     async fn check(&self) -> anyhow::Result<bool> {
+        let now = self.clock.now();
+        let wanted = Names::wanted(&self.configured, &self.listen, &Host::detect());
         let ca = load::<Ca>(&self.vault, CA_SECRET)
             .await?
             .context("the vault has lost the local CA")?;
-        let names = signable(
-            &ca,
-            &Names::wanted(&self.configured, &self.listen, &Host::detect()),
-        );
-        let now = self.clock.now();
-        let Some(why) = self
-            .tls
-            .read(|current| current.leaf.renewal(&ca.name, &names, now))
-        else {
-            return Ok(false);
+        let (ca, replaced) = match ca.replacement(now) {
+            None => (ca, false),
+            Some(why) => {
+                let next = Ca::create(Permitted::for_ca(&wanted), now)?;
+                store(&self.vault, CA_SECRET, &next).await?;
+                warn!(
+                    old = %ca.name,
+                    new = %next.name,
+                    why,
+                    "replaced the controller's local CA ({why}); clients must download \
+                     /api/v1/tls/ca.crt again to trust the controller"
+                );
+                (next, true)
+            }
         };
-        info!("renewing the HTTPS certificate: {why}");
+        let names = signable(&ca, &wanted);
+        if replaced {
+            info!("renewing the HTTPS certificate: its CA was replaced");
+        } else {
+            let Some(why) = self
+                .tls
+                .read(|current| current.leaf.renewal(&ca.name, &names, now))
+            else {
+                return Ok(false);
+            };
+            info!("renewing the HTTPS certificate: {why}");
+        }
         let leaf = issue(&self.vault, &ca, &names, now).await?;
         let next = Current::new(&ca, leaf, &self.tls.provider)?;
         *self

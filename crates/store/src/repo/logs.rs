@@ -18,21 +18,79 @@ const COLUMNS: &str =
     "id, time, received, node, host, via, seq, facility, severity, program, pid, message, pattern";
 /// The most entries one prune deletes, so the writer is never held long.
 const PRUNE_BATCH: i64 = 10_000;
-/// The newest entries whose size estimates the others'.
-const SIZE_SAMPLE: i64 = 1_000;
 /// Bytes an entry takes besides its text, which is stored twice (the row and the full-text
 /// index): the row's numbers and header, and its two index entries.
-const ROW_OVERHEAD: f64 = 96.0;
+const ROW_OVERHEAD: u64 = 96;
+/// The settings key holding the estimated total bytes of retained logs.
+const LOG_BYTES_KEY: &str = "logs/bytes";
+/// The estimated size of one log row, matching [`entry_bytes`].
+const ROW_BYTES_SQL: &str = "2 * (length(message) + COALESCE(length(program), 0) \
+     + COALESCE(length(host), 0) + COALESCE(length(pattern), 0)) + 96";
 /// The most words of a text filter that are searched for.
 const MAX_TERMS: usize = 16;
 /// The most histogram buckets one call may allocate (the API asks for at most 500).
 const MAX_HISTOGRAM_BUCKETS: usize = 100_000;
+
+fn entry_bytes(
+    message: &str,
+    program: Option<&str>,
+    host: Option<&str>,
+    pattern: Option<&str>,
+) -> u64 {
+    let chars = |text: &str| u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
+    let text = chars(message)
+        .saturating_add(program.map_or(0, chars))
+        .saturating_add(host.map_or(0, chars))
+        .saturating_add(pattern.map_or(0, chars));
+    text.saturating_mul(2).saturating_add(ROW_OVERHEAD)
+}
+
+/// The retained logs' estimated bytes as last maintained, when the setting is valid.
+fn stored_log_bytes(conn: &Connection) -> Result<Option<u64>> {
+    let stored: Option<String> = conn
+        .prepare_cached("SELECT value FROM settings WHERE key = ?1")?
+        .query_row([LOG_BYTES_KEY], |row| row.get(0))
+        .optional()?;
+    Ok(stored.and_then(|text| text.parse::<u64>().ok()))
+}
+
+/// The exact estimated bytes of all retained log rows (one scan, for a database predating the
+/// maintained setting).
+fn sum_log_bytes(conn: &Connection) -> Result<u64> {
+    let bytes: i64 = conn.query_row(
+        &format!("SELECT COALESCE(SUM({ROW_BYTES_SQL}), 0) FROM logs"),
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(bytes).unwrap_or(0))
+}
+
+/// The retained logs' estimated bytes: the maintained setting, or one exact summation when an
+/// older database has never recorded it (then stored for later calls).
+fn load_log_bytes(conn: &Connection, now: i64) -> Result<u64> {
+    if let Some(bytes) = stored_log_bytes(conn)? {
+        return Ok(bytes);
+    }
+    let bytes = sum_log_bytes(conn)?;
+    store_log_bytes(conn, bytes, now)?;
+    Ok(bytes)
+}
+
+fn store_log_bytes(conn: &Connection, bytes: u64, now: i64) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )?
+    .execute(params![LOG_BYTES_KEY, bytes.to_string(), now])?;
+    Ok(())
+}
 
 impl LogRepo for Store {
     async fn record_logs(&self, logs: Vec<NewLog>) -> Result<Vec<LogRecord>> {
         if logs.is_empty() {
             return Ok(Vec::new());
         }
+        let now = self.now().as_unix_ms();
         self.write(move |conn| {
             let mut insert = conn.prepare_cached(
                 "INSERT INTO logs (time, received, node, host, via, seq, facility, severity,
@@ -44,8 +102,19 @@ impl LogRepo for Store {
             )?;
             let mut sources = BTreeMap::<(&str, String), i64>::new();
             let mut records = Vec::with_capacity(logs.len());
+            let total = match stored_log_bytes(conn)? {
+                Some(bytes) => bytes,
+                None => sum_log_bytes(conn)?,
+            };
+            let mut added_bytes = 0u64;
             for log in logs {
                 let entry = &log.entry;
+                added_bytes = added_bytes.saturating_add(entry_bytes(
+                    &entry.message,
+                    entry.program.as_deref(),
+                    log.host.as_deref(),
+                    log.pattern.as_deref(),
+                ));
                 insert.execute(params![
                     entry.time.as_unix_ms(),
                     log.received.as_unix_ms(),
@@ -78,6 +147,7 @@ impl LogRepo for Store {
             for ((kind, name), last_seen) in sources {
                 source.execute(params![kind, name, last_seen])?;
             }
+            store_log_bytes(conn, total.saturating_add(added_bytes), now)?;
             Ok(records)
         })
         .await
@@ -261,12 +331,14 @@ impl LogRepo for Store {
     }
 
     async fn prune_logs(&self, prune: LogsPrune) -> Result<usize> {
+        let now = self.now().as_unix_ms();
         self.write(move |conn| {
-            let (Some(first), Some(last)) =
-                conn.query_row("SELECT min(id), max(id) FROM logs", [], |row| {
-                    Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
-                })?
-            else {
+            let (first, last): (Option<i64>, Option<i64>) = conn.query_row(
+                "SELECT (SELECT min(id) FROM logs), (SELECT max(id) FROM logs)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let (Some(first), Some(_last)) = (first, last) else {
                 return Ok(0);
             };
             // Ids grow in arrival order: the first that arrived in time, found by walking up
@@ -280,23 +352,47 @@ impl LogRepo for Store {
                 )
                 .optional()?
                 .unwrap_or(window_end);
-            let text: Option<f64> = conn.query_row(
-                "SELECT avg(length(message) + coalesce(length(program), 0)
-                            + coalesce(length(host), 0) + coalesce(length(pattern), 0))
-                 FROM (SELECT message, program, host, pattern FROM logs ORDER BY id DESC LIMIT ?1)",
-                [SIZE_SAMPLE],
-                |row| row.get(0),
-            )?;
-            let per_entry = 2.0f64.mul_add(text.unwrap_or(0.0), ROW_OVERHEAD);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-            let fit = (prune.max_bytes as f64 / per_entry) as i64;
-            let in_size = last.saturating_sub(fit) + 1;
-            let keep_from = in_time.max(in_size).min(window_end);
+            // Actual byte sizes of the oldest rows in this batch, against the maintained total.
+            let rows: Vec<(i64, u64)> = conn
+                .prepare_cached(&format!(
+                    "SELECT id, {ROW_BYTES_SQL} FROM logs WHERE id >= ?1 AND id < ?2 ORDER BY id"
+                ))?
+                .query_map(params![first, window_end], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                    ))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            let total = load_log_bytes(conn, now)?;
+            let target = total.saturating_sub(prune.max_bytes);
+            let size_cut = if target == 0 {
+                first
+            } else {
+                let mut bytes = 0u64;
+                let mut cut = window_end;
+                for &(id, size) in &rows {
+                    bytes = bytes.saturating_add(size);
+                    if bytes >= target {
+                        cut = id.saturating_add(1);
+                        break;
+                    }
+                }
+                cut
+            };
+            let keep_from = in_time.max(size_cut).min(window_end);
+            let deleted_bytes = rows
+                .iter()
+                .filter(|(id, _)| *id < keep_from)
+                .fold(0u64, |sum, (_, size)| sum.saturating_add(*size));
             let deleted = if keep_from > first {
                 conn.execute("DELETE FROM logs WHERE id < ?1", [keep_from])?
             } else {
                 0
             };
+            if deleted_bytes > 0 {
+                store_log_bytes(conn, total.saturating_sub(deleted_bytes), now)?;
+            }
             conn.execute(
                 "DELETE FROM log_sources WHERE last_seen < ?1",
                 [prune.before.as_unix_ms()],

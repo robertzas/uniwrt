@@ -115,3 +115,61 @@ fn a_file_written_by_age_opens() {
     let file = include_bytes!("testdata/hello.age");
     assert_eq!(decrypt(file, "uniwrt").unwrap(), b"hello from age\n");
 }
+
+#[test]
+fn the_scrypt_memory_budget_leaves_a_safety_margin() {
+    use super::{scrypt_budget, scrypt_fits, scrypt_memory};
+    assert_eq!(scrypt_memory(18, 8), Some(256 << 20));
+    assert_eq!(scrypt_memory(20, 8), Some(1 << 30));
+    assert_eq!(scrypt_memory(21, 8), Some(2 << 30));
+    let budget = scrypt_budget(20, 8).unwrap();
+    assert_eq!(budget, (1 << 30) + (1 << 28) + (16 << 20));
+    assert!(!scrypt_fits(20, 8, Some(1 << 30)));
+    assert!(!scrypt_fits(20, 8, Some(budget - 1)));
+    assert!(scrypt_fits(20, 8, Some(budget)));
+    // With a quarter GiB free, a 256 MiB scrypt would nearly fill it.
+    assert!(!scrypt_fits(18, 8, Some(300 << 20)));
+    assert!(scrypt_fits(18, 8, Some(512 << 20)));
+    // Unknown memory keeps the old maximum readable; a cheap work factor always fits.
+    assert!(scrypt_fits(20, 8, None));
+    assert!(scrypt_fits(4, 8, Some(20 << 20)));
+    assert!(!scrypt_fits(4, 8, Some(16 << 20)));
+}
+
+#[test]
+fn memory_sources_are_parsed_from_meminfo_and_cgroup_files() {
+    use super::{parse_cgroup_available, parse_meminfo};
+    let meminfo = "MemTotal:        1024 kB\nMemFree:          100 kB\nMemAvailable:     512 kB\n";
+    assert_eq!(parse_meminfo(meminfo), Some(512 << 10));
+    assert_eq!(parse_meminfo("MemTotal: 1 kB\n"), None);
+    assert_eq!(parse_meminfo("MemAvailable: not-a-number kB\n"), None);
+    assert_eq!(
+        parse_cgroup_available("1048576\n", "262144\n"),
+        Some(786_432)
+    );
+    assert_eq!(parse_cgroup_available("max\n", "262144\n"), None);
+    // A limit under current usage leaves nothing, not a negative number.
+    assert_eq!(parse_cgroup_available("100\n", "200\n"), Some(0));
+}
+
+#[test]
+fn an_over_budget_crafted_header_is_refused_before_allocating() {
+    use std::io::Cursor;
+
+    use super::open_header_within;
+    let file = encrypt(b"secret", "right");
+    // Claim the maximum work factor (2^20, ~1 GiB) on a tiny file, then offer a host with
+    // only 64 MiB free: the header is refused without ever calling scrypt.
+    let crafted = String::from_utf8_lossy(&file).replacen(" 4\n", " 20\n", 1);
+    let started = std::time::Instant::now();
+    let result = open_header_within(
+        &mut Cursor::new(crafted.as_bytes()),
+        b"right",
+        Some(64 << 20),
+    );
+    assert!(
+        matches!(&result, Err(Error::NotAge(why)) if why.contains("scrypt work factor") && why.contains("memory")),
+        "{result:?}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}

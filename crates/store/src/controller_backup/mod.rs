@@ -18,16 +18,20 @@ use std::{
     io::{self, Write as _},
     os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use flate2::{Compression, write::GzEncoder};
-use tokio::{sync::Mutex, task};
+use tokio::task;
 use tracing::warn;
 use uniwrt_core::Timestamp;
 use uniwrt_model::controller_backup::{
     BackupManifest, BackupOutcome, ControllerBackup, KEEP, PASSPHRASE_SECRET,
 };
+use zeroize::Zeroizing;
 
 pub use stage::{
     HostKeySource, Staged, Staging, UNPACK_ALLOWANCE, UNPACK_RATIO, unpack, unpacked_bound,
@@ -40,6 +44,8 @@ use crate::{
 
 const PREFIX: &str = "uniwrt-backup-";
 const SUFFIX: &str = ".tar.gz.age";
+/// Left free on a filesystem after a controller backup or a restore preflight.
+pub const RESERVE_BYTES: u64 = 16 << 20;
 /// The tarball's entries besides the manifest.
 pub const DATABASE: &str = "uniwrt.db";
 pub const MASTER_KEY: &str = "master.key";
@@ -49,8 +55,28 @@ pub const MASTER_KEY: &str = "master.key";
 pub struct ControllerBackups {
     dir: PathBuf,
     extra: Option<PathBuf>,
-    busy: Arc<Mutex<()>>,
+    /// How many holders of the current backup are still running (the async caller and any
+    /// blocking task it started); zero when idle.
+    busy: Arc<AtomicUsize>,
     log_n: u8,
+}
+
+/// Keeps the backups busy while any blocking task still runs, even if its async caller was
+/// cancelled or stopped. Clones count separately, so dropping the caller's guard early does not
+/// release the backup while a blocking clone continues.
+struct BusyGuard(Arc<AtomicUsize>);
+
+impl Clone for BusyGuard {
+    fn clone(&self) -> Self {
+        self.0.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// A backup taken, and why its copy to the extra directory failed, if it did.
@@ -88,7 +114,26 @@ impl ControllerBackups {
 
     /// Whether a backup is being taken.
     pub fn running(&self) -> bool {
-        self.busy.try_lock().is_err()
+        self.busy.load(Ordering::Acquire) > 0
+    }
+
+    fn try_busy(&self) -> Option<BusyGuard> {
+        self.busy
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| BusyGuard(Arc::clone(&self.busy)))
+    }
+
+    /// Deletes leftovers of an interrupted backup (stale snapshots and partial files) from both
+    /// backup directories; does nothing while a backup is running.
+    pub fn clean_leftovers(&self) {
+        if self.running() {
+            return;
+        }
+        remove_leftovers(&self.dir);
+        if let Some(extra) = &self.extra {
+            remove_leftovers(extra);
+        }
     }
 
     /// Takes a backup of `store` and `key` under `passphrase`; `version` is uniwrt's. Fails with
@@ -100,23 +145,28 @@ impl ControllerBackups {
         passphrase: &[u8],
         version: &str,
     ) -> Result<Taken> {
-        let _busy = self.busy.try_lock().map_err(|_| Error::Conflict {
+        let busy = self.try_busy().ok_or(Error::Conflict {
             what: "controller backup",
             key: "now".to_owned(),
         })?;
         let now = store.now();
         let name = unique_file_name(&self.dir, self.extra.as_deref(), now);
         let dir = self.dir.clone();
+        let extra = self.extra.clone();
         let snapshot = dir.join(format!(".snapshot-{}.db", now.as_unix_ms()));
         task::spawn_blocking({
-            let (dir, snapshot) = (dir.clone(), snapshot.clone());
+            let (dir, snapshot, busy) = (dir.clone(), snapshot.clone(), busy.clone());
             move || -> Result<()> {
+                let _busy = busy;
                 fs::DirBuilder::new()
                     .recursive(true)
                     .mode(0o700)
                     .create(&dir)
                     .map_err(io_err(&dir))?;
                 remove_leftovers(&dir);
+                if let Some(extra) = &extra {
+                    remove_leftovers(extra);
+                }
                 // VACUUM INTO takes an empty file as it is, so the snapshot is private from the start.
                 private_file(&snapshot).map_err(io_err(&snapshot))?;
                 Ok(())
@@ -125,7 +175,9 @@ impl ControllerBackups {
         .await
         .map_err(|_| Error::Aborted)??;
         let result = async {
-            store.snapshot_into(snapshot.clone()).await?;
+            store
+                .snapshot_into_holding(snapshot.clone(), busy.clone())
+                .await?;
             let manifest = BackupManifest {
                 format: BackupManifest::FORMAT,
                 version: version.to_owned(),
@@ -133,33 +185,49 @@ impl ControllerBackups {
                 taken_at: now,
             };
             let key_text = key.to_text();
-            let passphrase = zeroize::Zeroizing::new(passphrase.to_vec());
-            let (target, snapshot, log_n) = (dir.join(&name), snapshot.clone(), self.log_n);
+            let passphrase = Zeroizing::new(passphrase.to_vec());
+            let (target, snapshot, log_n, busy) =
+                (dir.join(&name), snapshot.clone(), self.log_n, busy.clone());
             task::spawn_blocking(move || {
-                write_backup(&target, &snapshot, &manifest, &key_text, &passphrase, log_n)
+                let _busy = busy;
+                let written =
+                    write_backup(&target, &snapshot, &manifest, &key_text, &passphrase, log_n);
+                let _ = fs::remove_file(&snapshot);
+                written
             })
             .await
             .map_err(|_| Error::Aborted)?
         }
         .await;
-        let _ = fs::remove_file(&snapshot);
+        if result.is_err() {
+            let _ = fs::remove_file(&snapshot);
+        }
         let size_bytes = result?;
         let copy_error = match &self.extra {
             Some(extra) => {
                 let shown = extra.display().to_string();
-                let (from, extra, name) = (dir.join(&name), extra.clone(), name.clone());
-                task::spawn_blocking(move || copy_to(&from, &extra, &name))
-                    .await
-                    .map_err(|_| Error::Aborted)?
-                    .err()
-                    .map(|err| format!("cannot copy it to {shown}: {}", chain(&err)))
+                let (from, extra, name, busy) =
+                    (dir.join(&name), extra.clone(), name.clone(), busy.clone());
+                task::spawn_blocking(move || {
+                    let _busy = busy;
+                    copy_to(&from, &extra, &name)
+                })
+                .await
+                .map_err(|_| Error::Aborted)?
+                .err()
+                .map(|err| format!("cannot copy it to {shown}: {}", chain(&err)))
             }
             None => None,
         };
         let dirs: Vec<PathBuf> = std::iter::once(dir).chain(self.extra.clone()).collect();
-        task::spawn_blocking(move || dirs.iter().for_each(|dir| prune(dir)))
-            .await
-            .map_err(|_| Error::Aborted)?;
+        task::spawn_blocking(move || {
+            let _busy = busy;
+            for dir in &dirs {
+                prune(dir);
+            }
+        })
+        .await
+        .map_err(|_| Error::Aborted)?;
         Ok(Taken {
             backup: ControllerBackup {
                 copied: self.extra.is_some() && copy_error.is_none(),
@@ -247,8 +315,20 @@ impl ControllerBackups {
 impl Store {
     /// Writes a consistent copy of the database to `path` (an empty file) with `VACUUM INTO`, on
     /// a read connection so that writes go on meanwhile.
+    #[cfg(test)]
     pub(crate) async fn snapshot_into(&self, path: PathBuf) -> Result<()> {
+        self.snapshot_into_holding(path, ()).await
+    }
+
+    /// [`Self::snapshot_into`] while keeping `hold` alive until the blocking copy finishes, so a
+    /// cancelled caller cannot release a guard while SQLite still writes.
+    pub(crate) async fn snapshot_into_holding<H: Send + 'static>(
+        &self,
+        path: PathBuf,
+        hold: H,
+    ) -> Result<()> {
         self.read(move |conn| {
+            let _hold = hold;
             let path = path.to_str().ok_or_else(|| {
                 Error::NotBackup("the backup directory's path is not UTF-8".to_owned())
             })?;
@@ -333,15 +413,30 @@ fn prune(dir: &Path) {
 
 /// Deletes what an interrupted backup left: snapshots and partial files.
 fn remove_leftovers(dir: &Path) {
+    let mut removed = false;
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            continue;
+        }
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if (name.starts_with(".snapshot-") && name.ends_with(".db"))
-            || (name.starts_with(PREFIX) && name.ends_with(".part"))
-        {
-            let _ = fs::remove_file(entry.path());
+        let leftover = (name.starts_with(".snapshot-") && name.ends_with(".db"))
+            || (name.starts_with(PREFIX) && name.ends_with(".part"));
+        if leftover && fs::remove_file(entry.path()).is_ok() {
+            removed = true;
         }
     }
+    if removed {
+        let _ = sync_dir(dir);
+    }
+}
+
+/// `fsync`s a directory so a rename or deletion in it is durable.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
 }
 
 fn private_file(path: &Path) -> io::Result<File> {
@@ -352,7 +447,31 @@ fn private_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// Writes the backup to `target` through a `.part` file; returns its size.
+/// Creates a fresh private `.part` file beside `target`; `create_new` never opens an existing
+/// path or follows a symlink, so a pre-existing file or link just moves on to the next suffix.
+fn create_part(target: &Path) -> io::Result<(File, PathBuf)> {
+    let base = part_path(target);
+    for attempt in 0..64u32 {
+        let path = if attempt == 0 {
+            base.clone()
+        } else {
+            let mut name = target.as_os_str().to_owned();
+            name.push(format!(".{attempt}.part"));
+            PathBuf::from(name)
+        };
+        match private_file(&path) {
+            Ok(file) => return Ok((file, path)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "cannot create a unique partial backup file",
+    ))
+}
+
+/// Writes the backup to `target` through a unique `.part` file; returns its size.
 fn write_backup(
     target: &Path,
     snapshot: &Path,
@@ -361,9 +480,8 @@ fn write_backup(
     passphrase: &[u8],
     log_n: u8,
 ) -> Result<u64> {
-    let part = part_path(target);
+    let (file, part) = create_part(target).map_err(io_err(target))?;
     let written = (|| -> Result<u64> {
-        let file = private_file(&part).map_err(io_err(&part))?;
         let age = Encryptor::new(file, passphrase, log_n)?;
         let mut gz = GzEncoder::new(age, Compression::default());
         let mtime = manifest.taken_at.as_unix_ms().div_euclid(1_000);
@@ -371,7 +489,7 @@ fn write_backup(
             what: "backup manifest",
             source,
         })?;
-        let key = format!("{key_text}\n");
+        let key = Zeroizing::new(format!("{key_text}\n"));
         let mut database = File::open(snapshot).map_err(io_err(snapshot))?;
         let len = database.metadata().map_err(io_err(snapshot))?.len();
         (|| -> io::Result<File> {
@@ -396,9 +514,12 @@ fn write_backup(
             Ok(file)
         })()
         .map_err(io_err(&part))?;
-        drop(zeroize::Zeroizing::new(key));
+        drop(key);
         let size = fs::metadata(&part).map_err(io_err(&part))?.len();
         fs::rename(&part, target).map_err(io_err(target))?;
+        if let Some(dir) = target.parent() {
+            sync_dir(dir).map_err(io_err(target))?;
+        }
         Ok(size)
     })();
     if written.is_err() {
@@ -407,22 +528,18 @@ fn write_backup(
     written
 }
 
-/// Copies `from` into `dir` as `name`, through a `.part` file.
+/// Copies `from` into `dir` as `name`, through a unique `.part` file created with `create_new`.
 fn copy_to(from: &Path, dir: &Path, name: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let target = dir.join(name);
-    let part = part_path(&target);
+    let (mut out, part) = create_part(&target)?;
     let copied = (|| {
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&part)?;
         io::copy(&mut File::open(from)?, &mut out)?;
         out.flush()?;
         out.sync_all()?;
-        fs::rename(&part, &target)
+        fs::rename(&part, &target)?;
+        sync_dir(dir)?;
+        Ok(())
     })();
     if copied.is_err() {
         let _ = fs::remove_file(&part);
