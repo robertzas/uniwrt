@@ -34,6 +34,8 @@ export const MAX_TOPICS = 32;
 export const REPLAY_CAP = 512;
 /** The most replay payload kept per topic: 512 log deltas of 1,000 entries would be huge. */
 export const REPLAY_BYTES = 256 * 1024;
+/** Failed reconnect attempts before probing `/api/v1/auth` for a session that ended. */
+export const AUTH_PROBE_AFTER = 3;
 const NORMAL = 1000;
 const MAX_BACKOFF_MS = 30_000;
 
@@ -107,6 +109,7 @@ export class LiveSocket {
   #attempt = 0;
   #retry: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
+  #probing = false;
 
   constructor(options: LiveSocketOptions = {}) {
     const [state, setState] = createSignal<SocketState>("connecting");
@@ -207,10 +210,46 @@ export class LiveSocket {
       }
       this.#setState("reconnecting");
       // 1 s, 2 s, 4 s … up to 30 s, each between half and all of it.
+      const failures = this.#attempt;
       const backoff = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** this.#attempt);
       this.#attempt += 1;
+      // Repeated handshake failures can mean the session expired while the controller was
+      // unreachable: a socket close never carries a 401, so ask the auth endpoint.
+      if (failures >= AUTH_PROBE_AFTER) void this.#probeSession();
       this.#retry = setTimeout(() => this.#connect(), backoff * (0.5 + Math.random() / 2));
     };
+  }
+
+  /** After repeated failed reconnects, end the session when `/api/v1/auth` says it is gone. */
+  async #probeSession() {
+    if (this.#probing || this.#closed) return;
+    this.#probing = true;
+    try {
+      const response = await fetch("/api/v1/auth", {
+        credentials: "same-origin",
+        headers: { accept: "application/json" },
+      });
+      if (this.#closed) return;
+      let ended = response.status === 401;
+      if (!ended && response.ok) {
+        const state = (await response.json().catch(() => undefined)) as
+          | { user?: unknown }
+          | undefined;
+        if (state?.user === null) ended = true;
+      }
+      if (ended) {
+        this.#closed = true;
+        clearTimeout(this.#retry);
+        const ws = this.#ws;
+        this.#ws = undefined;
+        ws?.close(NORMAL);
+        this.#options.onSessionEnded?.();
+      }
+    } catch {
+      // Offline or an interrupted probe: reconnecting keeps trying.
+    } finally {
+      this.#probing = false;
+    }
   }
 
   #flush() {

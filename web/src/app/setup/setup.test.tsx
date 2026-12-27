@@ -462,8 +462,8 @@ describe("the first-run wizard", () => {
     ).toBeVisible();
     expect(history.get()).toBe("/setup?step=wifi");
     expect(screen.getByText("Enter a name of up to 32 bytes.")).toBeVisible();
-    expect(screen.getAllByRole("status").some((el) => el.textContent?.includes("Wi-Fi"))).toBe(
-      true,
+    await waitFor(() =>
+      expect(screen.getAllByRole("status").map((el) => el.textContent)).toContain("Wi-Fi"),
     );
     expect(saves()).toHaveLength(0);
   });
@@ -531,6 +531,64 @@ describe("the first-run wizard", () => {
     expect(
       screen.getByText("Garage · Access point · observe mode, not changed"),
     ).toBeInTheDocument();
+  });
+
+  it("keeps a System card draft across Back and forward, and saves it before Review", async () => {
+    const user = userEvent.setup();
+    const { ws } = await renderSetup("admin", "/setup?step=system");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    await screen.findByRole("heading", { name: "Name your site" }, { timeout: 5000 });
+    const card = within(screen.getByRole("region", { name: "Site" }));
+    await user.clear(card.getByLabelText("Name"));
+    await user.type(card.getByLabelText("Name"), "Maple Street");
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByRole("heading", { name: "Choose your services" }, { timeout: 5000 });
+
+    await user.click(screen.getByRole("button", { name: "System" }));
+    await screen.findByRole("heading", { name: "Name your site" }, { timeout: 5000 });
+    const again = within(screen.getByRole("region", { name: "Site" }));
+    expect(again.getByLabelText("Name")).toHaveValue("Maple Street");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { name: "Add your access points" }, { timeout: 5000 });
+    expect(saves().at(-1)?.config.site.name).toBe("Maple Street");
+
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 5000 });
+    expect(screen.getByText(/^Maple Street · /)).toBeInTheDocument();
+  });
+
+  it("keeps a Security card draft across Back and forward, and saves it on Continue", async () => {
+    secrets = [{ path: "wlans/home/passphrase", set: true }] as SiteView["secrets"];
+    const user = userEvent.setup();
+    const { ws } = await renderSetup("admin", "/setup?step=security");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    await screen.findByRole("heading", { name: "Secure your networks" }, { timeout: 5000 });
+    const card = await screen.findByLabelText("UPnP and NAT-PMP", { selector: "section" });
+    await user.click(within(card).getByRole("button", { name: "Edit" }));
+    await user.click(within(card).getByLabelText("Let clients open ports"));
+    expect(within(card).getByLabelText("Let clients open ports")).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+
+    await user.click(screen.getByRole("button", { name: "Security" }));
+    await screen.findByRole("heading", { name: "Secure your networks" }, { timeout: 5000 });
+    const again = await screen.findByLabelText("UPnP and NAT-PMP", { selector: "section" });
+    expect(within(again).getByLabelText("Let clients open ports")).not.toBeChecked();
+    expect(within(again).getByRole("button", { name: "Save" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { name: "Choose your services" }, { timeout: 5000 });
+    expect(saves().at(-1)?.config.firewall.upnp).toEqual({ enabled: false, networks: ["lan"] });
+  });
+
+  it("sets the page title, focuses the first step and announces it", async () => {
+    const { ws } = await renderSetup("admin", "/setup?step=wifi");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+    expect(document.title).toBe("Set up your internet router · uniwrt");
+    await waitFor(() => expect(document.activeElement).toHaveAttribute("tabindex", "-1"));
+    await waitFor(() =>
+      expect(screen.getAllByRole("status").map((el) => el.textContent)).toContain("Wi-Fi"),
+    );
   });
 
   it("lists the other WLANs, added with the Wi-Fi page's editor, beside its mesh and bands", async () => {

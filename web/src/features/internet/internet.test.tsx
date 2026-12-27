@@ -165,7 +165,9 @@ async function renderInternet(
   const { socket, ws } = openTestSocket();
   const Router = createAppRouter(memoryHistory("/internet"));
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -493,5 +495,24 @@ describe("the WAN monitor", () => {
       kind: "http",
       url: "http://nas.lan:5000/",
     });
+  });
+
+  it("shows one QueryError when the site fails to load", async () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        url === "/api/v1/site"
+          ? Response.json(
+              { title: "Internal Server Error", detail: "site unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            )
+          : base(url, init),
+      ),
+    );
+    await renderInternet();
+    expect(await screen.findByText("site unavailable")).toBeInTheDocument();
+    expect(screen.getByText("This page hit a problem")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
   });
 });

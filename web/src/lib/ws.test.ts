@@ -4,7 +4,7 @@ import type { ServerMessage } from "../api/gen/ServerMessage";
 import { detail, facts } from "../test/fixtures";
 import { FakeWebSocket, stubWebSocket } from "../test/socket";
 import { createLive, createNodeView } from "./live";
-import { LiveSocket, REPLAY_CAP, SESSION_ENDED } from "./ws";
+import { AUTH_PROBE_AFTER, LiveSocket, REPLAY_CAP, SESSION_ENDED } from "./ws";
 
 const tick = () => new Promise<void>((resolve) => queueMicrotask(resolve));
 
@@ -213,6 +213,38 @@ describe("LiveSocket", () => {
     expect(ended).toHaveBeenCalledOnce();
     vi.advanceTimersByTime(60_000);
     expect(FakeWebSocket.instances).toHaveLength(3);
+  });
+
+  it("probes auth after repeated handshake failures and ends the session on 401", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(1);
+    const fetch = vi.fn(async (url: string) =>
+      url === "/api/v1/auth" ? new Response(null, { status: 401 }) : Response.json({}),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const ended = vi.fn();
+    const socket = new LiveSocket({ url: "ws://test", onSessionEnded: ended });
+    FakeWebSocket.last.open();
+    FakeWebSocket.last.drop(1006);
+    flush();
+
+    for (let failures = 0; failures <= AUTH_PROBE_AFTER; failures++) {
+      if (failures > 0) {
+        vi.advanceTimersByTime(1000 * 2 ** (failures - 1));
+        FakeWebSocket.last.drop(1006);
+        flush();
+      }
+    }
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/v1/auth",
+      expect.objectContaining({ credentials: "same-origin" }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ended).toHaveBeenCalledOnce();
+    expect(socket.state()).toBe("reconnecting");
+    const count = FakeWebSocket.instances.length;
+    vi.advanceTimersByTime(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(count);
   });
 
   it("does not reconnect once closed", () => {

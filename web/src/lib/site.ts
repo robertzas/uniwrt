@@ -104,6 +104,9 @@ export function useSite(options?: { enabled?: () => boolean }) {
         if (target.isError) return true;
         return target.data === undefined;
       }
+      // solid-query's data getter throws for an errored query in Solid 2: read as absent instead
+      // so pages and cards reach their QueryError fallback.
+      if (property === "data" && target.isError) return undefined;
       return Reflect.get(target, property, target ?? receiver);
     },
   });

@@ -317,4 +317,46 @@ describe("the alerts page", () => {
     ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
     expect(await screen.findByText("All quiet")).toBeVisible();
   });
+
+  it("shows a stale warning with Retry when a history refresh fails", async () => {
+    const user = userEvent.setup();
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const path = url.split("?")[0] ?? "";
+        if (path === "/api/v1/alerts") {
+          reads += 1;
+          if (reads === 2) {
+            return Response.json(
+              { title: "Internal Server Error", detail: "alerts unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            );
+          }
+          return Response.json({
+            alerts: [
+              alertRecord(9, {
+                started_at: NOW - 3_600_000,
+                resolved_at: NOW - 1_800_000,
+                resolution: "cleared",
+                name: "Internet down",
+              }),
+            ],
+            next: null,
+          });
+        }
+        return Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" });
+      }),
+    );
+    const { ws } = await renderAt("/insights/alerts?tab=history&range=30d");
+    const region = await screen.findByRole("region", { name: "Alert history" });
+    expect(await within(region).findByText("Internet down")).toBeVisible();
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
+    const alert = await within(region).findByRole("alert");
+    expect(alert).toHaveTextContent("New alerts could not be read");
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(within(region).queryByRole("alert")).not.toBeInTheDocument());
+    expect(reads).toBeGreaterThanOrEqual(3);
+  });
 });

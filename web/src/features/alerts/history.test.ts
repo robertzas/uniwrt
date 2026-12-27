@@ -4,7 +4,7 @@ import type { AlertRecord } from "../../api/gen/AlertRecord";
 import type { Live } from "../../lib/live";
 import { LiveSocket } from "../../lib/ws";
 import { FakeWebSocket, stubWebSocket } from "../../test/socket";
-import { createAlertHistory, type HistoryQuery } from "./history";
+import { createAlertHistory, type HistoryQuery, MAX_ALERTS } from "./history";
 
 const NOW = Date.now();
 const query: HistoryQuery = { min: null, node: null, range: "7d" };
@@ -166,6 +166,143 @@ describe("alert history reconciliation", () => {
     ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [alertRecord(2)] });
     await vi.waitFor(() => expect(history.alerts().map((alert) => alert.id)).toEqual([2]));
     expect(fetch).toHaveBeenCalledTimes(2);
+    dispose();
+    socket.close();
+  });
+
+  it("marks the history stale when a reconnect read fails, and retries it", async () => {
+    let calls = 0;
+    const fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return Response.json({ alerts: [alertRecord(1)], next: null });
+      if (calls === 2) {
+        return Response.json(
+          { title: "Internal Server Error", detail: "down" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        );
+      }
+      return Response.json({
+        alerts: [alertRecord(1, { resolved_at: NOW - 1_000, resolution: "cleared" })],
+        next: null,
+      });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { history, ws, dispose, socket } = openHistory();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(1));
+
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [alertRecord(1)] });
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [alertRecord(1)] });
+    await vi.waitFor(() => expect(history.stale()).toBe(true));
+
+    history.retry();
+    await vi.waitFor(() => expect(history.stale()).toBe(false));
+    await vi.waitFor(() => expect(history.alerts()[0]?.resolved_at).toBe(NOW - 1_000));
+    expect(fetch).toHaveBeenCalledTimes(3);
+    dispose();
+    socket.close();
+  });
+
+  it("bounds live alerts while the first read fails, then flushes them on retry", async () => {
+    let calls = 0;
+    const fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError("offline");
+      return Response.json({ alerts: [alertRecord(1)], next: null });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { history, ws, dispose, socket } = openHistory();
+    await vi.waitFor(() => expect(history.status()).toBe("failed"));
+
+    const burst = Array.from({ length: MAX_ALERTS + 10 }, (_, i) => alertRecord(i + 2));
+    ws.receive({ type: "alerts_delta", topic: "alerts", alerts: burst });
+    expect(history.alerts()).toHaveLength(0);
+    expect(history.status()).toBe("failed");
+
+    history.retry();
+    await vi.waitFor(() => expect(history.status()).toBe("ready"));
+    expect(history.alerts()).toHaveLength(MAX_ALERTS);
+    expect(history.alerts()[0]?.id).toBe(MAX_ALERTS + 11);
+    expect(calls).toBe(2);
+    dispose();
+    socket.close();
+  });
+
+  it("caps loadOlder at MAX_ALERTS and stops asking for more", async () => {
+    const alerts = Array.from({ length: MAX_ALERTS }, (_, i) =>
+      alertRecord(MAX_ALERTS - i, {
+        started_at: NOW - 60_000 + (MAX_ALERTS - i),
+        resolved_at: NOW - 1_000,
+        resolution: "cleared",
+      }),
+    );
+    const page = (offset: number) => {
+      const part = alerts.slice(offset, offset + 100);
+      const last = part.at(-1);
+      return {
+        alerts: part,
+        next: last ? `${last.started_at}:${last.id}` : null,
+      };
+    };
+    const pages = [page(0), page(100), page(200), page(300), page(400)];
+    const fetch = vi.fn(async () => Response.json(pages.shift()));
+    vi.stubGlobal("fetch", fetch);
+    const { history, dispose, socket } = openHistory();
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(100));
+    for (const expected of [200, 300, 400, 500]) {
+      history.loadOlder();
+      await vi.waitFor(() => expect(history.alerts()).toHaveLength(expected));
+    }
+    expect(history.alerts()).toHaveLength(MAX_ALERTS);
+    expect(fetch).toHaveBeenCalledTimes(5);
+    expect(history.hasOlder()).toBe(false);
+    expect(history.capped()).toBe(true);
+    history.loadOlder();
+    expect(fetch).toHaveBeenCalledTimes(5);
+    dispose();
+    socket.close();
+  });
+
+  it("keeps the older cursor when a refresh adds a newer page alongside loaded older pages", async () => {
+    const urls: string[] = [];
+    const resolved = (id: number) =>
+      alertRecord(id, {
+        started_at: NOW - 60_000 + id,
+        resolved_at: NOW - 1_000,
+        resolution: "cleared",
+      });
+    const cursor = (id: number) => {
+      const a = resolved(id);
+      return `${a.started_at}:${a.id}`;
+    };
+    const pageOf = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => resolved(from - i));
+    let calls = 0;
+    const fetch = vi.fn(async (url: string) => {
+      urls.push(url);
+      calls += 1;
+      if (calls === 1) return Response.json({ alerts: pageOf(300, 100), next: cursor(201) });
+      if (calls === 2) return Response.json({ alerts: pageOf(200, 100), next: cursor(101) });
+      if (calls === 3) return Response.json({ alerts: pageOf(400, 100), next: cursor(301) });
+      return Response.json({ alerts: [], next: null });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { history, ws, dispose, socket } = openHistory();
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(100));
+
+    history.loadOlder();
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(200));
+
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
+    await vi.waitFor(() => expect(urls).toHaveLength(3));
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(300));
+    expect(history.alerts()[0]?.id).toBe(400);
+
+    history.loadOlder();
+    await vi.waitFor(() => expect(urls).toHaveLength(4));
+    const before = new URL(urls[3] ?? "", "http://test").searchParams.get("before");
+    expect(before).toBe(cursor(101));
     dispose();
     socket.close();
   });

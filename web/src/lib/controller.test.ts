@@ -1,8 +1,15 @@
 import { createRoot, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ControllerUpdate } from "../api/gen/ControllerUpdate";
+import type { RestoreState } from "../api/gen/RestoreState";
 import { controllerUpdate } from "../test/controller";
-import { followInstall, INSTALL_POLL_MS } from "./controller";
+import {
+  followInstall,
+  followRestore,
+  INSTALL_POLL_MS,
+  REQUEST_TIMEOUT_MS,
+  RESTART_LIMIT_MS,
+} from "./controller";
 
 describe("followInstall", () => {
   const setHidden = (hidden: boolean) =>
@@ -43,8 +50,7 @@ describe("followInstall", () => {
 
     const update = controllerUpdate({ current: "1.2.4" });
     resolvers[0]?.(update);
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
     expect(onUpdate).toHaveBeenCalledWith(update);
     expect(onOutcome).toHaveBeenCalledWith({ kind: "running", version: "1.2.4" });
     await vi.advanceTimersByTimeAsync(INSTALL_POLL_MS);
@@ -53,8 +59,75 @@ describe("followInstall", () => {
     // Unmounted: a late response is ignored.
     dispose();
     resolvers[1]?.(controllerUpdate({ current: "1.2.4" }));
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
     expect(onUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts a hung read and reports lost at the deadline", async () => {
+    const signals: AbortSignal[] = [];
+    const fetch = vi.fn((signal: AbortSignal) => {
+      signals.push(signal);
+      return new Promise<ControllerUpdate>(() => {});
+    });
+    const onUpdate = vi.fn();
+    const onOutcome = vi.fn();
+    let dispose: () => void = () => {};
+    createRoot((stop) => {
+      dispose = stop;
+      followInstall({ version: () => "1.2.4", fetch, onUpdate, onOutcome });
+    });
+    flush();
+    await vi.advanceTimersByTimeAsync(INSTALL_POLL_MS);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    expect(signals[0]?.aborted).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(RESTART_LIMIT_MS);
+    expect(onOutcome).toHaveBeenCalledWith({ kind: "lost", version: "1.2.4" });
+    expect(onOutcome).toHaveBeenCalledTimes(1);
+    expect(onUpdate).not.toHaveBeenCalled();
+    const calls = fetch.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetch).toHaveBeenCalledTimes(calls);
+    dispose();
+  });
+});
+
+describe("followRestore", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("aborts hung reads and reports lost at the deadline when the controller never answers", async () => {
+    const signals: AbortSignal[] = [];
+    const health = vi.fn((signal: AbortSignal) => {
+      signals.push(signal);
+      return new Promise<unknown>(() => {});
+    });
+    const state = vi.fn(async (_signal: AbortSignal): Promise<RestoreState> => ({ state: "none" }));
+    const onBack = vi.fn();
+    const onLost = vi.fn();
+    const stop = followRestore({ health, state, onBack, onLost });
+    await vi.advanceTimersByTimeAsync(INSTALL_POLL_MS);
+    expect(health).toHaveBeenCalledTimes(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(state).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(RESTART_LIMIT_MS);
+    expect(onLost).toHaveBeenCalledTimes(1);
+    expect(onBack).not.toHaveBeenCalled();
+    const calls = health.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(health).toHaveBeenCalledTimes(calls);
+    stop();
   });
 });

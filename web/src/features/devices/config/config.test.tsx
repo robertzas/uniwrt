@@ -107,7 +107,9 @@ async function renderConfig(role: "admin" | "viewer" = "admin") {
   const { socket, ws } = openTestSocket();
   const Router = createAppRouter(memoryHistory("/devices/1?tab=config"));
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket} role={role}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -273,6 +275,23 @@ describe("Device › Config", () => {
     ]);
   });
 
+  it("keeps unsaved package edits when a site refetch carries the same managed list", async () => {
+    const user = userEvent.setup();
+    const ws = await renderConfig();
+    const network = await screen.findByRole("checkbox", { name: "network" });
+    await user.click(network);
+    expect(network).toBeChecked();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    const reads = () =>
+      calls.filter((read) => read.method === "GET" && read.url === "/api/v1/site").length;
+    const before = reads();
+    head = 3;
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(3), applied: [] });
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    expect(await screen.findByRole("checkbox", { name: "network" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
   it("saves SSH hardening, which manages dropbear (D-150)", async () => {
     const user = userEvent.setup();
     await renderConfig();
@@ -296,6 +315,26 @@ describe("Device › Config", () => {
         ssh: { key_only: true, management_only: false },
       }),
     ]);
+  });
+
+  it("shows a QueryError in SSH hardening when the site fails to load", async () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        url === "/api/v1/site"
+          ? Response.json(
+              { title: "Internal Server Error", detail: "site unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            )
+          : base(url, init),
+      ),
+    );
+    await renderConfig();
+    const card = await screen.findByRole("region", { name: "SSH hardening" });
+    expect(await within(card).findByText("site unavailable")).toBeInTheDocument();
+    expect(within(card).getByText("This page hit a problem")).toBeInTheDocument();
+    await waitFor(() => expect(within(card).getAllByRole("alert")).toHaveLength(1));
   });
 
   it("shows admins the root password the vault keeps, on demand", async () => {

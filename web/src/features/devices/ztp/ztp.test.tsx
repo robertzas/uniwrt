@@ -11,6 +11,7 @@ import type { ZtpOneLiner } from "../../../api/gen/ZtpOneLiner";
 import { createAppRouter } from "../../../app/routes";
 import { adoptJob, summary } from "../../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../../test/providers";
+import { SetupDialog } from "./SetupDialog";
 
 const NOW = Date.now();
 
@@ -478,4 +479,76 @@ describe("Waiting for adoption", () => {
       "https://openwrt.org/start?do=search&q=GL.iNet%20GL-MT6000",
     );
   }, 15_000);
+});
+
+describe("one-liner polling", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("ignores a slow poll that answers after Make another", async () => {
+    const user = userEvent.setup();
+    stubApi({ "POST /api/v1/ztp/one-liners": () => oneLiner });
+    const onCalledHome = vi.fn();
+    render(() => <SetupDialog open onOpenChange={() => {}} onCalledHome={onCalledHome} />);
+    await user.click(screen.getByRole("button", { name: "Make a command" }));
+    expect(await screen.findByTestId("one-liner")).toBeInTheDocument();
+
+    const base = globalThis.fetch;
+    let release: ((response: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "/api/v1/ztp/one-liners/Xk3abc") {
+          return new Promise<Response>((resolve) => {
+            release = resolve;
+          });
+        }
+        return base(url, init);
+      }),
+    );
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => expect(release).toBeDefined());
+
+    await user.click(screen.getByRole("button", { name: "Make another" }));
+    expect(screen.queryByTestId("one-liner")).not.toBeInTheDocument();
+    release?.(Response.json({ ...oneLiner, state: "used", device: "94:83:c4:00:00:07" }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onCalledHome).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("one-liner")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Make a command" })).toBeInTheDocument();
+  });
+
+  it("calls onCalledHome once when used, skipping overlapping polls", async () => {
+    const user = userEvent.setup();
+    stubApi({ "POST /api/v1/ztp/one-liners": () => oneLiner });
+    const onCalledHome = vi.fn();
+    render(() => <SetupDialog open onOpenChange={() => {}} onCalledHome={onCalledHome} />);
+    await user.click(screen.getByRole("button", { name: "Make a command" }));
+    expect(await screen.findByTestId("one-liner")).toBeInTheDocument();
+
+    const base = globalThis.fetch;
+    let gets = 0;
+    let release: ((response: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "/api/v1/ztp/one-liners/Xk3abc") {
+          gets += 1;
+          return new Promise<Response>((resolve) => {
+            release = resolve;
+          });
+        }
+        return base(url, init);
+      }),
+    );
+    document.dispatchEvent(new Event("visibilitychange"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => expect(release).toBeDefined());
+    expect(gets).toBe(1);
+    release?.(Response.json({ ...oneLiner, state: "used", device: "94:83:c4:00:00:07" }));
+    await waitFor(() => expect(onCalledHome).toHaveBeenCalledTimes(1));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(gets).toBe(1);
+    expect(onCalledHome).toHaveBeenCalledTimes(1);
+  });
 });

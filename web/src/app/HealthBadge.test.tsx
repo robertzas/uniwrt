@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
+import { createSignal } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { HealthBadge } from "./HealthBadge";
 
@@ -162,5 +163,57 @@ describe("HealthBadge", () => {
     await user.click(trigger);
     const popover = await screen.findByRole("dialog");
     expect(within(popover).getByText("Live updates paused. Reconnecting…")).toBeVisible();
+  });
+
+  it("stops polling while the socket is open and health is healthy, and resumes otherwise", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn(async () => Response.json(health()));
+      vi.stubGlobal("fetch", fetch);
+      const [socket, setSocket] = createSignal<"connecting" | "open" | "reconnecting">("open");
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(() => (
+        <QueryClientProvider client={client}>
+          <HealthBadge socket={socket()} />
+        </QueryClientProvider>
+      ));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByRole("button", { name: "Controller status: Online, v1.2.3" }),
+      ).toBeInTheDocument();
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+
+      fetch.mockImplementation(async () =>
+        Response.json(health({ status: "degraded", ready: false, degraded: true })),
+      );
+      setSocket("reconnecting");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(fetch).toHaveBeenCalledTimes(3);
+
+      // Degraded health keeps polling even with the socket open.
+      setSocket("open");
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(fetch).toHaveBeenCalledTimes(4);
+
+      fetch.mockImplementation(async () => Response.json(health()));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(fetch).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetch).toHaveBeenCalledTimes(5);
+
+      // An unknown socket state polls again.
+      setSocket("connecting");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).toHaveBeenCalledTimes(6);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(fetch).toHaveBeenCalledTimes(7);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

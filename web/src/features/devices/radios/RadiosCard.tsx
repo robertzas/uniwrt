@@ -5,6 +5,7 @@ import type { Node } from "../../../api/gen/Node";
 import type { NodeFacts } from "../../../api/gen/NodeFacts";
 import type { RadioFacts } from "../../../api/gen/RadioFacts";
 import type { WifiIfaceFacts } from "../../../api/gen/WifiIfaceFacts";
+import { errorText } from "../../../lib/api";
 import { formatDbm, formatPercent, NONE } from "../../../lib/format";
 import { SessionContext } from "../../../lib/session";
 import { useSite } from "../../../lib/site";
@@ -12,6 +13,7 @@ import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
+import { QueryError } from "../../../ui/QueryError";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import * as strings from "../strings";
 import { RadioDialog } from "./RadioDialog";
@@ -62,16 +64,17 @@ export function RadiosCard(props: { node: Node; facts: NodeFacts }) {
   const session = useContext(SessionContext);
   const admin = () => session.user.role === "admin";
   const site = useSite();
+  const siteView = () => (site.isSuccess ? site.data : undefined);
   const [editing, setEditing] = createSignal<RadioFacts>();
   const [saved, setSaved] = createSignal<number>();
   /** The radio being edited, with the site it edits. */
   const open = () => {
     const radio = editing();
-    const config = site.data?.config;
+    const config = siteView()?.config;
     return radio && config ? { radio, config } : undefined;
   };
   const pins = (radio: RadioFacts) => {
-    const config = site.data?.config;
+    const config = siteView()?.config;
     if (!config) return null;
     return pinsText(
       pinsOf(overrideOf(config, props.node.id, radio.name), policyOf(config, radio.band)),
@@ -88,6 +91,22 @@ export function RadiosCard(props: { node: Node; facts: NodeFacts }) {
         }
       />
       <Show
+        when={site.isError}
+        fallback={
+          <Show when={!site.isSuccess}>
+            <p role="status" class="px-4 pb-4 text-fg-subtle text-sm">
+              {strings.device.loading}…
+            </p>
+          </Show>
+        }
+      >
+        <QueryError
+          compact
+          description={errorText(site.error)}
+          onRetry={() => void site.refetch()}
+        />
+      </Show>
+      <Show
         when={props.facts.radios.length > 0}
         fallback={<p class="px-4 pb-4 text-fg-subtle text-sm">{r.empty}</p>}
       >
@@ -98,7 +117,7 @@ export function RadiosCard(props: { node: Node; facts: NodeFacts }) {
                 radio={radio}
                 clients={clientsOf(props.facts, radio)}
                 pins={pins(radio)}
-                onEdit={admin() && site.data ? () => setEditing(radio) : undefined}
+                onEdit={admin() && siteView() ? () => setEditing(radio) : undefined}
               />
             )}
           </For>

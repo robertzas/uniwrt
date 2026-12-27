@@ -4,7 +4,7 @@ import type { EventRecord } from "../../api/gen/EventRecord";
 import type { Live } from "../../lib/live";
 import { LiveSocket } from "../../lib/ws";
 import { FakeWebSocket, stubWebSocket } from "../../test/socket";
-import { createEventFeed } from "./feed";
+import { createEventFeed, MAX_EVENTS } from "./feed";
 import { EMPTY_FILTER, type EventQuery } from "./query";
 
 const NOW = Date.now();
@@ -144,6 +144,62 @@ describe("the events feed reconnect gap", () => {
     ws.receive({ type: "events_delta", topic: "events", events: [folded] });
     release(Response.json({ events: [event(1, NOW - 10_000)], next: null }));
     await vi.waitFor(() => expect(feed.events()[0]?.count).toBe(4));
+    dispose();
+    socket.close();
+  });
+
+  it("marks the list stale when a reconnect read fails, and retries it", async () => {
+    let calls = 0;
+    const fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return Response.json({ events: [event(1, NOW - 10_000)], next: "c1" });
+      if (calls === 2) {
+        return Response.json(
+          { title: "Internal Server Error", detail: "down" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        );
+      }
+      return Response.json({ events: [event(2, NOW - 2_000)], next: null });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { feed, ws, dispose, socket } = openFeed();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(feed.events().map((e) => e.id)).toEqual([1]));
+
+    ws.receive({ type: "events_snapshot", topic: "events", events: [] });
+    ws.receive({ type: "events_snapshot", topic: "events", events: [] });
+    await vi.waitFor(() => expect(feed.stale()).toBe(true));
+    expect(feed.events().map((e) => e.id)).toEqual([1]);
+
+    feed.retry();
+    await vi.waitFor(() => expect(feed.stale()).toBe(false));
+    await vi.waitFor(() => expect(feed.events().map((e) => e.id)).toContain(2));
+    expect(fetch).toHaveBeenCalledTimes(3);
+    dispose();
+    socket.close();
+  });
+
+  it("bounds live arrivals while the first read fails, then flushes them on retry", async () => {
+    let calls = 0;
+    const fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError("offline");
+      return Response.json({ events: [event(1, NOW - 60_000)], next: null });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { feed, ws, dispose, socket } = openFeed();
+    await vi.waitFor(() => expect(feed.status()).toBe("failed"));
+
+    const burst = Array.from({ length: MAX_EVENTS + 10 }, (_, i) => event(i + 2, NOW - 30_000 + i));
+    ws.receive({ type: "events_delta", topic: "events", events: burst });
+    expect(feed.events()).toHaveLength(0);
+    expect(feed.status()).toBe("failed");
+
+    feed.retry();
+    await vi.waitFor(() => expect(feed.status()).toBe("ready"));
+    expect(feed.events()).toHaveLength(MAX_EVENTS);
+    expect(feed.events()[0]?.id).toBe(MAX_EVENTS + 11);
+    expect(calls).toBe(2);
     dispose();
     socket.close();
   });

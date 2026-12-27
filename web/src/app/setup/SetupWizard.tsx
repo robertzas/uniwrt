@@ -85,6 +85,10 @@ const STEPS: readonly Step[] = [
   "devices",
   "review",
 ];
+type CardStep = "security" | "services" | "system";
+type StagedStep = "wifi" | CardStep;
+const isCardStep = (step: Step): step is CardStep =>
+  step === "security" || step === "services" || step === "system";
 
 /**
  * `/setup`, the gateway's setup wizard (adoption.md, Path E; D-080, D-082, D-159): a full page
@@ -115,6 +119,12 @@ export function SetupWizard() {
     const list = presets.data;
     return view && list ? { view, list } : undefined;
   };
+  createEffect(
+    () => t.title,
+    (title) => {
+      document.title = `${title} · ${strings.appName}`;
+    },
+  );
 
   return (
     <main class="flex min-h-dvh flex-col items-center bg-canvas px-4 py-8 sm:py-12">
@@ -239,10 +249,17 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
       if (id !== undefined) void refresh();
     },
   );
-  const { staging, saveHeld, hasHeld } = createStaging();
-  /** The edits the step's cards hold, saved; throws when one is refused (the card says why). */
-  const saveCards = async () => {
-    if (!(await saveHeld())) throw new Error(t.held);
+  // Each card step (and the Wi-Fi step's mesh and bands cards) keeps its own staging, so going
+  // back and forth keeps its drafts and Continue saves the cards of the step it leaves.
+  const cardStaging: Record<StagedStep, ReturnType<typeof createStaging>> = {
+    wifi: createStaging(),
+    security: createStaging(),
+    services: createStaging(),
+    system: createStaging(),
+  };
+  /** The edits that step's cards hold, saved; throws when one is refused (the card says why). */
+  const saveCards = async (which: StagedStep) => {
+    if (!(await cardStaging[which].saveHeld())) throw new Error(t.held);
     // The next step reads what they saved, the socket's word on it or not.
     setLatest(await api.site.get());
   };
@@ -270,7 +287,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
       case "security":
       case "services":
       case "system":
-        return which === step() && hasHeld();
+        return cardStaging[which].hasHeld();
       case "router":
       case "devices":
       case "review":
@@ -291,6 +308,18 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
   const [wifiTried, setWifiTried] = createSignal(false);
   const [zone, setZone] = createSignal(browserZone(config.site.timezone));
   const [picking, setPicking] = createSignal(config.wan.preset === null);
+  // Card steps stay mounted (hidden) once visited, so Back keeps what their cards hold.
+  const initialStep = untrack(step);
+  const [visitedCards, setVisitedCards] = createSignal<ReadonlySet<CardStep>>(
+    new Set(isCardStep(initialStep) ? [initialStep] : []),
+  );
+  createEffect(
+    () => step(),
+    (current) => {
+      if (!isCardStep(current)) return;
+      setVisitedCards((now) => (now.has(current) ? now : new Set([...now, current])));
+    },
+  );
 
   // The router's radios, read until its first facts are in.
   const detail = useQuery(() => ({
@@ -384,7 +413,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
           return false;
         }
         // The cards live only while their step is shown; the wizard's own draft saves either way.
-        if (which === step()) await saveCards();
+        if (which === "wifi" && step() === "wifi") await saveCards("wifi");
         // A router without radios leaves its WLAN as the site has it.
         if (bands().length > 0) {
           await persist((c) => withWifi(c, chosenWifi(), bands()), wifiSecrets(chosenWifi()));
@@ -395,7 +424,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
       case "security":
       case "services":
       case "system":
-        await saveCards();
+        await saveCards(which);
         markClean(which);
         return true;
       case "devices":
@@ -567,13 +596,13 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
         {announcement()}
       </p>
       <Card class="p-5 sm:p-7">
-        <StagingContext value={staging}>
-          <div
-            ref={content}
-            // biome-ignore lint/a11y/noNoninteractiveTabindex: step changes move focus here.
-            tabindex="-1"
-            class="outline-none"
-          >
+        <div
+          ref={content}
+          // Step changes move focus here.
+          tabindex="-1"
+          class="outline-none"
+        >
+          <StagingContext value={cardStaging.wifi.staging}>
             <Switch>
               <Match when={step() === "router"}>
                 <RouterStep
@@ -640,30 +669,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
                   onNext={() => void goTo("security")}
                 />
               </Match>
-              <Match when={step() === "security"}>
-                <SecurityStep
-                  view={view()}
-                  gateway={detail.data}
-                  onBack={() => void goTo("wifi")}
-                  onNext={() => void goTo("services")}
-                />
-              </Match>
-              <Match when={step() === "services"}>
-                <ServicesStep
-                  view={view()}
-                  gateway={detail.data}
-                  onBack={() => void goTo("security")}
-                  onNext={() => void goTo("system")}
-                />
-              </Match>
-              <Match when={step() === "system"}>
-                <SystemStep
-                  view={view()}
-                  gateway={detail.data}
-                  onBack={() => void goTo("services")}
-                  onNext={() => void goTo("devices")}
-                />
-              </Match>
+
               <Match when={step() === "devices"}>
                 <DevicesStep
                   nodes={live.fleet.nodes}
@@ -689,8 +695,44 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
                 )}
               </Match>
             </Switch>
-          </div>
-        </StagingContext>
+          </StagingContext>
+          <Show when={visitedCards().has("security")}>
+            <div hidden={step() !== "security"}>
+              <StagingContext value={cardStaging.security.staging}>
+                <SecurityStep
+                  view={view()}
+                  gateway={detail.data}
+                  onBack={() => void goTo("wifi")}
+                  onNext={() => void goTo("services")}
+                />
+              </StagingContext>
+            </div>
+          </Show>
+          <Show when={visitedCards().has("services")}>
+            <div hidden={step() !== "services"}>
+              <StagingContext value={cardStaging.services.staging}>
+                <ServicesStep
+                  view={view()}
+                  gateway={detail.data}
+                  onBack={() => void goTo("security")}
+                  onNext={() => void goTo("system")}
+                />
+              </StagingContext>
+            </div>
+          </Show>
+          <Show when={visitedCards().has("system")}>
+            <div hidden={step() !== "system"}>
+              <StagingContext value={cardStaging.system.staging}>
+                <SystemStep
+                  view={view()}
+                  gateway={detail.data}
+                  onBack={() => void goTo("services")}
+                  onNext={() => void goTo("devices")}
+                />
+              </StagingContext>
+            </div>
+          </Show>
+        </div>
         <Show when={saveError()}>
           <div class="mt-4">
             <RequestError text={saveError()} />

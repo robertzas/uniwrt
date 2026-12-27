@@ -16,6 +16,26 @@ import type { Live } from "../../lib/live";
 export const PAGE = 100;
 /** The most alerts the tab keeps; narrower filters reach further back. */
 export const MAX_ALERTS = 500;
+/** A failed reconnect read retries a few times with backoff, then waits for Retry. */
+const RETRY_BASE_MS = 1_000;
+const RETRY_MAX_MS = 30_000;
+const RETRY_LIMIT = 5;
+
+/** The older of two `started_at:id` page cursors, keeping `null` (no older page) as it was. */
+export function olderAlertsCursor(current: string | null, incoming: string | null): string | null {
+  if (current === null) return null;
+  if (incoming === null) return current;
+  const value = (cursor: string): [number, number] | undefined => {
+    const [at, id] = cursor.split(":").map(Number);
+    return at !== undefined && id !== undefined && Number.isFinite(at) && Number.isFinite(id)
+      ? [at, id]
+      : undefined;
+  };
+  const was = value(current);
+  const next = value(incoming);
+  if (was === undefined || next === undefined) return current;
+  return was[0] < next[0] || (was[0] === next[0] && was[1] <= next[1]) ? current : incoming;
+}
 
 export const RANGES = ["24h", "7d", "30d", "90d"] as const;
 export type HistoryRange = (typeof RANGES)[number];
@@ -92,6 +112,7 @@ interface HistoryState {
   alerts: readonly AlertRecord[];
   next: string | null;
   status: Status;
+  stale: boolean;
   older: "idle" | "loading" | "failed";
 }
 
@@ -101,6 +122,8 @@ export interface AlertHistory {
   hasOlder(): boolean;
   capped(): boolean;
   olderStatus(): "idle" | "loading" | "failed";
+  /** The last reconnect read failed: what is shown may lag behind the controller. */
+  stale(): boolean;
   loadOlder(): void;
   retry(): void;
 }
@@ -111,6 +134,7 @@ interface Session {
   filter: AlertFilter;
   /** Arrivals before the first page came. */
   early: AlertRecord[] | undefined;
+  initialReading: boolean;
   /** Snapshots seen; a later one means the socket reconnected and some alerts may have resolved. */
   snapshots: number;
   /** Active alert ids from the latest snapshot, while a refresh is pending. */
@@ -118,6 +142,8 @@ interface Session {
   refreshing: boolean;
   /** Live arrivals during a reconnect refresh, replayed after the page merges. */
   pending: AlertRecord[] | undefined;
+  retryTimer: ReturnType<typeof setTimeout> | undefined;
+  retryAttempt: number;
 }
 
 /** The alerts `query` finds, kept current by the `alerts` topic, while the caller lives. */
@@ -137,19 +163,29 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
       const base: HistoryState =
         prev?.key === s.key
           ? prev
-          : { key: s.key, alerts: [], next: null, status: "loading", older: "idle" };
+          : { key: s.key, alerts: [], next: null, status: "loading", stale: false, older: "idle" };
       return { ...base, ...change(base) };
     });
+  };
+  const buffer = (list: AlertRecord[], incoming: readonly AlertRecord[]) => {
+    list.push(...incoming);
+    if (list.length > MAX_ALERTS) list.splice(0, list.length - MAX_ALERTS);
+  };
+  const clearRetry = (s: Session) => {
+    if (s.retryTimer !== undefined) {
+      clearTimeout(s.retryTimer);
+      s.retryTimer = undefined;
+    }
   };
   const arrive = (s: Session, incoming: readonly AlertRecord[]) => {
     const admitted = incoming.filter((alert) => admits(s.filter, alert));
     if (s.early !== undefined) {
-      s.early.push(...admitted);
+      buffer(s.early, admitted);
       return;
     }
     if (admitted.length === 0) return;
     if (s.pending !== undefined) {
-      s.pending.push(...admitted);
+      buffer(s.pending, admitted);
       return;
     }
     patch(s, (st) => ({ alerts: mergeAlerts(st.alerts, admitted).slice(0, MAX_ALERTS) }));
@@ -163,13 +199,55 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
    * during the read are buffered and replayed afterwards, so the older page and the snapshot's
    * active set never overwrite or drop them.
    */
+  const scheduleRetry = (s: Session) => {
+    if (s.retryTimer !== undefined || s.retryAttempt >= RETRY_LIMIT) return;
+    s.retryAttempt += 1;
+    const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (s.retryAttempt - 1));
+    s.retryTimer = setTimeout(() => {
+      s.retryTimer = undefined;
+      if (session === s && !s.controller.signal.aborted && !s.refreshing) void refresh(s);
+    }, delay);
+  };
+
+  const readInitial = async (s: Session) => {
+    if (s.initialReading) return;
+    s.initialReading = true;
+    try {
+      const page = await api.alerts.page(s.filter, null, PAGE, s.controller.signal);
+      if (session !== s || s.controller.signal.aborted) return;
+      const early = s.early ?? [];
+      s.early = undefined;
+      const reconciled =
+        s.active === undefined
+          ? page.alerts
+          : page.alerts.filter(
+              (alert) => alert.resolved_at !== null || s.active?.has(alert.id) !== false,
+            );
+      patch(s, () => ({
+        alerts: reconciled.slice(0, MAX_ALERTS),
+        next: page.next,
+        status: "ready",
+        stale: false,
+      }));
+      arrive(s, early);
+    } catch {
+      if (session !== s || s.controller.signal.aborted) return;
+      patch(s, () => ({ status: "failed" }));
+    } finally {
+      s.initialReading = false;
+    }
+  };
+
   const refresh = async (s: Session) => {
     if (s.refreshing) return;
+    clearRetry(s);
     s.refreshing = true;
     s.pending = [];
     try {
       const page = await api.alerts.page(s.filter, null, PAGE, s.controller.signal);
       if (session !== s || s.controller.signal.aborted) return;
+      clearRetry(s);
+      s.retryAttempt = 0;
       const pending = s.pending ?? [];
       s.pending = undefined;
       const active = s.active;
@@ -181,12 +259,16 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
             : merged.filter((alert) => alert.resolved_at !== null || active.has(alert.id));
         return {
           alerts: reconciled.slice(0, MAX_ALERTS),
-          next: page.next,
+          next: olderAlertsCursor(now.next, page.next),
+          stale: false,
         };
       });
       if (pending.length > 0) arrive(s, pending);
     } catch {
-      // Keep what is shown; the next reconnect or a manual retry reads again.
+      if (session !== s || s.controller.signal.aborted) return;
+      // Keep what is shown, mark it stale, and retry a few times with backoff.
+      patch(s, () => ({ stale: true }));
+      scheduleRetry(s);
     } finally {
       const pending = s.pending;
       s.pending = undefined;
@@ -205,10 +287,13 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
         controller: new AbortController(),
         filter: filterOf(JSON.parse(text) as HistoryQuery, Date.now()),
         early: [],
+        initialReading: false,
         snapshots: 0,
         active: undefined,
         refreshing: false,
         pending: undefined,
+        retryTimer: undefined,
+        retryAttempt: 0,
       };
       session = s;
       const unsubscribe = live.socket.subscribe(TOPIC, (message: ServerMessage) => {
@@ -217,29 +302,18 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
           s.active = new Set(message.alerts.map((alert) => alert.id));
           // The first snapshot answers the initial subscription; after a reconnect, read the
           // stored page again to reconcile alerts whose state changed while disconnected.
-          if (s.snapshots > 1 && s.early === undefined) void refresh(s);
+          if (s.snapshots > 1 && s.early === undefined) {
+            s.retryAttempt = 0;
+            void refresh(s);
+          }
           arrive(s, message.alerts);
         } else if (message.type === "alerts_delta") {
           arrive(s, message.alerts);
         }
       });
-      api.alerts.page(s.filter, null, PAGE, s.controller.signal).then(
-        (page) => {
-          if (session !== s) return;
-          const early = s.early ?? [];
-          s.early = undefined;
-          const reconciled =
-            s.active === undefined
-              ? page.alerts
-              : page.alerts.filter(
-                  (alert) => alert.resolved_at !== null || s.active?.has(alert.id) !== false,
-                );
-          patch(s, () => ({ alerts: reconciled, next: page.next, status: "ready" }));
-          arrive(s, early);
-        },
-        () => patch(s, () => ({ status: "failed" })),
-      );
+      void readInitial(s);
       return () => {
+        clearRetry(s);
         s.controller.abort();
         unsubscribe();
         if (session === s) session = undefined;
@@ -258,24 +332,44 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
       const st = current();
       return st !== undefined && st.next !== null && st.alerts.length >= MAX_ALERTS;
     },
+    stale: () => current()?.stale ?? false,
     olderStatus: () => current()?.older ?? "idle",
     loadOlder: () => {
       const s = session;
       const st = current();
       if (s === undefined || st === undefined || st.status !== "ready") return;
-      if (st.next === null || st.older === "loading") return;
+      if (st.next === null || st.older === "loading" || st.alerts.length >= MAX_ALERTS) return;
       const before = st.next;
       patch(s, () => ({ older: "loading" }));
       api.alerts.page(s.filter, before, PAGE, s.controller.signal).then(
         (page) =>
           patch(s, (now) =>
             now.next === before
-              ? { alerts: mergeAlerts(now.alerts, page.alerts), next: page.next, older: "idle" }
+              ? {
+                  alerts: mergeAlerts(now.alerts, page.alerts).slice(0, MAX_ALERTS),
+                  next: page.next,
+                  older: "idle",
+                }
               : { older: "idle" },
           ),
         () => patch(s, () => ({ older: "failed" })),
       );
     },
-    retry: () => setAttempt((n) => n + 1),
+    retry: () => {
+      const s = session;
+      const st = current();
+      if (s && st?.status === "failed") {
+        patch(s, () => ({ status: "loading" }));
+        void readInitial(s);
+        return;
+      }
+      if (s && st?.stale) {
+        s.retryAttempt = 0;
+        clearRetry(s);
+        void refresh(s);
+        return;
+      }
+      setAttempt((n) => n + 1);
+    },
   };
 }

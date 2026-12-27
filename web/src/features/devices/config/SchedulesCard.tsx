@@ -39,15 +39,23 @@ const KIND_FILTER = ["scheduled_reboot_missed", "led_schedule_failed", "led_sche
  */
 export function SchedulesCard(props: { node: Node; facts: NodeFacts | null; admin: boolean }) {
   const site = useSite();
+  const siteView = () => (site.isSuccess ? site.data : undefined);
   return (
     <Card aria-label={t.title}>
       <Show
-        when={site.data}
+        when={siteView()}
         fallback={
           <>
             <CardHeader title={t.title} />
             <div class="px-4 pb-4">
-              <Show when={site.isError}>
+              <Show
+                when={site.isError}
+                fallback={
+                  <p role="status" class="text-fg-subtle text-sm">
+                    {strings.device.loading}…
+                  </p>
+                }
+              >
                 <QueryError
                   compact
                   description={errorText(site.error)}

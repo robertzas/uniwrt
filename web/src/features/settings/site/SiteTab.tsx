@@ -38,12 +38,14 @@ export function zones(current: string): string[] {
  */
 export function SiteTab(props: { admin: boolean }) {
   const site = useSite();
+  /** The site document once it loaded; reading `site.data` after a failure would throw. */
+  const siteView = () => (site.isSuccess ? site.data : undefined);
   return (
     <div class="flex flex-col gap-4">
       <Card aria-label={t.title}>
         <CardHeader title={t.title} description={t.description} />
         <Show
-          when={site.data}
+          when={siteView()}
           fallback={
             <div class="px-4 pb-4">
               <Show
@@ -66,7 +68,7 @@ export function SiteTab(props: { admin: boolean }) {
           {(view) => <SiteForm view={view()} admin={props.admin} />}
         </Show>
       </Card>
-      <Show when={site.data}>{(view) => <SchedulesCard view={view()} admin={props.admin} />}</Show>
+      <Show when={siteView()}>{(view) => <SchedulesCard view={view()} admin={props.admin} />}</Show>
       <CertificateCard />
     </div>
   );
