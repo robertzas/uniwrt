@@ -1,7 +1,7 @@
 import * as Popover from "@kobalte/core/popover";
 import { useQuery } from "@tanstack/solid-query";
 import { Check, CircleAlert, HardDrive } from "lucide";
-import { createSignal, For, Loading, Match, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, Loading, Match, Show, Switch, untrack } from "solid-js";
 import type { Health } from "../api/gen/Health";
 import { api } from "../lib/api";
 import * as strings from "../lib/strings";
@@ -31,12 +31,31 @@ const t = strings.health;
  * failed checks, commit and build date, and storage/database usage (health API).
  */
 export function HealthBadge(props: { socket?: SocketState }) {
-  const health = useQuery(() => ({
-    queryKey: ["health"],
-    queryFn: ({ signal }) => api.health(signal),
-    refetchInterval: 15_000,
-    retry: false,
-  }));
+  const health = useQuery(() => {
+    // Reading the socket here makes the options (and so the poll) update when it changes.
+    const socket = props.socket;
+    return {
+      queryKey: ["health"],
+      queryFn: ({ signal }) => api.health(signal),
+      refetchInterval: (query) => {
+        const data = query.state.data;
+        const healthy = data !== undefined && data.ready !== false && data.status === "ok";
+        return socket === "open" && healthy ? false : 15_000;
+      },
+      retry: false,
+    };
+  });
+  // When the socket leaves "open", read at once so a stale or failed poll recovers promptly;
+  // the interval above then resumes until the socket is open with healthy data again.
+  let lastSocket = untrack(() => props.socket);
+  createEffect(
+    () => props.socket,
+    (socket) => {
+      if (socket === lastSocket) return;
+      lastSocket = socket;
+      if (socket !== "open") void health.refetch();
+    },
+  );
 
   const badge = (state: State, data: Health | undefined) => <Badge state={state} data={data} />;
   const degraded = () =>

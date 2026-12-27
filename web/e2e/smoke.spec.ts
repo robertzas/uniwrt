@@ -105,7 +105,7 @@ test("shows the network at a glance on the dashboard", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test("adopts the discovered access point through the wizard", async ({ page }) => {
+test("adopts the discovered access point through the wizard", async ({ page }, info) => {
   const errors = watchErrors(page);
   await signIn(page);
 
@@ -114,6 +114,7 @@ test("adopts the discovered access point through the wizard", async ({ page }) =
   const adopted = devices.getByRole("row", { name: /ap-garden/ });
   const discovered = page.getByRole("region", { name: "Discovered" });
   const row = discovered.getByRole("listitem").filter({ hasText: "ap-garden" });
+  if (info.retry === 0) await expect(row).toBeVisible({ timeout: 20_000 });
   await expect(adopted.or(row)).toBeVisible({ timeout: 20_000 });
   if (!(await adopted.isVisible())) {
     await expect(row.getByText(/^SHA256:/)).toBeVisible({ timeout: 20_000 });

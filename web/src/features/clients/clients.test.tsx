@@ -406,6 +406,24 @@ describe("a client's page", () => {
     expect(await screen.findByText("Unblocked: it can connect again")).toBeVisible();
   });
 
+  it("recovers when a client reappears after being not found", async () => {
+    const { ws } = await renderAt(`/clients/${MAC}`, `client:${MAC}`, {
+      type: "error",
+      message: "There is no client",
+    });
+    expect(await screen.findByText("Client not found")).toBeVisible();
+    ws.receive({
+      type: "client_delta",
+      topic: `client:${MAC}`,
+      client: detail().client,
+      samples: [],
+      sessions: [],
+      removed: true,
+    });
+    expect(await screen.findByRole("heading", { name: "Annas-iPhone" })).toBeVisible();
+    expect(screen.queryByText("Client not found")).not.toBeInTheDocument();
+  });
+
   it("says so when the client is unknown", async () => {
     await renderAt(`/clients/${MAC}`, `client:${MAC}`, {
       type: "error",

@@ -262,4 +262,35 @@ describe("Settings › Notifications", () => {
     expect(within(card).getByLabelText("This controller's address")).toHaveAttribute("readonly");
     expect(within(card).queryByRole("button")).not.toBeInTheDocument();
   });
+
+  it("ignores a slow poll that answers after a toggle", async () => {
+    const user = userEvent.setup();
+    const list = await renderAt("/settings?tab=notifications");
+    await within(list).findAllByRole("listitem");
+    const base = globalThis.fetch;
+    let deferred = false;
+    let release: ((response: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (deferred && url === "/api/v1/notifiers" && (init?.method ?? "GET") === "GET") {
+          return new Promise<Response>((resolve) => {
+            release = resolve;
+          });
+        }
+        return base(url, init);
+      }),
+    );
+    deferred = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => expect(release).toBeDefined());
+
+    await user.click(within(list).getByRole("checkbox", { name: "Turn off Phone" }));
+    await waitFor(() => expect(within(list).getByText("2 · 1 on")).toBeVisible());
+
+    release?.(Response.json({ notifiers: [phone, discord], settings, placeholders: PLACEHOLDERS }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(within(list).getByText("2 · 1 on")).toBeVisible();
+    expect(within(list).getByText("Phone")).toBeVisible();
+  });
 });

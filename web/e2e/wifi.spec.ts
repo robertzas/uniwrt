@@ -36,7 +36,8 @@ test("adds a guest WLAN, edits roaming, shows the join code and saves steering",
 
   // Fast roaming off on the WPA2/WPA3 WLAN takes its warning away; a retry finds it already off.
   const demo = wlans.getByRole("listitem", { name: "uniwrt-demo" });
-  if ((await demo.textContent())?.includes("fast roaming (802.11r)")) {
+  if (info.retry === 0) await expect(demo).toContainText("fast roaming (802.11r)");
+  if (info.retry === 0 || (await demo.getByText("fast roaming (802.11r)").isVisible())) {
     await demo.getByRole("button", { name: "Edit uniwrt-demo" }).click();
     const roaming = page.getByRole("dialog").getByRole("region", { name: "Roaming" });
     await roaming.getByRole("button", { name: "Off", exact: true }).click();
@@ -54,6 +55,9 @@ test("adds a guest WLAN, edits roaming, shows the join code and saves steering",
 
   // The site's steering profile: a retry picks the other profile so it has a change to save.
   const steering = region(page, "Steering");
+  if (info.retry === 0) {
+    await expect(steering.getByRole("radio", { name: "Balanced" })).toBeChecked();
+  }
   const balanced = await steering.getByRole("radio", { name: "Balanced" }).isChecked();
   const profile = balanced ? "Conservative" : "Balanced";
   await steering.getByRole("radio", { name: profile }).check();
@@ -64,7 +68,7 @@ test("adds a guest WLAN, edits roaming, shows the join code and saves steering",
   expect(errors).toEqual([]);
 });
 
-test("moves the mesh to another band", async ({ page }) => {
+test("moves the mesh to another band", async ({ page }, info) => {
   const errors = watchErrors(page);
   await signIn(page);
   await page.goto("/wifi");
@@ -72,6 +76,7 @@ test("moves the mesh to another band", async ({ page }) => {
   await expect(mesh.getByLabel("Mesh ID")).toHaveValue("uniwrt-demo-mesh");
   // A retry meets its first attempt's save: pick the band that isn't selected now.
   const auto = mesh.getByRole("button", { name: "Auto", exact: true });
+  if (info.retry === 0) await expect(auto).toHaveAttribute("aria-pressed", "true");
   const band = (await auto.getAttribute("aria-pressed")) === "true" ? "5 GHz" : "Auto";
   await mesh.getByRole("button", { name: band, exact: true }).click();
   await mesh.getByRole("button", { name: "Save" }).click();

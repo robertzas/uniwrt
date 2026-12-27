@@ -5,7 +5,7 @@ import type { Live } from "../../lib/live";
 import { LiveSocket } from "../../lib/ws";
 import { FakeWebSocket, stubWebSocket } from "../../test/socket";
 import { EMPTY_FILTER, type LogQuery } from "./query";
-import { createLogTail } from "./tail";
+import { createLogTail, MAX_RECORDS } from "./tail";
 
 const NOW = Date.now();
 const query: LogQuery = { filter: EMPTY_FILTER, range: { preset: "24h" } };
@@ -101,6 +101,65 @@ describe("the logs tail reconnect gap", () => {
     expect(tail.records().map((r) => r.id)).toContain(501);
     expect(tail.records().map((r) => r.id)).toContain(302);
     expect(tail.records().some((r) => r.id === 1)).toBe(false);
+    dispose();
+    socket.close();
+  });
+
+  it("marks the tail stale when a reconnect read fails, and retries it", async () => {
+    let calls = 0;
+    const fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return Response.json({ records: [record(1)], next: "c1" });
+      if (calls === 2) {
+        return Response.json(
+          { title: "Internal Server Error", detail: "down" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        );
+      }
+      return Response.json({ records: [record(2)], next: null });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { tail, ws, dispose, socket } = openTail();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(tail.records().map((r) => r.id)).toEqual([1]));
+
+    ws.receive({ type: "log_snapshot", topic: "logs", entries: [] });
+    ws.receive({ type: "log_snapshot", topic: "logs", entries: [] });
+    await vi.waitFor(() => expect(tail.stale()).toBe(true));
+    expect(tail.records().map((r) => r.id)).toEqual([1]);
+
+    tail.retry();
+    await vi.waitFor(() => expect(tail.stale()).toBe(false));
+    await vi.waitFor(() => expect(tail.records().map((r) => r.id)).toContain(2));
+    expect(fetch).toHaveBeenCalledTimes(3);
+    dispose();
+    socket.close();
+  });
+
+  it("bounds live entries while the first read fails, then flushes them on retry", async () => {
+    let calls = 0;
+    const fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError("offline");
+      return Response.json({ records: [record(1)], next: null });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { tail, ws, dispose, socket } = openTail();
+    await vi.waitFor(() => expect(tail.status()).toBe("failed"));
+
+    const burst = Array.from({ length: MAX_RECORDS + 10 }, (_, i) => ({
+      ...record(i + 2),
+      time: NOW - 100_000 + i,
+    }));
+    ws.receive({ type: "log_delta", topic: "logs", entries: burst, dropped: 0 });
+    expect(tail.records()).toHaveLength(0);
+    expect(tail.status()).toBe("failed");
+
+    tail.retry();
+    await vi.waitFor(() => expect(tail.status()).toBe("ready"));
+    expect(tail.records()).toHaveLength(MAX_RECORDS);
+    expect(tail.records()[0]?.id).toBe(MAX_RECORDS + 11);
+    expect(calls).toBe(2);
     dispose();
     socket.close();
   });

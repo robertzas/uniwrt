@@ -106,4 +106,40 @@ describe("Device › Ports", () => {
     expect(within(card).getByText(/batman-adv may take it over/)).toBeInTheDocument();
     expect(reads()).toHaveLength(2);
   });
+
+  it("shows one QueryError when the site fails to load", async () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        url === "/api/v1/site"
+          ? Response.json(
+              { title: "Internal Server Error", detail: "site unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            )
+          : base(url, init),
+      ),
+    );
+    const { socket, ws } = openTestSocket();
+    const Router = createAppRouter(memoryHistory("/devices/1?tab=ports"));
+    render(() => (
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <SignedInProviders socket={socket}>
+          <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
+        </SignedInProviders>
+      </QueryClientProvider>
+    ));
+    await waitFor(() =>
+      expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["node:1"]) }),
+    );
+    ws.receive({ type: "node_snapshot", topic: "node:1", node: detail(facts(1)) });
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(head), applied: [] });
+    expect(await screen.findByRole("tab", { name: "Ports", selected: true })).toBeInTheDocument();
+    const card = await screen.findByLabelText("Ethernet ports");
+    expect(await within(card).findByText("site unavailable")).toBeInTheDocument();
+    expect(within(card).getByText("This page hit a problem")).toBeInTheDocument();
+    await waitFor(() => expect(within(card).getAllByRole("alert")).toHaveLength(1));
+  });
 });

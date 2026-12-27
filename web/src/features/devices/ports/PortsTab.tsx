@@ -42,18 +42,19 @@ export function PortsTab(props: { node: Node; facts: NodeFacts | null }) {
   const session = useContext(SessionContext);
   const admin = () => session.user.role === "admin";
   const site = useSite();
-  const networks = () => site.data?.config.networks ?? [];
-  const entry = () => site.data?.config.nodes.find((n) => n.node === props.node.id);
+  const siteView = () => (site.isSuccess ? site.data : undefined);
+  const networks = () => siteView()?.config.networks ?? [];
+  const entry = () => siteView()?.config.nodes.find((n) => n.node === props.node.id);
   const profiles = () => entry()?.ports ?? [];
   const untagged = () => untaggedOf(networks());
   const vlans = () => networks().filter((n) => n.vlan !== null);
   /** Whether the site's mesh runs over cables at all (D-094). */
   const wired = () => {
-    const mesh = site.data?.config.mesh;
+    const mesh = siteView()?.config.mesh;
     return !!mesh && mesh.enabled && mesh.wired;
   };
   const adoptionPort = () =>
-    props.node.role === "gateway" ? site.data?.config.adoption_port?.port : undefined;
+    props.node.role === "gateway" ? siteView()?.config.adoption_port?.port : undefined;
   const rows = createMemo(() => portsOf(props.facts, profiles(), props.node.role));
   const [drafts, setDrafts] = createSignal<Record<string, PortDraft>>();
   const [failure, setFailure] = createSignal<string>();
@@ -298,7 +299,7 @@ export function PortsTab(props: { node: Node; facts: NodeFacts | null }) {
           <Show when={saved()}>{(revision) => <SavedRevision revision={revision()} />}</Show>
         </div>
       </Card>
-      <Show when={props.node.role === "gateway" && site.data}>
+      <Show when={props.node.role === "gateway" && siteView()}>
         {(view) => (
           <AdoptionPortCard node={props.node} facts={props.facts} view={view()} admin={admin()} />
         )}

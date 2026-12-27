@@ -9,6 +9,7 @@ export const events = {
   },
   loading: "Reading the events",
   failed: "The events could not be read.",
+  stale: "Live events could not be refreshed; showing what was loaded.",
   retry: "Try again",
   list: "Events",
   level: "Level",

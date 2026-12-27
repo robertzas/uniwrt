@@ -40,28 +40,50 @@ export function mergeSessions(sessions: ClientSession[], changed: readonly Clien
   sessions.sort((a, b) => a.start - b.start);
 }
 
-/** Applies a `client:<mac>` message to the state (a store draft or a plain object). */
-export function applyClient(state: ClientViewState, message: ServerMessage) {
+/**
+ * Applies a `client:<mac>` message to the state (a store draft or a plain object). Returns false
+ * when a delta carries only telemetry for a detail this state no longer has: the caller asks the
+ * hub for a fresh snapshot.
+ */
+export function applyClient(state: ClientViewState, message: ServerMessage): boolean {
   switch (message.type) {
     case "client_snapshot":
       state.detail = message.client;
       state.ready = true;
       state.missing = false;
-      break;
+      return true;
     case "error":
       state.ready = true;
       state.missing = true;
       state.detail = null;
-      break;
+      return true;
     case "client_delta": {
-      if (message.removed) {
+      const incoming = message.client;
+      if (!state.detail) {
+        if (!incoming) {
+          if (message.removed) {
+            state.ready = true;
+            state.missing = true;
+            return true;
+          }
+          return false;
+        }
+        // A client that reappears (or a combined delta after missing) rebuilds the detail from
+        // the client it carries; a later snapshot replaces the telemetry it lacks.
+        state.detail = { client: incoming, samples: [], sessions: [] };
+        state.ready = true;
+        state.missing = false;
+      } else if (incoming) {
+        reconcile(incoming)(state.detail.client);
+        state.missing = false;
+      } else if (message.removed) {
         state.missing = true;
         state.detail = null;
-        break;
+        state.ready = true;
+        return true;
       }
       const detail = state.detail;
-      if (!detail) break;
-      if (message.client) reconcile(message.client)(detail.client);
+      if (!detail) return true;
       if (message.samples.length > 0) {
         detail.samples.push(...message.samples);
         const newest = detail.samples[detail.samples.length - 1]?.at ?? 0;
@@ -76,10 +98,10 @@ export function applyClient(state: ClientViewState, message: ServerMessage) {
         if (low > 0) detail.samples.splice(0, low);
       }
       if (message.sessions.length > 0) mergeSessions(detail.sessions, message.sessions);
-      break;
+      return true;
     }
     default:
-      break;
+      return true;
   }
 }
 
@@ -90,9 +112,14 @@ export function applyClient(state: ClientViewState, message: ServerMessage) {
 export function createClientView(live: Live, mac: () => string): ClientViewState {
   const [view, setView] = createStore<ClientViewState>(emptyClientView());
   createEffect(mac, (address) => {
+    const topic = `client:${address}`;
     setView(() => emptyClientView());
-    return live.socket.subscribe(`client:${address}`, (message) => {
-      setView((draft) => applyClient(draft, message));
+    return live.socket.subscribe(topic, (message) => {
+      let applied = true;
+      setView((draft) => {
+        applied = applyClient(draft, message);
+      });
+      if (!applied) live.socket.resync(topic);
     });
   });
   return view;

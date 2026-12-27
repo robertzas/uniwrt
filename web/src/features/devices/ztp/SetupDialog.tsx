@@ -75,7 +75,14 @@ export function SetupDialog(props: {
 function OneLiner(props: { open: boolean; onCalledHome: () => void }) {
   const [setupRole, setSetupRole] = createSignal<"ap" | "bridge">("ap");
   const [name, setName] = createSignal("");
-  const [made, setMade] = createSignal<ZtpOneLiner>();
+  const [made, setMadeSignal] = createSignal<ZtpOneLiner>();
+  // Local changes (a new command, a withdrawal, another) advance the revision so an in-flight
+  // poll's older answer cannot overwrite them.
+  let revision = 0;
+  const setMade = (one: ZtpOneLiner | undefined) => {
+    revision += 1;
+    setMadeSignal(one);
+  };
   const [error, setError] = createSignal<string>();
   const [pending, setPending] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
@@ -101,18 +108,38 @@ function OneLiner(props: { open: boolean; onCalledHome: () => void }) {
     (token) => {
       if (!token) return;
       const controller = new AbortController();
+      let stopped = false;
+      let busy = false;
+      let notified = false;
       const stop = visibleInterval(() => {
+        if (busy || stopped || controller.signal.aborted) return;
+        busy = true;
+        const at = revision;
         void (async () => {
           try {
             const fresh = await api.ztp.oneLiners.get(token, controller.signal);
+            if (
+              stopped ||
+              controller.signal.aborted ||
+              at !== revision ||
+              made()?.token !== token
+            ) {
+              return;
+            }
             setMade(fresh);
-            if (fresh.state === "used") props.onCalledHome();
+            if (fresh.state === "used" && !notified) {
+              notified = true;
+              props.onCalledHome();
+            }
           } catch {
             // The next read tries again.
+          } finally {
+            busy = false;
           }
         })();
       }, FOLLOW_MS);
       return () => {
+        stopped = true;
         controller.abort();
         stop();
       };

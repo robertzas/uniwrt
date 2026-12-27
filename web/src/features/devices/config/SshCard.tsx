@@ -25,13 +25,21 @@ const t = strings.device.ssh;
  */
 export function SshCard(props: { node: Node; facts: NodeFacts | null; admin: boolean }) {
   const site = useSite();
+  const siteView = () => (site.isSuccess ? site.data : undefined);
   return (
     <Card aria-label={t.title}>
       <CardHeader title={t.title} description={t.description} />
       <Show
-        when={site.data}
+        when={siteView()}
         fallback={
-          <Show when={site.isError} fallback={<div class="px-4 pb-4" />}>
+          <Show
+            when={site.isError}
+            fallback={
+              <p role="status" class="px-4 pb-4 text-fg-subtle text-sm">
+                {strings.device.loading}…
+              </p>
+            }
+          >
             <QueryError
               compact
               description={errorText(site.error)}

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import type { ManagedPackage } from "../../../api/gen/ManagedPackage";
 import type { Node } from "../../../api/gen/Node";
 import { errorText } from "../../../lib/api";
@@ -22,9 +22,17 @@ export function PackagesCard(props: { node: Node; admin: boolean }) {
   const saved = () => (site.isSuccess ? managedOf(site.data.config, props.node.id) : []);
   const [chosen, setChosen] = createSignal<readonly ManagedPackage[]>([]);
   const [saving, setSaving] = createSignal(false);
-  createEffect(saved, (packages) => {
-    setChosen(packages);
-  });
+  // Only a real change of the stored managed list resets the checkboxes; a site refetch that
+  // carries the same list leaves unsaved edits alone.
+  let lastKey: string | undefined;
+  createEffect(
+    () => `${props.node.id}:${JSON.stringify(saved())}`,
+    (key) => {
+      if (key === lastKey) return;
+      lastKey = key;
+      setChosen(untrack(saved));
+    },
+  );
   const change = () => changeOf(saved(), chosen());
   const changed = () => change().added.length > 0 || change().removed.length > 0;
 

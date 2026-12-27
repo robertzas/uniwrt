@@ -196,6 +196,17 @@ export function EventsPage() {
             <span class="text-fg-subtle tabular-nums">· {t.count(feed.events().length)}</span>
           </p>
         </div>
+        <Show when={feed.stale()}>
+          <div
+            role="alert"
+            class="flex flex-wrap items-center gap-2 border-edge border-b bg-warn/10 px-4 py-2 text-sm"
+          >
+            <span class="min-w-0 flex-1 text-warn-text">{t.stale}</span>
+            <Button size="sm" variant="secondary" onClick={() => feed.retry()}>
+              {t.retry}
+            </Button>
+          </div>
+        </Show>
         <Show
           when={feed.events().length > 0}
           fallback={<Empty feed={feed} filter={filter()} onClear={() => setFilter(EMPTY_FILTER)} />}

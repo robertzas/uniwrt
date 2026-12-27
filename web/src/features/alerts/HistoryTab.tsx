@@ -100,6 +100,17 @@ export function HistoryTab(props: {
           onChange={(range: HistoryRange) => set({ range })}
         />
       </div>
+      <Show when={history.stale()}>
+        <div
+          role="alert"
+          class="flex flex-wrap items-center gap-2 border-edge border-b bg-warn/10 px-4 py-2 text-sm"
+        >
+          <span class="min-w-0 flex-1 text-warn-text">{t.stale}</span>
+          <Button size="sm" variant="secondary" onClick={() => history.retry()}>
+            {t.retry}
+          </Button>
+        </div>
+      </Show>
       <Show
         when={history.alerts().length > 0}
         fallback={

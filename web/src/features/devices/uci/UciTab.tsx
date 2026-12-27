@@ -16,6 +16,7 @@ import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
+import { QueryError } from "../../../ui/QueryError";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { CONTROL_BORDER } from "../../../ui/tokens";
 import { entryOf } from "../config/schedules";
@@ -46,6 +47,7 @@ export function UciTab(props: { node: Node }) {
     staleTime: Number.POSITIVE_INFINITY,
   }));
   const site = useSite();
+  const siteView = () => (site.isSuccess ? site.data : undefined);
   return (
     <Card aria-label={t.label(props.node.name)}>
       <CardHeader
@@ -79,12 +81,19 @@ export function UciTab(props: { node: Node }) {
               </Button>
             </div>
           </Match>
-          <Match when={uci.data}>
+          <Match when={site.isError}>
+            <QueryError
+              compact
+              description={errorText(site.error)}
+              onRetry={() => void site.refetch()}
+            />
+          </Match>
+          <Match when={site.isSuccess && uci.data}>
             {(read) => (
               <Browser
                 node={props.node}
                 read={read()}
-                site={site.data}
+                site={siteView()}
                 admin={session.user.role === "admin"}
               />
             )}

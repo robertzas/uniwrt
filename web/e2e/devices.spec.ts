@@ -23,15 +23,19 @@ async function gatewayTab(page: Page, tab: string) {
 
 test("pings, reads the tables, opens a terminal and the UCI explorer on the observed gateway", async ({
   page,
-}) => {
+}, info) => {
   const errors = watchErrors(page);
   await signIn(page);
   await gatewayTab(page, "Tools");
   const optional = region(page, "Optional tools");
   await expect(optional.getByRole("listitem").first()).toBeVisible();
   // A serial retry may find the gateway already managed by the second test.
-  const observed = await optional.getByText(/Read-only in observe mode/).isVisible();
-  if (observed) await expect(optional).toContainText("Read-only in observe mode");
+  let observed = true;
+  if (info.retry === 0) {
+    await expect(optional).toContainText("Read-only in observe mode:");
+  } else {
+    observed = await optional.getByText(/Read-only in observe mode/).isVisible();
+  }
 
   // A run streams its output, then joins the recent runs.
   const form = region(page, "Run a test");
@@ -118,6 +122,7 @@ test("installs tools, captures, tests throughput and applies a UCI override on t
     const install = item.getByRole("button", { name: "Install" });
     const installed = item.getByText("Installed", { exact: true });
     await expect(install.or(installed)).toBeVisible();
+    if (info.retry === 0) await expect(install).toBeVisible();
     if (await install.isVisible()) await install.click();
     await expect(installed).toBeVisible({ timeout: 60_000 });
   }

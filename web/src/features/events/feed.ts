@@ -15,6 +15,10 @@ import { type EventQuery, isLive, topicOf, windowOf } from "./query";
 export const PAGE = 100;
 /** The most events the page keeps; narrower filters reach further back. */
 export const MAX_EVENTS = 5_000;
+/** A failed reconnect read retries a few times with backoff, then waits for Retry. */
+const RETRY_BASE_MS = 1_000;
+const RETRY_MAX_MS = 30_000;
+const RETRY_LIMIT = 5;
 
 /** Newest first: by when it happened, then by when it was recorded. */
 export function compareEvents(a: EventRecord, b: EventRecord): number {
@@ -75,6 +79,7 @@ interface FeedState {
   events: readonly EventRecord[];
   next: string | null;
   status: Status;
+  stale: boolean;
   older: "idle" | "loading" | "failed";
 }
 
@@ -86,6 +91,8 @@ export interface EventFeed {
   olderStatus(): "idle" | "loading" | "failed";
   loadOlder(): void;
   live(): boolean;
+  /** The last reconnect read failed: what is shown may lag behind the controller. */
+  stale(): boolean;
   retry(): void;
 }
 
@@ -96,12 +103,15 @@ interface Session {
   window: { from: number; to: number | null };
   /** Arrivals before the first page came. */
   early: EventRecord[] | undefined;
+  initialReading: boolean;
   /** The newest event shown before a reconnect, to tell whether the new page overlaps it. */
   reconnectNewest: EventRecord | undefined;
   snapshots: number;
   /** Live arrivals during a reconnect read, replayed after the page merges. */
   pending: EventRecord[] | undefined;
   refreshing: boolean;
+  retryTimer: ReturnType<typeof setTimeout> | undefined;
+  retryAttempt: number;
 }
 
 /** The events `query` finds, live while its range is, for as long as the caller lives. */
@@ -121,7 +131,7 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
       const base: FeedState =
         prev?.key === s.key
           ? prev
-          : { key: s.key, events: [], next: null, status: "loading", older: "idle" };
+          : { key: s.key, events: [], next: null, status: "loading", stale: false, older: "idle" };
       return { ...base, ...change(base) };
     });
   };
@@ -129,14 +139,34 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
   const admitted = (s: Session, events: readonly EventRecord[]) =>
     events.filter((event) => admits(filterOf(s), event));
 
+  const buffer = (list: EventRecord[], incoming: readonly EventRecord[]) => {
+    list.push(...incoming);
+    // Keep the buffer bounded: a failed read never lets live arrivals grow without end.
+    if (list.length > MAX_EVENTS) list.splice(0, list.length - MAX_EVENTS);
+  };
+  const clearRetry = (s: Session) => {
+    if (s.retryTimer !== undefined) {
+      clearTimeout(s.retryTimer);
+      s.retryTimer = undefined;
+    }
+  };
+  const scheduleRetry = (s: Session) => {
+    if (s.retryTimer !== undefined || s.retryAttempt >= RETRY_LIMIT) return;
+    s.retryAttempt += 1;
+    const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (s.retryAttempt - 1));
+    s.retryTimer = setTimeout(() => {
+      s.retryTimer = undefined;
+      if (session === s && !s.controller.signal.aborted && !s.refreshing) void read(s, true);
+    }, delay);
+  };
   const arrive = (s: Session, incoming: readonly EventRecord[]) => {
     if (s.early !== undefined) {
-      s.early.push(...incoming);
+      buffer(s.early, incoming);
       return;
     }
     if (incoming.length === 0) return;
     if (s.pending !== undefined) {
-      s.pending.push(...incoming);
+      buffer(s.pending, incoming);
       return;
     }
     patch(s, (st) => {
@@ -152,8 +182,12 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
   const read = async (s: Session, again: boolean) => {
     if (again) {
       if (s.refreshing) return;
+      clearRetry(s);
       s.refreshing = true;
       s.pending = [];
+    } else {
+      if (s.initialReading) return;
+      s.initialReading = true;
     }
     try {
       const page = await api.events.page(filterOf(s), null, PAGE, s.controller.signal);
@@ -164,6 +198,8 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
         // reconnect, there is a gap: replace what is shown rather than silently leaving the
         // missing events out. Live arrivals buffered during the read are replayed after it, so
         // the older page never overwrites or drops them.
+        clearRetry(s);
+        s.retryAttempt = 0;
         const pending = s.pending ?? [];
         s.pending = undefined;
         const newest = s.reconnectNewest ?? current()?.events[0];
@@ -177,9 +213,10 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
         if (gap) {
           patch(s, () => {
             const kept = page.events.slice(0, MAX_EVENTS);
-            return { events: kept, next: page.next };
+            return { events: kept, next: page.next, stale: false };
           });
         } else {
+          patch(s, () => ({ stale: false }));
           arrive(s, page.events);
         }
         if (pending.length > 0) arrive(s, pending);
@@ -191,10 +228,17 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
         events: page.events.slice(0, MAX_EVENTS),
         next: page.next,
         status: "ready",
+        stale: false,
       }));
       arrive(s, early);
     } catch {
-      if (!again) patch(s, () => ({ status: "failed" }));
+      if (session !== s || s.controller.signal.aborted) return;
+      if (again) {
+        patch(s, () => ({ stale: true }));
+        scheduleRetry(s);
+      } else {
+        patch(s, () => ({ status: "failed" }));
+      }
     } finally {
       if (again) {
         const pending = s.pending;
@@ -203,6 +247,8 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
         if (session === s && !s.controller.signal.aborted && pending && pending.length > 0) {
           arrive(s, pending);
         }
+      } else {
+        s.initialReading = false;
       }
     }
   };
@@ -217,10 +263,13 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
         query: parsed,
         window: windowOf(parsed.range, Date.now()),
         early: [],
+        initialReading: false,
         reconnectNewest: undefined,
         snapshots: 0,
         pending: undefined,
         refreshing: false,
+        retryTimer: undefined,
+        retryAttempt: 0,
       };
       session = s;
       const onMessage = (message: ServerMessage) => {
@@ -230,6 +279,7 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
             // Remember the newest event before merging this snapshot: the API read below uses
             // it to recognise a gap that the snapshot's own newest events would hide.
             s.reconnectNewest = current()?.events[0] ?? s.reconnectNewest;
+            s.retryAttempt = 0;
             void read(s, true);
           }
           arrive(s, admitted(s, message.events));
@@ -242,6 +292,7 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
         : undefined;
       void read(s, false);
       return () => {
+        clearRetry(s);
         s.controller.abort();
         unsubscribe?.();
         if (session === s) session = undefined;
@@ -260,6 +311,7 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
       const st = current();
       return st !== undefined && st.next !== null && st.events.length >= MAX_EVENTS;
     },
+    stale: () => current()?.stale ?? false,
     olderStatus: () => current()?.older ?? "idle",
     loadOlder: () => {
       const s = session;
@@ -279,6 +331,21 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
       );
     },
     live: () => isLive(query().range),
-    retry: () => setAttempt((n) => n + 1),
+    retry: () => {
+      const s = session;
+      const st = current();
+      if (s && st?.status === "failed") {
+        patch(s, () => ({ status: "loading" }));
+        void read(s, false);
+        return;
+      }
+      if (s && st?.stale) {
+        s.retryAttempt = 0;
+        clearRetry(s);
+        void read(s, true);
+        return;
+      }
+      setAttempt((n) => n + 1);
+    },
   };
 }

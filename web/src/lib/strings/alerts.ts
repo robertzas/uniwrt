@@ -77,6 +77,7 @@ export const alerts = {
     count: (n: number) => `${n.toLocaleString()} ${n === 1 ? "alert" : "alerts"}`,
     loading: "Reading the alert history",
     failed: "The alert history could not be read.",
+    stale: "New alerts could not be read; showing what was loaded.",
     retry: "Try again",
     loadOlder: "Load older alerts",
     loadingOlder: "Loading older alerts",
