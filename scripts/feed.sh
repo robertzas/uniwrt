@@ -9,11 +9,15 @@
 #                                         package.sh's PKGS/<family>/ as release assets in OUT:
 #                                         uniwrt-VERSION-openwrt-<family>.apk and .ipk
 #   scripts/feed.sh releases OUT [COUNT]  the newest COUNT (3) releases that have them, checked
-#                                         against their SHA256SUMS, into OUT/<family>/ by package.sh's names
+#                                         against their SHA256SUMS and release provenance
+#                                         attestations, into OUT/<family>/ by package.sh's names
 #   scripts/feed.sh build IN OUT          IN/<family>/'s packages as the feed in OUT:
 #                                         apk/<family>/packages.adb, ipk/<family>/Packages{,.gz,.sig}, keys/
 #     FEED_APK_KEY, FEED_USIGN_KEY: the secret keys' files; FEED_KEYS: the public keys' directory
 #     (packaging/openwrt/keys), which the secret keys must match
+#   scripts/feed.sh verify FEED           checks a built feed: its keys, all three families and
+#                                         both formats, the apk index and usign signatures, and
+#                                         the ipk stanza hashes and sizes
 set -euo pipefail
 caller=$PWD
 # package.sh's functions (pkg_version) and its pinned Alpine; it changes to the repository's root.
@@ -22,8 +26,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/package.sh"
 ROOT=$PWD
 cd "$caller"
 
-# usign (OpenWrt 24.10's), pinned by digest.
-OPENWRT=openwrt/rootfs:x86-64-24.10.8@sha256:9972a4b4747cd136abd597475d7b88c51a49fd849d0d53f069a2f4bf446061b9
+# usign (OpenWrt 24.10's), pinned by digest in scripts/pins.sh.
+OPENWRT=$(openwrt_image 24.10.8)
 REPO=robertzas/uniwrt
 FAMILIES=(aarch64 armv7 x86_64)
 
@@ -51,29 +55,41 @@ fingerprint() {
   sed -n 2p "$1" | base64 -d | od -An -tx1 -j2 -N8 | tr -d ' \n'
 }
 
-# PKGS VERSION OUT: release assets named after their family.
+# PKGS VERSION OUT: release assets named after their family. Every recipe requires all three
+# families and both formats, so a release can never ship a partial feed.
 assets() {
-  local pkgs=$1 out=$3 version family n=0
+  local pkgs=$1 out=$3 version family
   version=$(pkg_version "$2")
   mkdir -p "$out"
   for family in "${FAMILIES[@]}"; do
-    [[ -d $pkgs/$family ]] || continue
+    [[ -f $pkgs/$family/uniwrt-$version.apk ]] ||
+      die "missing $family apk ($pkgs/$family/uniwrt-$version.apk)"
+    [[ -f $pkgs/$family/uniwrt_${version}_all.ipk ]] ||
+      die "missing $family ipk ($pkgs/$family/uniwrt_${version}_all.ipk)"
     cp "$pkgs/$family/uniwrt-$version.apk" "$out/uniwrt-$version-openwrt-$family.apk"
     cp "$pkgs/$family/uniwrt_${version}_all.ipk" "$out/uniwrt-$version-openwrt-$family.ipk"
-    n=$((n + 1))
   done
-  ((n > 0)) || die "no family's packages in $pkgs"
 }
 
 # DIR VERSION OUT: one release's assets (in DIR) into OUT/<family>/ by package.sh's names.
 place() {
   local dir=$1 version=$2 out=$3 family
   for family in "${FAMILIES[@]}"; do
-    [[ -f $dir/uniwrt-$version-openwrt-$family.apk ]] || continue
+    [[ -f $dir/uniwrt-$version-openwrt-$family.apk && -f $dir/uniwrt-$version-openwrt-$family.ipk ]] ||
+      die "$version: missing the $family apk or ipk"
     mkdir -p "$out/$family"
     cp "$dir/uniwrt-$version-openwrt-$family.apk" "$out/$family/uniwrt-$version.apk"
     cp "$dir/uniwrt-$version-openwrt-$family.ipk" "$out/$family/uniwrt_${version}_all.ipk"
   done
+}
+
+# FILE: verifies the file's GitHub release provenance attestation from this repository's CI on
+# main. Used before re-signing an older release's packages into a new feed.
+verify_attestation() {
+  local f=$1
+  gh attestation verify "$f" --repo "$REPO" \
+    --signer-workflow "$REPO/.github/workflows/ci.yml" --source-ref refs/heads/main >/dev/null ||
+    die "${f##*/} has no valid release provenance attestation"
 }
 
 # OUT [COUNT]: the newest releases with packages, downloaded and checked.
@@ -91,6 +107,14 @@ releases() {
     # Every package downloaded must be listed: --ignore-missing would pass one that isn't.
     for f in "$tmp/$tag"/uniwrt-*-openwrt-*; do
       grep -q " ${f##*/}$" "$tmp/$tag/SHA256SUMS" || die "$tag: ${f##*/} isn't in SHA256SUMS"
+      verify_attestation "$f"
+    done
+    # All three families, in both formats, must be there for every release the feed takes.
+    for family in "${FAMILIES[@]}"; do
+      for ext in apk ipk; do
+        f="$tmp/$tag/uniwrt-${tag#v}-openwrt-$family.$ext"
+        [[ -f $f ]] || die "$tag: missing ${f##*/} (all families and both formats are required)"
+      done
     done
     place "$tmp/$tag" "${tag#v}" "$out"
     echo "$tag"
@@ -124,7 +148,7 @@ build() {
   out=$(realpath "$out")
   cp "$keys/uniwrt.pem" "$keys/uniwrt.usign.pub" "$out/keys/"
   for family in "${FAMILIES[@]}"; do
-    [[ -d $in/$family ]] || continue
+    [[ -d $in/$family ]] || die "$in/$family is missing (all families: ${FAMILIES[*]})"
     families+=("$family")
     mkdir -p "$out/apk/$family" "$out/ipk/$family"
     shopt -s nullglob
@@ -148,7 +172,7 @@ build() {
   cp "$keys/uniwrt.usign.pub" "$key_dir/"
   # apk's index: the packages are unsigned, so mkndx is told to take them as they are.
   docker run --rm --network none --user "$(id -u):$(id -g)" -v "$key_dir:/k:ro" -v "$out:/out" \
-    -e FAMILIES="${families[*]}" "$ALPINE" /bin/sh -euc '
+    -e FAMILIES="${families[*]}" "$ALPINE_IMAGE" /bin/sh -euc '
       for family in $FAMILIES; do
         cd "/out/apk/$family"
         apk mkndx --allow-untrusted --sign-key /k/apk.pem --description "uniwrt ($family)" \
@@ -165,10 +189,65 @@ build() {
   echo "feed: $out (${families[*]})"
 }
 
+# FEED: checks a built feed before it is published. All three families and both formats must be
+# present; the keys must be the committed public keys; the apk index and the usign signatures
+# must verify with them; the ipk index must match its gzip and each package's SHA-256 and size.
+verify() {
+  local feed=$1 keys=${FEED_KEYS:-$ROOT/packaging/openwrt/keys} family f fname size sum
+  [[ -d $feed/apk && -d $feed/ipk && -d $feed/keys ]] || die "$feed isn't a feed"
+  [[ -f $keys/uniwrt.pem && -f $keys/uniwrt.usign.pub ]] || die "no public keys in $keys"
+  cmp -s "$feed/keys/uniwrt.pem" "$keys/uniwrt.pem" || die "$feed/keys/uniwrt.pem isn't the published key"
+  cmp -s "$feed/keys/uniwrt.usign.pub" "$keys/uniwrt.usign.pub" ||
+    die "$feed/keys/uniwrt.usign.pub isn't the published key"
+  for family in "${FAMILIES[@]}"; do
+    [[ -f $feed/apk/$family/packages.adb ]] || die "$feed lacks the $family apk index"
+    [[ -f $feed/ipk/$family/Packages && -f $feed/ipk/$family/Packages.gz &&
+      -f $feed/ipk/$family/Packages.sig ]] || die "$feed lacks the $family ipk index or signature"
+    gzip -t "$feed/ipk/$family/Packages.gz" || die "$feed/ipk/$family/Packages.gz is corrupt"
+    gzip -dc "$feed/ipk/$family/Packages.gz" | cmp -s - "$feed/ipk/$family/Packages" ||
+      die "$feed/ipk/$family/Packages.gz isn't Packages"
+    # Each ipk must be listed in Packages with its size and SHA-256, and every listed package
+    # must be present.
+    local listed=0
+    while read -r fname size sum; do
+      f="$feed/ipk/$family/$fname"
+      [[ -f $f ]] || die "$feed/ipk/$family: Packages names missing $fname"
+      [[ $(stat -c %s "$f") == "$size" ]] || die "$feed/ipk/$family/$fname: size differs from Packages"
+      [[ $(sha256sum "$f" | cut -d' ' -f1) == "$sum" ]] ||
+        die "$feed/ipk/$family/$fname: SHA-256 differs from Packages"
+      listed=$((listed + 1))
+    done < <(awk '/^Filename: /{f=$2} /^Size: /{s=$2} /^SHA256sum: /{print f, s, $2}' "$feed/ipk/$family/Packages")
+    ((listed > 0)) || die "$feed/ipk/$family/Packages lists no packages"
+    for f in "$feed/ipk/$family"/*.ipk; do
+      [[ -f $f ]] || die "$feed/ipk/$family has no packages"
+      grep -q "^Filename: ${f##*/}$" "$feed/ipk/$family/Packages" ||
+        die "$feed/ipk/$family/${f##*/} isn't listed in Packages"
+    done
+  done
+  docker run --rm --network none -v "$(realpath "$feed"):/feed:ro" -e FAMILIES="${FAMILIES[*]}" \
+    "$ALPINE_IMAGE" /bin/sh -euc '
+      for family in $FAMILIES; do
+        dir="/feed/apk/$family"
+        apk --keys-dir /feed/keys verify "$dir/packages.adb" >/dev/null
+        apk adbdump "$dir/packages.adb" | awk "
+          /^  - name: / { name = \$3 }
+          /^    version: / { print name \"-\" \$2 \".apk\" }
+        " | sort >/tmp/listed
+        (cd "$dir" && ls ./*.apk | sed "s|^\./||" | sort) >/tmp/files
+        cmp /tmp/listed /tmp/files
+      done' || die "$feed: the apk index or its package list is invalid"
+  docker run --rm --network none -v "$(realpath "$feed"):/feed:ro" -e FAMILIES="${FAMILIES[*]}" \
+    "$OPENWRT" /bin/sh -euc '
+      for family in $FAMILIES; do
+        usign -V -q -m "/feed/ipk/$family/Packages" -p /feed/keys/uniwrt.usign.pub
+      done' || die "$feed: the usign signature doesn't verify"
+  echo "feed verified: $feed (${FAMILIES[*]})"
+}
+
 # Sourced by scripts/feed.test.sh for its functions.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
-(($# >= 1)) || die "usage: scripts/feed.sh keys|assets|releases|build …"
+(($# >= 1)) || die "usage: scripts/feed.sh keys|assets|releases|build|verify …"
 cmd=$1
 shift
 case $cmd in
@@ -176,5 +255,6 @@ keys) (($# == 1)) || die "usage: scripts/feed.sh keys DIR" && keys "$@" ;;
 assets) (($# == 3)) || die "usage: scripts/feed.sh assets PKGS VERSION OUT" && assets "$@" ;;
 releases) (($# >= 1 && $# <= 2)) || die "usage: scripts/feed.sh releases OUT [COUNT]" && releases "$@" ;;
 build) (($# == 2)) || die "usage: scripts/feed.sh build IN OUT" && build "$@" ;;
-*) die "unknown command: $cmd (keys, assets, releases, build)" ;;
+verify) (($# == 1)) || die "usage: scripts/feed.sh verify FEED" && verify "$@" ;;
+*) die "unknown command: $cmd (keys, assets, releases, build, verify)" ;;
 esac

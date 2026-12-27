@@ -142,6 +142,8 @@ impl LogRepo for Store {
         self.read(move |conn| {
             let mut sql = Where::from(&filter);
             sql.push("time >= ? AND time < ?", [from, to]);
+            // The covering `logs_time_severity` index answers an unfiltered range without
+            // touching the log rows themselves (migration 0033).
             let query = format!(
                 "SELECT (time - {from}) / {step}, severity, count(*) FROM logs {}
                  GROUP BY 1, 2",

@@ -91,10 +91,12 @@ export function PlanCanvas(props: {
     },
   };
 
-  createEffect(
-    () => `${props.src}|${props.width}|${props.height}`,
-    () => untrack(fitView),
-  );
+  const sourceKey = () => `${props.src}|${props.width}|${props.height}`;
+  let fittedKey = "";
+  createEffect(sourceKey, (key) => {
+    fittedKey = key;
+    untrack(fitView);
+  });
   createEffect(
     () => view().zoom,
     (zoom) => {
@@ -108,7 +110,11 @@ export function PlanCanvas(props: {
     };
     svg.addEventListener("wheel", onWheel, { passive: false });
     const observer = new ResizeObserver(() => {
-      fitView();
+      // Only a new source or dimensions refit; resizing the pane keeps the reader's pan and zoom.
+      if (fittedKey !== sourceKey()) {
+        fittedKey = sourceKey();
+        fitView();
+      }
     });
     observer.observe(svg);
     return () => {

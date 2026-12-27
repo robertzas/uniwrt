@@ -51,7 +51,7 @@ export function MonitorCard(props: { admin: boolean; now: number }) {
     const at = monitor.data?.since;
     return at === null || at === undefined
       ? undefined
-      : formatDuration(Math.max(0, (Date.now() - at) / 1000));
+      : formatDuration(Math.max(0, (props.now - at) / 1000));
   };
 
   const columns: Column<ProbeRow>[] = [
@@ -163,7 +163,7 @@ export function MonitorCard(props: { admin: boolean; now: number }) {
                   <Show when={view().error}>
                     {(error) => (
                       <p class="flex items-start gap-1.5 text-fg-muted">
-                        <Icon icon={CircleAlert} class="mt-0.5 size-3.5 shrink-0 text-warn" />
+                        <Icon icon={CircleAlert} class="mt-0.5 size-3.5 shrink-0 text-warn-text" />
                         {t.error(error())}
                       </p>
                     )}

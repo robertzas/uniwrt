@@ -1,5 +1,6 @@
 import { useNavigate, useSearchParams } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
+import { CircleHelp } from "lucide";
 import {
   createEffect,
   createMemo,
@@ -21,6 +22,7 @@ import { createWanForm } from "../../features/internet/wanForm";
 import { type DraftErrors, errorsOfIssues } from "../../features/networks/draft";
 import { ApiError, api, errorText } from "../../lib/api";
 import { countryOfLocale } from "../../lib/countries";
+import { helpHref } from "../../lib/help";
 import { createJobsView } from "../../lib/jobs";
 import { LiveContext } from "../../lib/live";
 import { SessionContext } from "../../lib/session";
@@ -28,6 +30,7 @@ import { saveSite } from "../../lib/site";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
+import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 import { createStaging, StagingContext } from "../../ui/staging";
 import { Wordmark } from "../../ui/Wordmark";
@@ -117,11 +120,23 @@ export function SetupWizard() {
       <div class="flex w-full max-w-3xl flex-col gap-6">
         <header class="flex flex-wrap items-center justify-between gap-3">
           <Wordmark />
-          <Show when={!done()}>
-            <Button variant="ghost" size="sm" onClick={() => navigate("/")}>
-              {t.skip}
-            </Button>
-          </Show>
+          <div class="flex items-center gap-2">
+            <a
+              href={helpHref({
+                chapter: "getting-started",
+                anchor: "set-up-your-internet-router",
+              })}
+              class="inline-flex h-8 items-center gap-1.5 rounded-control px-2.5 font-medium text-fg-muted text-sm hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
+            >
+              <Icon icon={CircleHelp} class="size-4" />
+              {t.help}
+            </a>
+            <Show when={!done()}>
+              <Button variant="ghost" size="sm" onClick={() => navigate("/")}>
+                {t.skip}
+              </Button>
+            </Show>
+          </div>
         </header>
         <div>
           <h1 class="font-semibold text-2xl tracking-tight">{t.title}</h1>
@@ -382,6 +397,16 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
   };
 
   const index = () => STEPS.indexOf(step());
+  const [announcement, setAnnouncement] = createSignal("");
+  let content: HTMLDivElement | undefined;
+  // A step change announces its name and moves focus to its content.
+  createEffect(
+    () => step(),
+    (current) => {
+      setAnnouncement(t.steps[current]);
+      queueMicrotask(() => content?.focus({ preventScroll: true }));
+    },
+  );
 
   return (
     <>
@@ -398,148 +423,170 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
               <Show when={i() > 0}>
                 <span class="h-px w-4 bg-edge sm:w-8" aria-hidden="true" />
               </Show>
-              <span
+              <button
+                type="button"
+                disabled={gateway()?.mode !== "managed" && s !== "router"}
+                onClick={() => setStep(s)}
                 class={[
-                  "grid size-6 place-items-center rounded-full border text-xs tabular-nums",
-                  i() < index()
-                    ? "border-accent bg-accent/15 text-accent"
-                    : s === step()
-                      ? "border-accent text-fg"
-                      : "border-edge",
+                  "inline-flex items-center gap-2 rounded-control py-0.5 text-left hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-60",
+                  s === step() && "text-fg",
                 ]}
-                aria-hidden="true"
               >
-                {i() + 1}
-              </span>
-              {t.steps[s]}
+                <span
+                  class={[
+                    "grid size-6 place-items-center rounded-full border text-xs tabular-nums",
+                    i() < index()
+                      ? "border-accent bg-accent/15 text-accent"
+                      : s === step()
+                        ? "border-accent text-fg"
+                        : "border-edge",
+                  ]}
+                  aria-hidden="true"
+                >
+                  {i() + 1}
+                </span>
+                {t.steps[s]}
+              </button>
             </li>
           )}
         </For>
       </ol>
+      <p role="status" aria-live="polite" class="sr-only">
+        {announcement()}
+      </p>
       <Card class="p-5 sm:p-7">
         <StagingContext value={staging}>
-          <Switch>
-            <Match when={step() === "router"}>
-              <RouterStep
-                jobs={jobs}
-                addJobs={addJobs}
-                gateway={gateway()}
-                onNext={() => void advance("internet", saveRouter)}
-                onImport={() => navigate("/settings/import")}
-              />
-            </Match>
-            <Match when={step() === "internet"}>
-              <InternetStep
-                form={form}
-                presets={props.presets}
-                country={config.site.country ?? (wifi().country || null)}
-                storedPassword={storedPassword}
-                picking={picking()}
-                onPicking={setPicking}
-                onBack={() => setStep("router")}
-                onNext={() => {
-                  const wan = form.outcome(true);
-                  if (!wan) return;
-                  void advance("networks", () => persist((c) => withWan(c, wan), form.secrets()));
-                }}
-              />
-            </Match>
-            <Match when={step() === "networks"}>
-              <NetworksStep
-                draft={networks()}
-                errors={networkErrors()}
-                view={view()}
-                host={gateway()?.host ?? ""}
-                nodeName={(id) => live.fleet.nodes.find((node) => node.id === id)?.name ?? `#${id}`}
-                onSpace={(space) => {
-                  setNetworks((now) => withSpace(now, space));
-                  setNetworkIssues({});
-                }}
-                onMain={(next) => {
-                  setNetworks((now) => withMain(now, next));
-                  setNetworkIssues({});
-                }}
-                save={() => attempt(saveNetworks)}
-                onSaved={setLatest}
-                onBack={() => setStep("internet")}
-                onNext={() => void attempt(saveNetworks).then((view) => view && setStep("wifi"))}
-              />
-            </Match>
-            <Match when={step() === "wifi"}>
-              <WifiStep
-                draft={wifi()}
-                errors={bands().length > 0 ? checkWifi(wifi(), storedWifi) : {}}
-                stored={storedWifi}
-                bands={bands()}
-                sixGhz={radios().includes("6g")}
-                view={view()}
-                nodes={live.fleet.nodes}
-                onEdited={() => void refresh()}
-                onChange={(next) => setWifi((now) => ({ ...now, ...next }))}
-                onBack={() => setStep("networks")}
-                onNext={() =>
-                  void advance("security", async () => {
-                    await saveCards();
-                    // A router without radios leaves its WLAN as the site has it.
-                    if (bands().length > 0) {
-                      await persist(
-                        (c) => withWifi(c, chosenWifi(), bands()),
-                        wifiSecrets(chosenWifi()),
-                      );
-                    }
-                  })
-                }
-              />
-            </Match>
-            <Match when={step() === "security"}>
-              <SecurityStep
-                view={view()}
-                gateway={detail.data}
-                onBack={() => setStep("wifi")}
-                onNext={() => void advance("services", saveCards)}
-              />
-            </Match>
-            <Match when={step() === "services"}>
-              <ServicesStep
-                view={view()}
-                gateway={detail.data}
-                onBack={() => setStep("security")}
-                onNext={() => void advance("system", saveCards)}
-              />
-            </Match>
-            <Match when={step() === "system"}>
-              <SystemStep
-                view={view()}
-                gateway={detail.data}
-                onBack={() => setStep("services")}
-                onNext={() => void advance("devices", saveCards)}
-              />
-            </Match>
-            <Match when={step() === "devices"}>
-              <DevicesStep
-                nodes={live.fleet.nodes}
-                jobs={jobs}
-                addJobs={addJobs}
-                onBack={() => setStep("system")}
-                onNext={() => setStep("review")}
-              />
-            </Match>
-            <Match when={step() === "review" && gateway()}>
-              {(router) => (
-                <ReviewStep
-                  gateway={router()}
-                  rows={rows()}
-                  renumbers={renumbers(router().host, networks().main.address)}
+          <div
+            ref={content}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: step changes move focus here.
+            tabindex="-1"
+            class="outline-none"
+          >
+            <Switch>
+              <Match when={step() === "router"}>
+                <RouterStep
                   jobs={jobs}
                   addJobs={addJobs}
-                  onBack={() => setStep("devices")}
-                  onInternet={() => setStep("internet")}
-                  onDone={props.onDone}
-                  onLeave={(to) => navigate(to)}
+                  gateway={gateway()}
+                  onNext={() => void advance("internet", saveRouter)}
+                  onImport={() => navigate("/settings/import")}
                 />
-              )}
-            </Match>
-          </Switch>
+              </Match>
+              <Match when={step() === "internet"}>
+                <InternetStep
+                  form={form}
+                  presets={props.presets}
+                  country={config.site.country ?? (wifi().country || null)}
+                  storedPassword={storedPassword}
+                  picking={picking()}
+                  onPicking={setPicking}
+                  onBack={() => setStep("router")}
+                  onNext={() => {
+                    const wan = form.outcome(true);
+                    if (!wan) return;
+                    void advance("networks", () => persist((c) => withWan(c, wan), form.secrets()));
+                  }}
+                />
+              </Match>
+              <Match when={step() === "networks"}>
+                <NetworksStep
+                  draft={networks()}
+                  errors={networkErrors()}
+                  view={view()}
+                  host={gateway()?.host ?? ""}
+                  nodeName={(id) =>
+                    live.fleet.nodes.find((node) => node.id === id)?.name ?? `#${id}`
+                  }
+                  onSpace={(space) => {
+                    setNetworks((now) => withSpace(now, space));
+                    setNetworkIssues({});
+                  }}
+                  onMain={(next) => {
+                    setNetworks((now) => withMain(now, next));
+                    setNetworkIssues({});
+                  }}
+                  save={() => attempt(saveNetworks)}
+                  onSaved={setLatest}
+                  onBack={() => setStep("internet")}
+                  onNext={() => void attempt(saveNetworks).then((view) => view && setStep("wifi"))}
+                />
+              </Match>
+              <Match when={step() === "wifi"}>
+                <WifiStep
+                  draft={wifi()}
+                  errors={bands().length > 0 ? checkWifi(wifi(), storedWifi) : {}}
+                  stored={storedWifi}
+                  bands={bands()}
+                  sixGhz={radios().includes("6g")}
+                  view={view()}
+                  nodes={live.fleet.nodes}
+                  onEdited={() => void refresh()}
+                  onChange={(next) => setWifi((now) => ({ ...now, ...next }))}
+                  onBack={() => setStep("networks")}
+                  onNext={() =>
+                    void advance("security", async () => {
+                      await saveCards();
+                      // A router without radios leaves its WLAN as the site has it.
+                      if (bands().length > 0) {
+                        await persist(
+                          (c) => withWifi(c, chosenWifi(), bands()),
+                          wifiSecrets(chosenWifi()),
+                        );
+                      }
+                    })
+                  }
+                />
+              </Match>
+              <Match when={step() === "security"}>
+                <SecurityStep
+                  view={view()}
+                  gateway={detail.data}
+                  onBack={() => setStep("wifi")}
+                  onNext={() => void advance("services", saveCards)}
+                />
+              </Match>
+              <Match when={step() === "services"}>
+                <ServicesStep
+                  view={view()}
+                  gateway={detail.data}
+                  onBack={() => setStep("security")}
+                  onNext={() => void advance("system", saveCards)}
+                />
+              </Match>
+              <Match when={step() === "system"}>
+                <SystemStep
+                  view={view()}
+                  gateway={detail.data}
+                  onBack={() => setStep("services")}
+                  onNext={() => void advance("devices", saveCards)}
+                />
+              </Match>
+              <Match when={step() === "devices"}>
+                <DevicesStep
+                  nodes={live.fleet.nodes}
+                  jobs={jobs}
+                  addJobs={addJobs}
+                  onBack={() => setStep("system")}
+                  onNext={() => setStep("review")}
+                />
+              </Match>
+              <Match when={step() === "review" && gateway()}>
+                {(router) => (
+                  <ReviewStep
+                    gateway={router()}
+                    rows={rows()}
+                    renumbers={renumbers(router().host, networks().main.address)}
+                    jobs={jobs}
+                    addJobs={addJobs}
+                    onBack={() => setStep("devices")}
+                    onInternet={() => setStep("internet")}
+                    onDone={props.onDone}
+                    onLeave={(to) => navigate(to)}
+                  />
+                )}
+              </Match>
+            </Switch>
+          </div>
         </StagingContext>
         <Show when={saveError()}>
           <div class="mt-4">

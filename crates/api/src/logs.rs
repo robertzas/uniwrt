@@ -16,11 +16,7 @@
 
 use std::time::Duration;
 
-use axum::{
-    Json,
-    extract::{Path, Query, State, rejection::QueryRejection},
-    http::StatusCode,
-};
+use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uniwrt_core::{LogId, NodeId, SearchId, Timestamp};
@@ -30,7 +26,11 @@ use uniwrt_model::log::{
 use uniwrt_store::{Error as StoreError, LogRepo as _};
 use uniwrt_syslog::Patterns;
 
-use crate::{Api, ApiError, ApiResult, CurrentUser};
+use crate::{
+    Api, ApiError, ApiResult, CurrentUser,
+    extract::{ApiPath, ApiQuery},
+    pagination::{self, fetch_limit, page},
+};
 
 const DEFAULT_LIMIT: usize = 200;
 const MAX_LIMIT: usize = 1_000;
@@ -123,31 +123,23 @@ pub(crate) struct ContextQuery {
 pub(crate) async fn list(
     State(api): State<Api>,
     _: CurrentUser,
-    query: Result<Query<LogsQuery>, QueryRejection>,
+    ApiQuery(query): ApiQuery<LogsQuery>,
 ) -> ApiResult<Json<LogPage>> {
-    let Query(query) = query.map_err(|err| ApiError::BadRequest(err.body_text()))?;
     let filter = filter(&query)?;
     let before = query.before.as_deref().map(cursor).transpose()?;
-    let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ApiError::BadRequest(format!(
-            "`limit` is from 1 to {MAX_LIMIT}"
-        )));
-    }
-    let records = api.store().logs(filter, before, limit).await?;
-    let next = (records.len() == limit)
-        .then(|| records.last())
-        .flatten()
-        .map(|last| format!("{}:{}", last.entry.time.as_unix_ms(), last.id));
+    let limit = pagination::limit(query.limit, DEFAULT_LIMIT, MAX_LIMIT)?;
+    let records = api.store().logs(filter, before, fetch_limit(limit)).await?;
+    let (records, next) = page(records, limit, |last| {
+        format!("{}:{}", last.entry.time.as_unix_ms(), last.id)
+    });
     Ok(Json(LogPage { records, next }))
 }
 
 pub(crate) async fn histogram(
     State(api): State<Api>,
     _: CurrentUser,
-    query: Result<Query<LogsQuery>, QueryRejection>,
+    ApiQuery(query): ApiQuery<LogsQuery>,
 ) -> ApiResult<Json<LogHistogram>> {
-    let Query(query) = query.map_err(|err| ApiError::BadRequest(err.body_text()))?;
     let mut filter = filter(&query)?;
     let to = filter.to.take().unwrap_or_else(|| api.now());
     let from = filter
@@ -183,10 +175,9 @@ pub(crate) async fn histogram(
 pub(crate) async fn context(
     State(api): State<Api>,
     _: CurrentUser,
-    Path(id): Path<i64>,
-    query: Result<Query<ContextQuery>, QueryRejection>,
+    ApiPath(id): ApiPath<i64>,
+    ApiQuery(query): ApiQuery<ContextQuery>,
 ) -> ApiResult<Json<LogContext>> {
-    let Query(query) = query.map_err(|err| ApiError::BadRequest(err.body_text()))?;
     let around = query.around.unwrap_or(20);
     if around > MAX_AROUND {
         return Err(ApiError::BadRequest(format!(
@@ -252,7 +243,7 @@ pub(crate) async fn save_search(
 pub(crate) async fn delete_search(
     State(api): State<Api>,
     _: CurrentUser,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
 ) -> ApiResult<StatusCode> {
     if api.store().delete_search(SearchId::new(id)).await? {
         Ok(StatusCode::NO_CONTENT)

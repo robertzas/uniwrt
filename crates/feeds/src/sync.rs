@@ -92,6 +92,7 @@ async fn run(
         .await
         .map_err(|err| Error::Storage(err.to_string()))?;
     inner.set_kept(kept);
+    crate::cache::enforce(inner, None).await;
     inner.set_reports(reports);
     inner.set_image_errors(image_errors);
     let at = inner.clock.now();
@@ -343,6 +344,7 @@ pub(crate) async fn fetch_package(inner: &Inner, feed: &Feed, entry: &Entry) -> 
         let _ = tokio::fs::remove_file(&temp).await;
     } else {
         inner.add_kept(&path, entry.size);
+        inner.touch(&dest);
     }
     result.map_err(|why| format!("{} {}: {why}", entry.name, entry.version))
 }

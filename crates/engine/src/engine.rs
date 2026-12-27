@@ -100,6 +100,8 @@ impl<L> Clone for Engine<L> {
 
 struct Inner<L> {
     ctx: Arc<Context>,
+    /// Serializes add/remove/shutdown, which release the map lock across awaits.
+    ops: tokio::sync::Mutex<()>,
     nodes: Mutex<BTreeMap<NodeId, Entry<L>>>,
     /// The topology's builder, started with the first node.
     builder: Mutex<Option<Task>>,
@@ -127,6 +129,7 @@ impl<L: NodeLink> Engine<L> {
         Self {
             inner: Arc::new(Inner {
                 ctx: Arc::new(ctx),
+                ops: tokio::sync::Mutex::new(()),
                 nodes: Mutex::default(),
                 builder: Mutex::default(),
             }),
@@ -138,6 +141,7 @@ impl<L: NodeLink> Engine<L> {
     /// the link replaced stay, as do the interests held in it. `identity` places it in the
     /// topology.
     pub async fn add(&self, node: NodeId, identity: Identity, link: L, last: Option<NodeFacts>) {
+        let _ops = self.inner.ops.lock().await;
         let replaced = self.nodes().remove(&node);
         let interests = match replaced {
             Some(replaced) => {
@@ -185,10 +189,16 @@ impl<L: NodeLink> Engine<L> {
     /// Stops watching a node: its actor ends, its live state goes, and
     /// [`Event::Removed`] says so. False if it was not watched.
     pub async fn remove(&self, node: NodeId) -> bool {
+        let _ops = self.inner.ops.lock().await;
         let Some(entry) = self.nodes().remove(&node) else {
             return false;
         };
         entry.task.stop().await;
+        // Another add/remove cannot interleave while `ops` is held: the node staying absent is
+        // still the map's state, so its live state is ours to remove.
+        if self.nodes().contains_key(&node) {
+            return false;
+        }
         let ctx = &self.inner.ctx;
         ctx.live.remove(node);
         ctx.roams().forget(node);
@@ -199,6 +209,7 @@ impl<L: NodeLink> Engine<L> {
 
     /// Stops every actor; the live state stays readable, for a last snapshot.
     pub async fn shutdown(&self) {
+        let _ops = self.inner.ops.lock().await;
         let builder = self
             .inner
             .builder

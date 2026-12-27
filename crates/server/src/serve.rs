@@ -30,7 +30,7 @@ use tokio::{
     task::JoinSet,
 };
 use tracing::{info, warn};
-use uniwrt_api::{Api, ApiConfig, Certificate as _};
+use uniwrt_api::{Api, ApiConfig, Certificate as _, HealthState};
 use uniwrt_core::{Clock, SystemClock};
 use uniwrt_node::ControllerKey;
 use uniwrt_sim::SimConfig;
@@ -49,8 +49,11 @@ use crate::{
     logging,
     master_key::{self, Source as KeySource},
     nightly::NightlyOptimizer,
+    retention::RetentionConfig,
     scheduled_backups::ScheduledBackups,
     scheduled_reboots::ScheduledReboots,
+    storage::StorageMonitor,
+    supervisor,
     tls::{
         self,
         listener::{Peer, PlainListener, TlsListener},
@@ -115,6 +118,20 @@ pub(crate) fn run(args: ServeArgs) -> anyhow::Result<u8> {
     })
 }
 
+/// What [`run_serving`] needs once the store is open.
+struct Serving<'a> {
+    args: &'a ServeArgs,
+    data_dir: &'a Path,
+    state_dir: &'a Path,
+    key_file: &'a Path,
+    store: &'a Store,
+    clock: &'a Arc<dyn Clock>,
+    health: &'a HealthState,
+    retention: RetentionConfig,
+    restart: &'a Restart,
+    stop: mpsc::Receiver<&'static str>,
+}
+
 /// Serves until a stop request; true when it was an install's restart.
 async fn serve(args: ServeArgs) -> anyhow::Result<bool> {
     let data_dir = crate::private::data_dir(&args.data_dir).await?;
@@ -135,76 +152,24 @@ async fn serve(args: ServeArgs) -> anyhow::Result<bool> {
         .as_ref()
         .map_or_else(|| data_dir.clone(), |dir| dir.path().to_owned());
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let health = HealthState::default();
+    let retention = RetentionConfig::from_args(&args);
     let key_file = restore_staged(&args, &data_dir).await?;
     let store = Store::open(state_dir.join(DATABASE), Arc::clone(&clock))
         .await
         .context("cannot open the database")?;
-    let served = async {
-        let Secured {
-            vault,
-            controller_key,
-            tls,
-            renewer,
-        } = secure(&args, &key_file, &store, &clock).await?;
-        let controller_backups = backup_dirs(&args, &state_dir);
-        let http = bind(args.http_listen).await?;
-        let https = bind(args.https_listen).await?;
-        log_start(&http, &https, &state_dir, &controller_key)?;
-        info!(names = ?tls.info().names, ca_sha256 = %tls.info().ca_sha256, "HTTPS certificate");
-        let mut fleet = start_fleet(&args, &store, &controller_key, &clock).await?;
-        fleet.fetch_packages_through(args.https_listen.port());
-        let asu = asu(&args.asu_url, &state_dir)?;
-        fleet.keep_upgrades_from(asu.clone());
-        fleet.keep_own_files(own_files(&data_dir, &key_file, args.demo));
-        let jobs = fleet
-            .jobs(&store, vault.clone(), &controller_key, Arc::clone(&clock))
-            .await?;
-        fleet.record_events(&store, &vault, &jobs, &state_dir).await;
-        fleet.monitor_wan(&store);
-        let port_watch =
-            crate::adoption_port::PortWatch::start(store.clone(), jobs.clone(), &fleet.engine);
-        let autotune = crate::autotune::Autotune::start(
-            store.clone(),
-            jobs.clone(),
-            fleet.engine.clone(),
-            Arc::clone(&clock),
-        );
-        let github = github()?;
-        let updater = Updater::new(github.clone(), &data_dir, &args, restart.clone());
-        let api = start_api(
-            &args,
-            &store,
-            &vault,
-            &fleet,
-            &clock,
-            &tls,
-            (
-                &jobs,
-                &state_dir,
-                &github,
-                &updater,
-                backup_api(&controller_backups, &state_dir, &restart),
-                asu,
-            ),
-        )
-        .await?;
-        let schedules = Schedules(
-            NightlyOptimizer::start(&fleet, &store, &jobs, &api, &clock),
-            AutoUpdate::start(updater, github, &store, &jobs, &clock),
-            ScheduledBackups::start(&fleet, &store, &jobs, &clock),
-            ScheduledReboots::start(&fleet, &store, &jobs, &clock),
-            NightlyBackups::start(&controller_backups, &store, &vault, &clock),
-        );
-        let renewal = tokio::spawn(renewer.run());
-        let served = listen(&args, api, &tls, (http, https), stop).await;
-        renewal.abort();
-        tokio::join!(autotune.stop(), schedules.stop());
-        port_watch.stop().await;
-        jobs.shutdown().await;
-        fleet.stop().await;
-        served?;
-        anyhow::Ok(())
-    }
+    let served = Box::pin(run_serving(Serving {
+        args: &args,
+        data_dir: &data_dir,
+        state_dir: &state_dir,
+        key_file: &key_file,
+        store: &store,
+        clock: &clock,
+        health: &health,
+        retention,
+        restart: &restart,
+        stop,
+    }))
     .await;
     store.close().await;
     if let Some(dir) = demo_dir
@@ -214,6 +179,106 @@ async fn serve(args: ServeArgs) -> anyhow::Result<bool> {
     }
     served?;
     Ok(stopped(restart.asked()))
+}
+
+/// Runs the secured controller until it stops and its services have shut down.
+async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
+    let Serving {
+        args,
+        data_dir,
+        state_dir,
+        key_file,
+        store,
+        clock,
+        health,
+        retention,
+        restart,
+        stop,
+    } = ctx;
+    let Secured {
+        vault,
+        controller_key,
+        tls,
+        renewer,
+    } = secure(args, key_file, store, clock).await?;
+    let controller_backups = backup_dirs(args, state_dir);
+    let http = bind(args.http_listen).await?;
+    let https = bind(args.https_listen).await?;
+    log_start(&http, &https, state_dir, &controller_key)?;
+    info!(names = ?tls.info().names, ca_sha256 = %tls.info().ca_sha256, "HTTPS certificate");
+    let mut fleet = start_fleet(args, store, &controller_key, clock, retention).await?;
+    fleet.fetch_packages_through(args.https_listen.port());
+    let asu = asu(&args.asu_url, state_dir)?;
+    fleet.keep_upgrades_from(asu.clone());
+    fleet.keep_own_files(own_files(data_dir, key_file, args.demo));
+    let jobs = fleet
+        .jobs(store, vault.clone(), &controller_key, Arc::clone(clock))
+        .await?;
+    fleet.record_events(store, &vault, &jobs, state_dir).await;
+    fleet.monitor_wan(store);
+    let port_watch =
+        crate::adoption_port::PortWatch::start(store.clone(), jobs.clone(), &fleet.engine, health);
+    let autotune = crate::autotune::Autotune::start(
+        store.clone(),
+        jobs.clone(),
+        fleet.engine.clone(),
+        Arc::clone(clock),
+        health,
+    );
+    let github = github()?;
+    let updater = Updater::new(github.clone(), data_dir, args, restart.clone());
+    let api = start_api(
+        args,
+        store,
+        &vault,
+        &fleet,
+        clock,
+        &tls,
+        (
+            &jobs,
+            state_dir,
+            &github,
+            &updater,
+            backup_api(&controller_backups, state_dir, restart),
+            asu,
+            health,
+        ),
+    )
+    .await?;
+    let storage_monitor = StorageMonitor::start(data_dir, store, &fleet.engine, health, clock);
+    let schedules = Schedules(
+        NightlyOptimizer::start(&fleet, store, &jobs, &api, clock, health),
+        AutoUpdate::start(updater, github, store, &jobs, clock, health),
+        ScheduledBackups::start(&fleet, store, &jobs, clock, health),
+        ScheduledReboots::start(&fleet, store, &jobs, clock, health),
+        NightlyBackups::start(
+            &controller_backups,
+            store,
+            &vault,
+            clock,
+            &fleet.engine,
+            health,
+        ),
+    );
+    let renewal = supervisor::spawn("tls-renewer", health, true, move |stopped| {
+        let renewer = renewer.clone();
+        async move { renewer.run_until(stopped).await }
+    });
+    let served = listen(args, api.clone(), &tls, (http, https), stop).await;
+    tokio::join!(
+        renewal.stop(),
+        storage_monitor.stop(),
+        autotune.stop(),
+        schedules.stop(),
+        port_watch.stop()
+    );
+    if !api.drain_writes(DRAIN_TIMEOUT).await {
+        warn!("detached writes are still running after the drain time; closing anyway");
+    }
+    jobs.shutdown().await;
+    fleet.stop().await;
+    served?;
+    anyhow::Ok(())
 }
 
 /// Logs the stop; answers whether the controller restarts.
@@ -276,6 +341,9 @@ fn backup_api(
         backups: backups.clone(),
         staging: uniwrt_store::controller_backup::Staging::new(state_dir),
         restart: Arc::new(move || restart.ask_because("restarting to restore a backup")),
+        free_bytes: Some(Arc::new(|path| {
+            crate::controller_backups::free_bytes(path).ok()
+        })),
     }
 }
 
@@ -359,13 +427,14 @@ async fn start_api(
     fleet: &Fleet,
     clock: &Arc<dyn Clock>,
     tls: &crate::tls::Tls,
-    (jobs, state_dir, github, updater, controller_backups, asu): (
+    (jobs, state_dir, github, updater, controller_backups, asu, health): (
         &uniwrt_jobs::Jobs,
         &Path,
         &uniwrt_firmware::GitHub,
         &Updater,
         uniwrt_api::controller_backups::BackupConfig,
         Option<uniwrt_firmware::Asu>,
+        &HealthState,
     ),
 ) -> anyhow::Result<Api> {
     let uploads = uniwrt_firmware::Uploads::open(state_dir.join(UPLOADS))
@@ -395,6 +464,7 @@ async fn start_api(
         controller_backups: Some(controller_backups),
         // Demo mode's nodes are simulated: the host's own router is none of them.
         local_host: (!args.demo).then(uniwrt_jobs::LocalHost::system),
+        health: (*health).clone(),
         diag: uniwrt_engine::DiagConfig {
             iperf3_listen: args.iperf3_listen.0,
             ..uniwrt_engine::DiagConfig::default()
@@ -436,6 +506,7 @@ async fn start_fleet(
     store: &Store,
     controller_key: &ControllerKey,
     clock: &Arc<dyn Clock>,
+    retention: RetentionConfig,
 ) -> anyhow::Result<Fleet> {
     if args.demo {
         let mut config = if args.demo_factory {
@@ -466,10 +537,18 @@ async fn start_fleet(
             controller_key,
             Arc::clone(clock),
             args.syslog_addr(),
+            retention,
         )
         .await
     } else {
-        Fleet::start(store, controller_key, Arc::clone(clock), args.syslog_addr()).await
+        Fleet::start(
+            store,
+            controller_key,
+            Arc::clone(clock),
+            args.syslog_addr(),
+            retention,
+        )
+        .await
     }
 }
 

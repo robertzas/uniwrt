@@ -129,6 +129,8 @@ export function createSeriesListing(
     let loaded = false;
     let count = -1;
     const read = async () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
       let next = EMPTY_LISTING_MS;
       try {
         const fresh = await api.metrics.series(under, controller.signal);
@@ -143,10 +145,15 @@ export function createSeriesListing(
       }
       if (!controller.signal.aborted) timer = setTimeout(read, next);
     };
+    const onVisible = () => {
+      if (!document.hidden && !controller.signal.aborted) void read();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     void read();
     return () => {
       controller.abort();
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   });
   return listing;

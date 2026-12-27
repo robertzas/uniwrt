@@ -253,11 +253,11 @@ export function RunForm(props: {
           </Switch>
         </fieldset>
         <Show when={missing()}>
-          {(pkg) => <p class="text-sm text-warn">{t.form.missing(pkg())}</p>}
+          {(pkg) => <p class="text-sm text-warn-text">{t.form.missing(pkg())}</p>}
         </Show>
         <Show when={failure()}>
           {(message) => (
-            <p role="alert" class="text-crit text-sm">
+            <p role="alert" class="text-crit-text text-sm">
               {message()}
             </p>
           )}

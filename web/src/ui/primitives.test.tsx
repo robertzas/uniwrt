@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@solidjs/testing-library";
 import userEvent from "@testing-library/user-event";
 import { Plus } from "lucide";
 import { createSignal } from "solid-js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Badge } from "./Badge";
 import { Button } from "./Button";
 import { Dialog, DialogFooter } from "./Dialog";
@@ -114,6 +114,34 @@ describe("Dialog", () => {
     expect(footer.className.split(" ")).toContain("sticky");
     expect(footer.className).toContain("gap-3");
     expect(footer.className.split(" ")).not.toContain("gap-2");
+  });
+
+  it("keeps a dirty form open when its confirmClose guard refuses", async () => {
+    const user = userEvent.setup();
+    const dirty = true;
+    const onOpenChange = vi.fn();
+    render(() => (
+      <Dialog
+        open
+        onOpenChange={onOpenChange}
+        title="Edit WLAN"
+        confirmClose={() => !dirty || window.confirm("Discard?")}
+      >
+        <p>Draft</p>
+      </Dialog>
+    ));
+    const spy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const dialog = await screen.findByRole("dialog", { name: "Edit WLAN" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await user.keyboard("{Escape}");
+    expect(spy).toHaveBeenCalledWith("Discard?");
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    spy.mockReturnValue(true);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    spy.mockRestore();
   });
 });
 

@@ -6,6 +6,7 @@
 
 import * as fs from "fs";
 import * as exec from "../exec.uc";
+import { budget_timeout } from "../util.uc";
 
 const DIR = "/etc/config";
 // How old a change must be for its hash to be cached, in seconds.
@@ -21,7 +22,10 @@ function stamp(st) {
 // `<hex>  <path>` lines, by package.
 function hashes(names) {
 	let paths = map(names, (name) => `${DIR}/${name}`);
-	let r = exec.run({ argv: ["sha256sum", ...paths], timeout_ms: 10000, max_output: 1048576 });
+	let timeout_ms = budget_timeout(5000);
+	if (!timeout_ms)
+		die("the collect budget ran out before sha256sum");
+	let r = exec.run({ argv: ["sha256sum", ...paths], timeout_ms: timeout_ms, max_output: 1048576 });
 	if (r.err)
 		die(r.err[1]);
 	if (r.ok.code != 0)

@@ -81,7 +81,7 @@ export function TableView<D>(props: {
         </Button>
       </div>
       <Show when={props.query.isError && props.query.error}>
-        <p role="alert" class="px-4 text-crit text-sm">
+        <p role="alert" class="px-4 text-crit-text text-sm">
           {errorText(props.query.error)}
         </p>
       </Show>

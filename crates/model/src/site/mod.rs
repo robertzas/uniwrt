@@ -28,6 +28,7 @@ pub mod lines;
 pub mod migrate;
 pub mod network;
 pub mod node;
+pub mod refs;
 pub mod remove;
 pub mod replace;
 pub mod revision;

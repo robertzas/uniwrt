@@ -72,6 +72,7 @@ const pages: Readonly<Record<string, string>> = {
   "/updates": "updates#controller",
   "/settings": "settings#site",
   "/changes": "changes#review-changes",
+  "/setup": "getting-started#set-up-your-internet-router",
   "/settings/import": "changes#import-from-the-devices",
   "/settings/import/file": "changes#import-a-site-file",
 };

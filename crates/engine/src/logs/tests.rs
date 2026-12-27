@@ -43,8 +43,23 @@ fn syslog(peer: [u8; 4], hostname: Option<&str>, tcp: bool, text: &str) -> Recei
         peer: IpAddr::from(peer),
         at: START,
         tcp,
+        connection: tcp.then_some(1),
         message: Message {
             hostname: hostname.map(str::to_owned),
+            timed: false,
+            entry: entry(text),
+        },
+    }
+}
+
+fn syslog_on(peer: [u8; 4], connection: u64, text: &str) -> Received {
+    Received::Message {
+        peer: IpAddr::from(peer),
+        at: START,
+        tcp: true,
+        connection: Some(connection),
+        message: Message {
+            hostname: None,
             timed: false,
             entry: entry(text),
         },
@@ -221,6 +236,7 @@ async fn syslog_takes_over_from_the_agent_and_hands_back() {
     h.syslog
         .send(Received::Closed {
             peer: IpAddr::from(GATEWAY),
+            connection: 1,
         })
         .await
         .unwrap();
@@ -316,6 +332,7 @@ async fn dnsmasq_s_query_log_goes_to_the_statistics_not_the_logs() {
             peer,
             at,
             tcp,
+            connection,
             message,
         } = syslog(GATEWAY, None, false, text)
         else {
@@ -330,6 +347,7 @@ async fn dnsmasq_s_query_log_goes_to_the_statistics_not_the_logs() {
                 peer,
                 at,
                 tcp,
+                connection,
                 message,
             })
             .await
@@ -376,4 +394,68 @@ async fn dnsmasq_s_query_log_goes_to_the_statistics_not_the_logs() {
         .collect();
     assert_eq!(counts, [("192.168.1.20", 1, 1), ("fd00::20", 1, 0)]);
     h.recorder.stop().await;
+}
+
+#[tokio::test]
+async fn another_tcp_connection_keeps_the_agent_from_following_after_one_closes() {
+    let mut h = Harness::start(&[]).await;
+    h.agent_follows(true).await;
+    h.syslog.send(syslog_on(GATEWAY, 1, "one")).await.unwrap();
+    h.logged().await;
+    h.agent_follows(false).await;
+    h.syslog.send(syslog_on(GATEWAY, 2, "two")).await.unwrap();
+    h.logged().await;
+    h.syslog
+        .send(Received::Closed {
+            peer: IpAddr::from(GATEWAY),
+            connection: 1,
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(h.engine.interests(NODE).unwrap().logs, 0);
+    h.syslog
+        .send(Received::Closed {
+            peer: IpAddr::from(GATEWAY),
+            connection: 2,
+        })
+        .await
+        .unwrap();
+    h.agent_follows(true).await;
+    h.recorder.stop().await;
+}
+
+#[tokio::test]
+async fn an_implausible_clock_skips_the_log_prune() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(Timestamp::from_unix_secs(7_258_118_400)));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    store
+        .record_logs(vec![NewLog {
+            received: START,
+            node: Some(NODE),
+            host: None,
+            via: LogVia::Agent,
+            entry: entry("kept"),
+            pattern: None,
+        }])
+        .await
+        .unwrap();
+    let engine = Engine::<SharedLink>::new(EngineConfig::default(), clock);
+    let recorder = LogRecorder::start(
+        &engine,
+        store.clone(),
+        None,
+        LogsConfig {
+            prune_every: Duration::from_millis(10),
+            ..LogsConfig::default()
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let logs = store.logs(LogFilter::default(), None, 10).await.unwrap();
+    assert_eq!(logs.len(), 1);
+    recorder.stop().await;
 }

@@ -55,6 +55,7 @@ function NotFound() {
       title={d.notFound.title}
       description={d.notFound.description}
       actions={[{ label: strings.page.next.clients, href: "/clients" }]}
+      headingLevel={1}
     />
   );
 }
@@ -75,10 +76,10 @@ function LiveClient(props: { mac: string }) {
           {d.loading}…
         </p>
       </Match>
-      <Match when={view.detail}>{(detail) => <Client detail={detail()} />}</Match>
       <Match when={view.missing}>
         <NotFound />
       </Match>
+      <Match when={view.detail}>{(detail) => <Client detail={detail()} />}</Match>
     </Switch>
   );
 }

@@ -8,8 +8,9 @@
 
 use std::{sync::Arc, time::Duration};
 
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::sync::watch;
 use tracing::{info, warn};
+use uniwrt_api::HealthState;
 use uniwrt_api::controller_update::{self, SelfUpdate as _};
 use uniwrt_core::{Clock, Timestamp};
 use uniwrt_firmware::{CONTROLLER_REPO, ControllerRelease, GitHub, Releases, Version};
@@ -21,13 +22,17 @@ use uniwrt_model::{
 };
 use uniwrt_store::{RevisionRepo as _, Store};
 
-use crate::{build_info, launcher::Updater};
+use crate::{
+    build_info,
+    launcher::Updater,
+    supervisor::{self, Supervised},
+};
 
 /// How often it looks whether the window is open.
 const LOOK_EVERY: Duration = Duration::from_mins(10);
 
 /// The task, stopped with [`AutoUpdate::stop`].
-pub(crate) struct AutoUpdate(JoinHandle<()>, watch::Sender<bool>);
+pub(crate) struct AutoUpdate(Supervised);
 
 struct Ctx {
     updater: Updater,
@@ -44,33 +49,37 @@ impl AutoUpdate {
         store: &Store,
         jobs: &Jobs,
         clock: &Arc<dyn Clock>,
+        health: &HealthState,
     ) -> Self {
-        let ctx = Ctx {
+        let ctx = Arc::new(Ctx {
             updater,
             github,
             store: store.clone(),
             jobs: jobs.clone(),
             clock: Arc::clone(clock),
-        };
-        let (stop, mut stopped) = watch::channel(false);
-        let task = tokio::spawn(async move {
-            let mut done = None;
-            let mut look = tokio::time::interval(LOOK_EVERY);
-            look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tokio::select! {
-                    _ = look.tick() => {}
-                    _ = stopped.changed() => return,
-                }
-                ctx.look(&mut done).await;
-            }
         });
-        Self(task, stop)
+        let task = supervisor::spawn("auto-update", health, true, move |stopped| {
+            let ctx = Arc::clone(&ctx);
+            async move { run(ctx, stopped).await }
+        });
+        Self(task)
     }
 
     pub(crate) async fn stop(self) {
-        let _ = self.1.send(true);
-        let _ = self.0.await;
+        self.0.stop().await;
+    }
+}
+
+async fn run(ctx: Arc<Ctx>, mut stopped: watch::Receiver<bool>) {
+    let mut done = None;
+    let mut look = tokio::time::interval(LOOK_EVERY);
+    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = look.tick() => {}
+            () = supervisor::wait_stopped(&mut stopped) => return,
+        }
+        ctx.look(&mut done).await;
     }
 }
 

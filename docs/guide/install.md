@@ -132,7 +132,7 @@ The controller can also run on the gateway it manages, installed from uniwrt's s
 - an arm64, armv7 (with hardware floating point) or x86_64 CPU,
 - at least 256 MB of RAM, and about 100 MB free for the program and its data.
 
-The install refuses a gateway that falls short. To install anyway, run `touch /tmp/uniwrt-force` first.
+The install refuses a gateway that falls short. To install anyway, run `touch /var/run/uniwrt/force` first.
 
 ### Add the feed and install
 
@@ -306,6 +306,14 @@ Every flag of `uniwrt serve` has an environment variable. Lists are comma-separa
 | none | `UNIWRT_MASTER_KEY` | none | The master key itself (64 hex digits), instead of the file. |
 | `--self-upgrade` | `UNIWRT_SELF_UPGRADE` | `on` | Whether the controller may update itself. `off` when a package manager owns the binary. |
 | `--log` | `UNIWRT_LOG` | `info` | Log level, for example `debug` or `info,uniwrt=debug`. Logs go to standard error (`docker logs uniwrt`). |
+| `--log-retention-days` | `UNIWRT_LOG_RETENTION_DAYS` | `14` | Days of logs kept (1–3650). |
+| `--log-max-bytes` | `UNIWRT_LOG_MAX_BYTES` | `1GiB` | Estimated byte cap of stored logs (`512MiB`, `1GiB`, or bytes). |
+| `--event-retention-days` | `UNIWRT_EVENT_RETENTION_DAYS` | `60` | Days events are kept (1–3650). |
+| `--event-max-events` | `UNIWRT_EVENT_MAX_EVENTS` | `200000` | Most events kept. |
+| `--metrics-raw-hours` | `UNIWRT_METRICS_RAW_HOURS` | `48` | Hours of raw metric windows kept. |
+| `--metrics-minute-days` | `UNIWRT_METRICS_MINUTE_DAYS` | `14` | Days of minute-resolution metric rollups kept. |
+| `--metrics-hour-days` | `UNIWRT_METRICS_HOUR_DAYS` | `400` | Days of hourly metric rollups kept. |
+| `--client-retention-days` | `UNIWRT_CLIENT_RETENTION_DAYS` | `30` | Days a client record or session is kept after it was last seen. |
 | `--demo` | `UNIWRT_DEMO` | off | [Demo mode](#try-the-demo). |
 | `--demo-seed` | `UNIWRT_DEMO_SEED` | fixed | The demo's seed: the same seed gives the same fleet. |
 | `--demo-access-points` | `UNIWRT_DEMO_ACCESS_POINTS` | 3 | Access points in the demo (1 to 250). |
@@ -314,10 +322,21 @@ Every flag of `uniwrt serve` has an environment variable. Lists are comma-separa
 
 `UNIWRT_BACKUP_PASSPHRASE` gives `uniwrt restore` its passphrase. `TOKIO_WORKER_THREADS` overrides the number of worker threads (one per core, at most 4).
 
+On a small gateway (such as a 128 MB OpenWrt router), keep less history with, for example:
+
+```sh
+UNIWRT_LOG_RETENTION_DAYS=3 UNIWRT_LOG_MAX_BYTES=256MiB \
+UNIWRT_EVENT_RETENTION_DAYS=14 UNIWRT_EVENT_MAX_EVENTS=50000 \
+UNIWRT_METRICS_RAW_HOURS=24 UNIWRT_METRICS_MINUTE_DAYS=7 UNIWRT_METRICS_HOUR_DAYS=90 \
+UNIWRT_CLIENT_RETENTION_DAYS=14 ./uniwrt serve --data-dir /opt/uniwrt
+```
+
+The controller watches its data directory's free space every minute and raises a **storage running out** event and alert below 10 % or 100 MiB free.
+
 ### Commands
 
 - `uniwrt serve` (or `uniwrt` alone) runs the controller.
-- `uniwrt healthcheck` exits 0 if the controller answers its health check. The image's Docker health check runs it.
+- `uniwrt healthcheck` exits 0 when the controller answers its health check and reports itself ready (`ready` not false, `status` `ok`); degraded storage, a failing store probe or a dead background task makes it exit 1. The image's Docker health check runs it.
 - `uniwrt version` prints the version and build (`--json` for scripts).
 - `uniwrt restore FILE` stages a controller backup for the next start.
 
@@ -338,7 +357,7 @@ With the binary: `uniwrt serve --demo`.
 
 ## Verify a release
 
-Every image is signed with cosign (keyless) and carries SBOM and provenance attestations. Verify it with cosign v3 or later (v2 reports "no signatures found"):
+Every image is signed with cosign (keyless) and carries SBOM and provenance attestations; its digest is recorded in the release notes, and the tags are assigned only after the release succeeds. Verify it with cosign v3 or later (v2 reports "no signatures found"):
 
 ```sh
 cosign verify ghcr.io/robertzas/uniwrt:<version> \
@@ -346,14 +365,15 @@ cosign verify ghcr.io/robertzas/uniwrt:<version> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Every tarball has a build provenance attestation and a line in `SHA256SUMS`:
+Every tarball, OpenWrt package and SBOM has a build provenance attestation and a line in `SHA256SUMS` (which is attested too):
 
 ```sh
-gh attestation verify uniwrt-<version>-<target>.tar.gz --repo robertzas/uniwrt
+gh attestation verify uniwrt-<version>-<target>.tar.gz --repo robertzas/uniwrt \
+  --signer-workflow robertzas/uniwrt/.github/workflows/ci.yml --source-ref refs/heads/main
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-The OpenWrt packages are release files too (`uniwrt-<version>-openwrt-<family>.apk` and `.ipk`), with the same attestation and checksums. Installed from the feed, they are checked against its signed index.
+The OpenWrt packages are release files too (`uniwrt-<version>-openwrt-<family>.apk` and `.ipk`) for all three CPU families and both formats, with the same attestation and checksums. Installed from the feed, they are checked against its signed index. The release assets also include `SBOM-ui.spdx.json` and `SBOM-openwrt-packages.spdx.json`.
 
 ## Uninstall or start over
 

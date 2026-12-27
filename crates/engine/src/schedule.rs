@@ -5,6 +5,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use tokio::time::Instant;
+use uniwrt_core::NodeId;
 use uniwrt_node::proto::{
     AgentCaps,
     ops::{Set, SetInterval},
@@ -12,6 +13,8 @@ use uniwrt_node::proto::{
 
 /// Sets due this soon after the earliest one are collected with it, in one request.
 const COALESCE: Duration = Duration::from_millis(500);
+/// The per-node phase is spread over this many slots of the fastest interval.
+const PHASE_SLOTS: u64 = 60;
 /// Telemetry is late after three of its fastest intervals, but never sooner than this.
 const MIN_STALE_AFTER: Duration = Duration::from_secs(30);
 
@@ -93,11 +96,24 @@ impl Plan {
             .collect()
     }
 
+    /// The fastest interval of the plan, if any.
+    pub(crate) fn fastest(&self) -> Option<Duration> {
+        self.0.values().min().copied()
+    }
+
     /// How long telemetry may be missing before it is late; `None` when nothing is scheduled.
     pub(crate) fn stale_after(&self) -> Option<Duration> {
-        let fastest = self.0.values().min()?;
-        Some((*fastest * 3).max(MIN_STALE_AFTER))
+        let fastest = self.fastest()?;
+        Some((fastest * 3).max(MIN_STALE_AFTER))
     }
+}
+
+/// A deterministic phase in `[0, interval)` for `node`, so a fleet's ticks do not all fire at
+/// the same instant. Node ids are dense in practice, so consecutive nodes land in consecutive
+/// slots.
+pub(crate) fn stagger(node: NodeId, interval: Duration) -> Duration {
+    let slot = node.get().unsigned_abs() % PHASE_SLOTS;
+    interval * u32::try_from(slot).unwrap_or(0) / u32::try_from(PHASE_SLOTS).unwrap_or(1)
 }
 
 /// Collects a [`Plan`] by itself: each set when it is due, sets due together in one request.
@@ -109,11 +125,18 @@ pub(crate) struct Poller {
 
 impl Poller {
     /// Every set is first due one interval from `now`: the agent's start collected them all.
+    #[cfg(test)]
     pub(crate) fn new(plan: &Plan, now: Instant) -> Self {
+        Self::new_phased(plan, now, Duration::ZERO)
+    }
+
+    /// Like [`new`](Self::new), with the first polls moved `phase` later, so nodes' polls are
+    /// spread out.
+    pub(crate) fn new_phased(plan: &Plan, now: Instant, phase: Duration) -> Self {
         let sets = plan
             .0
             .iter()
-            .map(|(&set, &interval)| (set, (interval, now + interval)))
+            .map(|(&set, &interval)| (set, (interval, now + interval + phase)))
             .collect();
         Self { sets }
     }
@@ -246,6 +269,31 @@ mod tests {
             [Set::Leases, Set::Neighbors, Set::System]
         );
         assert_eq!(poller.next_due(), Some(late + secs(15)));
+    }
+
+    #[test]
+    fn node_phases_are_deterministic_and_spread() {
+        let interval = Duration::from_secs(15);
+        let a = super::stagger(uniwrt_core::NodeId::new(1), interval);
+        assert_eq!(a, super::stagger(uniwrt_core::NodeId::new(1), interval));
+        let b = super::stagger(uniwrt_core::NodeId::new(2), interval);
+        assert_ne!(a, b);
+        for node in 1..=50 {
+            let phase = super::stagger(uniwrt_core::NodeId::new(node), interval);
+            assert!(phase < interval, "{node}: {phase:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_phased_poller_moves_its_first_poll_later() {
+        let caps = caps(&[Set::System, Set::Leases]);
+        let plan = Intervals::default().plan(false, &caps);
+        let start = Instant::now();
+        let phase = Duration::from_secs(1);
+        let mut poller = Poller::new_phased(&plan, start, phase);
+        assert_eq!(poller.next_due(), Some(start + secs(15) + phase));
+        assert_eq!(poller.take_due(start + secs(15)), []);
+        assert_eq!(poller.take_due(start + secs(15) + phase), [Set::System]);
     }
 
     #[tokio::test(start_paused = true)]

@@ -3,6 +3,8 @@
 
 #[path = "subs_clients_tests.rs"]
 mod clients;
+#[path = "subs_dashboard_tests.rs"]
+mod dashboard;
 
 use std::{
     collections::BTreeMap,

@@ -60,11 +60,15 @@
   --color-nav-active: var(--color-raised);
   --color-nav-active-fg: var(--color-fg);
 
-  /* Status */
+  /* Status: indicators, and darker/lighter text variants that reach 4.5:1 on every ground */
   --color-ok: light-dark(oklch(0.56 0.15 152), oklch(0.74 0.16 152));
   --color-warn: light-dark(oklch(0.6 0.14 68), oklch(0.82 0.15 80));
   --color-crit: light-dark(oklch(0.55 0.2 25), oklch(0.68 0.19 25));
   --color-info: light-dark(oklch(0.55 0.13 235), oklch(0.74 0.12 230));
+  --color-ok-text: light-dark(oklch(0.42 0.15 152), oklch(0.82 0.15 152));
+  --color-warn-text: light-dark(oklch(0.44 0.14 68), oklch(0.86 0.14 80));
+  --color-crit-text: light-dark(oklch(0.43 0.2 25), oklch(0.8 0.15 25));
+  --color-info-text: light-dark(oklch(0.42 0.13 235), oklch(0.82 0.11 230));
 
   /* Wi-Fi bands, identical in every chart, graph and legend */
   --color-band-2g: light-dark(oklch(0.6 0.14 68), oklch(0.8 0.15 75));

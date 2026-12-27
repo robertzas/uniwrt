@@ -222,6 +222,10 @@ impl Entry {
         self.online = false;
         self.experience = None;
         self.counters = None;
+        // The Signal and Traffic tabs show the last hour of a client that is online; an
+        // offline client's samples only take memory (up to tens of MB at a thousand clients).
+        self.samples.clear();
+        self.roams.clear();
         let end = self.record.last_seen;
         if self.session.is_some() {
             self.close(end, SessionEnd::Left, changes);
@@ -335,7 +339,28 @@ impl Entry {
             }) {
                 self.samples.pop_front();
             }
+            self.coarsen_samples(config.max_samples);
             changes.samples.push((self.mac(), sample));
+        }
+    }
+
+    /// Keeps at most `max` samples: when the history grows past it, older samples are thinned
+    /// (every other one) while the most recent half stays at the full sampling rate.
+    fn coarsen_samples(&mut self, max: usize) {
+        let max = max.max(2);
+        if self.samples.len() <= max {
+            return;
+        }
+        let recent = max / 2;
+        let cut = self.samples.len().saturating_sub(recent);
+        let mut index = 0;
+        self.samples.retain(|_| {
+            let keep = index >= cut || index % 2 == 0;
+            index += 1;
+            keep
+        });
+        while self.samples.len() > max {
+            self.samples.pop_front();
         }
     }
 

@@ -84,9 +84,16 @@ async fn the_bench_device_is_found_adopted_through_the_gateway_and_configured() 
         ..SimConfig::default()
     };
     let key = ControllerKey::generate().unwrap();
-    let fleet = Fleet::demo(&store, &config, &key, clock.clone(), None)
-        .await
-        .unwrap();
+    let fleet = Fleet::demo(
+        &store,
+        &config,
+        &key,
+        clock.clone(),
+        None,
+        crate::retention::RetentionConfig::default(),
+    )
+    .await
+    .unwrap();
     let vault = Vault::open(&store, &MasterKey::generate().unwrap())
         .await
         .unwrap();

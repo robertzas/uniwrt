@@ -134,7 +134,9 @@ export function RolloutDevice(props: {
                 <summary
                   class={[
                     "flex cursor-pointer items-center gap-1.5",
-                    plan().dropped.length > 0 || tightTmp(plan()) ? "text-warn" : "text-fg-muted",
+                    plan().dropped.length > 0 || tightTmp(plan())
+                      ? "text-warn-text"
+                      : "text-fg-muted",
                   ]}
                 >
                   <Show when={plan().dropped.length > 0 || tightTmp(plan())}>

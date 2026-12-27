@@ -62,6 +62,26 @@ pub(crate) fn set_key(set: &FeedSet) -> String {
     format!("{}/{}/{}", set.release, set.target, set.arch)
 }
 
+/// The most requested package names remembered for one feed set, and across all sets, so a node
+/// (or an unauthenticated caller reaching the mirror) cannot grow `.state.json` without bound.
+pub(crate) const MAX_REQUESTED_PER_SET: usize = 4096;
+pub(crate) const MAX_REQUESTED_TOTAL: usize = 16384;
+
+/// Remembers that a node asked for `name` in the feed set `key`; false when it was already
+/// remembered or when a cap is full.
+pub(crate) fn remember_requested(state: &mut State, key: String, name: &str) -> bool {
+    let total: usize = state.requested.values().map(BTreeSet::len).sum();
+    let set = state.requested.entry(key).or_default();
+    if set.contains(name) {
+        return false;
+    }
+    if set.len() >= MAX_REQUESTED_PER_SET || total >= MAX_REQUESTED_TOTAL {
+        return false;
+    }
+    set.insert(name.to_owned());
+    true
+}
+
 pub(crate) fn load(root: &Path) -> State {
     match std::fs::read(root.join(STATE)) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|err| {
@@ -88,4 +108,29 @@ pub(crate) fn feed_dir(root: &Path, mirror_path: &str) -> PathBuf {
     let mut dir = root.to_path_buf();
     dir.extend(mirror_path.split('/'));
     dir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_REQUESTED_PER_SET, State, remember_requested};
+
+    #[test]
+    fn requested_names_are_capped_per_set_and_in_total() {
+        let mut state = State::default();
+        for i in 0..MAX_REQUESTED_PER_SET + 10 {
+            let name = format!("package-{i}");
+            let inserted = remember_requested(&mut state, "set".to_owned(), &name);
+            assert_eq!(inserted, i < MAX_REQUESTED_PER_SET, "{name}");
+        }
+        let set = state.requested.get("set").unwrap();
+        assert_eq!(set.len(), MAX_REQUESTED_PER_SET);
+        assert!(!remember_requested(
+            &mut state,
+            "set".to_owned(),
+            "package-0"
+        ));
+        // Another set still has room until the total cap, and a duplicate never grows the set.
+        assert!(remember_requested(&mut state, "other".to_owned(), "a"));
+        assert!(!remember_requested(&mut state, "other".to_owned(), "a"));
+    }
 }

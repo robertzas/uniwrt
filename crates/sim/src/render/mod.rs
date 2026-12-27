@@ -44,17 +44,24 @@ use crate::world::{Happening, What, World};
 
 pub(crate) use self::logs::{log_entries, log_lines};
 
-/// The ops a simulated agent answers.
-const OPS: [&str; 10] = [
+/// The ops a simulated agent answers, sorted as `node-agent/main.uc`'s hello sorts the real
+/// agent's `OPS`: every op [`SimLink`](crate::link::SimLink) answers.
+const OPS: [&str; 16] = [
+    "ban",
     "bss",
+    "btm",
     "collect",
     "leds",
     "log_follow",
+    "mtu",
     "ping",
     "read_file",
+    "rrm",
     "scan",
     "set_interval",
     "subscribe",
+    "tailscale",
+    "ubus",
     "unsubscribe",
 ];
 

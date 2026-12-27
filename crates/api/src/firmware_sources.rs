@@ -44,8 +44,8 @@ pub(crate) fn routes() -> axum::Router<Api> {
         .route("/v1/firmware/nodes/{id}/source", put(put_node_source))
 }
 
-/// The site's sources as an admin sets them.
-#[derive(Debug, Deserialize, TS)]
+/// The site's sources as an admin sets them. Not `Debug`: it may carry a token.
+#[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct SourcesBody {
@@ -55,8 +55,8 @@ pub struct SourcesBody {
     pub token: TokenChange,
 }
 
-/// What to do with the GitHub token.
-#[derive(Debug, Deserialize, TS)]
+/// What to do with the GitHub token. Not `Debug`: it may carry a token.
+#[derive(Deserialize, TS)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 #[ts(export)]
 pub enum TokenChange {

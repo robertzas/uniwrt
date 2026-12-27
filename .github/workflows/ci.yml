@@ -10,6 +10,11 @@ on:
     branches: ["**", "!dependabot/**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      reproducible:
+        description: Rebuild the OpenWrt packages twice and compare them
+        type: boolean
+        default: false
 
 # One run per ref. On main, runs queue instead of cancelling, so releases stay in order.
 concurrency:
@@ -144,6 +149,8 @@ jobs:
         run: cargo fmt --all --check && rustfmt --check --edition 2024 fuzz/fuzz_targets/*.rs
       - name: Code map is fresh
         run: scripts/gen-map.sh --check
+      - name: Install shellcheck (pinned, same as just setup)
+        run: scripts/shellcheck.sh "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Scripts
         run: |
           shellcheck scripts/*.sh scripts/compat/*.sh scripts/hw-acceptance/*.sh node-agent/speedtest.sh node-agent/txn/txn node-agent/txn/uniwrt-guard node-agent/ztp/first-boot.sh node-agent/ztp/uniwrt-hello node-agent/adoption/lend.sh packaging/openwrt/scripts/*
@@ -154,6 +161,8 @@ jobs:
           scripts/hw-acceptance.test.sh
           scripts/package.test.sh
           scripts/feed.test.sh
+          scripts/pins.test.sh
+          scripts/sbom.test.sh
       - name: Layering (arch-check)
         run: scripts/arch-check.sh
       - name: Clippy
@@ -364,18 +373,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: [24.10.8, 25.12.6] # keep in line with RELEASES in scripts/test-system.sh
+        release: [24.10.8, 25.12.6] # keep in line with OPENWRT_RELEASES in scripts/pins.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The kernel's 8021q and pppoe
+      - name: The kernel's 8021q, pppoe, sch_cake and ifb (D-149)
         run: |
-          if ! modinfo 8021q pppoe >/dev/null 2>&1; then
+          if ! modinfo 8021q pppoe sch_cake ifb >/dev/null 2>&1; then
             sudo apt-get update -q
             sudo apt-get install -yq --no-install-recommends "linux-modules-extra-$(uname -r)"
           fi
-          sudo modprobe -a 8021q pppoe
+          sudo modprobe -a 8021q pppoe sch_cake ifb
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustc --version
       - name: Install the mold linker (D-134)
@@ -520,7 +529,7 @@ jobs:
       - name: Smoke test
         run: |
           chmod +x ../bin/uniwrt-amd64
-          UNIWRT_BIN=../bin/uniwrt-amd64 node_modules/.bin/playwright test
+          UNIWRT_BIN=../bin/uniwrt-amd64 node_modules/.bin/playwright test --fail-on-flaky-tests
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -625,6 +634,8 @@ jobs:
       contents: read
       packages: write # pushes the image to GHCR
       id-token: write # cosign keyless signing
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     env:
       IMAGE: ghcr.io/${{ github.repository }}
       VERSION: ${{ needs.version.outputs.version }}
@@ -664,13 +675,14 @@ jobs:
           # GitHub detects only Apache-2.0 in the repository; the project is dual-licensed.
           labels: org.opencontainers.image.licenses=MIT OR Apache-2.0
           annotations: org.opencontainers.image.licenses=MIT OR Apache-2.0
+      # Push by digest only: the release tags are promoted after the release succeeds, so a
+      # failed signature, smoke test or release never publishes a tag.
       - id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/386,linux/arm/v7,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
           provenance: mode=max
@@ -679,7 +691,9 @@ jobs:
       - name: Sign the image
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
-        run: cosign sign --yes "$IMAGE@$DIGEST"
+        run: |
+          [[ $DIGEST == sha256:* ]] || { echo "the image was pushed by digest with no digest" >&2; exit 1; }
+          cosign sign --yes "$IMAGE@$DIGEST"
       - name: Smoke-test every platform
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
@@ -701,6 +715,9 @@ jobs:
               '.target == $target and .version == $version and .ui == "embedded"' version.json
           done
 
+  # The OpenWrt packages (`package`), SBOMs and provenance-attested assets, published with the
+  # signed image's digest in the notes. The image's release tags are promoted by `promote` only
+  # after this succeeds.
   release:
     needs: [version, image]
     if: needs.version.outputs.release == 'true'
@@ -727,31 +744,89 @@ jobs:
           path: openwrt-packages
       - name: The OpenWrt packages as assets
         run: scripts/feed.sh assets openwrt-packages "$VERSION" dist
+      - name: Install syft (pinned, same as just setup)
+        run: scripts/syft.sh "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: SBOMs for the UI and the OpenWrt packages
+        run: |
+          scripts/sbom.sh ui dist/SBOM-ui.spdx.json "$VERSION"
+          scripts/sbom.sh packages dist dist/SBOM-openwrt-packages.spdx.json "$VERSION"
       - name: Checksums
         working-directory: dist
-        run: sha256sum uniwrt-*.tar.gz uniwrt-*-openwrt-* | tee SHA256SUMS
+        run: |
+          sha256sum uniwrt-*.tar.gz uniwrt-*-openwrt-* SBOM-*.spdx.json | tee SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/uniwrt-*.tar.gz
             dist/uniwrt-*-openwrt-*
+            dist/SBOM-*.spdx.json
+            dist/SHA256SUMS
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.image.outputs.digest }}
         run: |
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "v$VERSION" --generate-notes
+            --title "v$VERSION" --generate-notes \
+            --notes "Container image: \`ghcr.io/$GITHUB_REPOSITORY@$DIGEST\` (tags promoted after this release)."
+
+  # Promote the signed multi-arch digest to the user-facing tags only once the release job has
+  # succeeded. Nothing was tagged before: a failed build, signature, smoke test or release leaves
+  # no broken or unsigned tag behind.
+  promote:
+    needs: [version, image, release]
+    if: needs.version.outputs.release == 'true' && needs.release.result == 'success'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write # writes the release tags in GHCR
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}},value=v${{ env.VERSION }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ env.VERSION }}
+            # From 1.0, `X` follows the compatibility promise (D-152): every X.y.z upgrades in place.
+            type=semver,pattern={{major}},value=v${{ env.VERSION }},enable=${{ !startsWith(env.VERSION, '0.') }}
+            type=raw,value=latest
+            type=sha,format=short,prefix=sha-
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Promote the signed digest to the release tags
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          [[ $DIGEST == sha256:* ]] || { echo "no image digest to promote" >&2; exit 1; }
+          args=()
+          while IFS= read -r tag; do [[ -n $tag ]] && args+=(--tag "$tag"); done <<<"$TAGS"
+          ((${#args[@]})) || { echo "no tags to promote" >&2; exit 1; }
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$DIGEST"
+          echo "Promoted \`$IMAGE@$DIGEST\` to:" >>"$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$TAGS" >>"$GITHUB_STEP_SUMMARY"
 
   # The signed OpenWrt feed (D-164, D-165; docs/dev/BUILD.md, OpenWrt packages): the last three
   # releases' packages, checked against their SHA256SUMS, with indexes signed by the keys of the
   # openwrt-feed environment (deployable from main only). pages publishes it with the guide.
   feed:
     needs: [version, release]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.release.result == 'skipped')) }}
+    if: ${{ !cancelled() && needs.version.result == 'success' && github.ref == 'refs/heads/main' && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.release.result == 'skipped')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
+      attestations: read # verifies older releases' provenance before re-signing their packages
     environment:
       name: openwrt-feed
     steps:
@@ -765,7 +840,14 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           scripts/feed.sh releases in 3
-          if [[ $RELEASE == true ]]; then test -f "in/x86_64/uniwrt-$VERSION.apk"; fi
+          # Every family and both formats must be present for this release too (`feed.sh` also
+          # enforces it for every re-signed release).
+          if [[ $RELEASE == true ]]; then
+            for family in aarch64 armv7 x86_64; do
+              test -f "in/$family/uniwrt-$VERSION.apk"
+              test -f "in/$family/uniwrt_${VERSION}_all.ipk"
+            done
+          fi
       - name: Sign the feed
         env:
           APK_KEY: ${{ secrets.FEED_APK_KEY }}
@@ -775,6 +857,8 @@ jobs:
           trap 'rm -rf "$keys"' EXIT
           (umask 077 && printf '%s\n' "$APK_KEY" >"$keys/apk.pem" && printf '%s\n' "$USIGN_KEY" >"$keys/usign.sec")
           FEED_APK_KEY=$keys/apk.pem FEED_USIGN_KEY=$keys/usign.sec scripts/feed.sh build in openwrt
+      - name: Verify the signed feed
+        run: scripts/feed.sh verify openwrt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: openwrt-feed
@@ -782,12 +866,83 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Post-release verification: the promoted tags resolve to the signed digest, the release assets
+  # match SHA256SUMS and their provenance attestations, the feed's indexes verify with the
+  # published keys, and the packages install from that feed on both OpenWrt releases.
+  verify:
+    needs: [version, image, release, promote, feed]
+    if: ${{ !cancelled() && needs.version.outputs.release == 'true' && needs.release.result == 'success' && needs.promote.result == 'success' && needs.feed.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read # pulls the image tags for cosign verify and checks their digest
+      attestations: read # gh attestation verify
+      actions: read # downloads the openwrt-feed artifact
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The image tags resolve to the signed digest
+        run: |
+          identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci.yml@refs/heads/main"
+          for ref in "$IMAGE:$VERSION" "$IMAGE:latest"; do
+            cosign verify "$ref" --certificate-identity "$identity" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+            got=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')
+            if [[ $got != "$DIGEST" ]]; then
+              echo "$ref resolves to $got, not the signed release digest $DIGEST" >&2
+              exit 1
+            fi
+          done
+      - name: The release assets, checksums and attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p verify/assets
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir verify/assets \
+            --pattern SHA256SUMS --pattern 'uniwrt-*.tar.gz' \
+            --pattern 'uniwrt-*-openwrt-*' --pattern 'SBOM-*.spdx.json'
+          (cd verify/assets && sha256sum --check SHA256SUMS)
+          for f in verify/assets/*; do
+            name=${f##*/}
+            [[ $name == SHA256SUMS ]] && continue
+            grep -q "  $name\$" verify/assets/SHA256SUMS ||
+              { echo "$name isn't listed in SHA256SUMS" >&2; exit 1; }
+          done
+          for f in verify/assets/uniwrt-*.tar.gz verify/assets/uniwrt-*-openwrt-* \
+            verify/assets/SBOM-*.spdx.json verify/assets/SHA256SUMS; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" \
+              --source-ref refs/heads/main >/dev/null
+          done
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: openwrt-feed
+          path: verify/feed
+      - name: The feed's signatures and packages
+        run: |
+          scripts/feed.sh verify verify/feed
+          scripts/verify-feed-install.sh verify/feed "$VERSION"
+
   # The user guide on GitHub Pages (D-151): screenshots of the release binary's demo mode in the
   # runner's Chrome (web/shots), and the guide rendered with them (web/guide/build-site.ts). On
-  # each release once it is published; a manual run of the workflow on main publishes too.
+  # each release once it is published; a manual run of the workflow on main publishes too, and
+  # labels its build as unreleased instead of reusing the last release's version.
   pages:
     needs: [version, build, release, feed]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.feed.result == 'success' && github.ref == 'refs/heads/main' && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.release.result == 'skipped')) }}
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' && needs.feed.result == 'success' && github.ref == 'refs/heads/main' && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.release.result == 'skipped')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -799,7 +954,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # a manual run names the guide after the last release's tag
+          fetch-depth: 0 # a manual run labels its build with the last release's tag
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -823,8 +978,8 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           if [[ $RELEASE != true ]]; then
-            VERSION=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*')
-            VERSION=${VERSION#v}
+            tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || echo v0.0.0)
+            VERSION="${tag#v}-unreleased.${GITHUB_SHA::7}"
           fi
           bun guide/build-site.ts --images shots-out --out site --version "$VERSION"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -854,3 +1009,26 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # Optional reproducibility check: rebuild the OpenWrt packages twice from this run's binaries
+  # with the same SOURCE_DATE_EPOCH and compare every SHA-256. Run it with workflow_dispatch and
+  # inputs.reproducible=true (or locally with `just reproducible`).
+  reproducible:
+    needs: [build]
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.reproducible == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bin-*
+          path: bin
+          merge-multiple: true
+      - run: chmod +x bin/uniwrt-*
+      - name: Rebuild the packages twice and compare
+        run: scripts/repro.sh bin

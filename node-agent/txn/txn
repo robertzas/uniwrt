@@ -141,8 +141,9 @@ deadline_in() {
 	case $d in '' | *[!0-9]*) echo 0 ;; *) echo "$d" ;; esac
 }
 
-# How long the timer waits before trying a rollback that failed again.
+# How long the timer waits before trying a rollback that failed again, doubling up to the cap.
 RETRY_S=10
+RETRY_MAX_S=300
 
 lock() {
 	mkdir -p "$RUN" || fail failed "cannot create $RUN"
@@ -227,25 +228,47 @@ restart_radios() {
 	done <"$1/radios"
 }
 
-# Rolls the open transaction $1 back, for reason $2; the lock is held. At boot ($3 `at_boot`)
-# the services are about to start, so nothing reloads. A package it can't restore (full flash, say) keeps
-# the transaction open, rolling back and due, with its snapshot: the timer tries again.
-roll_back() {
-	j=$JOURNAL/$1
-	put_file "$j/state" rolling_back
-	for name in $(services_in "$j/before" off); do
-		service "$name" stop
-		service "$name" disable
-	done
-	restored=yes
+# Restores the packages of the snapshot in $1 (and deletes the absent ones), returning 0 only
+# when all are in place. A retry touches nothing else.
+restore_snapshot() {
+	j=$1
+	ok=yes
 	for file in "$j"/config/*; do
 		[ -f "$file" ] || continue
 		install_package "${file##*/}" "$file" && continue
-		restored=
-		logger -t uniwrt-txn "transaction $1: cannot restore ${file##*/}: trying again"
+		ok=
+		logger -t uniwrt-txn "transaction ${j##*/}: cannot restore ${file##*/}: trying again"
 	done
 	if [ -f "$j/absent" ]; then
-		while read -r name; do rm -f "/etc/config/$name"; done <"$j/absent"
+		while read -r name; do
+			rm -f "/etc/config/$name" || ok=
+		done <"$j/absent"
+	fi
+	[ -n "$ok" ]
+}
+
+# Rolls the open transaction $1 back, for reason $2; the lock is held. At boot ($3 `at_boot`)
+# the services are about to start, so nothing reloads. A package it can't restore (full flash, say)
+# keeps the transaction open, rolling back and due, with its snapshot: the timer retries the
+# restore alone with backoff, and the reload, bounce and radio restarts run only once it is whole.
+roll_back() {
+	j=$JOURNAL/$1
+	was=$(state_of "$1")
+	if [ "$was" != rolling_back ]; then
+		for name in $(services_in "$j/before" off); do
+			service "$name" stop
+			service "$name" disable
+		done
+		put_file "$j/state" rolling_back ||
+			logger -t uniwrt-txn "transaction $1: cannot write its state: rolling back anyway"
+	fi
+	if ! restore_snapshot "$j"; then
+		put_file "$j/reason" "$2" ||
+			logger -t uniwrt-txn "transaction $1: cannot write its rollback reason"
+		put_file "$j/deadline" 0 ||
+			logger -t uniwrt-txn "transaction $1: cannot reset its deadline"
+		sync
+		return 1
 	fi
 	for name in $(services_in "$j/before" on); do
 		service "$name" enable
@@ -261,14 +284,9 @@ roll_back() {
 	for name in $(services_in "$j/before" on); do
 		grep -qx "$name off" "$j/services" 2>/dev/null && service "$name" start
 	done
-	if [ -z "$restored" ]; then
-		put_file "$j/reason" "$2"
-		put_file "$j/deadline" 0
-		sync
-		return 1
-	fi
 	# Ended only now: a reboot before this point rolls back again, from the same snapshot.
-	finished "$1" rolled_back "\"$2\""
+	finished "$1" rolled_back "\"$2\"" ||
+		logger -t uniwrt-txn "transaction $1: cannot write its outcome"
 	rm -f "$JOURNAL/current"
 	sync
 	rm -rf "$j"
@@ -428,7 +446,8 @@ cmd_apply() {
 	for name in $(services_in "$dir/services" on); do
 		service "$name" enable
 	done
-	put_file "$j/state" reloading
+	put_file "$j/state" reloading ||
+		abort "$id" failed "cannot write the journal in $JOURNAL (is the flash full?)"
 	sync
 	rm -rf "$STAGE"
 	guard
@@ -458,7 +477,9 @@ cmd_bounce() {
 	[ -n "$open" ] || fail bad_request "no transaction is open"
 	state=$(state_of "$open")
 	[ "$state" = applied ] || fail busy "transaction $open is $state"
-	printf '%s\n' "$secs" "$@" >"$JOURNAL/$open/bounce"
+	# The bounce is journaled first, atomically: a rollback bounces the same ports again.
+	put_file "$JOURNAL/$open/bounce" "$(printf '%s\n' "$secs" "$@")" ||
+		fail failed "cannot write the journal in $JOURNAL (is the flash full?)"
 	bounce "$secs" "$@"
 	ok "{\"ports\":$#}"
 }
@@ -479,7 +500,8 @@ cmd_confirm() {
 	require_open "$1"
 	state=$(state_of "$1")
 	[ "$state" = applied ] || fail busy "transaction $1 is $state"
-	put_file "$JOURNAL/$1/state" confirmed
+	put_file "$JOURNAL/$1/state" confirmed ||
+		fail failed "cannot write the journal in $JOURNAL (is the flash full?)"
 	finished "$1" confirmed null
 	rm -f "$JOURNAL/current"
 	sync
@@ -522,9 +544,11 @@ cmd_pending() {
 	echo "$id $(state_of "$id")"
 }
 
-# The dead-man timer, as the guard's procd instance: rolls back at the deadline.
+# The dead-man timer, as the guard's procd instance: rolls back at the deadline. A rollback whose
+# restore failed is retried with exponential backoff, restore-only, until it succeeds.
 cmd_wait() {
 	valid "${1:-}" || exit 1
+	retry=$RETRY_S
 	while [ "$(open_id)" = "$1" ]; do
 		deadline=$(deadline_in "$JOURNAL/$1/deadline")
 		left=$((deadline - $(uptime_s)))
@@ -541,7 +565,9 @@ cmd_wait() {
 					exit 0
 				fi
 				exec 9>&-
-				sleep $RETRY_S
+				sleep "$retry"
+				retry=$((retry * 2))
+				[ "$retry" -le $RETRY_MAX_S ] || retry=$RETRY_MAX_S
 				continue
 			fi
 			exec 9>&-
@@ -567,7 +593,10 @@ cmd_reload() {
 	for name in $(services_in "$JOURNAL/$1/before" off); do
 		grep -qx "$name on" "$JOURNAL/$1/services" && service "$name" start
 	done
-	put_file "$JOURNAL/$1/state" applied
+	put_file "$JOURNAL/$1/state" applied || {
+		logger -t uniwrt-txn "transaction $1: cannot write applied state"
+		exit 1
+	}
 }
 
 # At boot, from the guard: an open transaction was never confirmed, unless the power went while

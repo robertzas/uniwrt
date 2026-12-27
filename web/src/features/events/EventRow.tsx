@@ -14,9 +14,9 @@ const full = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle
 
 /** The tile behind a category's icon, tinted by the level. */
 const TILES = {
-  crit: "border-crit/30 bg-crit/10 text-crit",
-  warn: "border-warn/30 bg-warn/10 text-warn",
-  info: "border-info/30 bg-info/10 text-info",
+  crit: "border-crit/30 bg-crit/10 text-crit-text",
+  warn: "border-warn/30 bg-warn/10 text-warn-text",
+  info: "border-info/30 bg-info/10 text-info-text",
   neutral: "border-edge bg-raised text-fg-subtle",
 } as const;
 
@@ -32,6 +32,7 @@ export interface EventRowProps {
   onToggle: () => void;
   onOnlyDevice: () => void;
   onOnlyCategory: () => void;
+  ref?: (el: HTMLLIElement) => void;
 }
 
 /** One event: a line with its icon, title and time, which expands into details and actions. */
@@ -39,7 +40,10 @@ export function EventRow(props: EventRowProps) {
   const e = () => props.event;
   const tone = () => levelTones[e().level];
   return (
-    <li class={["border-edge/60 border-b", props.expanded ? "bg-raised/60" : "hover:bg-raised/40"]}>
+    <li
+      ref={props.ref}
+      class={["border-edge/60 border-b", props.expanded ? "bg-raised/60" : "hover:bg-raised/40"]}
+    >
       <button
         type="button"
         aria-expanded={props.expanded ? "true" : "false"}

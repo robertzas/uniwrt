@@ -15,14 +15,15 @@ const WEEK_MS = 7 * 24 * 3600 * 1000;
  * in red and the traffic on the backup line in amber, then the events themselves.
  */
 export function TimelineCard(props: { nodeName: (id: number) => string; now: number }) {
+  const minute = () => Math.floor(props.now / 60_000);
   const from = () => props.now - WEEK_MS;
   const events = useQuery(() => {
-    const since = from();
+    const end = minute() * 60_000;
     return {
-      queryKey: ["wan-events", Math.floor(props.now / 60_000)],
+      queryKey: ["wan-events", minute()],
       queryFn: ({ signal }) =>
         api.events.page(
-          { categories: ["wan"], min: null, nodes: [], clients: [], from: since, to: null },
+          { categories: ["wan"], min: null, nodes: [], clients: [], from: end - WEEK_MS, to: null },
           null,
           200,
           signal,

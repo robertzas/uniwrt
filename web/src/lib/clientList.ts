@@ -1,5 +1,5 @@
 /** The live list of clients (the `clients` topic) and what it adds up to. */
-import { createEffect, createStore, reconcile } from "solid-js";
+import { createStore, reconcile } from "solid-js";
 import type { Client } from "../api/gen/Client";
 import type { ServerMessage } from "../api/gen/ServerMessage";
 import { clientName } from "./clients";
@@ -23,15 +23,33 @@ export function compareClients(a: Client, b: Client): number {
   );
 }
 
+/** Whether an update could change a client's place in the sorted list. */
+function orderKey(client: Client): string {
+  return `${Number(client.online)}|${Number(client.alias != null || client.hostname != null)}|${clientName(client)}`;
+}
+
+function sortInPlace(clients: Client[]) {
+  const sorted = [...clients].sort(compareClients);
+  clients.splice(0, clients.length, ...sorted);
+}
+
+/** Index to insert `client` at to keep `clients` sorted by `compareClients`. */
+function insertionIndex(clients: readonly Client[], client: Client): number {
+  let low = 0;
+  let high = clients.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (compareClients(clients[mid] as Client, client) <= 0) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
 /**
- * Merges `clients` into the list in place: a client already listed keeps its object, so rows
+ * Merges a snapshot into the list in place: a client already listed keeps its object, so rows
  * re-render only the cells that changed.
  */
-function mergeClients(
-  state: ClientsState,
-  clients: readonly Client[],
-  keep: (mac: string) => boolean,
-) {
+function mergeSnapshot(state: ClientsState, clients: readonly Client[]) {
   const incoming = new Map(clients.map((client) => [client.mac, client]));
   const next: Client[] = [];
   for (const client of state.clients) {
@@ -39,8 +57,8 @@ function mergeClients(
     if (update) {
       reconcile(update)(client);
       incoming.delete(client.mac);
+      next.push(client);
     }
-    if (update || keep(client.mac)) next.push(client);
   }
   next.push(...incoming.values());
   next.sort(compareClients);
@@ -49,27 +67,56 @@ function mergeClients(
   }
 }
 
+/** Applies a delta incrementally: updates keep their place unless their order changed. */
+function mergeDelta(
+  state: ClientsState,
+  message: Extract<ServerMessage, { type: "clients_delta" }>,
+) {
+  const removed = new Set(message.removed);
+  if (removed.size > 0) {
+    const kept = state.clients.filter((client) => !removed.has(client.mac));
+    if (kept.length !== state.clients.length) {
+      state.clients.splice(0, state.clients.length, ...kept);
+    }
+  }
+  let resort = false;
+  for (const update of message.clients) {
+    const index = state.clients.findIndex((client) => client.mac === update.mac);
+    if (index >= 0) {
+      const existing = state.clients[index] as Client;
+      const before = orderKey(existing);
+      reconcile(update)(existing);
+      if (orderKey(existing) !== before) resort = true;
+    } else {
+      state.clients.splice(insertionIndex(state.clients, update), 0, update);
+    }
+  }
+  if (resort) sortInPlace(state.clients);
+}
+
 /** Applies a `clients` message to the state (a store draft or a plain object). */
 export function applyClients(state: ClientsState, message: ServerMessage) {
   if (message.type === "clients_snapshot") {
-    mergeClients(state, message.clients, () => false);
+    mergeSnapshot(state, message.clients);
     state.ready = true;
   } else if (message.type === "clients_delta") {
-    const removed = new Set(message.removed);
-    mergeClients(state, message.clients, (mac) => !removed.has(mac));
+    mergeDelta(state, message);
   }
 }
 
-/** Every client, live, while the calling component lives. */
+const shared = new WeakMap<Live, ClientsState>();
+
+/** Every client, live, while the calling component lives (one shared store per session). */
 export function createClientsView(live: Live): ClientsState {
-  const [state, setState] = createStore<ClientsState>({ clients: [], ready: false });
-  createEffect(
-    () => "clients",
-    (topic) =>
-      live.socket.subscribe(topic, (message) => {
-        setState((draft) => applyClients(draft, message));
-      }),
-  );
+  let state = shared.get(live);
+  if (!state) {
+    const [clients, setClients] = createStore<ClientsState>({ clients: [], ready: false });
+    live.socket.subscribe("clients", (message) => {
+      setClients((draft) => applyClients(draft, message));
+    });
+    state = clients;
+    shared.set(live, state);
+  }
   return state;
 }
 
@@ -94,7 +141,9 @@ export function scoresByNode(
   for (const client of clients) {
     const node = client.connection?.node;
     if (client.online && node != null && client.experience) {
-      byNode.set(node, [...(byNode.get(node) ?? []), client]);
+      const list = byNode.get(node);
+      if (list) list.push(client);
+      else byNode.set(node, [client]);
     }
   }
   return [...byNode]

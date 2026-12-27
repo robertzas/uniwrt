@@ -5,8 +5,8 @@
 
 use std::{sync::Arc, time::Duration};
 
-use tokio::{sync::watch, task::JoinHandle};
 use tracing::{info, warn};
+use uniwrt_api::HealthState;
 use uniwrt_core::{Clock, Timestamp};
 use uniwrt_engine::Engine;
 use uniwrt_jobs::{Jobs, SpeedTestRequest};
@@ -18,7 +18,10 @@ use uniwrt_model::{
 };
 use uniwrt_store::{RevisionRepo as _, SpeedTestRepo as _, Store};
 
-use crate::fleet_link::FleetLink;
+use crate::{
+    fleet_link::FleetLink,
+    supervisor::{self, Supervised},
+};
 
 /// How often it looks whether a test is due.
 const LOOK_EVERY: Duration = Duration::from_mins(10);
@@ -26,8 +29,7 @@ const LOOK_EVERY: Duration = Duration::from_mins(10);
 const TEST_TIMEOUT: Duration = Duration::from_mins(3);
 
 pub(crate) struct Autotune {
-    task: JoinHandle<()>,
-    stop: watch::Sender<bool>,
+    task: Supervised,
 }
 
 impl Autotune {
@@ -36,28 +38,33 @@ impl Autotune {
         jobs: Jobs,
         engine: Engine<FleetLink>,
         clock: Arc<dyn Clock>,
+        health: &HealthState,
     ) -> Self {
-        let (stop, mut stopped) = watch::channel(false);
-        let task = tokio::spawn(async move {
-            let mut last_try: Option<Timestamp> = None;
-            let mut look = tokio::time::interval(LOOK_EVERY);
-            look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tokio::select! {
-                    _ = look.tick() => {}
-                    _ = stopped.changed() => return,
-                }
-                if let Some(tried) = once(&store, &jobs, &engine, &*clock, last_try).await {
-                    last_try = Some(tried);
+        let task = supervisor::spawn("autotune", health, true, move |mut stopped| {
+            let store = store.clone();
+            let jobs = jobs.clone();
+            let engine = engine.clone();
+            let clock = Arc::clone(&clock);
+            async move {
+                let mut last_try: Option<Timestamp> = None;
+                let mut look = tokio::time::interval(LOOK_EVERY);
+                look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tokio::select! {
+                        _ = look.tick() => {}
+                        () = supervisor::wait_stopped(&mut stopped) => return,
+                    }
+                    if let Some(tried) = once(&store, &jobs, &engine, &*clock, last_try).await {
+                        last_try = Some(tried);
+                    }
                 }
             }
         });
-        Self { task, stop }
+        Self { task }
     }
 
     pub(crate) async fn stop(self) {
-        let _ = self.stop.send(true);
-        let _ = self.task.await;
+        self.task.stop().await;
     }
 }
 

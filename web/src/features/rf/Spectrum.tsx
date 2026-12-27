@@ -123,9 +123,19 @@ export function Spectrum(props: {
                 ]}
                 role="button"
                 tabindex="0"
+                aria-pressed={props.selected === n.bss.bssid ? "true" : "false"}
                 aria-label={`${networkName(n, props.nodeName)} · ${n.bss.channel} · ${formatDbm(n.bss.signal_dbm)}`}
                 onMouseEnter={() => props.onSelect(n.bss.bssid)}
                 onFocus={() => props.onSelect(n.bss.bssid)}
+                onClick={() => props.onSelect(n.bss.bssid)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    props.onSelect(n.bss.bssid);
+                  } else if (event.key === "Escape") {
+                    props.onSelect(undefined);
+                  }
+                }}
               />
             )}
           </For>

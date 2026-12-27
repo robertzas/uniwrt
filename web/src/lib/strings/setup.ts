@@ -8,6 +8,7 @@ export const setup = {
     "Configure its internet, networks and Wi-Fi before anything is applied to it. Nothing changes on the router until you apply them after the review.",
   open: "Set up the gateway",
   skip: "Skip for now",
+  help: "Help",
   back: "Back",
   next: "Continue",
   steps: {

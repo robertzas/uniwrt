@@ -134,7 +134,7 @@ export function TailscaleEditor(props: { view: SiteView; onClose: () => void }) 
               </div>
             </Show>
             <Show when={errors().routes}>
-              <p class="text-crit text-xs">{errors().routes}</p>
+              <p class="text-crit-text text-xs">{errors().routes}</p>
             </Show>
           </fieldset>
           <Checkbox
@@ -188,12 +188,14 @@ export function TailscaleEditor(props: { view: SiteView; onClose: () => void }) 
             <p>{strings.vpn.tailscale.logs}</p>
           </div>
           <Show when={errors().port}>
-            <p class="text-crit text-xs">{errors().port}</p>
+            <p class="text-crit-text text-xs">{errors().port}</p>
           </Show>
           <Show when={failure()}>
             <div class="flex flex-col gap-1">
               <RequestError text={failure()} />
-              <For each={other()}>{(message) => <p class="text-crit text-xs">{message}</p>}</For>
+              <For each={other()}>
+                {(message) => <p class="text-crit-text text-xs">{message}</p>}
+              </For>
             </div>
           </Show>
           <Show when={removing()}>

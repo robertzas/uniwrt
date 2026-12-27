@@ -1,4 +1,4 @@
-import { type Accessor, createSignal, onSettled } from "solid-js";
+import { type Accessor, createSignal } from "solid-js";
 import type { ServerMessage } from "../../api/gen/ServerMessage";
 import type { TopoEdge } from "../../api/gen/TopoEdge";
 import type { Topology } from "../../api/gen/Topology";
@@ -39,14 +39,19 @@ export function applyTopology(graph: Graph, message: ServerMessage): boolean {
   return true;
 }
 
-/** The live topology: `graph()` is undefined until the first snapshot, then a new view of it per change. */
+/** The live topology, shared: `graph()` is undefined until the first snapshot, then a new view per change. */
 export function createLiveGraph(live: Live): Accessor<Graph | undefined> {
-  const graph: Graph = { at: 0, nodes: new Map(), edges: new Map() };
-  const [current, setCurrent] = createSignal<Graph | undefined>(undefined, { equals: false });
-  onSettled(() =>
+  let current = graphs.get(live);
+  if (!current) {
+    const graph: Graph = { at: 0, nodes: new Map(), edges: new Map() };
+    const [view, setView] = createSignal<Graph | undefined>(undefined, { equals: false });
     live.socket.subscribe("topology", (message) => {
-      if (applyTopology(graph, message)) setCurrent({ ...graph });
-    }),
-  );
+      if (applyTopology(graph, message)) setView({ ...graph });
+    });
+    current = view;
+    graphs.set(live, current);
+  }
   return current;
 }
+
+const graphs = new WeakMap<Live, Accessor<Graph | undefined>>();

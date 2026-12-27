@@ -22,13 +22,12 @@ pub(crate) use backup::{BACKUP_COLUMNS, backup_from_row};
 pub use config::SealedSecret;
 pub use key::MasterKey;
 pub use roaming::RoamingKey;
-pub(crate) use seal::ALG;
-use seal::Sealer;
+pub(crate) use seal::{ALG, Sealer, config_aad};
 
 use crate::{Error, Result, Secret, Store, VaultRepo};
 
 /// How the M1.2 stub stored a value: unencrypted.
-const PLAIN: &str = "plain";
+pub(crate) const PLAIN: &str = "plain";
 
 /// The vault: secrets sealed under the master key. Clones share it.
 #[derive(Clone)]
@@ -43,52 +42,26 @@ impl Vault {
     /// does not open with it, and seals the rows stored unencrypted before M1.6.
     pub async fn open(store: &Store, key: &MasterKey) -> Result<Self> {
         let sealer = Arc::new(Sealer::new(key));
-        let resealed = store
+        let (resealed, config_resealed) = store
             .write({
                 let sealer = Arc::clone(&sealer);
-                move |conn| {
-                    let rows = conn
-                        .prepare("SELECT name, alg, value FROM vault")?
-                        .query_map([], |row| {
-                            Ok((
-                                row.get::<_, String>(0)?,
-                                row.get::<_, String>(1)?,
-                                row.get(2)?,
-                            ))
-                        })?
-                        .collect::<rusqlite::Result<Vec<(String, String, Vec<u8>)>>>()?;
-                    let total = rows.len();
-                    let (mut unreadable, mut resealed) = (0, 0);
-                    for (name, alg, value) in rows {
-                        match alg.as_str() {
-                            ALG if sealer.open(&name, &value).is_none() => unreadable += 1,
-                            ALG => {}
-                            PLAIN => {
-                                let plain = zeroize::Zeroizing::new(value);
-                                conn.prepare_cached(
-                                    "UPDATE vault SET alg = ?2, value = ?3 WHERE name = ?1",
-                                )?
-                                .execute(params![
-                                    name,
-                                    ALG,
-                                    sealer.seal(&name, &plain)?
-                                ])?;
-                                resealed += 1;
-                            }
-                            _ => return Err(Error::UnknownSeal { name, alg }),
-                        }
-                    }
-                    if unreadable > 0 {
-                        // Leaves the plain rows alone: the batch's savepoint rolls back.
-                        return Err(Error::WrongMasterKey { unreadable, total });
-                    }
-                    Ok(resealed)
-                }
+                move |conn| open_and_reseal(conn, &sealer)
             })
             .await?;
         if resealed > 0 {
             info!(resealed, "sealed the secrets stored unencrypted before");
         }
+        if config_resealed > 0 {
+            info!(
+                config_resealed,
+                "sealed the configuration snapshots stored unencrypted before"
+            );
+        }
+        if resealed > 0 || config_resealed > 0 {
+            // Rebuild the file so the legacy plaintext no longer lingers in free pages or WAL.
+            store.vacuum().await?;
+        }
+        store.attach_sealer(Arc::clone(&sealer));
         Ok(Self {
             store: store.clone(),
             sealer,
@@ -102,13 +75,142 @@ impl Vault {
     }
 }
 
+/// Verifies every sealed row under `sealer` and seals legacy plaintext rows, returning how many
+/// legacy rows were resealed and whether every sealed row opened.
+fn open_and_reseal(conn: &rusqlite::Connection, sealer: &Sealer) -> Result<(usize, usize)> {
+    let (resealed, unreadable, total) = reseal_vault(conn, sealer)?;
+    let (config_resealed, unreadable_config, total_config) = reseal_config(conn, sealer)?;
+    let unreadable = unreadable + unreadable_config;
+    if unreadable > 0 {
+        // Leaves the plain rows alone: the batch's savepoint rolls back.
+        return Err(Error::WrongMasterKey {
+            unreadable,
+            total: total + total_config,
+        });
+    }
+    Ok((resealed, config_resealed))
+}
+
+/// Seals the vault's legacy plain rows; returns (resealed, unreadable, total).
+fn reseal_vault(conn: &rusqlite::Connection, sealer: &Sealer) -> Result<(usize, usize, usize)> {
+    let rows = conn
+        .prepare("SELECT name, alg, value FROM vault")?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<(String, String, Vec<u8>)>>>()?;
+    let total = rows.len();
+    let (mut unreadable, mut resealed) = (0, 0);
+    for (name, alg, value) in rows {
+        match alg.as_str() {
+            ALG if sealer.open(&name, &value).is_none() => unreadable += 1,
+            ALG => {}
+            PLAIN => {
+                let plain = zeroize::Zeroizing::new(value);
+                conn.prepare_cached("UPDATE vault SET alg = ?2, value = ?3 WHERE name = ?1")?
+                    .execute(params![name, ALG, sealer.seal(&name, &plain)?])?;
+                resealed += 1;
+            }
+            _ => return Err(Error::UnknownSeal { name, alg }),
+        }
+    }
+    Ok((resealed, unreadable, total))
+}
+
+/// Verifies configuration snapshots (A6) and seals the ones stored plaintext before schema 0031.
+fn reseal_config(conn: &rusqlite::Connection, sealer: &Sealer) -> Result<(usize, usize, usize)> {
+    let (mut unreadable, mut resealed, mut total) = (0, 0, 0);
+    let configs = conn
+        .prepare("SELECT node_id, package, alg, value FROM node_config")?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    total += configs.len();
+    for (node, package, alg, value) in configs {
+        let name = config_aad("node_config", node, &package);
+        match alg.as_str() {
+            ALG if sealer.open(&name, &value).is_none() => unreadable += 1,
+            ALG => {}
+            PLAIN => {
+                let plain = zeroize::Zeroizing::new(value);
+                conn.prepare_cached(
+                    "UPDATE node_config SET alg = ?3, value = ?4
+                     WHERE node_id = ?1 AND package = ?2",
+                )?
+                .execute(params![
+                    node,
+                    package,
+                    ALG,
+                    sealer.seal(&name, &plain)?
+                ])?;
+                resealed += 1;
+            }
+            _ => return Err(Error::UnknownSeal { name, alg }),
+        }
+    }
+    let drifts = conn
+        .prepare(
+            "SELECT node_id, package, alg, value FROM config_drift
+             WHERE value IS NOT NULL",
+        )?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<Vec<u8>>>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    total += drifts.len();
+    for (node, package, alg, value) in drifts {
+        let Some(value) = value else { continue };
+        let alg = alg.unwrap_or_else(|| PLAIN.to_owned());
+        let name = config_aad("config_drift", node, &package);
+        match alg.as_str() {
+            ALG if sealer.open(&name, &value).is_none() => unreadable += 1,
+            ALG => {}
+            PLAIN => {
+                let plain = zeroize::Zeroizing::new(value);
+                conn.prepare_cached(
+                    "UPDATE config_drift SET alg = ?3, value = ?4
+                     WHERE node_id = ?1 AND package = ?2",
+                )?
+                .execute(params![
+                    node,
+                    package,
+                    ALG,
+                    sealer.seal(&name, &plain)?
+                ])?;
+                resealed += 1;
+            }
+            _ => return Err(Error::UnknownSeal { name, alg }),
+        }
+    }
+    Ok((resealed, unreadable, total))
+}
+
 impl Store {
-    /// Whether the vault holds sealed secrets, which only their master key opens: a missing
-    /// key must then not be replaced by a new one.
+    /// Whether the vault or a configuration snapshot holds sealed values, which only their
+    /// master key opens: a missing key must then not be replaced by a new one.
     pub async fn has_sealed_secrets(&self) -> Result<bool> {
         self.read(|conn| {
             Ok(conn
-                .prepare_cached("SELECT EXISTS (SELECT 1 FROM vault WHERE alg <> ?1)")?
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM vault WHERE alg <> ?1)
+                     OR EXISTS (SELECT 1 FROM node_config WHERE alg <> ?1)
+                     OR EXISTS (SELECT 1 FROM config_drift WHERE alg IS NOT NULL AND alg <> ?1)",
+                )?
                 .query_row([PLAIN], |row| row.get(0))?)
         })
         .await

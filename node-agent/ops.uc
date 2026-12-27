@@ -10,7 +10,7 @@ import { btm } from "./btm.uc";
 import { bss } from "./bss.uc";
 import { leds } from "./leds.uc";
 import { rrm } from "./rrm.uc";
-import { tailscale } from "./tailscale.uc";
+import { tailscale, shutdown as tailscale_shutdown } from "./tailscale.uc";
 import * as mtu from "./mtu.uc";
 import * as exec from "./exec.uc";
 import * as logs from "./logs.uc";
@@ -64,16 +64,29 @@ function reply(done, r) {
 
 // Runs a parsed command and hands `finish` exec.run's result. Under the event loop the command
 // runs in a forked task, so other requests go on meanwhile.
+// The command tasks in flight, so shutdown can end them and their processes.
+let active = {};
+let next_task = 0;
+
 function command(req, done, loop, finish) {
 	if (!loop)
 		return finish(exec.run(req));
+	// The parent reserves the command's files and pid file, so cancelling its task can kill the
+	// command (and its process group, where setsid made one) instead of leaving it behind.
+	let base = exec.reserve();
+	let id = ++next_task;
 	let guard = null;
-	let task = loop.task(() => exec.run(req), (r) => {
+	let entry = { task: null, base: base };
+	entry.task = loop.task(() => exec.run(req, base), (r) => {
 		guard?.cancel();
+		delete active[id];
 		finish(r);
 	});
+	active[id] = entry;
 	guard = loop.timer(req.timeout_ms + TASK_GRACE_MS, () => {
-		task.kill();
+		entry.task.kill();
+		exec.kill(base);
+		delete active[id];
 		done(null, FAILED, "the command's task ended without a result");
 	});
 }
@@ -167,9 +180,17 @@ const OPS = {
 	log_follow: streaming(logs.log_follow), set_interval: streaming(ticks.set_interval),
 };
 
-// Ends what would outlive the agent: a log stream's logread.
+// Ends what would outlive the agent: a log stream's logread, running command and tailscale
+// tasks, and their child processes.
 function shutdown() {
 	logs.stop();
+	for (let id in keys(active)) {
+		active[id].task.kill();
+		exec.kill(active[id].base);
+		delete active[id];
+	}
+	tailscale_shutdown();
+	exec.kill_all();
 }
 
 export { OPS, shutdown };

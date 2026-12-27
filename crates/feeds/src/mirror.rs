@@ -90,9 +90,14 @@ pub(crate) struct Inner {
     /// Why the last sync couldn't keep an image, by its URL.
     pub image_errors: Mutex<BTreeMap<String, String>>,
     pub partial: AtomicU64,
+    /// Total bytes of packages kept; enforced by LRU eviction in [`crate::cache`].
+    pub budget: AtomicU64,
+    /// When each served package was last used (a monotonic tick), for LRU eviction.
+    pub access: Mutex<HashMap<PathBuf, u64>>,
+    pub access_tick: AtomicU64,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -157,6 +162,24 @@ impl Inner {
         let entry = kept.entry(mirror_path.to_owned()).or_default();
         entry.files += 1;
         entry.bytes += bytes;
+    }
+
+    /// Notes that `path` was just used, so LRU eviction keeps it longer than colder files.
+    pub(crate) fn touch(&self, path: &Path) {
+        let tick = self.access_tick.fetch_add(1, Ordering::Relaxed) + 1;
+        lock(&self.access).insert(path.to_path_buf(), tick);
+    }
+
+    /// Drops one evicted package from what the status reports.
+    pub(crate) fn remove_kept(&self, mirror_path: &str, bytes: u64) {
+        let mut kept = lock(&self.kept);
+        if let Some(entry) = kept.get_mut(mirror_path) {
+            entry.files = entry.files.saturating_sub(1);
+            entry.bytes = entry.bytes.saturating_sub(bytes);
+            if entry.files == 0 {
+                kept.remove(mirror_path);
+            }
+        }
     }
 
     /// The feed's index, read from disk when it changed since it was last read.
@@ -228,12 +251,26 @@ impl Mirror {
                 kept: Mutex::default(),
                 image_errors: Mutex::default(),
                 partial: AtomicU64::new(0),
+                budget: AtomicU64::new(crate::cache::DEFAULT_BUDGET_BYTES),
+                access: Mutex::default(),
+                access_tick: AtomicU64::new(0),
             }),
         })
     }
 
     pub fn root(&self) -> &Path {
         &self.inner.root
+    }
+
+    /// The most bytes of packages the mirror keeps; LRU eviction enforces it as packages are
+    /// fetched and served. Defaults to [`crate::cache::DEFAULT_BUDGET_BYTES`].
+    pub fn budget(&self) -> u64 {
+        self.inner.budget.load(Ordering::Relaxed)
+    }
+
+    /// Changes the package cache budget (at least one byte); enforced on the next fetch.
+    pub fn set_budget(&self, bytes: u64) {
+        self.inner.budget.store(bytes.max(1), Ordering::Relaxed);
     }
 
     /// What the mirror holds of the plan last given.

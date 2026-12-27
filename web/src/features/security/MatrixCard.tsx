@@ -192,10 +192,10 @@ function CellView(props: {
   const icon = () => (props.cell.allowed ? Check : props.cell.repliesOnly ? CornerDownLeft : Ban);
   const tone = () =>
     props.cell.allowed
-      ? "border-ok/40 bg-ok/10 [&_svg]:text-ok"
+      ? "border-ok/40 bg-ok/10 [&_svg]:text-ok-text"
       : props.cell.repliesOnly
-        ? "border-warn/40 bg-warn/10 [&_svg]:text-warn"
-        : "border-crit/30 bg-crit/5 [&_svg]:text-crit";
+        ? "border-warn/40 bg-warn/10 [&_svg]:text-warn-text"
+        : "border-crit/30 bg-crit/5 [&_svg]:text-crit-text";
   const name = () => props.label(props.cell.changed ? `${state()}. ${t.changed}` : state());
   const body = () => (
     <>

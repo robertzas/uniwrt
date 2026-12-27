@@ -182,17 +182,68 @@ impl UpgradeWindow {
         tz::daily_window(now, offset_s, self.start_min, self.len_min()).is_some()
     }
 
-    /// When it opens next after `now` (`now` itself when open).
+    /// When it opens next after `now` (`now` itself when open), for a site at a fixed offset
+    /// `offset_s` east of UTC all year (UTC or a zone without daylight saving time). For a zone
+    /// with daylight saving time, use [`Self::opens_in`].
     pub fn opens(self, now: Timestamp, offset_s: i32) -> Timestamp {
-        if self.is_open(now, offset_s) {
+        self.next_opening(now, |_| offset_s)
+    }
+
+    /// When it opens next after `now` (`now` itself when open), in the zone of a POSIX TZ string
+    /// such as `CET-1CEST,M3.5.0,M10.5.0/3` ([`tz::posix`]): the offset at each candidate instant
+    /// is used, so an opening after a daylight-saving change lands at the right UTC time. An
+    /// unreadable zone is taken as UTC.
+    pub fn opens_in(self, now: Timestamp, posix: &str) -> Timestamp {
+        self.next_opening(now, |at| tz::offset_s(posix, at).unwrap_or(0))
+    }
+
+    /// Whether it is open at `now`, in the zone of a POSIX TZ string.
+    pub fn is_open_in(self, now: Timestamp, posix: &str) -> bool {
+        self.is_open(now, tz::offset_s(posix, now).unwrap_or(0))
+    }
+
+    /// The next opening at or after `now`, with the zone's offset at `at` supplied by `offset_at`.
+    fn next_opening(self, now: Timestamp, offset_at: impl Fn(Timestamp) -> i32) -> Timestamp {
+        let now_s = now.as_unix_ms().div_euclid(1000);
+        let offset_now = offset_at(now);
+        if tz::daily_window(now, offset_now, self.start_min, self.len_min()).is_some() {
             return now;
         }
-        let local_s = now.as_unix_ms().div_euclid(1000) + i64::from(offset_s);
-        let mut opens = local_s - local_s.rem_euclid(DAY_S) + i64::from(self.start_min) * 60;
-        if opens <= local_s {
-            opens += DAY_S;
+        let local_s = now_s + i64::from(offset_now);
+        let mut target = local_s - local_s.rem_euclid(DAY_S) + i64::from(self.start_min) * 60;
+        if target <= local_s {
+            target += DAY_S;
         }
-        Timestamp::from_unix_secs(opens - i64::from(offset_s))
+        let mut fallback = None;
+        for _ in 0..3 {
+            // Solve `utc = target - offset(utc)` for the local wall-clock time `target`.
+            let mut utc = target - i64::from(offset_now);
+            let mut seen = Vec::new();
+            for _ in 0..6 {
+                if seen.contains(&utc) {
+                    break;
+                }
+                seen.push(utc);
+                let offset = offset_at(Timestamp::from_unix_secs(utc));
+                let next = target - i64::from(offset);
+                if next == utc {
+                    return Timestamp::from_unix_secs(utc);
+                }
+                utc = next;
+            }
+            // The local time is missing (spring forward) or ambiguous (fall back): take the
+            // first candidate on which the window is open; otherwise try the next day.
+            seen.sort_unstable();
+            for &candidate in &seen {
+                let at = Timestamp::from_unix_secs(candidate);
+                if at > now && self.is_open(at, offset_at(at)) {
+                    return at;
+                }
+            }
+            fallback.get_or_insert(seen.first().copied().unwrap_or(target));
+            target += DAY_S;
+        }
+        Timestamp::from_unix_secs(fallback.unwrap_or(target))
     }
 }
 
@@ -232,6 +283,28 @@ mod tests {
         // An hour east of UTC, 03:30 there is 02:30 here.
         assert_eq!(WINDOW.opens(at(1, 0), 3600), at(2, 30));
         assert!(WINDOW.is_open(at(2, 45), 3600));
+    }
+
+    #[test]
+    fn the_next_opening_follows_daylight_saving_time() {
+        let berlin = "CET-1CEST,M3.5.0,M10.5.0/3";
+        let at = |text: &str| Timestamp::parse_utc(text).unwrap();
+        // The day before spring forward (29 March 2026): 03:30 CEST is 01:30 UTC.
+        let now = at("2026-03-28T12:00:00Z");
+        assert_eq!(WINDOW.opens_in(now, berlin), at("2026-03-29T01:30:00Z"));
+        // A fixed offset taken at `now` is an hour late.
+        assert_eq!(WINDOW.opens(now, 3600), at("2026-03-29T02:30:00Z"));
+        // Early on the change day itself, before the opening.
+        assert_eq!(
+            WINDOW.opens_in(at("2026-03-29T00:00:00Z"), berlin),
+            at("2026-03-29T01:30:00Z")
+        );
+        // The day before fall back (25 October 2026): 03:30 CET is 02:30 UTC.
+        let now = at("2026-10-24T12:00:00Z");
+        assert_eq!(WINDOW.opens_in(now, berlin), at("2026-10-25T02:30:00Z"));
+        assert_eq!(WINDOW.opens(now, 7200), at("2026-10-25T01:30:00Z"));
+        assert!(WINDOW.is_open_in(at("2026-03-29T01:30:00Z"), berlin));
+        assert!(!WINDOW.is_open_in(at("2026-03-29T01:29:00Z"), berlin));
     }
 
     #[test]

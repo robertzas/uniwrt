@@ -11,9 +11,9 @@
 #   families: aarch64, armv7, x86_64 (all three by default)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-
-# apk-tools 3.0.9 (Alpine 3.23), pinned by digest.
-ALPINE=alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+# The pinned Alpine image (apk-tools 3.0.9, Alpine 3.23) and the OpenWrt images.
+# shellcheck source=scripts/pins.sh
+source "$(dirname "${BASH_SOURCE[0]}")/pins.sh"
 LICENSE='MIT OR Apache-2.0'
 URL=https://github.com/robertzas/uniwrt
 DESCRIPTION='uniwrt, a controller for OpenWrt mesh networks, running on the gateway'
@@ -116,7 +116,7 @@ build_apk() {
   find "$root" -exec touch -h -d "@$EPOCH" {} +
   docker run --rm --network none -e VERSION="$VERSION" -e FAMILY="$family" \
     -e DESCRIPTION="$DESCRIPTION" -e LICENSE="$LICENSE" -e URL="$URL" -e OWNER="$(id -u):$(id -g)" \
-    -v "$stage:/stage:ro" -v "$out:/out" "$ALPINE" /bin/sh -euc '
+    -v "$stage:/stage:ro" -v "$out:/out" "$ALPINE_IMAGE" /bin/sh -euc '
       cp -a /stage/apk-root /tmp/root
       chown -R 0:0 /tmp/root
       apk mkpkg \

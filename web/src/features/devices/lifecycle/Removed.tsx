@@ -1,7 +1,9 @@
 import type { JSX } from "@solidjs/web";
+import { useQuery } from "@tanstack/solid-query";
 import { createMemo, Show, useContext } from "solid-js";
 import type { Job } from "../../../api/gen/Job";
 import type { NodeId } from "../../../api/gen/NodeId";
+import { api } from "../../../lib/api";
 import { createJobsView } from "../../../lib/jobs";
 import { LiveContext } from "../../../lib/live";
 import { Card } from "../../../ui/Card";
@@ -29,8 +31,19 @@ export function Removed(props: { node: NodeId; fallback: JSX.Element }) {
   const live = useContext(LiveContext);
   const [jobs] = createJobsView(live);
   const job = createMemo(() => removalOf(Object.values(jobs.byId), props.node));
+  // The topic keeps the latest 50 jobs; a removal older than that is read from the history.
+  const history = useQuery(() => ({
+    queryKey: ["jobs", "history"] as const,
+    queryFn: async ({ signal }) => {
+      const list = await api.jobs.list(200, signal);
+      return Array.isArray(list) ? list : [];
+    },
+    enabled: jobs.ready && job() === undefined,
+    retry: false,
+  }));
+  const found = createMemo(() => job() ?? removalOf(history.data ?? [], props.node));
   return (
-    <Show when={job()} fallback={<Show when={jobs.ready}>{props.fallback}</Show>}>
+    <Show when={found()} fallback={<Show when={jobs.ready}>{props.fallback}</Show>}>
       {(job) => {
         const kind = () => (job().kind === "forget" ? "forget" : "decommission");
         return (

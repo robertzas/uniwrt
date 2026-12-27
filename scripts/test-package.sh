@@ -17,13 +17,16 @@
 # Usage: scripts/test-package.sh BIN_DIR [image…]   (BIN_DIR holds uniwrt-amd64 and uniwrt-arm64)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The pinned OpenWrt images (scripts/pins.sh); a run is reproducible across the test matrix.
+# shellcheck source=scripts/pins.sh
+source scripts/pins.sh
 
 (($# >= 1)) || { echo "usage: scripts/test-package.sh BIN_DIR [image…]" >&2 && exit 2; }
 bin_dir=$1
 shift
 images=("$@")
 if ((${#images[@]} == 0)); then
-  images=(openwrt/rootfs:x86-64-24.10.8 openwrt/rootfs:x86-64-25.12.6)
+  for release in "${OPENWRT_RELEASES[@]}"; do images+=("$(openwrt_image "$release")"); done
 fi
 
 container=''
@@ -36,14 +39,17 @@ trap cleanup EXIT
 
 # Two versions of the same binary, for the upgrade, and the feeds: the first version, a tampered
 # copy (its packages swapped after signing for others of that name and version, from a changed
-# binary), then both versions.
-scripts/package.sh 0.0.0-dev.1 "$bin_dir" "$pkgs/1" x86_64 aarch64 >/dev/null
+# binary), then both versions. A feed always holds all three families and both formats.
+scripts/package.sh 0.0.0-dev.1 "$bin_dir" "$pkgs/1" x86_64 aarch64 armv7 >/dev/null
 scripts/package.sh 0.0.0-dev.2 "$bin_dir" "$pkgs/2" x86_64 >/dev/null
 scripts/feed.sh keys "$pkgs/keys" >/dev/null
 export FEED_KEYS=$pkgs/keys FEED_APK_KEY=$pkgs/keys/apk.pem FEED_USIGN_KEY=$pkgs/keys/usign.sec
-mkdir -p "$pkgs/in1/x86_64" "$pkgs/in2/x86_64"
-cp "$pkgs/1/x86_64/"* "$pkgs/in1/x86_64/"
-cp "$pkgs/1/x86_64/"* "$pkgs/2/x86_64/"* "$pkgs/in2/x86_64/"
+for family in aarch64 armv7 x86_64; do
+  mkdir -p "$pkgs/in1/$family" "$pkgs/in2/$family"
+  cp "$pkgs/1/$family/"* "$pkgs/in1/$family/"
+  cp "$pkgs/1/$family/"* "$pkgs/in2/$family/"
+done
+cp "$pkgs/2/x86_64/"* "$pkgs/in2/x86_64/"
 scripts/feed.sh build "$pkgs/in1" "$pkgs/feed1" >/dev/null
 scripts/feed.sh build "$pkgs/in2" "$pkgs/feed2" >/dev/null
 cp -R "$pkgs/feed1" "$pkgs/tampered"
@@ -142,8 +148,9 @@ launcher_checks() {
 }
 
 for image in "${images[@]}"; do
+  release=$(image_release "$image")
   echo "== $image"
-  case ${image##*-} in
+  case $release in
   24.*)
     file=uniwrt_0.0.0_git1_all.ipk install='opkg install' remove='opkg remove uniwrt'
     # The guide's steps (guide/install.md), with a local feed in place of OpenWrt's own.
@@ -248,7 +255,7 @@ for image in "${images[@]}"; do
   on '! ls /etc/rc.d | grep -q uniwrt' || fail "still enabled after the removal"
   on 'test -f /opt/uniwrt/master.key' || fail "the removal took the data"
 
-  docker rm -f "$container" >/dev/null
+  docker rm -f "$container" >/dev/null 2>&1 || true
   container=''
   echo "ok"
 done

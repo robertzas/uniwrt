@@ -431,6 +431,22 @@ describe("the first-run wizard", () => {
     expect(saves()).toHaveLength(0);
   });
 
+  it("links to help and jumps between steps, announcing the new step", async () => {
+    const user = userEvent.setup();
+    const { ws } = await renderSetup("admin", "/setup?step=wifi");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" });
+    expect(screen.getByRole("link", { name: "Help" })).toHaveAttribute(
+      "href",
+      "/help/getting-started#set-up-your-internet-router",
+    );
+    await user.click(screen.getByRole("button", { name: "Networks" }));
+    expect(await screen.findByRole("heading", { name: "Plan your networks" })).toBeVisible();
+    expect(screen.getAllByRole("status").some((el) => el.textContent?.includes("Networks"))).toBe(
+      true,
+    );
+  });
+
   it("stays at the router until the gateway is managed", async () => {
     const { ws } = await renderSetup("admin", "/setup?step=review");
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "observe" })]);

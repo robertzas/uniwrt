@@ -118,7 +118,10 @@ pub fn first_boot(
     ))
 }
 
-/// Where the one-liner leaves the script before checking it.
+/// Where the one-liner leaves the script before checking it. Path D's script deletes this file
+/// itself as soon as it starts (a TOKEN is present), so the single-use token does not stay in
+/// /var/run; the hash check still covers exactly what is run. The rest of the hash/verify flow
+/// is unchanged.
 const ONE_LINER_FILE: &str = "/var/run/uniwrt.sh";
 
 /// The one-liner (Path D) that fetches `script` from `endpoint` with `token`: over HTTPS that
@@ -206,6 +209,24 @@ mod tests {
             host: host.to_owned(),
             port,
         }
+    }
+
+    #[test]
+    fn the_script_is_hardened_and_parses() {
+        let script = first_boot(KEY, &[endpoint("uniwrt.lan", 443)], NodeRole::Ap, None).unwrap();
+        assert!(script.contains("umask 077\n"));
+        assert!(script.contains("chmod 700 /etc/uniwrt\n"));
+        assert!(script.contains("chmod 600 /etc/uniwrt/ztp.conf\n"));
+        assert!(script.contains("command -v setsid"));
+        assert!(script.contains("rm -f /var/run/uniwrt.sh"));
+        let path = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(path.path(), &script).unwrap();
+        let status = std::process::Command::new("sh")
+            .arg("-n")
+            .arg(path.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]

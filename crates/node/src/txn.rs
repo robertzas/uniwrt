@@ -457,4 +457,6 @@ impl Footprint {
 
 pub mod current;
 #[cfg(test)]
+mod script_tests;
+#[cfg(test)]
 mod tests;

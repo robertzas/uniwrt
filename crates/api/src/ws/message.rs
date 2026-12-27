@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
-use uniwrt_clients::{Client, ClientSample};
+use uniwrt_clients::{Client, ClientKind, ClientSample};
 use uniwrt_core::{MacAddr, NodeId, Timestamp};
 use uniwrt_model::{
     alerts::AlertRecord,
@@ -27,7 +27,7 @@ use uniwrt_model::{
 };
 use uniwrt_node::proto::ops::Set;
 use uniwrt_rf::RfView;
-use uniwrt_topo::{Topology, TopologyDelta};
+use uniwrt_topo::{Topology, TopologyDelta, Traffic};
 
 use crate::{
     ClientDetail,
@@ -159,6 +159,24 @@ pub enum ServerMessage {
         /// The client was forgotten.
         removed: bool,
     },
+    /// The clients the dashboard's cards add up to, when `dashboard` is subscribed and after a
+    /// resync, with the named clients it labels events and alerts with.
+    DashboardSnapshot {
+        topic: String,
+        summary: DashboardSummary,
+        names: Vec<DashboardClientName>,
+    },
+    /// The summary when it changed, and every named client when a name changed (added, renamed
+    /// or removed).
+    DashboardDelta {
+        topic: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        summary: Option<DashboardSummary>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        names: Option<Vec<DashboardClientName>>,
+    },
     /// RF insight's view: when `rf` is subscribed, after a resync, and whenever it changes.
     Rf {
         topic: String,
@@ -195,6 +213,81 @@ pub enum ServerMessage {
         topic: Option<String>,
         message: String,
     },
+}
+
+/// The dashboard's client cards, computed server-side over every client so the page does not
+/// subscribe to the full `clients` topic.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardSummary {
+    pub clients: DashboardClients,
+    /// The five online clients moving the most traffic now, busiest first.
+    pub top_clients: Vec<DashboardClient>,
+    pub experience: DashboardExperience,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardClients {
+    pub online: u32,
+    /// Online over Wi-Fi (and how many of those have a weak signal).
+    pub wifi: u32,
+    pub weak: u32,
+    pub wired: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardExperience {
+    /// The mean experience score of the online Wi-Fi clients that have one, rounded; `null`
+    /// without any.
+    pub score: Option<u8>,
+    pub spread: DashboardScoreSpread,
+    /// The access point with the lowest mean experience among its scored online clients.
+    pub worst_node: Option<DashboardNodeScore>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardScoreSpread {
+    pub ok: u32,
+    pub warn: u32,
+    pub crit: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardNodeScore {
+    pub node: NodeId,
+    pub score: u8,
+    pub count: u32,
+}
+
+/// One of the busiest clients, with only what its dashboard row shows.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardClient {
+    pub mac: MacAddr,
+    pub alias: Option<String>,
+    pub hostname: Option<String>,
+    pub kind: ClientKind,
+    pub connection: Option<DashboardClientConnection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardClientConnection {
+    pub node: Option<NodeId>,
+    pub upstream_name: Option<String>,
+    pub traffic: Option<Traffic>,
+}
+
+/// A client's name for the events and alerts that mention its MAC address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardClientName {
+    pub mac: MacAddr,
+    pub name: String,
 }
 
 /// The parts of a node's facts that changed: replace each one present.

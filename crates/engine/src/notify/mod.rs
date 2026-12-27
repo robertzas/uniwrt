@@ -33,7 +33,7 @@ use uniwrt_node::NodeLink;
 use uniwrt_notify::{Item, Message, Names, Policy, Secrets, Send, SendError, Sender};
 use uniwrt_store::{AlertRepo, NodeRepo, NotifierRepo, SettingsRepo, VaultRepo};
 
-use self::worker::{Shared, Worker};
+use self::worker::{Shared, Stats, Worker};
 use crate::{Engine, Event, engine::Context};
 
 #[derive(Debug, Clone)]
@@ -63,6 +63,13 @@ impl Default for NotifyConfig {
     }
 }
 
+/// What the notification workers dropped or coalesced so far.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NotifyStats {
+    pub dropped: u64,
+    pub coalesced: u64,
+}
+
 /// The notifications stopped.
 #[derive(Debug, thiserror::Error)]
 #[error("notifications are not running")]
@@ -74,6 +81,7 @@ pub struct Notify {
     commands: mpsc::Sender<Command>,
     sender: Sender,
     clock: Arc<dyn Clock>,
+    stats: Arc<Stats>,
 }
 
 impl std::fmt::Debug for Notify {
@@ -87,6 +95,11 @@ enum Command {
 }
 
 impl Notify {
+    /// The workers' dropped and coalesced notification counters.
+    pub fn stats(&self) -> NotifyStats {
+        self.stats.snapshot()
+    }
+
     /// Reads the notifiers, their secrets and the settings again, once they changed; returns
     /// once they apply.
     pub async fn reload(&self) -> Result<(), NotifyStopped> {
@@ -135,6 +148,7 @@ impl Notifications {
         let ctx = Arc::clone(engine.context());
         let clock = Arc::clone(&ctx.clock);
         let tick_every = config.tick_every;
+        let stats = Arc::new(Stats::default());
         let mut task = Task {
             ctx,
             vault,
@@ -143,6 +157,7 @@ impl Notifications {
                 sender: sender.clone(),
                 clock: Arc::clone(&clock),
                 config,
+                stats: Arc::clone(&stats),
             }),
             repo,
             policy: Policy::new(),
@@ -168,6 +183,7 @@ impl Notifications {
                 commands,
                 sender,
                 clock,
+                stats,
             },
         }
     }

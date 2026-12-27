@@ -234,6 +234,12 @@ fn safe_to_plug_in(device: &str, line: &str, net: u8, wan: &str) {
         "no DHCP served"
     );
 
+    // The directory is root's alone (the adopted service removes ztp.conf itself).
+    assert_eq!(
+        exec(device, "ls -ld /etc/uniwrt | cut -c1-10").as_deref(),
+        Some("drwx------")
+    );
+
     // Only the controller's key gets in.
     let keys = exec(device, "cat /etc/dropbear/authorized_keys").unwrap();
     assert!(keys.lines().any(|l| l == line.trim()), "{keys}");
@@ -310,6 +316,7 @@ fn a_first_boot_calls_home_safely_and_stops_once_adopted() {
 
 #[test]
 #[ignore = "needs Docker and an OpenWrt rootfs image (scripts/test-agent.sh)"]
+#[allow(clippy::too_many_lines)]
 fn a_one_liner_sets_up_a_live_device_and_its_hello_carries_the_token() {
     const NET: u8 = 78;
     let image = env::var("UNIWRT_ZTP_IMAGE").expect("UNIWRT_ZTP_IMAGE=<OpenWrt rootfs image>");
@@ -407,6 +414,11 @@ fn a_one_liner_sets_up_a_live_device_and_its_hello_carries_the_token() {
     .unwrap();
     assert!(fingerprint.starts_with("SHA256:"), "{fingerprint}");
     assert!(said.contains(&fingerprint), "{said}");
+    assert_eq!(
+        exec(&device, "test -e /var/run/uniwrt.sh && echo left"),
+        None,
+        "the fetched script is removed after Path D"
+    );
 
     wait_for("the hello", Duration::from_secs(120), || {
         exec(&controller, "test -s /tmp/hellos/0.json").is_some()

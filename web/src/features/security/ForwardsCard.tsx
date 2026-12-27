@@ -231,7 +231,7 @@ function Dmz(props: {
               }}
             />
             <Show when={error()}>
-              <p class="mt-1 text-crit text-xs">{error()}</p>
+              <p class="mt-1 text-crit-text text-xs">{error()}</p>
             </Show>
           </div>
           <Button variant="ghost" onClick={() => setDraft(undefined)} disabled={busy()}>

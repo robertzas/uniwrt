@@ -79,26 +79,12 @@ pub struct UciTreeOption {
     pub secret: bool,
 }
 
-/// The words in an option's name that say it holds a secret in a package render doesn't know.
-const SECRET_WORDS: [&str; 9] = [
-    "passw",
-    "passphrase",
-    "secret",
-    "psk",
-    "token",
-    "private",
-    "credential",
-    "apikey",
-    "api_key",
-];
-
-/// Whether the explorer masks an option of that name: one render knows holds a secret
-/// ([`is_secret_option`]), or one whose name says so in any package (`password`, `passwd`,
-/// `secret`, `psk`, `token`, a private key, credentials, an API key), as the explorer shows
-/// packages render doesn't know.
+/// Whether the explorer masks an option of that name: one that holds a secret by the shared
+/// rule ([`is_secret_option`]): render's known secret options and names that say so in any
+/// package (`password`, `passwd`, `secret`, `psk`, `token`, a private key, credentials, an API
+/// key), as the explorer shows packages render doesn't know.
 pub fn is_masked_option(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    is_secret_option(name) || SECRET_WORDS.iter().any(|word| lower.contains(word))
+    is_secret_option(name)
 }
 
 #[cfg(test)]
@@ -114,20 +100,31 @@ mod tests {
             "passwd",
             "PassPhrase",
             "secret_key",
-        ] {
-            assert!(is_masked_option(name), "{name}");
-        }
-        for name in [
-            "psk_file",
-            "auth_token",
-            "privkey_private",
+            "token",
+            "device_token",
+            "passphrase",
+            "private_note",
             "api_key",
+            "psk_file",
             "credentials",
         ] {
             assert!(is_masked_option(name), "{name}");
+            assert!(is_secret_option(name), "{name}");
         }
         for name in ["ssid", "public_key", "encryption", "bypass", "keepalive"] {
             assert!(!is_masked_option(name), "{name}");
+            assert!(!is_secret_option(name), "{name}");
+        }
+        // Known rendered options whose names contain a secret word are not secrets.
+        for name in [
+            "ft_psk_generate_local",
+            "edns_client_subnet_private",
+            "upd_privateip",
+            "PasswordAuth",
+            "RootPasswordAuth",
+        ] {
+            assert!(!is_masked_option(name), "{name}");
+            assert!(!is_secret_option(name), "{name}");
         }
     }
 }

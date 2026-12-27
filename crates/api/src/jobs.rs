@@ -3,16 +3,15 @@
 
 use axum::{
     Json,
-    extract::{
-        Path, Query, State,
-        rejection::{PathRejection, QueryRejection},
-    },
+    extract::{Path, State, rejection::PathRejection},
 };
 use serde::Deserialize;
 use uniwrt_core::JobId;
 use uniwrt_model::job::Job;
 
-use crate::{Api, ApiError, ApiResult, CurrentUser, problem::error_chain};
+use crate::{
+    Api, ApiError, ApiResult, CurrentUser, extract::ApiQuery, pagination, problem::error_chain,
+};
 
 /// How many jobs a list has unless asked for another number, and at most.
 pub(crate) const DEFAULT_LIMIT: usize = 50;
@@ -27,16 +26,9 @@ pub(crate) struct ListQuery {
 pub(crate) async fn list(
     State(api): State<Api>,
     _: CurrentUser,
-    query: Result<Query<ListQuery>, QueryRejection>,
+    ApiQuery(query): ApiQuery<ListQuery>,
 ) -> ApiResult<Json<Vec<Job>>> {
-    let Query(query) = query
-        .map_err(|_| ApiError::BadRequest("The only parameter is limit, a number".to_owned()))?;
-    let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ApiError::BadRequest(format!(
-            "The limit must be 1 to {MAX_LIMIT}"
-        )));
-    }
+    let limit = pagination::limit(query.limit, DEFAULT_LIMIT, MAX_LIMIT)?;
     Ok(Json(api.jobs().jobs(limit).await.map_err(jobs_error)?))
 }
 

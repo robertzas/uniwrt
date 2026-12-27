@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rusqlite::params;
 
-use super::{ALG, MasterKey, Sealer, Vault, backup::seal_name};
+use super::{ALG, MasterKey, Sealer, Vault, backup::seal_name, config_aad};
 use crate::{Error, Result};
 
 impl Vault {
@@ -49,10 +49,53 @@ impl Vault {
                         conn.prepare_cached("UPDATE node_backups SET value = ?2 WHERE id = ?1")?
                             .execute(params![id, value])?;
                     }
+                    let configs = conn
+                        .prepare("SELECT node_id, package, alg, value FROM node_config")?
+                        .query_map([], |row| {
+                            Ok((
+                                row.get::<_, i64>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, String>(2)?,
+                                row.get::<_, Vec<u8>>(3)?,
+                            ))
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    for (node, package, alg, value) in configs {
+                        let name = config_aad("node_config", node, &package);
+                        let value = reseal(&old, &new, &name, &alg, &value)?;
+                        conn.prepare_cached(
+                            "UPDATE node_config SET value = ?3 WHERE node_id = ?1 AND package = ?2",
+                        )?
+                        .execute(params![node, package, value])?;
+                    }
+                    let drifts = conn
+                        .prepare(
+                            "SELECT node_id, package, alg, value FROM config_drift
+                             WHERE value IS NOT NULL",
+                        )?
+                        .query_map([], |row| {
+                            Ok((
+                                row.get::<_, i64>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, Option<String>>(2)?,
+                                row.get::<_, Vec<u8>>(3)?,
+                            ))
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    for (node, package, alg, value) in drifts {
+                        let name = config_aad("config_drift", node, &package);
+                        let alg = alg.unwrap_or_else(|| super::PLAIN.to_owned());
+                        let value = reseal(&old, &new, &name, &alg, &value)?;
+                        conn.prepare_cached(
+                            "UPDATE config_drift SET value = ?3 WHERE node_id = ?1 AND package = ?2",
+                        )?
+                        .execute(params![node, package, value])?;
+                    }
                     Ok(())
                 }
             })
             .await?;
+        self.store.attach_sealer(Arc::clone(&new));
         Ok(Self {
             store: self.store,
             sealer: new,

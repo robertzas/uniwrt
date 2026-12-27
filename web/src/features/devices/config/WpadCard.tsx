@@ -102,7 +102,7 @@ export function WpadCard(props: { node: Node; facts: NodeFacts | null; admin: bo
           <div class="flex items-start gap-3">
             <Icon
               icon={full() ? Radio : TriangleAlert}
-              class={["mt-0.5 size-5 shrink-0", full() ? "text-ok" : "text-warn"]}
+              class={["mt-0.5 size-5 shrink-0", full() ? "text-ok-text" : "text-warn-text"]}
             />
             <div class="min-w-0 text-sm">
               <p class="font-medium">{full() ? w.full : w.basic}</p>

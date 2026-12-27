@@ -166,7 +166,7 @@ export function RevisionsTab(props: {
           <Show when={more()}>
             <div class="flex flex-col items-center gap-2 border-edge/60 border-t px-4 py-3">
               <Show when={older() === "failed"}>
-                <p role="alert" class="text-crit text-xs">
+                <p role="alert" class="text-crit-text text-xs">
                   {t.moreFailed}
                 </p>
               </Show>

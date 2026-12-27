@@ -170,7 +170,10 @@ export function NotifierEditor(props: {
               >
                 <Icon
                   icon={outcome().ok ? CircleCheck : CircleAlert}
-                  class={["mt-0.5 size-4 shrink-0", outcome().ok ? "text-ok" : "text-crit"]}
+                  class={[
+                    "mt-0.5 size-4 shrink-0",
+                    outcome().ok ? "text-ok-text" : "text-crit-text",
+                  ]}
                 />
                 <span class="line-clamp-3 min-w-0 break-words">{outcome().why}</span>
               </p>
@@ -179,7 +182,7 @@ export function NotifierEditor(props: {
           <Show when={failure()}>
             {(message) => (
               <p role="alert" class="flex min-w-0 items-start gap-1.5 text-sm" title={message()}>
-                <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-crit" />
+                <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-crit-text" />
                 <span class="line-clamp-3 min-w-0 break-words">{message()}</span>
               </p>
             )}

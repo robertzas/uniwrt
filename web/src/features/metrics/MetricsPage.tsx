@@ -213,7 +213,7 @@ export function MetricsPage() {
                     )}
                   </Show>
                   <Show when={feed.failed()}>
-                    <span role="alert" class="text-crit">
+                    <span role="alert" class="text-crit-text">
                       {strings.chart.failed}
                     </span>
                   </Show>

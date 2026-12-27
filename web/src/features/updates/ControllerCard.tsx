@@ -185,7 +185,7 @@ export function ControllerCard(props: { admin: boolean }) {
             <RequestError text={failedText(found())} />
             <Show when={found().failure}>
               {(failure) => (
-                <p role="alert" class="flex items-start gap-2 text-warn">
+                <p role="alert" class="flex items-start gap-2 text-warn-text">
                   <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0" />
                   {t.rolledBack(failure().version, formatDateTime(failure().at), failure().reason)}
                 </p>

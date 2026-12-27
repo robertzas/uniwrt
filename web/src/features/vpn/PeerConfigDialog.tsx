@@ -60,7 +60,7 @@ export function PeerConfigDialog(props: { peer: VpnPeer; onClose: () => void }) 
                 <div class="flex flex-col gap-2 text-sm">
                   <p>{t.qrHint}</p>
                   <Show when={file().own_key}>
-                    <p class="text-warn">{t.ownKey}</p>
+                    <p class="text-warn-text">{t.ownKey}</p>
                   </Show>
                   <p class="text-fg-muted text-xs">{t.apply}</p>
                   <p class="text-fg-subtle text-xs">{t.audited}</p>

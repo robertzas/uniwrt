@@ -26,7 +26,7 @@ When you turn management on for a device, uniwrt installs a small transaction to
 
 ### Revisions and review before apply
 
-Every change you save in the app becomes a new revision of the site. Saving changes nothing on your devices.
+Every change you save to the site's configuration becomes a new revision of the site, with a toast saying **Saved as revision N**. Saving changes nothing on your devices. A few settings are not part of the site and take effect at once instead: notifiers, floor plans, the WAN monitor's targets, backups and account changes.
 
 When the latest revision differs from what your managed devices hold, the top bar shows **Review changes** with the number of devices to update. The review page reads each device fresh and shows, in words and line by line, what applying will change. Nothing reaches a device until you press **Apply** there. You can also **Discard changes** to go back to what the devices hold. See [Review and apply](changes.md#review-changes).
 
@@ -71,7 +71,7 @@ Each step's **Continue** saves your choices as a revision of the site, but nothi
 
 ### Router
 
-The wizard looks for an OpenWrt router at this controller's default gateway and at 192.168.1.1, OpenWrt's default address. It shows the router it finds with its model, release, address and SSH host key. A badge says **Factory defaults** or **Already configured**.
+The wizard looks for an OpenWrt router at this controller's default gateway and at 192.168.1.1, OpenWrt's default address. If uniwrt itself runs on the OpenWrt gateway, the wizard offers that router first as **Runs this controller**: there is no password to type and no host key to compare (see [Install on your OpenWrt gateway](install.md#run-it-on-your-openwrt-gateway)). Otherwise it shows the router it finds with its model, release, address and SSH host key. A badge says **Factory defaults** or **Already configured**.
 
 To use a factory-default router:
 

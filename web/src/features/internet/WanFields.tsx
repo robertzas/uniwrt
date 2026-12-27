@@ -117,7 +117,7 @@ export function AdvancedFields(props: {
         />
       </div>
       <Show when={props.combo}>
-        <p class="text-crit text-sm" role="alert">
+        <p class="text-crit-text text-sm" role="alert">
           {props.combo}
         </p>
       </Show>

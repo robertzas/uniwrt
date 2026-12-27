@@ -33,9 +33,9 @@ const BADGES = {
 } as const;
 
 const TILES = {
-  crit: "bg-crit/10 text-crit",
-  warn: "bg-warn/10 text-warn",
-  info: "bg-info/10 text-info",
+  crit: "bg-crit/10 text-crit-text",
+  warn: "bg-warn/10 text-warn-text",
+  info: "bg-info/10 text-info-text",
   neutral: "bg-raised text-fg-subtle",
 } as const;
 
@@ -112,7 +112,7 @@ export function AlertsBell() {
             when={shown().length > 0}
             fallback={
               <div class="flex flex-col items-center gap-2 px-6 py-8 text-center">
-                <span class="grid size-10 place-items-center rounded-xl bg-ok/10 text-ok">
+                <span class="grid size-10 place-items-center rounded-xl bg-ok/10 text-ok-text">
                   <Icon icon={CircleCheck} class="size-5" />
                 </span>
                 <p class="font-medium text-sm">{t.bell.quiet}</p>

@@ -56,7 +56,9 @@ export function ResolverRow(props: {
           onClick={() => props.onRemove()}
         />
       </div>
-      <Show when={props.errors.row}>{(text) => <p class="text-crit text-xs">{text()}</p>}</Show>
+      <Show when={props.errors.row}>
+        {(text) => <p class="text-crit-text text-xs">{text()}</p>}
+      </Show>
       <div class="grid gap-3 sm:grid-cols-2">
         <Switch>
           <Match when={doh()}>
@@ -172,7 +174,7 @@ function Fixed(props: { label: string; text: string; error: string | undefined }
         {props.text}
       </span>
       <Show when={props.error}>
-        <p class="text-crit text-xs">{props.error}</p>
+        <p class="text-crit-text text-xs">{props.error}</p>
       </Show>
     </div>
   );

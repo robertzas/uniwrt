@@ -27,7 +27,6 @@ use crate::{
     Api, ApiError, ApiResult, Client, CurrentUser,
     alerts::{admin, audit},
     jobs::jobs_error,
-    site::ensure_first_revision,
 };
 
 #[derive(Debug, Deserialize, TS)]
@@ -45,7 +44,7 @@ pub(crate) async fn plan(
     client: Client,
 ) -> ApiResult<Json<ApplyPlan>> {
     admin(&user, "plan applies")?;
-    ensure_first_revision(&api, None).await?;
+    // A GET: never commit a revision here; without one, `plan_for` answers 409.
     let plan = api.jobs().plan_for(Some(client.ip)).await;
     Ok(Json(plan.map_err(apply_error)?))
 }
@@ -121,6 +120,11 @@ mod tests {
         let plan = json(res).await;
         let head = demo.store.head_revision().await.unwrap().unwrap().meta.id;
         assert_eq!(plan["revision"], head.get());
+        // GET /apply/plan is a read: it must not commit a revision.
+        assert_eq!(
+            demo.store.head_revision().await.unwrap().unwrap().meta.id,
+            head
+        );
         let actions: Vec<_> = plan["nodes"]
             .as_array()
             .unwrap()

@@ -11,7 +11,7 @@ import { Badge, StatusDot } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
-import { RequestError } from "../../../ui/JobOutcome";
+import { QueryError } from "../../../ui/QueryError";
 import { Segmented } from "../../../ui/Segmented";
 import { createMetricsFeed } from "../../../viz/timeseries/feed";
 import { MetricChart } from "../../../viz/timeseries/MetricChart";
@@ -55,13 +55,22 @@ export function DoctorTab(props: { detail: ClientDetail; onReconnect?: (() => vo
           onChange={(value) => setHours(Number(value) as DoctorHours)}
         />
       </div>
-      <RequestError text={diagnosis.error?.message} />
       <Show
         when={diagnosis.isError ? undefined : diagnosis.data}
         fallback={
-          <p role="status" class="py-10 text-center text-fg-subtle text-sm">
-            {diagnosis.isError ? "" : `${t.loading}…`}
-          </p>
+          <Show
+            when={!diagnosis.isError}
+            fallback={
+              <QueryError
+                description={diagnosis.error?.message}
+                onRetry={() => void diagnosis.refetch()}
+              />
+            }
+          >
+            <p role="status" class="py-10 text-center text-fg-subtle text-sm">
+              {t.loading}…
+            </p>
+          </Show>
         }
       >
         {(data) => (
@@ -94,7 +103,7 @@ function Issues(props: {
         when={props.data.issues.length > 0}
         fallback={
           <div class="flex items-center gap-3 px-4 pb-4">
-            <Icon icon={CircleCheck} class="size-5 text-ok" />
+            <Icon icon={CircleCheck} class="size-5 text-ok-text" />
             <div>
               <p class="font-medium text-sm">{t.healthy}</p>
               <p class="text-fg-muted text-sm">{t.healthyHint(props.span)}</p>

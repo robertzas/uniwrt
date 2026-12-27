@@ -258,7 +258,7 @@ export function RolloutDialog(props: {
                 <TimeSelect label={r.to} value={end()} onChange={setEnd} disabled={sending()} />
               </div>
               <Show when={!windowValid()}>
-                <p class="pl-7 text-crit text-xs">{r.windowSame}</p>
+                <p class="pl-7 text-crit-text text-xs">{r.windowSame}</p>
               </Show>
             </Show>
           </section>

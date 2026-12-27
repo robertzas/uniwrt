@@ -4,10 +4,10 @@
 //! disconnect from the same access point that follows (usteer kicks right after notifying)
 //! names it.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use tokio::{sync::broadcast::error::RecvError, time::Instant};
-use tracing::warn;
+use tracing::{debug, warn};
 use uniwrt_core::Timestamp;
 use uniwrt_model::{
     event::{NodeEvent, StationChange, SteerEvent},
@@ -17,7 +17,7 @@ use uniwrt_model::{
 use uniwrt_node::{
     AgentEvent, NodeLink,
     events::{self, Push},
-    facts,
+    facts::{FactsError, SetFacts},
     proto::ops::{Collected, Set},
 };
 
@@ -39,9 +39,24 @@ pub(super) struct Kick {
 
 impl<L: NodeLink> NodeActor<L> {
     pub(super) fn on_push(&mut self, push: Result<AgentEvent, RecvError>) {
+        // The link's state may have moved on while this push was queued: handle that first, so
+        // a push from a session that ended (or was replaced) is dropped.
+        let state_changed = self.states.has_changed().unwrap_or(false);
+        if state_changed {
+            self.on_link_state();
+        }
         match push {
-            Ok(event) => self.on_agent_event(&event),
+            Ok(event) => {
+                if state_changed || self.session.is_none() {
+                    debug!("dropping a push from a closed or replaced agent session");
+                    return;
+                }
+                self.on_agent_event(&event);
+            }
             Err(RecvError::Lagged(skipped)) => {
+                if state_changed || self.session.is_none() {
+                    return;
+                }
                 warn!(skipped, "missed pushes of the agent; collecting again");
                 for set in EVENT_SETS {
                     self.mark_dirty(set);
@@ -74,9 +89,27 @@ impl<L: NodeLink> NodeActor<L> {
     pub(super) fn apply(&mut self, collected: &Collected) {
         let now = self.ctx.clock.now();
         let before = self.facts.clone();
-        let mut next = before.as_deref().cloned().unwrap_or_default();
-        let errors = facts::apply(collected, &mut next);
-        next.collected_at = now;
+        // Parse once: comparing the parsed sets with the old facts lets an unchanged collect
+        // skip cloning the (large) facts, and only the sets that arrived are diffed.
+        let mut errors: Vec<FactsError> = collected
+            .errors
+            .iter()
+            .map(|(&set, err)| FactsError {
+                set,
+                reason: format!("failed on the node: {}: {}", err.code, err.msg),
+            })
+            .collect();
+        let mut parsed = Vec::with_capacity(collected.sets.len());
+        let mut batman = false;
+        for (&set, raw) in &collected.sets {
+            match SetFacts::parse(set, raw) {
+                Ok(parsed_set) => {
+                    batman |= matches!(parsed_set, SetFacts::Batman(_));
+                    parsed.push((set, parsed_set));
+                }
+                Err(err) => errors.push(err),
+            }
+        }
         for set in collected.sets.keys() {
             self.health.sets.remove(set);
         }
@@ -86,23 +119,52 @@ impl<L: NodeLink> NodeActor<L> {
         self.health.stale = false;
         self.health.last_update = Some(now);
         self.stale_from = Instant::now();
-        if collected.sets.contains_key(&Set::Stations)
-            && !self.health.sets.contains_key(&Set::Stations)
-        {
-            self.ctx.roams().seed(self.node, now, &next.stations);
-        }
-        let changed: Vec<_> = match &before {
-            Some(before) => Set::ALL
-                .into_iter()
-                .filter(|&set| differs(set, before, &next))
-                .collect(),
-            None => collected
+        let (next, changed) = if let Some(before) = &before {
+            if parsed
+                .iter()
+                .all(|(_, parsed_set)| same_as(parsed_set, before))
+            {
+                (None, Vec::new())
+            } else {
+                let mut next = (**before).clone();
+                for (_, parsed_set) in parsed {
+                    parsed_set.apply(&mut next);
+                }
+                next.collected_at = now;
+                let mut candidates: BTreeSet<Set> = collected.sets.keys().copied().collect();
+                // Applying batman marks its mesh devices, so Devices may change too.
+                if batman {
+                    candidates.insert(Set::Devices);
+                }
+                let changed: Vec<_> = candidates
+                    .into_iter()
+                    .filter(|&set| differs(set, before, &next))
+                    .collect();
+                (Some(next), changed)
+            }
+        } else {
+            let mut next = NodeFacts::default();
+            for (_, parsed_set) in parsed {
+                parsed_set.apply(&mut next);
+            }
+            next.collected_at = now;
+            let changed = collected
                 .sets
                 .keys()
                 .copied()
                 .filter(|set| !self.health.sets.contains_key(set))
-                .collect(),
+                .collect();
+            (Some(next), changed)
         };
+        let Some(next) = next else {
+            return;
+        };
+        if collected.sets.contains_key(&Set::Stations)
+            && !self.health.sets.contains_key(&Set::Stations)
+            && (before.is_none() || changed.contains(&Set::Stations))
+        {
+            self.ctx.roams().seed(self.node, now, &next.stations);
+        }
         if before.is_some() && changed.is_empty() {
             return;
         }
@@ -209,9 +271,15 @@ impl<L: NodeLink> NodeActor<L> {
             return;
         }
         self.refresh.insert(set);
-        let delay = self.ctx.config.refresh_delay;
-        self.refresh_at
-            .get_or_insert_with(|| Instant::now() + delay);
+        let now = Instant::now();
+        let mut due = now + self.ctx.config.refresh_delay;
+        if let Some(last) = self.last_refresh {
+            due = due.max(last + self.ctx.config.refresh_min_interval);
+        }
+        self.refresh_at = Some(match self.refresh_at {
+            Some(at) => at.min(due),
+            None => due,
+        });
     }
 
     fn on_log(&mut self, mut entries: Vec<LogEntry>, dropped: u64) {
@@ -231,6 +299,29 @@ impl<L: NodeLink> NodeActor<L> {
             entries: entries.into(),
             dropped,
         });
+    }
+}
+
+/// The parsed set leaves `facts` as it is.
+fn same_as(set: &SetFacts, facts: &NodeFacts) -> bool {
+    match set {
+        SetFacts::Batman(meshes) => facts.batman == *meshes,
+        SetFacts::Board(board) => facts.board == **board,
+        SetFacts::Capabilities(capabilities) => facts.capabilities == *capabilities,
+        SetFacts::Config(config) => facts.config == *config,
+        SetFacts::Devices(devices) => facts.devices == *devices,
+        SetFacts::Interfaces(interfaces) => facts.interfaces == *interfaces,
+        SetFacts::Leases { leases, mappings } => {
+            facts.leases == *leases && facts.port_mappings == *mappings
+        }
+        SetFacts::Neighbors { neighbors, fdb } => {
+            facts.neighbors == *neighbors && facts.fdb == *fdb
+        }
+        SetFacts::Phys(phys) => facts.phys == *phys,
+        SetFacts::Radios(radios) => facts.radios == *radios,
+        SetFacts::Services(services) => facts.services == *services,
+        SetFacts::Stations(stations) => facts.stations == *stations,
+        SetFacts::System(system) => facts.system == *system,
     }
 }
 

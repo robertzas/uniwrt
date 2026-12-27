@@ -1,19 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { InterfaceFacts } from "../../api/gen/InterfaceFacts";
-import { client } from "../../test/clients";
 import { summary } from "../../test/fixtures";
 import { edge, house } from "../../test/topology";
 import { graphOf } from "../../viz/topology/graph";
-import {
-  clientsHealth,
-  internetHealth,
-  meshHealth,
-  nodesHealth,
-  scoreSpread,
-  topClients,
-  wanInterfaces,
-  wifiHealth,
-} from "./health";
+import { internetHealth, meshHealth, nodesHealth, wanInterfaces } from "./health";
 
 const gateway = summary(1, "gw", { role: "gateway" });
 const ap = summary(2, "ap");
@@ -47,7 +37,9 @@ describe("the internet's health", () => {
       edge("internet", "node:1", { medium: "wan", b_port: "eth1", traffic: traffic(9e6, 1e6) }),
       edge("internet", "node:1", { medium: "wan", b_port: "wwan0", traffic: traffic(5e6, 5e6) }),
     ];
-    topology.edges[1] = { ...topology.edges[1]!, id: "wwan", up: false };
+    const second = topology.edges[1];
+    if (!second) throw new Error("no second WAN edge");
+    topology.edges[1] = { ...second, id: "wwan", up: false };
     expect(internetHealth([gateway, ap], graphOf(topology))).toEqual({
       state: "online",
       tone: "ok",
@@ -79,51 +71,6 @@ describe("the mesh's health", () => {
     topology.edges.push(edge("node:2", "node:3", { medium: "mesh", up: false }));
     expect(meshHealth(graphOf(topology))).toMatchObject({ links: 2, up: 1, tone: "crit" });
     expect(meshHealth(undefined)).toEqual({ links: 0, up: 0, weakest: null, tone: "neutral" });
-  });
-});
-
-describe("the clients' health", () => {
-  const scored = (mac: string, score: number, extra = {}) => ({
-    ...client(mac, extra),
-    experience: { score, parts: [] },
-  });
-  const wired = (mac: string, rate: number) => {
-    const base = client(mac);
-    return {
-      ...base,
-      connection: base.connection && {
-        ...base.connection,
-        medium: "wired" as const,
-        traffic: traffic(rate, 0),
-      },
-    };
-  };
-
-  it("averages Wi-Fi experience and counts weak signals", () => {
-    const weak = scored("aa:00:00:00:00:02", 40);
-    const clients = [
-      scored("aa:00:00:00:00:01", 90),
-      { ...weak, connection: weak.connection && { ...weak.connection, signal_dbm: -80 } },
-      wired("aa:00:00:00:00:03", 0),
-      scored("aa:00:00:00:00:04", 10, { online: false }),
-    ];
-    expect(wifiHealth(clients)).toEqual({ clients: 2, weak: 1, score: 65, tone: "warn" });
-    expect(clientsHealth(clients)).toEqual({ online: 3, wifi: 2, wired: 1 });
-    expect(scoreSpread(clients)).toEqual({ ok: 1, warn: 0, crit: 1 });
-  });
-
-  it("ranks the clients moving traffic, busiest first", () => {
-    const clients = [
-      wired("aa:00:00:00:00:01", 10),
-      wired("aa:00:00:00:00:02", 0),
-      wired("aa:00:00:00:00:03", 30),
-      { ...wired("aa:00:00:00:00:04", 99), online: false },
-    ];
-    expect(topClients(clients, 5).map((c) => c.mac)).toEqual([
-      "aa:00:00:00:00:03",
-      "aa:00:00:00:00:01",
-    ]);
-    expect(topClients(clients, 1)).toHaveLength(1);
   });
 });
 

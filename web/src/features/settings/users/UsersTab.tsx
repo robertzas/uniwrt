@@ -3,6 +3,7 @@ import { createMemo, createSignal, onSettled, Show, useContext } from "solid-js"
 import type { Account } from "../../../api/gen/Account";
 import { api, errorText } from "../../../lib/api";
 import { formatDateTime, formatDuration } from "../../../lib/format";
+import { createNow } from "../../../lib/now";
 import { SessionContext } from "../../../lib/session";
 import * as strings from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
@@ -42,7 +43,7 @@ function Users() {
   const session = useContext(SessionContext);
   const [users, setUsers] = createSignal<readonly Account[] | undefined>();
   const [failed, setFailed] = createSignal(false);
-  const [now, setNow] = createSignal(Date.now());
+  const now = createNow();
   const [editing, setEditing] = createSignal<Account | "new" | undefined>();
   const [removing, setRemoving] = createSignal<Account | undefined>();
   const [busy, setBusy] = createSignal(false);
@@ -54,7 +55,6 @@ function Users() {
         if (!Array.isArray(answer)) throw new Error("not a user list");
         setUsers(answer);
         setFailed(false);
-        setNow(Date.now());
       })
       .catch(() => {
         if (!signal?.aborted && users() === undefined) setFailed(true);

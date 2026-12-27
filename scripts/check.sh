@@ -50,33 +50,36 @@ elif need 'rust tests' cargo-nextest cargo nextest --version; then
   # Each bench once (D-149): a panic or a broken fixture fails; the timings aren't checked.
   step benches '' cargo test --locked -p uniwrt-engine --bench ingest -p uniwrt-render --bench render \
     -p uniwrt-syslog --bench logs
+  # Regression and demo tests refresh web/src/api/gen (ts-rs); a stale type file fails the check
+  # as it does CI's rust job.
+  step 'generated types' '' bash -c '
+    if [[ -n $(git status --porcelain -- web/src/api/gen) ]]; then
+      git status --short -- web/src/api/gen
+      git diff -- web/src/api/gen
+      echo "::error::web/src/api/gen is stale: run just gen and commit the result"
+      exit 1
+    fi'
 fi
-step 'code map' 'regenerated .*' scripts/gen-map.sh
+step 'code map' '' scripts/gen-map.sh --check
 step 'arch check' '[0-9]+ crates, [0-9]+ web imports' scripts/arch-check.sh
 if need cargo-deny cargo-deny cargo deny --version; then
   step cargo-deny '' cargo deny check
 fi
-step scripts '' bash -c 'scripts/next-version.test.sh && scripts/arch-check.test.sh && scripts/perf.test.sh && scripts/compat.test.sh && scripts/hw-acceptance.test.sh && scripts/package.test.sh && scripts/feed.test.sh'
+step scripts '' bash -c 'scripts/next-version.test.sh && scripts/arch-check.test.sh && scripts/perf.test.sh && scripts/compat.test.sh && scripts/hw-acceptance.test.sh && scripts/package.test.sh && scripts/feed.test.sh && scripts/pins.test.sh && scripts/sbom.test.sh'
 if need web bun bun --version; then
   # The last "N passed" is vitest's test count (after its file count).
   step web '[0-9]+ passed' \
     bash -c 'cd web && bun install --frozen-lockfile && bun run check'
 fi
-# The security scanners of CI's audit job (D-150); osv-scanner is a Go binary that `just setup` doesn't install.
-if command -v zizmor >/dev/null; then
+# The security scanners of CI's audit job (D-150); `just setup` installs the pinned tools.
+if need zizmor zizmor zizmor --version; then
   step zizmor '' zizmor --quiet --format plain .github/
-else
-  skip zizmor 'not installed: run "just setup"; CI runs it'
 fi
-if command -v osv-scanner >/dev/null; then
+if need osv-scanner osv-scanner osv-scanner --version; then
   step osv-scanner '' osv-scanner scan source --lockfile web/bun.lock
-else
-  skip osv-scanner 'not installed; CI runs it'
 fi
-if command -v shellcheck >/dev/null; then
+if need shellcheck shellcheck shellcheck --version; then
   step shellcheck '' shellcheck scripts/*.sh scripts/compat/*.sh scripts/hw-acceptance/*.sh node-agent/speedtest.sh node-agent/txn/txn node-agent/txn/uniwrt-guard node-agent/ztp/first-boot.sh node-agent/ztp/uniwrt-hello node-agent/adoption/lend.sh packaging/openwrt/scripts/*
-else
-  skip shellcheck 'not installed; CI runs it'
 fi
 
 if ((${#failed[@]})); then

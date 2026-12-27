@@ -14,6 +14,8 @@ import { type Flow, iperf3Flows } from "./iperf3";
 import { RUN_TONE, type RunViewState, runSeconds } from "./run";
 
 const t = strings.device.tools;
+/** The newest output lines kept in the DOM; a run's earlier lines stay on the server. */
+const OUTPUT_LINES = 2_000;
 
 /**
  * The run shown: what it runs, how it stands, its output as it streams (kept scrolled to the end
@@ -136,7 +138,7 @@ function Shown(props: {
         {(why) => (
           <p
             role={props.run.state === "failed" ? "alert" : undefined}
-            class="px-4 pb-4 text-crit text-sm"
+            class="px-4 pb-4 text-crit-text text-sm"
           >
             {why()}
           </p>
@@ -150,6 +152,10 @@ function Shown(props: {
 function Lines(props: { run: DiagRun }) {
   const [pane, setPane] = createSignal<HTMLPreElement>();
   let pinned = true;
+  const lines = () => {
+    const all = props.run.lines;
+    return all.length > OUTPUT_LINES ? all.slice(-OUTPUT_LINES) : all;
+  };
   createEffect(
     () => [pane(), props.run.lines.length] as const,
     ([element]) => {
@@ -160,6 +166,11 @@ function Lines(props: { run: DiagRun }) {
     <div class="px-4 pb-4">
       <Show when={props.run.dropped > 0}>
         <p class="pb-1 text-fg-subtle text-xs">{t.output.dropped(props.run.dropped)}</p>
+      </Show>
+      <Show when={props.run.lines.length > OUTPUT_LINES}>
+        <p class="pb-1 text-fg-subtle text-xs">
+          {t.output.showing(lines().length, props.run.lines.length)}
+        </p>
       </Show>
       <pre
         ref={setPane}
@@ -182,8 +193,8 @@ function Lines(props: { run: DiagRun }) {
             </span>
           }
         >
-          <For each={props.run.lines}>
-            {(line) => <div class={{ "text-warn": line.err }}>{line.text || " "}</div>}
+          <For each={lines()}>
+            {(line) => <div class={{ "text-warn-text": line.err }}>{line.text || " "}</div>}
           </For>
         </Show>
       </pre>

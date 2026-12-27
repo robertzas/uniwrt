@@ -170,7 +170,7 @@ function Summary(props: { lists: BlocklistsView; view: SiteView }) {
       <Show when={pending()}>
         {(text) => (
           <p class="flex items-center gap-2 rounded-control border border-info/40 bg-info/10 px-3 py-2 text-sm">
-            <Icon icon={Info} class="size-4 shrink-0 text-info" />
+            <Icon icon={Info} class="size-4 shrink-0 text-info-text" />
             {text()}
           </p>
         )}
@@ -178,7 +178,7 @@ function Summary(props: { lists: BlocklistsView; view: SiteView }) {
       <Show when={cut()}>
         {(text) => (
           <p class="flex items-center gap-2 rounded-control border border-warn/40 bg-warn/10 px-3 py-2 text-sm">
-            <Icon icon={TriangleAlert} class="size-4 shrink-0 text-warn" />
+            <Icon icon={TriangleAlert} class="size-4 shrink-0 text-warn-text" />
             {text()}
           </p>
         )}

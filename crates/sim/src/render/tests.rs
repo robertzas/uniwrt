@@ -46,6 +46,36 @@ fn facts_of(world: &World, node: usize) -> NodeFacts {
 }
 
 #[test]
+fn the_hello_lists_every_op_the_link_answers() {
+    let world = world();
+    let hello = super::hello(&world, 0);
+    let mut ops: Vec<&str> = hello.caps.ops.iter().map(String::as_str).collect();
+    assert_eq!(ops, super::OPS, "sorted as the real agent's hello is");
+    for op in [
+        "ban",
+        "bss",
+        "btm",
+        "collect",
+        "leds",
+        "log_follow",
+        "mtu",
+        "ping",
+        "read_file",
+        "rrm",
+        "scan",
+        "set_interval",
+        "subscribe",
+        "tailscale",
+        "ubus",
+        "unsubscribe",
+    ] {
+        assert!(ops.contains(&op), "{op} in {ops:?}");
+    }
+    ops.sort_unstable();
+    assert_eq!(ops, super::OPS);
+}
+
+#[test]
 fn every_set_of_every_node_parses() {
     let mut world = world();
     for _ in 0..3 {

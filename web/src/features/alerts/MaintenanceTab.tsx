@@ -244,7 +244,7 @@ function ScheduleForm(props: {
               </For>
             </div>
             <Show when={errors().nodes}>
-              {(message) => <p class="text-crit text-xs">{message()}</p>}
+              {(message) => <p class="text-crit-text text-xs">{message()}</p>}
             </Show>
           </Show>
         </div>

@@ -36,7 +36,7 @@ export function RawLine(props: { raw: RawSection }) {
       </For>
       <For each={props.raw.unset}>
         {(name) => (
-          <span class="font-mono text-crit">
+          <span class="font-mono text-crit-text">
             {t.deletes} {name}
           </span>
         )}

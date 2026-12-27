@@ -10,7 +10,7 @@ import { api, errorText } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/format";
 import { LiveContext } from "../../../lib/live";
 import { SessionContext } from "../../../lib/session";
-import { saveSite } from "../../../lib/site";
+import { saveSite, useSite } from "../../../lib/site";
 import { Badge, type Tone } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
@@ -44,10 +44,7 @@ export function UciTab(props: { node: Node }) {
     retry: false,
     staleTime: Number.POSITIVE_INFINITY,
   }));
-  const site = useQuery(() => ({
-    queryKey: ["site", head()],
-    queryFn: ({ signal }) => api.site.get(signal),
-  }));
+  const site = useSite();
   return (
     <Card aria-label={t.label(props.node.name)}>
       <CardHeader
@@ -157,7 +154,7 @@ function Browser(props: { node: Node; read: NodeUci; site: SiteView | undefined;
         <p class="text-fg-muted text-sm">{t.viewer}</p>
       </Show>
       <Show when={managed() && props.site && !fresh()}>
-        <p class="text-sm text-warn" role="status">
+        <p class="text-sm text-warn-text" role="status">
           {t.stale}
         </p>
       </Show>

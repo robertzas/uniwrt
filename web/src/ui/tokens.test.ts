@@ -152,12 +152,28 @@ function grounds(tokens: Map<string, string>, theme: Theme): Map<string, Rgba> {
 }
 
 const text = ["fg", "fg-muted", "fg-subtle", "accent"];
+const statusText = ["ok-text", "warn-text", "crit-text", "info-text"];
 const indicators = [
   "edge-strong",
   ...["ok", "warn", "crit", "info"],
   ...["band-2g", "band-5g", "band-6g"],
   ...["link-1", "link-2", "link-3", "link-4", "link-5"],
 ];
+
+/** Every surface a status-colored text sits on: the base grounds plus tinted status boxes. */
+function statusGrounds(tokens: Map<string, string>, theme: Theme): Map<string, Rgba> {
+  const out = new Map(grounds(tokens, theme));
+  const color = (name: string) => parse(resolve(tokens, token(tokens, `color-${name}`), theme));
+  for (const [name, bg] of [...out]) {
+    for (const tone of ["ok", "warn", "crit", "info"]) {
+      const [r, g, b] = color(tone);
+      for (const alpha of [0.05, 0.08, 0.1, 0.15, 0.25]) {
+        out.set(`${tone}/${alpha} on ${name}`, over([r, g, b, alpha], bg));
+      }
+    }
+  }
+  return out;
+}
 
 describe.each(Object.entries(skins))("%s skin", (_, tokens) => {
   describe.each(["light", "dark"] as const)("%s theme", (theme) => {
@@ -175,6 +191,21 @@ describe.each(Object.entries(skins))("%s skin", (_, tokens) => {
 
     it("text tiers and accent reach 4.5:1 on every ground", () => {
       expect(misses(text, 4.5)).toEqual([]);
+    });
+
+    it("status text reaches 4.5:1 on every ground and its own tinted boxes", () => {
+      const out: string[] = [];
+      const grounds = statusGrounds(tokens, theme);
+      for (const name of statusText) {
+        const tone = name.replace("-text", "");
+        for (const [ground, bg] of grounds) {
+          // A status text is used on plain surfaces and on tinted grounds of its own tone.
+          if (ground.includes("/") && !ground.startsWith(`${tone}/`)) continue;
+          const ratio = contrast(color(name), bg);
+          if (ratio < 4.5) out.push(`${name} on ${ground}: ${ratio.toFixed(2)}`);
+        }
+      }
+      expect(out).toEqual([]);
     });
 
     it("indicators and control outlines reach 3:1 on every ground", () => {

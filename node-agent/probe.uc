@@ -24,6 +24,7 @@ const RESOLV = ["/tmp/resolv.conf.d/resolv.conf.auto", "/tmp/resolv.conf.auto"];
 const DNS_TIMEOUT_MS = 3000;
 const HTTP_TIMEOUT_S = 5;
 const RTF_REJECT = 0x0200;
+const MAX_COUNT = 60;
 
 // The IPv4 default route's gateway, from /proc/net/route (little-endian hex).
 function routes() {
@@ -76,11 +77,17 @@ function ping_result(key, count, out) {
 
 // Starts the pings in the background (the lookups and fetches run meanwhile); `finish` waits
 // for them and reads what they found. Only constants and the agent's own path reach the shell.
+// A value that is a plain command argument, not an option or shell/word text.
+function target_ok(value) {
+	return type(value) == "string" && length(value) && substr(value, 0, 1) != "-" &&
+		!match(value, /[[:space:]'"\\]/);
+}
+
 function start_pings(spec, hop) {
 	let count = spec.count ?? 10, keys = [], hosts = [], early = [];
 	for (let target in spec.icmp ?? []) {
 		let host = target.host ?? hop;
-		if (host == null || match(host, /[[:space:]'"\\]/)) {
+		if (!target_ok(host)) {
 			push(early, { key: target.key, sent: 0, rtt_ms: [], error: host == null ? "no first hop" : "bad host" });
 			continue;
 		}
@@ -124,7 +131,7 @@ function upstreams() {
 		let servers = [];
 		for (let line in split(text, "\n")) {
 			let m = match(trim(line), /^nameserver\s+(\S+)$/);
-			if (m && index(servers, m[1]) < 0)
+			if (m && target_ok(m[1]) && index(servers, m[1]) < 0)
 				push(servers, m[1]);
 		}
 		return servers;
@@ -153,6 +160,11 @@ function looked_up(ok, out) {
 function lookups(spec) {
 	let results = [];
 	for (let target in spec.dns ?? []) {
+		if (!target_ok(target.name) ||
+		    (target.server != null && target.server != "upstreams" && !target_ok(target.server))) {
+			push(results, { key: target.key, sent: 0, rtt_ms: [], error: "bad name or server" });
+			continue;
+		}
 		let servers = target.server == "upstreams" ? upstreams() : [target.server ?? "127.0.0.1"];
 		if (target.server == "upstreams" && !length(servers))
 			push(results, { key: target.key, sent: 0, rtt_ms: [], error: "no upstream servers" });
@@ -167,6 +179,10 @@ function lookups(spec) {
 function fetches(spec) {
 	let results = [];
 	for (let target in spec.http ?? []) {
+		if (!target_ok(target.url)) {
+			push(results, { key: target.key, sent: 0, rtt_ms: [], error: "bad url" });
+			continue;
+		}
 		let argv = ["uclient-fetch", "-q", "-O", "/dev/null", "-T", sprintf("%d", HTTP_TIMEOUT_S), "--", target.url];
 		push(results, timed(target.key, argv, (HTTP_TIMEOUT_S + 2) * 1000, (ok) => ok.code == 0));
 	}
@@ -184,6 +200,12 @@ if (type(spec) != "object") {
 	warn("usage: probe.uc <spec as JSON>\n");
 	exit(2);
 }
+let count = spec.count ?? 10;
+if (type(count) != "int" || count < 1 || count > MAX_COUNT) {
+	warn(`count must be an integer from 1 to ${MAX_COUNT}\n`);
+	exit(2);
+}
+spec.count = count;
 fs.mkdir("/var/run/uniwrt", 0o700);
 fs.mkdir(RUN, 0o700);
 let out = routes();

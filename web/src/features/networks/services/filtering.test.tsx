@@ -9,7 +9,7 @@ import type { SiteSave } from "../../../api/gen/SiteSave";
 import { createAppRouter } from "../../../app/routes";
 import { Shell } from "../../../app/Shell";
 import { blocklistsView, dnsStats } from "../../../test/blocklists";
-import { detail, facts, summary } from "../../../test/fixtures";
+import { facts, summary } from "../../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../../test/providers";
 import { revisionMeta, siteConfig, siteView } from "../../../test/site";
 
@@ -79,7 +79,14 @@ beforeEach(() => {
         return Response.json(lists, { status: 202 });
       }
       if (url.startsWith("/api/v1/services/dns/stats")) return Response.json(dnsStats());
-      if (url === "/api/v1/nodes/1") return Response.json(detail(facts(1)));
+      if (url === "/api/v1/nodes/1/facts?sets=leases,services") {
+        const f = facts(1);
+        return Response.json({
+          collected_at: f.collected_at,
+          leases: f.leases,
+          services: f.services,
+        });
+      }
       return Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" });
     }),
   );

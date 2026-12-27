@@ -16,6 +16,7 @@
 # The watcher gives the port back once <seconds> have passed (unless kept), or once the link
 # has been down for DOWN seconds: a node's own reload may bounce it for a moment.
 
+umask 077
 DOWN=10
 POLL=2
 SEGMENT=uw_adopt
@@ -73,6 +74,7 @@ lend)
 	}
 	case $seconds in '' | *[!0-9]*) echo "bad seconds" >&2 && exit 2 ;; esac
 	mkdir -p "$STATE"
+	chmod 700 "$STATE"
 	if [ -f "$STATE/$port" ]; then
 		echo busy
 		exit 0
@@ -96,8 +98,12 @@ lend)
 	done
 	logger -t uniwrt "the adoption port $port is lent to $interface for $seconds s"
 	# The watcher runs this script again (the controller writes it to $STATE) in a session of its
-	# own, which outlives the login that started it.
-	setsid sh "$0" watch "$port" "$interface" </dev/null >/dev/null 2>&1 &
+	# own where setsid exists, which outlives the login that started it.
+	if command -v setsid >/dev/null 2>&1; then
+		setsid sh "$0" watch "$port" "$interface" </dev/null >/dev/null 2>&1 &
+	else
+		sh "$0" watch "$port" "$interface" </dev/null >/dev/null 2>&1 &
+	fi
 	echo lent
 	;;
 watch)

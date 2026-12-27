@@ -76,7 +76,7 @@ export function BackupsTab(props: { admin: boolean }) {
                     role="alert"
                     class="flex items-start gap-2 rounded-control border border-warn/40 bg-warn/10 px-3 py-2 text-fg text-sm"
                   >
-                    <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-warn" />
+                    <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-warn-text" />
                     {props.admin ? t.noPassphrase : t.noPassphraseViewer}
                   </p>
                 </Show>
@@ -86,7 +86,7 @@ export function BackupsTab(props: { admin: boolean }) {
                       when={last().error}
                       fallback={
                         <p class="flex items-center gap-2 text-fg-muted text-sm">
-                          <Icon icon={CircleCheck} class="size-4 shrink-0 text-ok" />
+                          <Icon icon={CircleCheck} class="size-4 shrink-0 text-ok-text" />
                           {t.lastOk(formatDateTime(last().at))}
                         </p>
                       }
@@ -96,7 +96,7 @@ export function BackupsTab(props: { admin: boolean }) {
                           role="alert"
                           class="flex items-start gap-2 rounded-control border border-crit/40 bg-crit/10 px-3 py-2 text-fg text-sm"
                         >
-                          <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-crit" />
+                          <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-crit-text" />
                           <span>
                             <span class="font-medium">
                               {t.lastFailed(formatDateTime(last().at))}

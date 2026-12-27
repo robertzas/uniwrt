@@ -8,7 +8,8 @@
 //!   roam), [`Book::prune`] forgets clients long gone (never named or blocked ones); each
 //!   returns its [`Changes`]. [`Book::clients`] and
 //!   [`Book::detail`] read it. A client now is a [`Client`] (identity, [`Connection`],
-//!   [`Experience`]); its recent history is [`ClientSample`]s. [`vendor`] names the
+//!   [`Experience`]); its recent history is [`ClientSample`]s, capped and coarsened as it
+//!   grows and cleared when the client goes offline. [`vendor`] names the
 //!   organization a MAC address is assigned to; [`classify`] guesses a [`ClientKind`].
 //!   [`doctor::diagnose`] is the Connection Doctor (D-144): one client's timeline over a span
 //!   (its events, the DHCP and Wi-Fi log lines naming it, its failed DNS queries) and the

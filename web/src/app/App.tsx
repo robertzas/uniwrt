@@ -5,10 +5,12 @@ import type { UserInfo } from "../api/gen/UserInfo";
 import { AuthFrame, SignIn } from "../features/auth/SignIn";
 import { api, onSessionEnded } from "../lib/api";
 import { createLive, LiveContext } from "../lib/live";
+import { shouldRetry } from "../lib/query";
 import { type Session, SessionContext } from "../lib/session";
 import * as strings from "../lib/strings";
 import { LiveSocket } from "../lib/ws";
 import { Button } from "../ui/Button";
+import { Toaster } from "../ui/Toast";
 import { createAppRouter, SETUP_PATH } from "./routes";
 import { Shell } from "./Shell";
 
@@ -23,11 +25,12 @@ const SetupRestore = lazy(() =>
 
 export function App() {
   const queryClient = new QueryClient({
-    defaultOptions: { queries: { staleTime: 10_000 } },
+    defaultOptions: { queries: { staleTime: 10_000, retry: shouldRetry } },
   });
   return (
     <QueryClientProvider client={queryClient}>
       <Gate />
+      <Toaster />
     </QueryClientProvider>
   );
 }

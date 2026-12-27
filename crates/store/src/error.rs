@@ -26,12 +26,38 @@ pub enum Error {
     NoWal { path: PathBuf, mode: String },
     #[error(
         "the database schema is at version {found}, newer than this uniwrt knows ({supported}); \
-         run a newer uniwrt"
+         run a newer uniwrt{}",
+        snapshot.as_ref().map_or_else(String::new, |path| format!(
+            " (pre-migration snapshots are kept at {})", path.display()
+        ))
     )]
-    TooNew { found: i64, supported: usize },
+    TooNew {
+        found: i64,
+        supported: usize,
+        snapshot: Option<PathBuf>,
+    },
+    #[error(
+        "the database {} failed its integrity check: {detail}; restore the latest controller \
+         backup or a pre-migration snapshot{}",
+        path.display(),
+        snapshot.as_ref().map_or_else(String::new, |dir| format!(
+            " from {}", dir.display()
+        ))
+    )]
+    Corrupt {
+        path: PathBuf,
+        detail: String,
+        snapshot: Option<PathBuf>,
+    },
     #[error("database migration {name} failed")]
     Migration {
         name: &'static str,
+        #[source]
+        source: rusqlite::Error,
+    },
+    #[error("cannot take a pre-migration snapshot at {}", path.display())]
+    Snapshot {
+        path: PathBuf,
         #[source]
         source: rusqlite::Error,
     },
@@ -63,6 +89,10 @@ pub enum Error {
     WrongMasterKey { unreadable: usize, total: usize },
     #[error("secret {name} cannot be opened: it was altered or sealed under another key")]
     Unseal { name: String },
+    #[error("the vault must be opened before reading or storing sealed configuration")]
+    VaultLocked,
+    #[error("cannot open the staged restore's sealed key: {0}")]
+    StagedKey(String),
     #[error("secret {name} is sealed with {alg}, which this uniwrt does not know")]
     UnknownSeal { name: String, alg: String },
     #[error("cannot seal secret {name}")]

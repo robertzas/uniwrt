@@ -27,7 +27,7 @@ use uniwrt_model::{
 use uniwrt_node::NodeLink;
 use uniwrt_store::AlertRepo;
 
-use crate::{Engine, Event, engine::Context};
+use crate::{ClockGuard, Engine, Event, engine::Context};
 
 #[derive(Debug, Clone, Copy)]
 pub struct AlertsConfig {
@@ -37,6 +37,8 @@ pub struct AlertsConfig {
     /// Resolved alerts are kept this long.
     pub retention: Duration,
     pub prune_every: Duration,
+    /// Pruning is skipped while the controller's clock is outside this window.
+    pub clock_guard: ClockGuard,
 }
 
 impl Default for AlertsConfig {
@@ -46,6 +48,7 @@ impl Default for AlertsConfig {
             tick_every: Duration::from_secs(5),
             retention: Duration::from_hours(90 * 24),
             prune_every: Duration::from_hours(1),
+            clock_guard: ClockGuard::default(),
         }
     }
 }
@@ -207,9 +210,13 @@ impl<S: AlertRepo> Task<S> {
                     self.evaluator.tick(now)
                 }
                 _ = prune.tick() => {
-                    let before = self.now().saturating_sub(config.retention);
-                    if let Err(err) = self.repo.prune_alerts(before).await {
-                        warn!(%err, "cannot prune the alerts");
+                    let now = self.now();
+                    if let Some(before) = config.clock_guard.prune_before(now, config.retention) {
+                        if let Err(err) = self.repo.prune_alerts(before).await {
+                            warn!(%err, "cannot prune the alerts");
+                        }
+                    } else {
+                        warn!(%now, "clock is implausible; skipping the alerts prune");
                     }
                     Vec::new()
                 }

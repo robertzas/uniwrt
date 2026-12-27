@@ -10,17 +10,18 @@
 
 use std::{collections::HashMap, net::IpAddr, time::Duration};
 
-use axum::{
-    Json,
-    extract::{Query, State, rejection::QueryRejection},
-};
+use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uniwrt_core::{MacAddr, Timestamp};
 use uniwrt_model::dns_queries::{DnsHourTotal, DnsQuery, DomainCount, Outcome};
 use uniwrt_store::{DnsClient, DnsQueryFilter, DnsQueryRepo as _};
 
-use crate::{Api, ApiError, ApiResult, CurrentUser};
+use crate::{
+    Api, ApiError, ApiResult, CurrentUser,
+    extract::ApiQuery,
+    pagination::{self, fetch_limit, page},
+};
 
 /// The span of the statistics' totals.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, TS)]
@@ -112,9 +113,8 @@ const MAX_LIMIT: usize = 1_000;
 pub(crate) async fn stats(
     State(api): State<Api>,
     _: CurrentUser,
-    query: Result<Query<StatsQuery>, QueryRejection>,
+    ApiQuery(StatsQuery { range }): ApiQuery<StatsQuery>,
 ) -> ApiResult<Json<DnsStats>> {
-    let Query(StatsQuery { range }) = query.map_err(|err| ApiError::BadRequest(err.body_text()))?;
     let now = api.now();
     let since = now.saturating_sub(range.span());
     let domains_since = now.saturating_sub(DOMAINS_SPAN);
@@ -155,15 +155,9 @@ pub(crate) async fn stats(
 pub(crate) async fn queries(
     State(api): State<Api>,
     _: CurrentUser,
-    query: Result<Query<QueriesQuery>, QueryRejection>,
+    ApiQuery(query): ApiQuery<QueriesQuery>,
 ) -> ApiResult<Json<DnsQueryPage>> {
-    let Query(query) = query.map_err(|err| ApiError::BadRequest(err.body_text()))?;
-    let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ApiError::BadRequest(format!(
-            "`limit` is from 1 to {MAX_LIMIT}"
-        )));
-    }
+    let limit = pagination::limit(query.limit, DEFAULT_LIMIT, MAX_LIMIT)?;
     let filter = DnsQueryFilter {
         since: None,
         client: query.client.as_deref().map(client).transpose()?,
@@ -171,11 +165,13 @@ pub(crate) async fn queries(
         domain: query.domain.map(|text| text.trim().to_ascii_lowercase()),
     };
     let before = query.before.as_deref().map(cursor).transpose()?;
-    let rows = api.store().dns_queries(filter, before, limit).await?;
-    let next = (rows.len() == limit)
-        .then(|| rows.last())
-        .flatten()
-        .map(|(id, last)| format!("{}:{id}", last.at.as_unix_ms()));
+    let rows = api
+        .store()
+        .dns_queries(filter, before, fetch_limit(limit))
+        .await?;
+    let (rows, next) = page(rows, limit, |(id, last)| {
+        format!("{}:{id}", last.at.as_unix_ms())
+    });
     let queries = rows.into_iter().map(|(_, query)| query).collect();
     Ok(Json(DnsQueryPage { queries, next }))
 }

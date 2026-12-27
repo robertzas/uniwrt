@@ -37,7 +37,7 @@ use self::{
     dns::Feed,
     source::{Key, NodeLog},
 };
-use crate::{Engine, Event, engine::Context};
+use crate::{ClockGuard, Engine, Event, engine::Context};
 
 #[derive(Debug, Clone, Copy)]
 pub struct LogsConfig {
@@ -50,6 +50,8 @@ pub struct LogsConfig {
     pub prune_every: Duration,
     /// How long a node's syslog over UDP may be quiet before its agent follows the log again.
     pub syslog_quiet: Duration,
+    /// Pruning is skipped while the controller's clock is outside this window.
+    pub clock_guard: ClockGuard,
     pub dns: DnsStatsConfig,
 }
 
@@ -62,6 +64,7 @@ impl Default for LogsConfig {
             max_bytes: 1 << 30,
             prune_every: Duration::from_mins(15),
             syslog_quiet: Duration::from_mins(10),
+            clock_guard: ClockGuard::default(),
             dns: DnsStatsConfig::default(),
         }
     }
@@ -98,6 +101,7 @@ impl LogRecorder {
             config,
             nodes: BTreeMap::new(),
             peers: Peers::default(),
+            connections: HashMap::new(),
             pending: Vec::new(),
         };
         for (node, _) in engine.all() {
@@ -132,6 +136,8 @@ struct Intake<L: NodeLink> {
     config: LogsConfig,
     nodes: BTreeMap<NodeId, NodeLog>,
     peers: Peers,
+    /// The open TCP connections of each sender address, by connection id.
+    connections: HashMap<IpAddr, HashSet<u64>>,
     pending: Vec<NewLog>,
 }
 
@@ -260,8 +266,12 @@ impl<L: NodeLink> Intake<L> {
                 peer,
                 at,
                 tcp,
+                connection,
                 message,
             } => {
+                if tcp && let Some(connection) = connection {
+                    self.connections.entry(peer).or_default().insert(connection);
+                }
                 let now = Instant::now();
                 let node = self
                     .peers
@@ -293,7 +303,23 @@ impl<L: NodeLink> Intake<L> {
                         .push(annotated_at(Some(node), None, at, message.entry));
                 }
             }
-            Received::Closed { peer } => {
+            Received::Closed { peer, connection } => {
+                let empty = match self.connections.get_mut(&peer) {
+                    Some(open) => {
+                        open.remove(&connection);
+                        if open.is_empty() {
+                            self.connections.remove(&peer);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    None => true,
+                };
+                // Another TCP connection from the same sender may still be delivering its log.
+                if !empty {
+                    return;
+                }
                 let Some(node) = self.peers.node(&self.engine, peer) else {
                     return;
                 };
@@ -445,7 +471,11 @@ async fn upkeep<S: LogRepo>(
     loop {
         tokio::select! {
             _ = prune.tick() => {
-                let before = ctx.clock.now().saturating_sub(config.retention);
+                let now = ctx.clock.now();
+                let Some(before) = config.clock_guard.prune_before(now, config.retention) else {
+                    warn!(%now, "clock is implausible; skipping the logs prune");
+                    continue;
+                };
                 let limits = LogsPrune { before, max_bytes: config.max_bytes };
                 for _ in 0..PRUNES_PER_ROUND {
                     match repo.prune_logs(limits).await {

@@ -14,18 +14,17 @@
 //!
 //! Every admin action is audited (`backup`). The upload is limited to [`MAX_UPLOAD_BYTES`].
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use axum::{
     Json,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse as _, Response},
 };
-use http_body_util::BodyExt as _;
 use serde::Deserialize;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncReadExt as _;
 use ts_rs::TS;
 use uniwrt_model::{
     controller_backup::{
@@ -40,10 +39,24 @@ use uniwrt_store::{
 };
 use zeroize::Zeroizing;
 
-use crate::{Api, ApiError, ApiResult, Client, CurrentUser, auth::setup::SetupState};
+mod upload;
+use upload::{UploadError, receive_upload};
+
+use crate::{
+    Api, ApiError, ApiResult, Client, CurrentUser, auth::setup::SetupState, extract::ApiPath,
+};
 
 /// The largest backup an upload takes.
 pub const MAX_UPLOAD_BYTES: u64 = 8 << 30;
+
+/// Left free after a controller backup or a restore preflight.
+const RESERVE_BYTES: u64 = 16 << 20;
+/// A backup unpacks to roughly a few times its compressed size; used to preflight a restore.
+const RESTORE_EXPANSION_FACTOR: u64 = 3;
+
+/// Free bytes on the filesystem holding a path, if the server can tell (`None` skips the
+/// preflight).
+pub type FreeBytes = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 
 /// What the server gives the API (D-129).
 pub struct BackupConfig {
@@ -52,6 +65,9 @@ pub struct BackupConfig {
     pub staging: Staging,
     /// Stops the controller so that it restarts (under the launcher, or the container's policy).
     pub restart: Arc<dyn Fn() + Send + Sync>,
+    /// Free bytes on the filesystem holding a path, if the server can tell (`None` skips the
+    /// preflight).
+    pub free_bytes: Option<FreeBytes>,
 }
 
 /// [`BackupConfig`], with one restore step at a time.
@@ -135,7 +151,7 @@ async fn audit(api: &Api, user: Option<&User>, client: &Client, detail: String) 
 
 pub(crate) async fn status(
     State(api): State<Api>,
-    _user: CurrentUser,
+    user: CurrentUser,
 ) -> ApiResult<Json<ControllerBackupStatus>> {
     let backups = api.controller_backups()?;
     let dirs = &backups.config.backups;
@@ -144,7 +160,7 @@ pub(crate) async fn status(
         .setting(BackupOutcome::KEY)
         .await?
         .and_then(|value| serde_json::from_value(value).ok());
-    Ok(Json(ControllerBackupStatus {
+    let status = ControllerBackupStatus {
         passphrase_set: api.vault()?.secret(PASSPHRASE_SECRET).await?.is_some(),
         dir: dirs.dir().display().to_string(),
         extra_dir: dirs.extra().map(|dir| dir.display().to_string()),
@@ -153,7 +169,30 @@ pub(crate) async fn status(
         last,
         restore: backups.config.staging.state().await,
         at_min: AT_MIN,
-    }))
+    };
+    let status = if user.user.role == Role::Admin {
+        status
+    } else {
+        redact_for_viewer(status)
+    };
+    Ok(Json(status))
+}
+
+/// Viewers may see what backups exist and how the last went, but not the controller's filesystem
+/// paths or the error text (which can name paths and internal details). The shape stays the same
+/// so the UI keeps working: the strings are placeholders and a failure stays a failure.
+fn redact_for_viewer(status: ControllerBackupStatus) -> ControllerBackupStatus {
+    ControllerBackupStatus {
+        dir: "the controller's data directory".to_owned(),
+        extra_dir: status.extra_dir.map(|_| "a private location".to_owned()),
+        last: status.last.map(|last| BackupOutcome {
+            at: last.at,
+            error: last
+                .error
+                .map(|_| "The backup failed; see the controller's log".to_owned()),
+        }),
+        ..status
+    }
 }
 
 pub(crate) async fn back_up(
@@ -164,11 +203,14 @@ pub(crate) async fn back_up(
     let user = user.user;
     admin(&user, "back up the controller")?;
     let dirs = api.controller_backups()?.config.backups.clone();
+    let free = api.controller_backups()?.config.free_bytes.clone();
     let (store, vault, version) = (
         api.store().clone(),
         api.vault()?.clone(),
         api.build().version,
     );
+    let need = backup_need(store.path()).saturating_add(RESERVE_BYTES);
+    preflight(free.as_ref(), dirs.dir(), need, "a controller backup")?;
     let taken = dirs
         .run(&store, &vault, version)
         .await
@@ -227,7 +269,7 @@ pub(crate) async fn download(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(name): Path<String>,
+    ApiPath(name): ApiPath<String>,
 ) -> ApiResult<Response> {
     let user = user.user;
     admin(&user, "download controller backups")?;
@@ -287,43 +329,140 @@ pub(crate) async fn upload(
     let backups = api.controller_backups()?;
     let user = restorer(&api, &headers).await?;
     let _one = backups.restoring.try_lock().map_err(|_| busy())?;
-    let staging = &backups.config.staging;
-    staging.discard().await;
-    let path = staging.upload_path()?;
-    let part = path.with_extension("age.part");
-    let written = async {
-        let mut file = tokio::fs::File::create(&part).await?;
-        let mut body = body;
-        while let Some(frame) = body.frame().await {
-            let frame = frame.map_err(std::io::Error::other)?;
-            if let Ok(data) = frame.into_data() {
-                file.write_all(&data).await?;
-            }
-        }
-        file.sync_all().await?;
-        tokio::fs::rename(&part, &path).await
+    let declared = match headers.get(header::CONTENT_LENGTH) {
+        Some(value) => Some(
+            value
+                .to_str()
+                .ok()
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .ok_or_else(|| {
+                    ApiError::BadRequest("Content-Length is not a number of bytes".to_owned())
+                })?,
+        ),
+        None => None,
+    };
+    if let Some(declared) = declared
+        && declared > MAX_UPLOAD_BYTES
+    {
+        return Err(too_large());
     }
-    .await;
-    if let Err(err) = written {
+    let staging = &backups.config.staging;
+    let upload_path = staging.upload_path()?;
+    let available = free_on(backups.config.free_bytes.as_ref(), &upload_path);
+    let max = match available {
+        Some(free) => {
+            let usable = free.saturating_sub(RESERVE_BYTES);
+            if usable == 0 {
+                return Err(no_room("a controller restore upload", free, RESERVE_BYTES));
+            }
+            let cap = MAX_UPLOAD_BYTES.min(usable);
+            if let Some(declared) = declared
+                && declared > cap
+            {
+                return Err(no_room(
+                    &format!("the restore upload ({} MiB)", declared.div_ceil(1 << 20)),
+                    free,
+                    declared.saturating_add(RESERVE_BYTES),
+                ));
+            }
+            cap
+        }
+        None => MAX_UPLOAD_BYTES,
+    };
+    staging.discard().await;
+    let path = upload_path;
+    let part = path.with_extension("age.part");
+    let written = match receive_upload(body, &part, max, declared).await {
+        Ok(written) => written,
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(match err {
+                UploadError::TooLarge if max < MAX_UPLOAD_BYTES => ApiError::InsufficientStorage(
+                    "The controller's storage filled before the restore upload finished. Free some \
+                     room there and upload it again"
+                        .to_owned(),
+                ),
+                UploadError::TooLarge => too_large(),
+                UploadError::Mismatch { declared, actual } => ApiError::BadRequest(format!(
+                    "The backup's Content-Length is {declared} bytes, but {actual} arrived"
+                )),
+                UploadError::Io(err) => ApiError::Internal(format!(
+                    "cannot write the restore upload to {}: {err}",
+                    part.display()
+                )),
+                UploadError::Incomplete(err) => ApiError::BadRequest(format!(
+                    "The backup didn't arrive whole (at most {} GiB): {err}",
+                    MAX_UPLOAD_BYTES >> 30
+                )),
+            });
+        }
+    };
+    if let Err(err) = tokio::fs::rename(&part, &path).await {
         let _ = tokio::fs::remove_file(&part).await;
-        return Err(ApiError::BadRequest(format!(
-            "The backup didn't arrive whole (at most {} GiB): {err}",
-            MAX_UPLOAD_BYTES >> 30
+        return Err(ApiError::Internal(format!(
+            "cannot keep the restore upload at {}: {err}",
+            path.display()
         )));
     }
     let state = staging.state().await;
-    let size = match &state {
-        RestoreState::Uploaded { size_bytes } => *size_bytes,
-        _ => 0,
-    };
     audit(
         &api,
         user.as_ref(),
         &client,
-        format!("uploaded a controller backup to restore ({size} bytes)"),
+        format!("uploaded a controller backup to restore ({written} bytes)"),
     )
     .await?;
     Ok((StatusCode::CREATED, Json(state)))
+}
+
+fn too_large() -> ApiError {
+    ApiError::PayloadTooLarge(format!(
+        "A controller backup is at most {} GiB",
+        MAX_UPLOAD_BYTES >> 30
+    ))
+}
+
+/// The database and its WAL file, doubled for the encrypted copy.
+fn backup_need(db: &Path) -> u64 {
+    let mut size = 0u64;
+    for path in [db.to_path_buf(), with_suffix(db, "-wal")] {
+        if let Ok(meta) = std::fs::metadata(path)
+            && meta.is_file()
+        {
+            size = size.saturating_add(meta.len());
+        }
+    }
+    size.saturating_mul(2)
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    std::path::PathBuf::from(name)
+}
+
+fn free_on(free_bytes: Option<&FreeBytes>, path: &Path) -> Option<u64> {
+    free_bytes.and_then(|free| free(path))
+}
+
+/// Refuses with 507 when the filesystem holding `path` has less than `need` bytes free.
+fn preflight(free_bytes: Option<&FreeBytes>, path: &Path, need: u64, what: &str) -> ApiResult<()> {
+    let Some(free) = free_on(free_bytes, path) else {
+        return Ok(());
+    };
+    if free >= need {
+        return Ok(());
+    }
+    Err(no_room(what, free, need))
+}
+
+fn no_room(what: &str, free: u64, need: u64) -> ApiError {
+    ApiError::InsufficientStorage(format!(
+        "The controller's storage has {} MiB free, and {what} needs about {} MiB (with 16 MiB \
+         to spare). Free some room there",
+        free >> 20,
+        need.div_ceil(1 << 20)
+    ))
 }
 
 pub(crate) async fn unlock(
@@ -338,9 +477,19 @@ pub(crate) async fn unlock(
     let passphrase = Zeroizing::new(body.passphrase);
     let _one = backups.restoring.try_lock().map_err(|_| busy())?;
     let staging = &backups.config.staging;
-    if !matches!(staging.state().await, RestoreState::Uploaded { .. }) {
+    let RestoreState::Uploaded { size_bytes } = staging.state().await else {
         return Err(ApiError::Conflict("Upload a backup first".to_owned()));
-    }
+    };
+    let need = size_bytes
+        .saturating_mul(RESTORE_EXPANSION_FACTOR)
+        .saturating_add(RESERVE_BYTES);
+    let upload_path = staging.upload_path()?;
+    preflight(
+        backups.config.free_bytes.as_ref(),
+        &upload_path,
+        need,
+        "unlocking this restore",
+    )?;
     let manifest = staging
         .unlock(passphrase.as_bytes())
         .await

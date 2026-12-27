@@ -229,7 +229,7 @@ function JobRow(props: { job: Job; label: string }) {
         <Switch>
           <Match when={props.job.state === "succeeded"}>
             <span class="flex shrink-0 items-center gap-1 text-fg text-xs">
-              <Icon icon={CircleCheck} class="size-3.5 text-ok" />
+              <Icon icon={CircleCheck} class="size-3.5 text-ok-text" />
               {strings.job.stepState.done}
             </span>
           </Match>

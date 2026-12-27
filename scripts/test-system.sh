@@ -26,12 +26,15 @@
 #        scripts/test-system.sh up <release> | down  starts the topology, or removes it
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The pinned OpenWrt images (scripts/pins.sh).
+# shellcheck source=scripts/pins.sh
+source scripts/pins.sh
 
 # The releases in the test matrix (TESTING.md); pinned, so a run is reproducible. CI runs one
 # job per release: keep the `system` job's matrix in .github/workflows/ci.yml in line.
-RELEASES=(24.10.8 25.12.6)
+RELEASES=("${OPENWRT_RELEASES[@]}")
 ROLES=(isp gw ap fac)
-HELPER_IMAGE=openwrt/rootfs:x86-64-25.12.6
+HELPER_IMAGE=$(openwrt_image 25.12.6)
 ENV_FILE=target/system.env
 
 host_root() {
@@ -54,10 +57,13 @@ modules() {
   # The wired backhaul's apply (crates/system/tests/apply/backhaul.rs) needs batman-adv; the
   # hwsim lab unloads it on `down` only if its `up` loaded it.
   [[ -d /sys/module/batman_adv ]] || host_root "modprobe batman-adv" 2>/dev/null || LACKS+=(batman-adv)
-  # cake and ifb (SQM's ingress) may be missing from a CI kernel's modules: their test skips
-  # there too.
+  # cake and ifb (SQM's ingress) may be missing from a local kernel's modules: their test skips
+  # there too. CI fails instead (the `system` job installs linux-modules-extra and modprobes
+  # them), so a missing module can't let the SQM test pass by skipping.
   for module in sch_cake ifb; do
-    [[ -d /sys/module/$module ]] || host_root "modprobe $module" 2>/dev/null || OPTIONAL+=("$module")
+    if [[ ! -d /sys/module/$module ]] && ! host_root "modprobe $module" 2>/dev/null; then
+      if [[ -n ${CI:-} ]]; then LACKS+=("$module"); else OPTIONAL+=("$module"); fi
+    fi
   done
 }
 
@@ -74,7 +80,7 @@ nftables() {
 }
 
 image() {
-  docker build -q -f scripts/system-node.Dockerfile --build-arg "IMAGE=openwrt/rootfs:x86-64-$1" \
+  docker build -q -f scripts/system-node.Dockerfile --build-arg "IMAGE=$(openwrt_image "$1")" \
     -t "uniwrt-system-node:$1" scripts >/dev/null
 }
 

@@ -10,6 +10,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
 use tokio::{
@@ -24,7 +25,7 @@ use uniwrt_model::{
     node::{Node, NodeMode},
 };
 use uniwrt_node::{ControllerKey, HostKey, pkg::via::Via};
-use uniwrt_store::{JobRepo as _, NodeRepo as _, Store, Vault};
+use uniwrt_store::{AuditRepo as _, JobRepo as _, NodeRepo as _, RevisionRepo as _, Store, Vault};
 
 use crate::{
     BoxFuture, Dial, Error, Result, apply, discovery::Discovery, manage, progress::Progress,
@@ -89,6 +90,8 @@ pub(crate) struct Shared {
     discovery: Discovery,
     updates: broadcast::Sender<Arc<Job>>,
     running: Mutex<Running>,
+    /// Background bounded-retention task, stopped with the runner.
+    retention: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// The jobs running now and the targets they hold.
@@ -162,6 +165,32 @@ impl Shared {
     }
 }
 
+/// Bounded retention of history: keeps revisions, the audit log and finished jobs bounded (the
+/// defaults are [`uniwrt_store::REVISIONS_KEPT`], [`uniwrt_store::AUDIT_KEPT`] and
+/// [`uniwrt_store::JOBS_KEPT`]).
+async fn prune_history(store: &Store) {
+    for (what, deleted) in [
+        (
+            "revisions",
+            store.prune_revisions(uniwrt_store::REVISIONS_KEPT).await,
+        ),
+        (
+            "audit entries",
+            store.prune_audit(uniwrt_store::AUDIT_KEPT).await,
+        ),
+        (
+            "finished jobs",
+            store.prune_jobs(uniwrt_store::JOBS_KEPT).await,
+        ),
+    ] {
+        match deleted {
+            Ok(0) => {}
+            Ok(deleted) => info!(deleted, "pruned old {what}"),
+            Err(err) => warn!(%err, "cannot prune old {what}"),
+        }
+    }
+}
+
 impl Jobs {
     /// Fails the jobs that a stop interrupted, then accepts new ones.
     pub async fn start(config: JobsConfig) -> Result<Self> {
@@ -176,6 +205,7 @@ impl Jobs {
         if interrupted > 0 {
             warn!(interrupted, "jobs were interrupted by the last stop");
         }
+        prune_history(&config.store).await;
         let jobs = Self {
             shared: Arc::new(Shared {
                 store: config.store,
@@ -191,8 +221,22 @@ impl Jobs {
                 timing,
                 updates: broadcast::channel(UPDATES).0,
                 running: Mutex::default(),
+                retention: Mutex::default(),
             }),
         };
+        let store = jobs.shared.store.clone();
+        let task = tokio::spawn(async move {
+            let period = Duration::from_hours(1);
+            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                prune_history(&store).await;
+            }
+        });
+        if let Ok(mut slot) = jobs.shared.retention.lock() {
+            *slot = Some(task);
+        }
         for (job, resume) in resumable {
             jobs.resume(&job, resume);
         }
@@ -296,9 +340,24 @@ impl Jobs {
         self.shared.updates.subscribe()
     }
 
-    /// Stops the running jobs and records them as interrupted.
+    /// Stops the running jobs and records them as interrupted, releasing the targets they held
+    /// so a restart or a later job does not find them stuck busy.
     pub async fn shutdown(&self) {
-        let tasks = std::mem::take(&mut self.shared.running().tasks);
+        if let Ok(mut retention) = self.shared.retention.lock()
+            && let Some(task) = retention.take()
+        {
+            task.abort();
+        }
+        let tasks = {
+            let mut running = self.shared.running();
+            let tasks = std::mem::take(&mut running.tasks);
+            for (keys, _) in tasks.values() {
+                for key in keys {
+                    running.targets.remove(key);
+                }
+            }
+            tasks
+        };
         for task in tasks.values().filter_map(|(_, task)| task.as_ref()) {
             task.abort();
         }

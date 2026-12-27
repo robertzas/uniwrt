@@ -1,11 +1,12 @@
 //! Restoring a controller backup (D-129): [`unpack`] checks one whole and writes its database
-//! and key into a directory; [`Staging`] keeps an uploaded file and the restore it unpacks in
-//! `<data dir>/restore` until the next start puts it in place ([`Staging::ready`]).
+//! (with the backup's master key in memory) into a directory; [`Staging`] keeps an uploaded file
+//! and the restore it unpacks in `<data dir>/restore` until the next start puts it in place
+//! ([`Staging::ready`]), sealing the backup's key under the host's key.
 
 use std::{
     cell::Cell,
-    fs::{self, File},
-    io::{self, Read},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write as _},
     os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
     rc::Rc,
@@ -19,10 +20,15 @@ use uniwrt_model::controller_backup::{BackupManifest, RestoreState};
 use zeroize::Zeroizing;
 
 use super::{DATABASE, MASTER_KEY, io_err, tar};
-use crate::{Error, MasterKey, Result, Store, Vault, age::Decryptor};
+use crate::{Error, MasterKey, Result, Store, Vault, age::Decryptor, vault::Sealer};
 
 /// The manifest's and the key's largest sizes.
 const MAX_SMALL: u64 = 64 * 1024;
+/// The staged backup's master key is sealed under the host key in this file; no plaintext key
+/// sits beside the staged database.
+const SEALED_KEY: &str = "master.key.sealed";
+const SEALED_KEY_AAD: &str = "controller_backup/staged_key/v1";
+const HOST_KEY_ENV: &str = "UNIWRT_MASTER_KEY";
 /// The most the database may unpack to per byte of the backup read so far, plus [`ALLOWANCE`]:
 /// gzip packs SQLite a few times over, so any real backup fits, while a crafted one (a gzip
 /// bomb packs zeros ~1,000×) can't fill the disk; while setup is open its upload needs no
@@ -32,10 +38,15 @@ const ALLOWANCE: u64 = 64 << 20;
 /// The most zero padding read after the last entry (tar pads to 10 KiB records).
 const MAX_PADDING: u64 = 1 << 20;
 
-/// Decrypts a backup from `input` and writes its database and key into `dir` (which must exist),
-/// mode 0600; returns its manifest. It is read to its end, so a truncated or altered file fails
-/// here; a database newer than this uniwrt's fails with [`Error::TooNew`].
-pub fn unpack(input: impl Read, passphrase: &[u8], dir: &Path) -> Result<BackupManifest> {
+/// Decrypts a backup from `input` and writes its database into `dir` (which must exist), mode
+/// 0600; returns its manifest and the backup's master key. It is read to its end, so a truncated
+/// or altered file fails here; a database newer than this uniwrt's fails with
+/// [`Error::TooNew`].
+pub fn unpack(
+    input: impl Read,
+    passphrase: &[u8],
+    dir: &Path,
+) -> Result<(BackupManifest, MasterKey)> {
     unpack_within(input, passphrase, dir, ALLOWANCE)
 }
 
@@ -44,7 +55,7 @@ pub(super) fn unpack_within(
     passphrase: &[u8],
     dir: &Path,
     allowance: u64,
-) -> Result<BackupManifest> {
+) -> Result<(BackupManifest, MasterKey)> {
     let bad = |why: &str| Error::NotBackup(why.to_owned());
     let read = Rc::new(Cell::new(0));
     let input = Counted {
@@ -125,23 +136,10 @@ pub(super) fn unpack_within(
         return Err(Error::TooNew {
             found: manifest.schema,
             supported,
+            snapshot: None,
         });
     }
-    let path = dir.join(MASTER_KEY);
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(io_err(&path))?;
-    io::Write::write_all(
-        &mut file,
-        format!("{}\n", key.to_text().as_str()).as_bytes(),
-    )
-    .map_err(io_err(&path))?;
-    file.sync_all().map_err(io_err(&path))?;
-    Ok(manifest)
+    Ok((manifest, key))
 }
 
 /// A reader that counts what it reads.
@@ -206,7 +204,7 @@ impl io::Write for ZerosOnly {
 /// A restore unpacked and checked, waiting for the next start.
 #[derive(Debug)]
 pub struct Staged {
-    /// Holds `uniwrt.db` and `master.key`.
+    /// Holds `uniwrt.db`, its manifest and `master.key.sealed`.
     pub dir: PathBuf,
     pub manifest: BackupManifest,
     pub key: MasterKey,
@@ -216,12 +214,14 @@ pub struct Staged {
 /// `ready/` (the restore the next start applies).
 #[derive(Debug, Clone)]
 pub struct Staging {
+    data_dir: PathBuf,
     root: PathBuf,
 }
 
 impl Staging {
     pub fn new(data_dir: &Path) -> Self {
         Self {
+            data_dir: data_dir.to_path_buf(),
             root: data_dir.join("restore"),
         }
     }
@@ -283,11 +283,7 @@ impl Staging {
                     .create(&part)
                     .map_err(io_err(&part))?;
                 let input = File::open(&file).map_err(io_err(&file))?;
-                let manifest = unpack(input, &passphrase, &part)?;
-                let text = Zeroizing::new(
-                    fs::read_to_string(part.join(MASTER_KEY)).map_err(io_err(&part))?,
-                );
-                Ok((manifest, MasterKey::parse(&text)?))
+                unpack(input, &passphrase, &part)
             }
         })
         .await
@@ -304,6 +300,7 @@ impl Staging {
         }
         .await;
         let finished = checked.and_then(|()| {
+            seal_staged_key(&self.data_dir, &part, &key)?;
             let json = serde_json::to_vec(&manifest).map_err(|source| Error::Encode {
                 what: "backup manifest",
                 source,
@@ -335,9 +332,8 @@ impl Staging {
         let Some(manifest) = read_manifest(&dir) else {
             return Ok(None);
         };
-        let text = Zeroizing::new(fs::read_to_string(dir.join(MASTER_KEY)).map_err(io_err(&dir))?);
         Ok(Some(Staged {
-            key: MasterKey::parse(&text)?,
+            key: read_staged_key(&self.data_dir, &dir)?,
             dir,
             manifest,
         }))
@@ -351,4 +347,125 @@ impl Staging {
 
 fn read_manifest(dir: &Path) -> Option<BackupManifest> {
     serde_json::from_slice(&fs::read(dir.join(BackupManifest::NAME)).ok()?).ok()
+}
+
+/// The host's master key: `UNIWRT_MASTER_KEY`, else `<data dir>/master.key` (created when
+/// `create` is set and none exists yet).
+fn host_key(data_dir: &Path, create: bool) -> Result<MasterKey> {
+    match std::env::var(HOST_KEY_ENV) {
+        Ok(text) => {
+            return MasterKey::parse(&text)
+                .map_err(|_| Error::StagedKey(format!("{HOST_KEY_ENV} is malformed")));
+        }
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(Error::StagedKey(format!("{HOST_KEY_ENV} is not UTF-8")));
+        }
+        Err(std::env::VarError::NotPresent) => {}
+    }
+    let path = data_dir.join(MASTER_KEY);
+    match fs::read_to_string(&path) {
+        Ok(text) => MasterKey::parse(&text).map_err(|_| {
+            Error::StagedKey(format!(
+                "the host master key {} is malformed",
+                path.display()
+            ))
+        }),
+        Err(err) if err.kind() == io::ErrorKind::NotFound && create => {
+            create_host_key(data_dir, &path)
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Err(Error::StagedKey(format!(
+            "the host master key {} is missing; cannot open the staged restore",
+            path.display()
+        ))),
+        Err(source) => Err(Error::Io {
+            what: path.display().to_string(),
+            source,
+        }),
+    }
+}
+
+fn create_host_key(data_dir: &Path, path: &Path) -> Result<MasterKey> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(data_dir)
+        .map_err(io_err(data_dir))?;
+    let key = MasterKey::generate()?;
+    let mut text = key.to_text();
+    text.push('\n');
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(mut file) => {
+            file.write_all(text.as_bytes()).map_err(io_err(path))?;
+            file.sync_all().map_err(io_err(path))?;
+            Ok(key)
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            let text = Zeroizing::new(fs::read_to_string(path).map_err(io_err(path))?);
+            MasterKey::parse(&text).map_err(|_| {
+                Error::StagedKey(format!(
+                    "the host master key {} is malformed",
+                    path.display()
+                ))
+            })
+        }
+        Err(source) => Err(Error::Io {
+            what: path.display().to_string(),
+            source,
+        }),
+    }
+}
+
+/// Seals `key` into `dir/master.key.sealed` under the host key.
+fn seal_staged_key(data_dir: &Path, dir: &Path, key: &MasterKey) -> Result<()> {
+    let host = host_key(data_dir, true)?;
+    let sealer = Sealer::new(&host);
+    let text = key.to_text();
+    let ciphertext = sealer.seal(SEALED_KEY_AAD, text.as_bytes())?;
+    let path = dir.join(SEALED_KEY);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(io_err(&path))?;
+    file.write_all(&ciphertext).map_err(io_err(&path))?;
+    file.sync_all().map_err(io_err(&path))?;
+    Ok(())
+}
+
+/// Opens the staged restore's key, migrating a legacy plaintext `master.key` (from an older
+/// uniwrt) to `master.key.sealed` and removing the plaintext file.
+fn read_staged_key(data_dir: &Path, dir: &Path) -> Result<MasterKey> {
+    let sealed_path = dir.join(SEALED_KEY);
+    if sealed_path.is_file() {
+        let host = host_key(data_dir, false)?;
+        let sealer = Sealer::new(&host);
+        let ciphertext = fs::read(&sealed_path).map_err(io_err(&sealed_path))?;
+        let text = sealer.open(SEALED_KEY_AAD, &ciphertext).ok_or_else(|| {
+            Error::StagedKey(
+                "the host master key does not open the staged restore's key".to_owned(),
+            )
+        })?;
+        let text = std::str::from_utf8(&text)
+            .map_err(|_| Error::StagedKey("the staged restore's key is malformed".to_owned()))?;
+        return MasterKey::parse(text)
+            .map_err(|_| Error::StagedKey("the staged restore's key is malformed".to_owned()));
+    }
+    let legacy = dir.join(MASTER_KEY);
+    if legacy.is_file() {
+        let text = Zeroizing::new(fs::read_to_string(&legacy).map_err(io_err(&legacy))?);
+        let key = MasterKey::parse(&text)?;
+        seal_staged_key(data_dir, dir, &key)?;
+        let _ = fs::remove_file(&legacy);
+        return Ok(key);
+    }
+    Err(Error::StagedKey(
+        "the staged restore has no sealed master key".to_owned(),
+    ))
 }

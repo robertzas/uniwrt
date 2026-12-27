@@ -69,7 +69,9 @@ export function RfPage() {
           <h1 class="font-semibold text-2xl tracking-tight">{t.title}</h1>
           <p class="mt-1 text-fg-muted text-sm">{strings.nav.rf.description}</p>
         </div>
-        <Show when={view()}>{(v) => <Scanning view={v()} admin={admin()} save={save} />}</Show>
+        <Show when={view()}>
+          {(v) => <Scanning view={v()} admin={admin()} save={save} nodeName={nodeName} />}
+        </Show>
       </header>
       <Show
         when={view()}

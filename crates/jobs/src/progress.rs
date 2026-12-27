@@ -1,6 +1,6 @@
 //! [`Progress`]: a running job's record, saved and announced at each change of a step.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use tracing::warn;
 use uniwrt_core::{JobId, NodeId};
@@ -110,7 +110,9 @@ impl Progress {
         self.job.node = Some(node);
     }
 
-    /// Ends the job: failed with `error` (and its running step with it), or succeeded.
+    /// Ends the job: failed with `error` (and its running step with it), or succeeded. The
+    /// terminal save is retried so a transient store error cannot leave a finished job `running`
+    /// in the database (where a restart might resume it), and the target is always released.
     pub(crate) async fn finish(mut self, error: Option<JobError>) {
         self.job.state = if error.is_some() {
             JobState::Failed
@@ -120,7 +122,29 @@ impl Progress {
         self.finish_running(StepState::Failed, None);
         self.job.error = error;
         self.job.finished_at = Some(self.shared.clock.now());
-        self.save().await;
+        let mut saved = Ok(());
+        for attempt in 0..3u32 {
+            match self.shared.store.update_job(&self.job).await {
+                Ok(()) => {
+                    saved = Ok(());
+                    break;
+                }
+                Err(err) => {
+                    saved = Err(err);
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(10 << attempt)).await;
+                    }
+                }
+            }
+        }
+        if let Err(err) = saved {
+            warn!(
+                job_id = %self.job.id,
+                %err,
+                "cannot save the finished job; it will be marked interrupted at the next start"
+            );
+        }
+        self.shared.announce(&self.job);
         self.shared.finished(self.job.id);
     }
 
@@ -150,5 +174,35 @@ impl Progress {
             warn!(job_id = %self.job.id, %err, "cannot save the job's progress");
         }
         self.shared.announce(&self.job);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use uniwrt_model::job::{JobKind, NewJob, StepName};
+
+    use crate::testing::setup;
+
+    #[tokio::test]
+    async fn finishing_with_a_failing_save_still_announces_and_releases_the_target() {
+        let setup = setup(true).await;
+        let new = NewJob {
+            kind: JobKind::Manage,
+            target: "test".to_owned(),
+            node: None,
+            revision: None,
+            created_by: None,
+            steps: vec![StepName::Connect],
+            nodes: Vec::new(),
+        };
+        let (progress, _release) = setup
+            .jobs
+            .shared
+            .claim(vec!["test".to_owned()], new)
+            .await
+            .unwrap();
+        setup.store.close().await;
+        progress.finish(None).await;
+        assert!(!setup.jobs.shared.busy("test"));
     }
 }

@@ -100,5 +100,5 @@ export function weakestFactor(edge: TopoEdge): LinkFactor | null {
 
 /** A score's text color: poor below 40, fair below 70. */
 export function scoreClass(score: number): string {
-  return score < 40 ? "text-crit" : score < 70 ? "text-warn" : "";
+  return score < 40 ? "text-crit-text" : score < 70 ? "text-warn-text" : "";
 }

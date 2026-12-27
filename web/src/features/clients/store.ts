@@ -41,9 +41,14 @@ export function applyClient(state: ClientViewState, message: ServerMessage) {
     case "error":
       state.ready = true;
       state.missing = true;
+      state.detail = null;
       break;
     case "client_delta": {
-      if (message.removed) state.missing = true;
+      if (message.removed) {
+        state.missing = true;
+        state.detail = null;
+        break;
+      }
       const detail = state.detail;
       if (!detail) break;
       if (message.client) reconcile(message.client)(detail.client);

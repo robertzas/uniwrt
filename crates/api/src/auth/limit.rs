@@ -25,6 +25,15 @@ const USER_FREE_FAILURES: u32 = 5;
 const USER_FIRST_WAIT: Duration = Duration::from_mins(1);
 const USER_MAX_WAIT: Duration = Duration::from_mins(15);
 pub(crate) const MAX_TRACKED: usize = 10_000;
+/// The longest username key the limiter keeps: callers bound usernames too, and this keeps even
+/// a misfiled direct call from growing memory.
+const MAX_KEY_CHARS: usize = 64;
+
+/// The limiter's bounded key for a username. Stored usernames are at most 64 ASCII bytes; other
+/// callers get a bounded key rather than an unbounded allocation.
+fn key(username: &str) -> String {
+    username.chars().take(MAX_KEY_CHARS).collect()
+}
 
 #[derive(Default)]
 pub(crate) struct LoginLimiter {
@@ -68,7 +77,8 @@ impl LoginLimiter {
                 .then(|| failures.front().map(|oldest| *oldest + CLIENT_WINDOW))
                 .flatten()
         });
-        let user = state.users.get(username).and_then(Streak::until);
+        let key = key(username);
+        let user = state.users.get(&key).and_then(Streak::until);
         let until = client.max(user)?;
         (until > now).then(|| until - now)
     }
@@ -84,10 +94,11 @@ impl LoginLimiter {
         if failures.len() > CLIENT_FAILURES {
             failures.pop_front();
         }
-        if state.users.len() >= MAX_TRACKED && !state.users.contains_key(username) {
+        let key = key(username);
+        if state.users.len() >= MAX_TRACKED && !state.users.contains_key(&key) {
             evict(&mut state.users, |streak| Some(streak.last));
         }
-        let streak = state.users.entry(username.to_owned()).or_insert(Streak {
+        let streak = state.users.entry(key).or_insert(Streak {
             failures: 0,
             last: now,
         });
@@ -97,7 +108,7 @@ impl LoginLimiter {
 
     /// A successful login ends the username's streak; the client's failures still count.
     pub(crate) fn succeeded(&self, username: &str) {
-        self.lock().users.remove(username);
+        self.lock().users.remove(&key(username));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -199,6 +210,17 @@ mod tests {
         }
         assert!(limiter.wait(ip("2001:db8:1:2:ffff::1"), "x").is_some());
         assert_eq!(limiter.wait(ip("2001:db8:1:3::1"), "x"), None);
+    }
+
+    #[test]
+    fn long_usernames_get_bounded_limiter_keys() {
+        let long = "a".repeat(100_000);
+        let limiter = LoginLimiter::default();
+        limiter.failed(ip("192.168.1.20"), &long);
+        let state = limiter.lock();
+        let key = state.users.keys().next().unwrap();
+        assert!(key.chars().count() <= super::MAX_KEY_CHARS);
+        assert!(key.len() <= 4 * super::MAX_KEY_CHARS);
     }
 
     #[tokio::test(start_paused = true)]

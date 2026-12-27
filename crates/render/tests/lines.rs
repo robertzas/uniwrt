@@ -15,7 +15,7 @@ use uniwrt_model::{
         SiteConfig,
         gateway::{BackupLink, BackupProto, Failover},
         lines::{ApLine, Uplink, UplinkSecurity},
-        node::ManagedPackage,
+        node::{ManagedPackage, RadioOverride},
         wireless::{PlannedRadio, TxPower},
     },
     wifi::{Band, ChannelWidth},
@@ -189,6 +189,56 @@ fn another_ap_carries_the_line_s_vlan_only() {
     );
     assert!(network.section("uw_tr").is_none() && network.section("uw_up").is_none());
     assert_eq!(rendered.services.get("firewall"), Some(&false));
+}
+
+#[test]
+fn a_wifi_line_maps_pmf_like_an_ap_s_wlan() {
+    let facts = gateway_facts();
+    for (security, encryption, pmf) in [
+        (UplinkSecurity::Wpa2, "psk2", None),
+        (UplinkSecurity::Wpa2Wpa3, "sae-mixed", Some("1")),
+        (UplinkSecurity::Wpa3, "sae", Some("2")),
+    ] {
+        let mut site = site();
+        site.wan.lines[0].uplink = Uplink::Wifi {
+            band: Band::G2,
+            ssid: "Neighbour".to_owned(),
+            bssid: Some("02:00:00:00:aa:01".parse().unwrap()),
+            security,
+            passphrase: Some(secret(2)),
+        };
+        let rendered = ok(run(&site, AP, NodeRole::Ap, &facts));
+        let up = rendered.packages[&ManagedPackage::Wireless]
+            .section("uw_up")
+            .unwrap();
+        assert_eq!(up.option("encryption"), Some(encryption), "{security:?}");
+        assert_eq!(up.option("ieee80211w"), pmf, "{security:?}");
+    }
+}
+
+#[test]
+fn a_wifi_line_on_a_disabled_radio_is_refused() {
+    let facts = gateway_facts();
+    let mut site = site();
+    let radio = site.wan.lines[0]
+        .client_radio(&facts.radios, None)
+        .unwrap()
+        .name
+        .clone();
+    let ap = site.nodes.iter_mut().find(|n| n.node == AP).unwrap();
+    if let Some(entry) = ap.radios.iter_mut().find(|r| r.radio == radio) {
+        entry.disabled = true;
+    } else {
+        ap.radios.push(RadioOverride {
+            radio: radio.clone(),
+            disabled: true,
+            channel: None,
+            width: None,
+            tx_power: None,
+        });
+    }
+    let found = errors(run(&site, AP, NodeRole::Ap, &facts));
+    assert!(found.iter().any(|e| e.contains("turned off")), "{found:?}");
 }
 
 #[test]

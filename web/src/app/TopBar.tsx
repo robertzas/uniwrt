@@ -4,6 +4,7 @@ import { Show } from "solid-js";
 import { isHelpPath } from "../lib/help";
 import { paletteShortcut } from "../lib/platform";
 import * as strings from "../lib/strings";
+import type { SocketState } from "../lib/ws";
 import { Icon } from "../ui/Icon";
 import { Kbd } from "../ui/Kbd";
 import { AlertsBell } from "./AlertsBell";
@@ -17,6 +18,7 @@ export function TopBar(props: {
   onOpenPalette: () => void;
   helpOpen: boolean;
   onToggleHelp: () => void;
+  socketState?: SocketState;
 }) {
   const location = useLocation();
   const title = () => pageTitle(location.pathname) ?? strings.page.notFound.title;
@@ -64,7 +66,7 @@ export function TopBar(props: {
           </button>
         </Show>
         <AlertsBell />
-        <HealthBadge />
+        <HealthBadge socket={props.socketState} />
       </div>
     </header>
   );

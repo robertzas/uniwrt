@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/solid-query";
 import { ArrowRight, Circle, CircleCheck, X } from "lucide";
-import { createMemo, For, Show, useContext } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import { api } from "../../lib/api";
 import { dismissed, setDismissed } from "../../lib/checklist";
-import { LiveContext } from "../../lib/live";
+import { useSite } from "../../lib/site";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
@@ -21,14 +21,9 @@ const t = strings.dashboard.getStarted;
  * until every step can be told, so it never flickers through a wrong state.
  */
 export function GetStarted(props: { nodes: readonly NodeSummary[]; graph: Graph | undefined }) {
-  const live = useContext(LiveContext);
   const hidden = dismissed;
   const enabled = () => !hidden();
-  const site = useQuery(() => ({
-    queryKey: ["site", live.config.head?.id],
-    queryFn: ({ signal }) => api.site.get(signal),
-    enabled: enabled(),
-  }));
+  const site = useSite({ enabled });
   const backups = useQuery(() => ({
     queryKey: ["controller-backups"],
     queryFn: ({ signal }) => api.controller.backups.status(signal),
@@ -98,7 +93,10 @@ export function GetStarted(props: { nodes: readonly NodeSummary[]; graph: Graph 
                   >
                     <Icon
                       icon={step.done ? CircleCheck : Circle}
-                      class={["mt-0.5 size-4 shrink-0", step.done ? "text-ok" : "text-fg-subtle"]}
+                      class={[
+                        "mt-0.5 size-4 shrink-0",
+                        step.done ? "text-ok-text" : "text-fg-subtle",
+                      ]}
                     />
                     <div class="min-w-0 flex-1">
                       <p class={["font-medium text-sm", step.done && "text-fg-muted"]}>

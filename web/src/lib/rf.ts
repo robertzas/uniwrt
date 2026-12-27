@@ -3,7 +3,7 @@
  * each radio's scanning, the settings) while the calling component lives, and how its numbers
  * read. Shared by the RF page and the dashboard.
  */
-import { createEffect, createSignal } from "solid-js";
+import { createSignal } from "solid-js";
 import type { Band } from "../api/gen/Band";
 import type { BandReport } from "../api/gen/BandReport";
 import type { RfView } from "../api/gen/RfView";
@@ -18,16 +18,19 @@ export const TOPIC = "rf";
 
 /** The view over `live`'s socket while the calling component lives; undefined until it comes. */
 export function createRfView(live: Live): () => RfView | undefined {
-  const [view, setView] = createSignal<RfView>();
-  createEffect(
-    () => TOPIC,
-    (topic) =>
-      live.socket.subscribe(topic, (message) => {
-        if (message.type === "rf") setView(() => message.view);
-      }),
-  );
-  return view;
+  let shared = rfViews.get(live);
+  if (!shared) {
+    const [view, setView] = createSignal<RfView>();
+    live.socket.subscribe(TOPIC, (message) => {
+      if (message.type === "rf") setView(() => message.view);
+    });
+    shared = view;
+    rfViews.set(live, shared);
+  }
+  return shared;
 }
+
+const rfViews = new WeakMap<Live, () => RfView | undefined>();
 
 /** The bands the site uses, in band order. */
 export const BANDS: readonly Band[] = ["2g", "5g", "6g"];

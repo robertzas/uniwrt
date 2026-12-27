@@ -1,4 +1,5 @@
 import { useParams, useSearchParams } from "@solidjs/router";
+import type { JSX } from "@solidjs/web";
 import { useQuery } from "@tanstack/solid-query";
 import { ArrowLeft, BellRing, CircleAlert, RotateCw, Router, ScrollText } from "lucide";
 import {
@@ -6,6 +7,8 @@ import {
   createMemo,
   createSignal,
   For,
+  Loading,
+  lazy,
   Match,
   Show,
   Switch,
@@ -31,13 +34,10 @@ import { Sparkline } from "../../ui/Sparkline";
 import { Stat } from "../../ui/Stat";
 import { Tab, TabList, TabPanel, Tabs } from "../../ui/Tabs";
 import { ClientsCard, clientRows } from "./ClientsCard";
-import { ConfigTab } from "./config/ConfigTab";
 import { DeviceCharts } from "./DeviceCharts";
 import { AwaitingCard } from "./lifecycle/AwaitingCard";
 import { Removed } from "./lifecycle/Removed";
 import { RetrustAction } from "./lifecycle/RetrustDialog";
-import { MeshTab } from "./mesh/MeshTab";
-import { PortsTab } from "./ports/PortsTab";
 import { RadiosCard } from "./radios/RadiosCard";
 import { RebootDialog } from "./reboot/RebootDialog";
 import { canReboot, runningReboot } from "./reboot/reboot";
@@ -45,9 +45,16 @@ import { SteeringCard } from "./SteeringCard";
 import { describeReason, ModeBadge, StatusBadge } from "./status";
 import * as strings from "./strings";
 import { scopeTerminal } from "./terminal/session";
-import { TerminalTab } from "./terminal/TerminalTab";
-import { ToolsTab } from "./tools/ToolsTab";
-import { UciTab } from "./uci/UciTab";
+
+// Tab bodies are loaded when their tab first opens, keeping the overview chunk small.
+const PortsTab = lazy(() => import("./ports/PortsTab").then((m) => ({ default: m.PortsTab })));
+const MeshTab = lazy(() => import("./mesh/MeshTab").then((m) => ({ default: m.MeshTab })));
+const ConfigTab = lazy(() => import("./config/ConfigTab").then((m) => ({ default: m.ConfigTab })));
+const ToolsTab = lazy(() => import("./tools/ToolsTab").then((m) => ({ default: m.ToolsTab })));
+const TerminalTab = lazy(() =>
+  import("./terminal/TerminalTab").then((m) => ({ default: m.TerminalTab })),
+);
+const UciTab = lazy(() => import("./uci/UciTab").then((m) => ({ default: m.UciTab })));
 
 const d = strings.device;
 
@@ -78,6 +85,7 @@ function NotFound() {
       title={d.notFound.title}
       description={d.notFound.description}
       actions={[{ label: strings.page.next.devices, href: "/devices" }]}
+      headingLevel={1}
     />
   );
 }
@@ -110,8 +118,9 @@ function LiveDevice(props: { id: number }) {
 }
 
 /**
- * The gateway's DHCP leases, which name the clients of access points: fetched once a minute, so
- * looking at an access point doesn't hold the gateway's focus. Empty on the gateway itself.
+ * The gateway's DHCP leases, which name the clients of access points: a light facts slice read
+ * once a minute, so looking at an access point doesn't hold the gateway's focus. Empty on the
+ * gateway itself.
  */
 function createGatewayLeases(live: Live, id: () => number): () => readonly LeaseFacts[] {
   const gateway = createMemo(
@@ -120,13 +129,13 @@ function createGatewayLeases(live: Live, id: () => number): () => readonly Lease
   const query = useQuery(() => {
     const id = gateway();
     return {
-      queryKey: ["node", id],
-      queryFn: ({ signal }) => api.nodes.get(id ?? 0, signal),
+      queryKey: ["node-facts", id, "leases"] as const,
+      queryFn: ({ queryKey, signal }) => api.nodes.facts(queryKey[1] ?? 0, ["leases"], signal),
       enabled: id !== undefined,
       refetchInterval: 60_000,
     };
   });
-  return () => (query.isSuccess ? (query.data?.facts?.leases ?? []) : []);
+  return () => (query.isSuccess ? (query.data?.leases ?? []) : []);
 }
 
 function Overview(props: {
@@ -195,7 +204,7 @@ function Overview(props: {
             <For each={status().reasons}>
               {(reason) => (
                 <li class="flex items-start gap-2">
-                  <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-warn" />
+                  <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-warn-text" />
                   <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
                     <span>{describeReason(reason)}</span>
                     <Show
@@ -263,25 +272,52 @@ function Overview(props: {
           </Show>
         </TabPanel>
         <TabPanel value="ports">
-          <PortsTab node={node()} facts={props.detail.facts} />
+          <TabBody>
+            <PortsTab node={node()} facts={props.detail.facts} />
+          </TabBody>
         </TabPanel>
         <TabPanel value="mesh" class="flex flex-col gap-4">
-          <MeshTab node={node()} facts={props.detail.facts} />
+          <TabBody>
+            <MeshTab node={node()} facts={props.detail.facts} />
+          </TabBody>
         </TabPanel>
         <TabPanel value="config">
-          <ConfigTab node={node()} facts={props.detail.facts} />
+          <TabBody>
+            <ConfigTab node={node()} facts={props.detail.facts} />
+          </TabBody>
         </TabPanel>
         <TabPanel value="tools">
-          <ToolsTab node={node()} facts={props.detail.facts} />
+          <TabBody>
+            <ToolsTab node={node()} facts={props.detail.facts} />
+          </TabBody>
         </TabPanel>
         <TabPanel value="terminal">
-          <TerminalTab node={node()} />
+          <TabBody>
+            <TerminalTab node={node()} />
+          </TabBody>
         </TabPanel>
         <TabPanel value="uci">
-          <UciTab node={node()} />
+          <TabBody>
+            <UciTab node={node()} />
+          </TabBody>
         </TabPanel>
       </Tabs>
     </div>
+  );
+}
+
+/** A tab's chunk loads on first open; its own boundary keeps the rest of the page mounted. */
+function TabBody(props: { children: JSX.Element }) {
+  return (
+    <Loading
+      fallback={
+        <p role="status" class="py-12 text-center text-fg-subtle text-sm">
+          {d.tabLoading}…
+        </p>
+      }
+    >
+      {props.children}
+    </Loading>
   );
 }
 
@@ -347,7 +383,12 @@ function Stats(props: { facts: NodeFacts; view: NodeViewState }) {
           when={props.view.memory.length > 1}
           fallback={s.memoryOf(formatBytes(system().memory.total_bytes))}
         >
-          <Sparkline values={props.view.memory} max={100} label={s.memoryTrend} class="text-info" />
+          <Sparkline
+            values={props.view.memory}
+            max={100}
+            label={s.memoryTrend}
+            class="text-info-text"
+          />
         </Show>
       </Stat>
       <Stat label={s.temperature} value={formatCelsius(system().temperature_c)} />

@@ -17,7 +17,7 @@ use uniwrt_clients::Changes;
 use uniwrt_node::NodeLink;
 use uniwrt_store::ClientRepo;
 
-use crate::{Engine, Event, engine::Context};
+use crate::{ClockGuard, Engine, Event, engine::Context};
 
 #[derive(Debug, Clone, Copy)]
 pub struct RecorderConfig {
@@ -25,6 +25,8 @@ pub struct RecorderConfig {
     /// `forget_after`, which should match.
     pub keep: Duration,
     pub prune_every: Duration,
+    /// Pruning is skipped while the controller's clock is outside this window.
+    pub clock_guard: ClockGuard,
 }
 
 impl Default for RecorderConfig {
@@ -32,6 +34,7 @@ impl Default for RecorderConfig {
         Self {
             keep: Duration::from_hours(30 * 24),
             prune_every: Duration::from_hours(1),
+            clock_guard: ClockGuard::default(),
         }
     }
 }
@@ -97,9 +100,13 @@ async fn run<S: ClientRepo>(
             },
             _ = prune.tick() => {
                 let now = ctx.clock.now();
+                let Some(before) = config.clock_guard.prune_before(now, config.keep) else {
+                    warn!(%now, "clock is implausible; skipping the clients prune");
+                    continue;
+                };
                 let changes = ctx.clients().prune(now);
                 ctx.publish_clients(changes);
-                if let Err(err) = repo.prune_clients(now.saturating_sub(config.keep)).await {
+                if let Err(err) = repo.prune_clients(before).await {
                     warn!(%err, "cannot prune the clients");
                 }
             }

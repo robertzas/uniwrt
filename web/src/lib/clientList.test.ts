@@ -30,13 +30,26 @@ describe("the clients list", () => {
     });
     expect(state.clients[0]).toBe(kept);
     expect(kept?.alias).toBe("Anna");
+    expect(state.clients.map((c) => c.hostname)).toEqual(["Annas-iPhone", "Living-Room-TV"]);
+    // A newly seen client lands in its sorted place.
+    apply({
+      type: "clients_delta",
+      topic: "clients",
+      clients: [client("f0:18:98:00:00:03", { hostname: "Bedroom-Speaker", online: false })],
+      removed: [],
+    });
+    expect(state.clients.map((c) => c.hostname)).toEqual([
+      "Annas-iPhone",
+      "Living-Room-TV",
+      "Bedroom-Speaker",
+    ]);
     apply({
       type: "clients_delta",
       topic: "clients",
       clients: [],
       removed: [anna.mac],
     });
-    expect(state.clients.map((c) => c.mac)).toEqual([tv.mac]);
+    expect(state.clients.map((c) => c.mac)).toEqual([tv.mac, "f0:18:98:00:00:03"]);
   });
 
   it("averages the experience of online Wi-Fi clients, by access point", () => {

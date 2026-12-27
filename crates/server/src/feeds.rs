@@ -18,7 +18,9 @@ use crate::build_info;
 /// The copies' directory in the data dir.
 const DIR: &str = "feeds";
 
-/// Opens the copies in `state_dir`, downloaded by `demo`'s source or over HTTP(S).
+/// Opens the copies in `state_dir`, downloaded by `demo`'s source or over HTTP(S). The package
+/// cache budget defaults to [`uniwrt_feeds::DEFAULT_BUDGET_BYTES`] and can be changed with
+/// `UNIWRT_FEEDS_BUDGET_BYTES`.
 pub(crate) async fn open(state_dir: &Path, demo: bool) -> anyhow::Result<Mirror> {
     let source: Arc<dyn Source> = if demo {
         Arc::new(DemoFeeds)
@@ -26,9 +28,33 @@ pub(crate) async fn open(state_dir: &Path, demo: bool) -> anyhow::Result<Mirror>
         HttpSource::new(&format!("uniwrt/{}", build_info::VERSION))
             .context("cannot set up the feeds' downloads")?
     };
-    Mirror::open(state_dir.join(DIR), source, Arc::new(SystemClock))
+    let mirror = Mirror::open(state_dir.join(DIR), source, Arc::new(SystemClock))
         .await
-        .context("cannot open the feed mirror")
+        .context("cannot open the feed mirror")?;
+    if let Some(budget) = parse_budget(std::env::var("UNIWRT_FEEDS_BUDGET_BYTES").ok().as_deref()) {
+        mirror.set_budget(budget);
+    }
+    Ok(mirror)
+}
+
+/// Parses a requested package-cache budget in bytes; zero or malformed values keep the default.
+fn parse_budget(value: Option<&str>) -> Option<u64> {
+    value?.trim().parse::<u64>().ok().filter(|bytes| *bytes > 0)
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::parse_budget;
+
+    #[test]
+    fn a_configured_budget_is_positive_bytes() {
+        assert_eq!(parse_budget(Some("1048576")), Some(1_048_576));
+        assert_eq!(parse_budget(Some(" 42 ")), Some(42));
+        assert_eq!(parse_budget(Some("0")), None);
+        assert_eq!(parse_budget(Some("-1")), None);
+        assert_eq!(parse_budget(Some("many")), None);
+        assert_eq!(parse_budget(None), None);
+    }
 }
 
 /// Demo mode's feeds: a feed named `base` lists every package uniwrt installs (each a few KiB of

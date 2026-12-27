@@ -43,6 +43,7 @@ export const details = {
 
 export const radios = {
   title: "Radios",
+  planner: "RF planner",
   empty: "This device has no radios.",
   channel: (channel: number) => `Channel ${channel}`,
   width: (mhz: number) => `${mhz} MHz`,

@@ -4,7 +4,7 @@
 
 import * as bus from "../bus.uc";
 import { phys, request, interfaces } from "../wifi.uc";
-import { pick } from "../util.uc";
+import { pick, budget_left } from "../util.uc";
 
 const STA_INFO = ["inactive_time", "connected_time", "signal", "signal_avg", "rx_bitrate", "tx_bitrate",
 	"rx_bytes", "tx_bytes", "rx_bytes64", "tx_bytes64", "rx_packets", "tx_packets", "tx_retries", "tx_failed",
@@ -26,7 +26,7 @@ function collect() {
 			// An interface that went down meanwhile has no stations.
 			continue;
 		}
-		if (i.iftype != IFTYPE_AP)
+		if (i.iftype != IFTYPE_AP || !budget_left())
 			continue;
 		let r = bus.call(`hostapd.${i.ifname}`, "get_clients");
 		if (r.code)

@@ -63,9 +63,12 @@ impl Mirror {
             }
             let guard = inner.guard(format!("feed:{dir}"));
             let _held = guard.lock().await;
-            return open(&dest).await;
+            let served = open(&dest).await?;
+            inner.touch(&dest);
+            return Ok(served);
         }
         if let Ok(served) = open(&dest).await {
+            inner.touch(&dest);
             return Ok(served);
         }
         let index = inner
@@ -77,21 +80,23 @@ impl Mirror {
             .iter()
             .find(|entry| entry.file == file)
             .ok_or(ServeError::NotFound)?;
+        if entry.size > inner.budget.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(ServeError::Unavailable(
+                "the package is larger than the feed mirror's cache budget".to_owned(),
+            ));
+        }
         let key = state::set_key(&planned.set);
-        let new = inner.with_state(|state| {
-            state
-                .requested
-                .entry(key)
-                .or_default()
-                .insert(entry.name.clone())
-        });
+        let new = inner.with_state(|state| state::remember_requested(state, key, &entry.name));
         if new {
             let _ = state::save(&inner.root, &inner.state()).await;
         }
         fetch_package(inner, &planned.feed, entry)
             .await
             .map_err(ServeError::Unavailable)?;
-        open(&dest).await
+        crate::cache::enforce(inner, Some(&dest)).await;
+        let served = open(&dest).await?;
+        inner.touch(&dest);
+        Ok(served)
     }
 }
 

@@ -45,6 +45,19 @@ fn has_event_loop() -> bool {
     !release().starts_with("24.")
 }
 
+/// Whether `pid` no longer exists in the node container.
+async fn child_gone(session: &uniwrt_node::Session, pid: &str) -> bool {
+    let request = uniwrt_node::ExecRequest::new([
+        "sh",
+        "-c",
+        &format!("kill -0 {pid} 2>/dev/null || echo gone"),
+    ]);
+    session
+        .exec(&request)
+        .await
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout) == "gone\n")
+}
+
 fn remote_code<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
     match result {
         Err(Error::Remote { code, .. }) => code,
@@ -171,7 +184,7 @@ async fn collected_sets_parse_into_facts() {
 #[tokio::test]
 #[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
 async fn ops_answer_or_fail_with_a_code() {
-    let (_, node) = adopt().await;
+    let (session, node) = adopt().await;
     let (link, _) = link(&node, AgentLaunch::Bundle).await;
 
     let pong = link.request(&Ping {}, LONG).await.unwrap();
@@ -205,6 +218,23 @@ async fn ops_answer_or_fail_with_a_code() {
     let mut slow = Exec::new(["sleep", "5"]);
     slow.timeout_ms = 300;
     assert_eq!(remote_code(link.request(&slow, LONG).await), code::TIMEOUT);
+    // A timed-out command takes the children it spawned with it (the wrapper's process group).
+    let pidfile = "/var/run/uniwrt-test-child.pid";
+    let mut spawn = Exec::new(["sh", "-c", &format!("sleep 30 & echo $! >{pidfile}; wait")]);
+    spawn.timeout_ms = 300;
+    assert_eq!(remote_code(link.request(&spawn, LONG).await), code::TIMEOUT);
+    let pid = run(&session, &["cat", pidfile]).await;
+    let pid = pid.trim().to_owned();
+    assert!(pid.parse::<u32>().is_ok(), "child pid: {pid:?}");
+    let start = Instant::now();
+    while !child_gone(&session, &pid).await {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "child {pid} lives"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    run(&session, &["rm", "-f", pidfile]).await;
     let mut chatty = Exec::new(["head", "-c", "5000", "/dev/zero"]);
     chatty.max_output = 1000;
     assert_eq!(
@@ -285,6 +315,23 @@ async fn the_synchronous_mode_serves_the_same_ops() {
     let mut slow = Exec::new(["sleep", "5"]);
     slow.timeout_ms = 300;
     assert_eq!(remote_code(link.request(&slow, LONG).await), code::TIMEOUT);
+    // A timed-out command takes the children it spawned with it (the wrapper's process group).
+    let pidfile = "/var/run/uniwrt-test-child.pid";
+    let mut spawn = Exec::new(["sh", "-c", &format!("sleep 30 & echo $! >{pidfile}; wait")]);
+    spawn.timeout_ms = 300;
+    assert_eq!(remote_code(link.request(&spawn, LONG).await), code::TIMEOUT);
+    let pid = run(&session, &["cat", pidfile]).await;
+    let pid = pid.trim().to_owned();
+    assert!(pid.parse::<u32>().is_ok(), "child pid: {pid:?}");
+    let start = Instant::now();
+    while !child_gone(&session, &pid).await {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "child {pid} lives"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    run(&session, &["rm", "-f", pidfile]).await;
     let echoed = link.request(&Exec::new(["echo", "hi"]), LONG).await;
     assert_eq!(echoed.unwrap().stdout, "hi\n");
     // Nothing is pushed without the event loop: the engine polls instead.
@@ -470,4 +517,182 @@ async fn the_agent_exits_when_its_stdin_closes() {
     .await
     .unwrap_or_else(|_| panic!("still running after {:?}", closed.elapsed()));
     assert!(exit.success(), "{exit:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+async fn probe_rejects_option_like_targets_and_a_non_numeric_count() {
+    let (session, _) = adopt().await;
+    Bundle::get().ensure(&session).await.unwrap();
+    let probe = "/var/run/uniwrt/agent/probe.uc";
+    let bad_count = session
+        .exec(&uniwrt_node::ExecRequest::new([
+            "ucode",
+            probe,
+            r#"{"count":"10","icmp":[]}"#,
+        ]))
+        .await
+        .unwrap();
+    assert!(!bad_count.status.success());
+    let out = session
+        .exec(&uniwrt_node::ExecRequest::new([
+            "ucode",
+            probe,
+            r#"{"count":10,"icmp":[{"key":"a","host":"-c1"}],"dns":[{"key":"b","server":null,"name":"-x"}],"http":[{"key":"c","url":"-http://x"}]}"#,
+        ]))
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let results = answer["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3, "{answer}");
+    for result in results {
+        assert!(result["error"].is_string(), "{result}");
+        assert_eq!(result["rtt_ms"].as_array().unwrap().len(), 0);
+    }
+}
+
+/// Closing the agent's stdin ends its running command and the command's children, not only
+/// the agent itself.
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+async fn closing_the_agent_takes_its_commands_children_with_it() {
+    if !has_event_loop() {
+        return;
+    }
+    let (session, _) = adopt().await;
+    let bundle = Bundle::get();
+    bundle.ensure(&session).await.unwrap();
+    let pidfile = "/var/run/uniwrt-test-disconnect.pid";
+    let argv = bundle.argv();
+    let mut stream = session.stream(&argv).await.unwrap();
+    let child = format!("sleep 30 & echo $! >{pidfile}; wait");
+    let request = serde_json::json!({
+        "id": 1,
+        "op": "exec",
+        "args": { "argv": ["sh", "-c", child], "timeout_ms": 30000 }
+    });
+    stream.write(format!("{request}\n")).await.unwrap();
+    let mut stdout = String::new();
+    while !stdout.contains("hello") {
+        match stream.next().await.unwrap().unwrap() {
+            Output::Stdout(data) => stdout.push_str(std::str::from_utf8(&data).unwrap()),
+            other => panic!("{other:?}"),
+        }
+    }
+    let start = Instant::now();
+    loop {
+        let ready = session
+            .exec(&uniwrt_node::ExecRequest::new(["test", "-s", pidfile]))
+            .await
+            .unwrap();
+        if ready.status.success() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(start.elapsed() < Duration::from_secs(5), "no child pid yet");
+    }
+    let pid = run(&session, &["cat", pidfile]).await;
+    let pid = pid.trim().to_owned();
+    stream.close_stdin();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Output::Exit(_) = stream.next().await.unwrap().unwrap() {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the agent exits");
+    let start = Instant::now();
+    while !child_gone(&session, &pid).await {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "child {pid} lives"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    run(&session, &["rm", "-f", pidfile]).await;
+}
+
+/// The agent's pipe helper kills a hung command (and its children) at its timeout, and keeps
+/// quoted arguments literal.
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+async fn read_pipe_times_out_and_kills_its_command() {
+    let (session, _) = adopt().await;
+    Bundle::get().ensure(&session).await.unwrap();
+    run(&session, &["mkdir", "-p", "/var/run/uniwrt/run"]).await;
+    let pidfile = "/var/run/uniwrt/run/hung.pid";
+    let script = r#"
+import * as exec from "/var/run/uniwrt/agent/exec.uc";
+let ok = exec.read_pipe(["printf", "%s", "a b'c"], 1, 1000);
+let start = clock(true);
+let hung = exec.read_pipe(["sh", "-c", "sleep 30 & echo $! >/var/run/uniwrt/run/hung.pid; wait"], 1, 1000);
+let secs = clock(true)[0] - start[0];
+print(sprintf("%J\n", { ok: ok, hung: hung, secs: secs }));
+"#;
+    let out = session
+        .exec(&uniwrt_node::ExecRequest::new(["ucode", "-e", script]))
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["ok"], "a b'c");
+    assert!(answer["hung"].is_null(), "{answer}");
+    assert!(answer["secs"].as_i64().unwrap() <= 3, "{answer}");
+    let pid = run(&session, &["cat", pidfile]).await;
+    let pid = pid.trim().to_owned();
+    assert!(pid.parse::<u32>().is_ok(), "child pid: {pid:?}");
+    let start = Instant::now();
+    while !child_gone(&session, &pid).await {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "child {pid} lives"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    run(&session, &["rm", "-f", pidfile]).await;
+}
+
+/// The DSA check reads DEVTYPE=dsa from each device's uevent, not a nonexistent `dsa` attribute.
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+async fn capabilities_read_dsa_from_uevent() {
+    let (session, _) = adopt().await;
+    Bundle::get().ensure(&session).await.unwrap();
+    run(
+        &session,
+        &[
+            "sh",
+            "-c",
+            "rm -rf /var/run/uniwrt-test-sys && mkdir -p /var/run/uniwrt-test-sys/a /var/run/uniwrt-test-sys/b && printf 'INTERFACE=a\nDEVTYPE=dsa\n' >/var/run/uniwrt-test-sys/a/uevent && printf 'INTERFACE=b\n' >/var/run/uniwrt-test-sys/b/uevent",
+        ],
+    )
+    .await;
+    let out = session
+        .exec(&uniwrt_node::ExecRequest::new([
+            "ucode",
+            "-e",
+            r#"import { dsa } from "/var/run/uniwrt/agent/collect/capabilities.uc";
+print(sprintf("%J\n", { dsa: dsa("/var/run/uniwrt-test-sys"), other: dsa("/var/run/uniwrt-test-sys/b") }));"#,
+        ]))
+        .await
+        .unwrap();
+    run(&session, &["rm", "-rf", "/var/run/uniwrt-test-sys"]).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer, serde_json::json!({ "dsa": true, "other": false }));
 }

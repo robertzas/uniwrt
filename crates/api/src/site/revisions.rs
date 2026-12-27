@@ -10,7 +10,7 @@
 
 use axum::{
     Json,
-    extract::{Path, Query, State, rejection::JsonRejection},
+    extract::{State, rejection::JsonRejection},
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -28,6 +28,8 @@ use super::{SiteView, checked, message, view};
 use crate::{
     Api, ApiError, ApiResult, Client, CurrentUser,
     alerts::{admin, audit},
+    extract::{ApiPath, ApiQuery},
+    pagination::{self, fetch_limit},
 };
 
 const DEFAULT_PAGE: usize = 50;
@@ -76,10 +78,13 @@ pub struct RestoreBody {
 pub(crate) async fn list(
     State(api): State<Api>,
     _: CurrentUser,
-    Query(query): Query<PageQuery>,
+    ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<RevisionPage>> {
-    let limit = query.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
-    let mut revisions = api.store().revisions(query.before, limit + 1).await?;
+    let limit = pagination::limit(query.limit, DEFAULT_PAGE, MAX_PAGE)?;
+    let mut revisions = api
+        .store()
+        .revisions(query.before, fetch_limit(limit))
+        .await?;
     let more = revisions.len() > limit;
     revisions.truncate(limit);
     Ok(Json(RevisionPage { revisions, more }))
@@ -88,7 +93,7 @@ pub(crate) async fn list(
 pub(crate) async fn get(
     State(api): State<Api>,
     _: CurrentUser,
-    Path(id): Path<RevisionId>,
+    ApiPath(id): ApiPath<RevisionId>,
 ) -> ApiResult<Json<Revision>> {
     Ok(Json(revision(&api, id).await?))
 }
@@ -96,8 +101,8 @@ pub(crate) async fn get(
 pub(crate) async fn changes(
     State(api): State<Api>,
     _: CurrentUser,
-    Path(id): Path<RevisionId>,
-    Query(query): Query<DiffQuery>,
+    ApiPath(id): ApiPath<RevisionId>,
+    ApiQuery(query): ApiQuery<DiffQuery>,
 ) -> ApiResult<Json<RevisionDiff>> {
     let to = revision(&api, id).await?;
     let Some(from) = query.against.or(to.meta.parent) else {
@@ -123,7 +128,7 @@ pub(crate) async fn restore(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(id): Path<RevisionId>,
+    ApiPath(id): ApiPath<RevisionId>,
     body: Result<Json<RestoreBody>, JsonRejection>,
 ) -> ApiResult<Json<SiteView>> {
     admin(&user, "restore revisions")?;

@@ -1,28 +1,30 @@
-import { createMemo, For, Show } from "solid-js";
-import type { Client } from "../../api/gen/Client";
-import { scoresByNode } from "../../lib/clientList";
+import { For, Show } from "solid-js";
+import type { DashboardExperience } from "../../api/gen/DashboardExperience";
 import { scoreTone } from "../../lib/clients";
 import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
-import { scoreSpread, wifiHealth } from "./health";
 
 const t = strings.dashboard.experience;
 const RADIUS = 42;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
-const strokes = { ok: "text-ok", warn: "text-warn", crit: "text-crit", neutral: "text-fg-subtle" };
+const strokes = {
+  ok: "text-ok-text",
+  warn: "text-warn-text",
+  crit: "text-crit-text",
+  neutral: "text-fg-subtle",
+};
 const fills = { ok: "bg-ok", warn: "bg-warn", crit: "bg-crit" } as const;
 
 /** The site's Wi-Fi experience score as a ring, how the clients' scores spread, the weakest AP. */
 export function ExperienceCard(props: {
-  clients: readonly Client[];
+  experience: DashboardExperience | undefined;
   nodeName: (id: number) => string;
 }) {
-  const site = createMemo(() => wifiHealth(props.clients));
-  const spread = createMemo(() => scoreSpread(props.clients));
-  const worst = createMemo(() => scoresByNode(props.clients)[0]);
-  const score = () => site().score ?? 0;
+  const spread = () => props.experience?.spread ?? { ok: 0, warn: 0, crit: 0 };
+  const worst = () => props.experience?.worst_node;
+  const score = () => props.experience?.score ?? 0;
   const total = () => spread().ok + spread().warn + spread().crit;
 
   return (
@@ -37,7 +39,7 @@ export function ExperienceCard(props: {
         }
       />
       <Show
-        when={site().score !== null}
+        when={props.experience?.score != null}
         fallback={<p class="px-4 pb-4 text-fg-subtle text-sm">{t.empty}</p>}
       >
         <div class="flex flex-wrap items-center gap-5 px-4 pb-4">

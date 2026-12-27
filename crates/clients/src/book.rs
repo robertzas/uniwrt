@@ -24,6 +24,8 @@ pub struct BookConfig {
     pub sample_every: Duration,
     /// How far back the samples go.
     pub samples_kept: Duration,
+    /// The most samples kept per client; older ones are thinned as the history grows.
+    pub max_samples: usize,
     /// How long after leaving one place a client showing up at another has roamed.
     pub roam_window: Duration,
     /// How often an online client's `last_seen` is saved.
@@ -39,6 +41,7 @@ impl Default for BookConfig {
         Self {
             sample_every: Duration::from_secs(5),
             samples_kept: Duration::from_hours(1),
+            max_samples: 240,
             roam_window: Duration::from_secs(15),
             save_every: Duration::from_mins(5),
             wired_gap: Duration::from_mins(5),
@@ -85,6 +88,10 @@ pub struct Book {
     entries: BTreeMap<MacAddr, Entry>,
     /// Each group's alias, as the views were last made with.
     aliases: BTreeMap<String, String>,
+    /// Clients online or with an open session: the ones a build must look for when absent.
+    active: BTreeSet<MacAddr>,
+    /// A group or alias changed since the aliases were computed.
+    aliases_dirty: bool,
 }
 
 impl Book {
@@ -93,6 +100,8 @@ impl Book {
             config,
             entries: BTreeMap::new(),
             aliases: BTreeMap::new(),
+            active: BTreeSet::new(),
+            aliases_dirty: false,
         }
     }
 
@@ -136,6 +145,12 @@ impl Book {
                 entry.last = Some(session);
             }
         }
+        for entry in self.entries.values() {
+            if entry.online || entry.session.is_some() {
+                self.active.insert(entry.mac());
+            }
+        }
+        self.aliases_dirty = true;
         let mut changes = Changes::default();
         self.refresh(&touched, &mut changes);
         changes
@@ -160,17 +175,40 @@ impl Book {
                 changes.records.push(record.clone());
                 Entry::new(record)
             });
+            let old_group = entry.view.group.clone();
             if seen.online {
                 entry.online(seen, &self.config, &mut changes);
+                self.active.insert(*mac);
             } else {
                 entry.offline(&mut changes);
+                if !entry.online && entry.session.is_none() {
+                    self.active.remove(mac);
+                }
+            }
+            let group = entry.group();
+            if group != old_group || (entry.record.alias.is_some() && group.is_some()) {
+                // An aliased randomized member's newer sighting can become its group's name.
+                self.aliases_dirty = true;
             }
             touched.insert(*mac);
         }
-        for (mac, entry) in &mut self.entries {
-            if !seen.contains_key(mac) && (entry.online || entry.session.is_some()) {
-                entry.offline(&mut changes);
-                touched.insert(*mac);
+        let absent: Vec<MacAddr> = self
+            .active
+            .iter()
+            .filter(|mac| !seen.contains_key(mac))
+            .copied()
+            .collect();
+        for mac in absent {
+            if let Some(entry) = self.entries.get_mut(&mac) {
+                if entry.online || entry.session.is_some() {
+                    entry.offline(&mut changes);
+                    touched.insert(mac);
+                }
+                if !entry.online && entry.session.is_none() {
+                    self.active.remove(&mac);
+                }
+            } else {
+                self.active.remove(&mac);
             }
         }
         self.refresh(&touched, &mut changes);
@@ -187,6 +225,7 @@ impl Book {
         let entry = self.entries.get_mut(&mac)?;
         entry.record.alias = alias;
         let record = entry.record.clone();
+        self.aliases_dirty = true;
         let mut changes = Changes::default();
         self.refresh(&BTreeSet::from([mac]), &mut changes);
         Some((record, changes))
@@ -242,6 +281,7 @@ impl Book {
                 || entry.record.last_seen >= before;
             if !keep {
                 changes.removed.push(*mac);
+                self.active.remove(mac);
             }
             keep
         });
@@ -282,31 +322,48 @@ impl Book {
     /// Makes the views of the `touched` clients again, and those of every client of a group
     /// whose alias changed; the ones that differ go into `changes`.
     fn refresh(&mut self, touched: &BTreeSet<MacAddr>, changes: &mut Changes) {
-        let mut best: BTreeMap<String, (Timestamp, String)> = BTreeMap::new();
-        for entry in self.entries.values() {
-            if let (Some(group), Some(alias)) = (entry.group(), &entry.record.alias)
-                && best
-                    .get(&group)
-                    .is_none_or(|(seen, _)| entry.record.last_seen > *seen)
-            {
-                best.insert(group, (entry.record.last_seen, alias.clone()));
+        let regroup = if self.aliases_dirty {
+            let mut best: BTreeMap<String, (Timestamp, String)> = BTreeMap::new();
+            for entry in self.entries.values() {
+                if let (Some(group), Some(alias)) = (entry.group(), &entry.record.alias)
+                    && best
+                        .get(&group)
+                        .is_none_or(|(seen, _)| entry.record.last_seen > *seen)
+                {
+                    best.insert(group, (entry.record.last_seen, alias.clone()));
+                }
+            }
+            let aliases: BTreeMap<String, String> = best
+                .into_iter()
+                .map(|(group, (_, alias))| (group, alias))
+                .collect();
+            let regroup = aliases != self.aliases;
+            self.aliases = aliases;
+            self.aliases_dirty = false;
+            regroup
+        } else {
+            false
+        };
+        if regroup {
+            for (mac, entry) in &mut self.entries {
+                if touched.contains(mac) || entry.view.group.is_some() {
+                    rebuild_view(entry, &self.aliases, changes);
+                }
+            }
+        } else {
+            for mac in touched {
+                if let Some(entry) = self.entries.get_mut(mac) {
+                    rebuild_view(entry, &self.aliases, changes);
+                }
             }
         }
-        let aliases: BTreeMap<String, String> = best
-            .into_iter()
-            .map(|(group, (_, alias))| (group, alias))
-            .collect();
-        let regroup = aliases != self.aliases;
-        for (mac, entry) in &mut self.entries {
-            if !(touched.contains(mac) || regroup && entry.view.group.is_some()) {
-                continue;
-            }
-            let view = entry.view(Some(&aliases));
-            if *entry.view != view {
-                entry.view = Arc::new(view);
-                changes.clients.push(Arc::clone(&entry.view));
-            }
-        }
-        self.aliases = aliases;
+    }
+}
+
+fn rebuild_view(entry: &mut Entry, aliases: &BTreeMap<String, String>, changes: &mut Changes) {
+    let view = entry.view(Some(aliases));
+    if *entry.view != view {
+        entry.view = Arc::new(view);
+        changes.clients.push(Arc::clone(&entry.view));
     }
 }

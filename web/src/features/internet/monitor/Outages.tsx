@@ -12,23 +12,27 @@ const SHOWN = 20;
 
 /** The outages the monitor found in the last 30 days, newest first (`wan_outage` → `wan_restored`). */
 export function Outages(props: { now: number }) {
-  const events = useQuery(() => ({
-    queryKey: ["wan-outages", Math.floor(props.now / 60_000)],
-    queryFn: ({ signal }) =>
-      api.events.page(
-        {
-          categories: ["wan"],
-          min: null,
-          nodes: [],
-          clients: [],
-          from: props.now - SPAN_MS,
-          to: null,
-        },
-        null,
-        500,
-        signal,
-      ),
-  }));
+  const minute = () => Math.floor(props.now / 60_000);
+  const events = useQuery(() => {
+    const end = minute() * 60_000;
+    return {
+      queryKey: ["wan-outages", minute()],
+      queryFn: ({ signal }) =>
+        api.events.page(
+          {
+            categories: ["wan"],
+            min: null,
+            nodes: [],
+            clients: [],
+            from: end - SPAN_MS,
+            to: null,
+          },
+          null,
+          500,
+          signal,
+        ),
+    };
+  });
   const list = createMemo(() => outagesOf(events.data?.events ?? []));
   return (
     <section aria-label={t.title} class="flex flex-col gap-2">

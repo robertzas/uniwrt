@@ -36,6 +36,10 @@ pub struct ReceiverConfig {
     pub tcp: Option<SocketAddr>,
     /// TCP connections at once; more are closed as they come.
     pub max_connections: usize,
+    /// TCP connections from one sender address at once; more are closed as they come.
+    pub max_connections_per_peer: usize,
+    /// How long a TCP connection may go without a byte before it is closed.
+    pub idle_timeout: Duration,
     /// Messages per second a sender may send on average, and in a burst.
     pub rate: u32,
     pub burst: u32,
@@ -53,6 +57,8 @@ impl Default for ReceiverConfig {
             udp: Some(any),
             tcp: Some(any),
             max_connections: 64,
+            max_connections_per_peer: 4,
+            idle_timeout: Duration::from_mins(5),
             rate: 200,
             burst: 2_000,
             query_rate: 1_000,
@@ -71,10 +77,12 @@ pub enum Received {
         at: Timestamp,
         /// Whether it came over TCP (the sender says when it stops).
         tcp: bool,
+        /// The TCP connection it came over, when `tcp`.
+        connection: Option<u64>,
         message: Message,
     },
     /// A TCP sender disconnected.
-    Closed { peer: IpAddr },
+    Closed { peer: IpAddr, connection: u64 },
 }
 
 /// Listens until stopped.
@@ -94,6 +102,10 @@ struct Shared {
     limiter: Mutex<Limiter>,
     queries: Mutex<Limiter>,
     dropped: Arc<AtomicU64>,
+    /// How long a TCP connection may go without a byte.
+    idle_timeout: Duration,
+    /// The next TCP connection's id.
+    next_connection: AtomicU64,
     /// When the last warning about drops went out.
     warned: Mutex<Option<Instant>>,
 }
@@ -115,6 +127,8 @@ impl Receiver {
             limiter: Mutex::new(Limiter::new(config.rate, config.burst)),
             queries: Mutex::new(Limiter::new(config.query_rate, config.query_burst)),
             dropped: Arc::clone(&dropped),
+            idle_timeout: config.idle_timeout,
+            next_connection: AtomicU64::new(1),
             warned: Mutex::new(None),
         });
         let (stop, stopped) = watch::channel(false);
@@ -134,7 +148,13 @@ impl Receiver {
             let listener = TcpListener::bind(addr).await?;
             tcp_addr = Some(listener.local_addr()?);
             let slots = Arc::new(Semaphore::new(config.max_connections));
-            tasks.push(tokio::spawn(tcp(listener, slots, shared, stopped)));
+            tasks.push(tokio::spawn(tcp(
+                listener,
+                slots,
+                config.max_connections_per_peer.max(1),
+                shared,
+                stopped,
+            )));
         }
         Ok((
             Self {
@@ -171,7 +191,14 @@ impl Receiver {
 }
 
 impl Shared {
-    fn deliver(&self, peer: IpAddr, tcp: bool, bytes: &[u8]) {
+    fn deliver(&self, peer: IpAddr, tcp: bool, connection: Option<u64>, bytes: &[u8]) {
+        let now = Instant::now();
+        // Cheap checks before parsing: a full queue or a sender over both of its rates cannot
+        // place anything.
+        if self.tx.capacity() == 0 || !self.may_send(peer, now) {
+            self.drop_one(peer);
+            return;
+        }
         let at = self.clock.now();
         let Some(message) = parse(bytes, at) else {
             return;
@@ -182,7 +209,7 @@ impl Shared {
         let allowed = limiter
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .allow(peer, Instant::now());
+            .allow(peer, now);
         // The query log leaves the other half of the queue to everything else.
         let room = !query || self.tx.capacity() > self.tx.max_capacity() / 2;
         let sent = allowed
@@ -193,17 +220,36 @@ impl Shared {
                     peer,
                     at,
                     tcp,
+                    connection,
                     message,
                 })
                 .is_ok();
         if !sent {
-            let total = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
-            let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
-            let now = Instant::now();
-            if warned.is_none_or(|at| now.duration_since(at) >= WARN_EVERY) {
-                *warned = Some(now);
-                warn!(%peer, total, "syslog messages dropped: a sender over its rate, or too many to store");
+            self.drop_one(peer);
+        }
+    }
+
+    /// Whether `peer` has a token in either of its buckets, without spending one.
+    fn may_send(&self, peer: IpAddr, now: Instant) -> bool {
+        for limiter in [&self.limiter, &self.queries] {
+            if limiter
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .has_token(peer, now)
+            {
+                return true;
             }
+        }
+        false
+    }
+
+    fn drop_one(&self, peer: IpAddr) {
+        let total = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        if warned.is_none_or(|at| now.duration_since(at) >= WARN_EVERY) {
+            *warned = Some(now);
+            warn!(%peer, total, "syslog messages dropped: a sender over its rate, or too many to store");
         }
     }
 }
@@ -213,7 +259,7 @@ async fn udp(socket: UdpSocket, shared: Arc<Shared>, mut stopped: watch::Receive
     loop {
         tokio::select! {
             got = socket.recv_from(&mut buf) => match got {
-                Ok((len, from)) => shared.deliver(from.ip().to_canonical(), false, &buf[..len]),
+                Ok((len, from)) => shared.deliver(from.ip().to_canonical(), false, None, &buf[..len]),
                 Err(err) => debug!(%err, "syslog UDP receive failed"),
             },
             _ = stopped.changed() => return,
@@ -224,23 +270,34 @@ async fn udp(socket: UdpSocket, shared: Arc<Shared>, mut stopped: watch::Receive
 async fn tcp(
     listener: TcpListener,
     slots: Arc<Semaphore>,
+    max_per_peer: usize,
     shared: Arc<Shared>,
     mut stopped: watch::Receiver<bool>,
 ) {
     let mut connections = tokio::task::JoinSet::new();
+    let mut per_peer: HashMap<IpAddr, usize> = HashMap::new();
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((stream, from)) => {
+                    let peer = from.ip().to_canonical();
                     let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
                         debug!(%from, "syslog TCP connection refused: too many");
                         continue;
                     };
+                    let count = per_peer.entry(peer).or_default();
+                    if *count >= max_per_peer {
+                        debug!(%from, "syslog TCP connection refused: too many from this sender");
+                        continue;
+                    }
+                    *count += 1;
+                    let connection_id = shared.next_connection.fetch_add(1, Ordering::Relaxed);
                     let shared = Arc::clone(&shared);
                     let stopped = stopped.clone();
                     connections.spawn(async move {
-                        connection(stream, from.ip().to_canonical(), &shared, stopped).await;
+                        connection(stream, peer, connection_id, &shared, stopped).await;
                         drop(slot);
+                        peer
                     });
                 }
                 Err(err) => {
@@ -249,7 +306,18 @@ async fn tcp(
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             },
-            Some(_) = connections.join_next() => {}
+            joined = connections.join_next(), if !connections.is_empty() => match joined {
+                Some(Ok(peer)) => {
+                    if let Some(count) = per_peer.get_mut(&peer) {
+                        *count = count.saturating_sub(1);
+                        if *count == 0 {
+                            per_peer.remove(&peer);
+                        }
+                    }
+                }
+                Some(Err(err)) => debug!(%err, "a syslog TCP connection task failed"),
+                None => {}
+            },
             _ = stopped.changed() => break,
         }
     }
@@ -259,25 +327,27 @@ async fn tcp(
 async fn connection(
     mut stream: TcpStream,
     peer: IpAddr,
+    connection: u64,
     shared: &Shared,
     mut stopped: watch::Receiver<bool>,
 ) {
     let mut framer = Framer::new();
     let mut buf = vec![0; 16 * 1024];
     loop {
+        let read = tokio::time::timeout(shared.idle_timeout, stream.read(&mut buf));
         tokio::select! {
-            read = stream.read(&mut buf) => match read {
-                Ok(0) | Err(_) => break,
-                Ok(len) => {
+            read = read => match read {
+                Err(_) | Ok(Ok(0) | Err(_)) => break,
+                Ok(Ok(len)) => {
                     for frame in framer.push(&buf[..len]) {
-                        shared.deliver(peer, true, &frame);
+                        shared.deliver(peer, true, Some(connection), &frame);
                     }
                 }
             },
             _ = stopped.changed() => return,
         }
     }
-    let _ = shared.tx.try_send(Received::Closed { peer });
+    let _ = shared.tx.try_send(Received::Closed { peer, connection });
 }
 
 /// A token bucket per sender.
@@ -285,7 +355,15 @@ async fn connection(
 struct Limiter {
     rate: f64,
     burst: f64,
-    buckets: HashMap<IpAddr, (f64, Instant)>,
+    buckets: HashMap<IpAddr, Bucket>,
+    next_seq: u64,
+}
+
+#[derive(Debug)]
+struct Bucket {
+    tokens: f64,
+    at: Instant,
+    seq: u64,
 }
 
 /// Senders tracked before the idle ones are forgotten.
@@ -297,26 +375,71 @@ impl Limiter {
             rate: f64::from(rate),
             burst: f64::from(burst.max(1)),
             buckets: HashMap::new(),
+            next_seq: 0,
+        }
+    }
+
+    fn tokens(&self, tokens: f64, at: Instant, now: Instant) -> f64 {
+        (tokens + now.saturating_duration_since(at).as_secs_f64() * self.rate).min(self.burst)
+    }
+
+    /// Whether `peer` has a token now, without spending one.
+    fn has_token(&self, peer: IpAddr, now: Instant) -> bool {
+        match self.buckets.get(&peer) {
+            Some(bucket) => self.tokens(bucket.tokens, bucket.at, now) >= 1.0,
+            None => self.burst >= 1.0,
         }
     }
 
     fn allow(&mut self, peer: IpAddr, now: Instant) -> bool {
-        if self.buckets.len() >= MAX_SENDERS && !self.buckets.contains_key(&peer) {
-            // A full bucket is as good as none.
+        if !self.buckets.contains_key(&peer) && self.buckets.len() >= MAX_SENDERS {
+            // Forget buckets that have refilled to full: they no longer limit anyone.
             let (rate, burst) = (self.rate, self.burst);
-            self.buckets.retain(|_, (tokens, at)| {
-                *tokens + now.duration_since(*at).as_secs_f64() * rate < burst
+            self.buckets.retain(|_, bucket| {
+                bucket.tokens + now.saturating_duration_since(bucket.at).as_secs_f64() * rate
+                    < burst
             });
+            // Still full: evict the least recently active sender, keeping the map bounded (LRU).
+            if self.buckets.len() >= MAX_SENDERS
+                && let Some(oldest) = self
+                    .buckets
+                    .iter()
+                    .min_by_key(|(_, bucket)| (bucket.at, bucket.seq))
+                    .map(|(peer, _)| *peer)
+            {
+                self.buckets.remove(&oldest);
+            }
         }
-        let (tokens, at) = self.buckets.entry(peer).or_insert((self.burst, now));
-        *tokens = (*tokens + now.duration_since(*at).as_secs_f64() * self.rate).min(self.burst);
-        *at = now;
-        if *tokens >= 1.0 {
-            *tokens -= 1.0;
+        let (rate, burst) = (self.rate, self.burst);
+        let seq = self.next_seq;
+        let is_new = !self.buckets.contains_key(&peer);
+        if is_new {
+            self.next_seq = self.next_seq.wrapping_add(1);
+        }
+        let bucket = self.buckets.entry(peer).or_insert(Bucket {
+            tokens: burst,
+            at: now,
+            seq,
+        });
+        if !is_new && bucket.at < now {
+            bucket.seq = seq;
+            self.next_seq = self.next_seq.wrapping_add(1);
+        }
+        bucket.tokens = (bucket.tokens
+            + now.saturating_duration_since(bucket.at).as_secs_f64() * rate)
+            .min(burst);
+        bucket.at = now;
+        if bucket.tokens >= 1.0 {
+            bucket.tokens -= 1.0;
             true
         } else {
             false
         }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.buckets.len()
     }
 }
 
@@ -325,7 +448,7 @@ mod tests {
     use std::{fmt::Write as _, net::IpAddr, sync::Arc, time::Duration};
 
     use tokio::{
-        io::AsyncWriteExt,
+        io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpStream, UdpSocket},
         time::Instant,
     };
@@ -367,6 +490,7 @@ mod tests {
             at: got,
             tcp,
             message,
+            ..
         } = next(&mut rx).await
         else {
             panic!("a message first");
@@ -382,18 +506,31 @@ mod tests {
             .write_all(b"<13>a: one\n10 <13>b: two")
             .await
             .unwrap();
+        let mut expected = None;
         for text in ["one", "two"] {
-            let Received::Message { tcp, message, .. } = next(&mut rx).await else {
+            let Received::Message {
+                tcp,
+                connection: got,
+                message,
+                ..
+            } = next(&mut rx).await
+            else {
                 panic!("a message");
             };
             assert!(tcp);
             assert_eq!(message.entry.message, text);
+            let id = got.expect("a TCP connection id");
+            if let Some(other) = expected {
+                assert_eq!(other, id);
+            }
+            expected = Some(id);
         }
         drop(stream);
         assert_eq!(
             next(&mut rx).await,
             Received::Closed {
-                peer: IpAddr::from([127, 0, 0, 1])
+                peer: IpAddr::from([127, 0, 0, 1]),
+                connection: expected.unwrap(),
             }
         );
         assert_eq!(receiver.dropped(), 0);
@@ -492,5 +629,107 @@ mod tests {
         let later = start + Duration::from_millis(100);
         assert!(limiter.allow(a, later));
         assert!(!limiter.allow(a, later));
+        assert!(!limiter.has_token(a, later));
+        let refilled = later + Duration::from_secs(1);
+        assert!(limiter.has_token(a, refilled));
+    }
+
+    #[test]
+    fn the_limiter_stays_bounded_under_spoofed_senders() {
+        let mut limiter = Limiter::new(200, 2_000);
+        let now = Instant::now();
+        // Unique senders, all within one burst window: none refills to full.
+        let count = u32::try_from(super::MAX_SENDERS * 2).unwrap();
+        for index in 0..count {
+            let high = u8::try_from(index >> 8).unwrap();
+            let low = u8::try_from(index & 0xff).unwrap();
+            let peer = IpAddr::from([10, 0, high, low]);
+            assert!(limiter.allow(peer, now));
+        }
+        assert_eq!(limiter.len(), super::MAX_SENDERS);
+        // The oldest sender was evicted; the newest is still known.
+        assert!(!limiter.buckets.contains_key(&IpAddr::from([10, 0, 0, 0])));
+        let newest = count - 1;
+        let high = u8::try_from(newest >> 8).unwrap();
+        let low = u8::try_from(newest & 0xff).unwrap();
+        assert!(
+            limiter
+                .buckets
+                .contains_key(&IpAddr::from([10, 0, high, low]))
+        );
+    }
+
+    #[tokio::test]
+    async fn tcp_peers_have_a_connection_cap() {
+        let config = ReceiverConfig {
+            max_connections_per_peer: 2,
+            ..config()
+        };
+        let (receiver, mut rx) = Receiver::bind(
+            &config,
+            Arc::new(ManualClock::new(Timestamp::from_unix_ms(0))),
+        )
+        .await
+        .unwrap();
+        let mut first = TcpStream::connect(receiver.tcp_addr().unwrap())
+            .await
+            .unwrap();
+        let mut second = TcpStream::connect(receiver.tcp_addr().unwrap())
+            .await
+            .unwrap();
+        let mut third = TcpStream::connect(receiver.tcp_addr().unwrap())
+            .await
+            .unwrap();
+        let mut buf = [0u8; 8];
+        // The third is closed by the receiver (EOF).
+        let closed = tokio::time::timeout(Duration::from_secs(5), third.read(&mut buf))
+            .await
+            .expect("the third connection is closed");
+        assert!(matches!(closed, Ok(0) | Err(_)));
+        first.write_all(b"<13>a: one\n").await.unwrap();
+        second.write_all(b"<13>a: two\n").await.unwrap();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let Received::Message { message, .. } = next(&mut rx).await else {
+                panic!("a message");
+            };
+            texts.push(message.entry.message);
+        }
+        texts.sort();
+        assert_eq!(texts, ["one", "two"]);
+        receiver.stop().await;
+    }
+
+    #[tokio::test]
+    async fn idle_tcp_connections_are_closed() {
+        let config = ReceiverConfig {
+            idle_timeout: Duration::from_millis(100),
+            ..config()
+        };
+        let (receiver, mut rx) = Receiver::bind(
+            &config,
+            Arc::new(ManualClock::new(Timestamp::from_unix_ms(0))),
+        )
+        .await
+        .unwrap();
+        let mut stream = TcpStream::connect(receiver.tcp_addr().unwrap())
+            .await
+            .unwrap();
+        stream.write_all(b"<13>a: one\n").await.unwrap();
+        let Received::Message { connection, .. } = next(&mut rx).await else {
+            panic!("a message");
+        };
+        let closed = tokio::time::timeout(Duration::from_secs(5), next(&mut rx))
+            .await
+            .expect("the idle connection closes");
+        let Received::Closed {
+            connection: closed_id,
+            ..
+        } = closed
+        else {
+            panic!("closed: {closed:?}");
+        };
+        assert_eq!(Some(closed_id), connection);
+        receiver.stop().await;
     }
 }

@@ -1,5 +1,5 @@
 {
-  "_doc": "Performance budgets (D-149), checked by scripts/perf.sh (each a max) and, for the topology's frame rate (a min), by web/e2e/topology.spec.ts. Sizes in bytes (kB and MB are decimal), times in ms. docs/ARCHITECTURE.md explains each one.",
+  "_doc": "Performance budgets (D-149), checked by scripts/perf.sh (each a max) and scripts/perf-bench.sh (criterion medians, a max), and for the topology's frame rate (a min) by web/e2e/topology.spec.ts. Sizes in bytes (kB and MB are decimal), times in ms, CPU as a share of one core. docs/ARCHITECTURE.md explains each one.",
   "initial_js_gzip": {
     "max": 200000,
     "unit": "bytes"
@@ -31,5 +31,109 @@
   "topology_fps": {
     "min": 55,
     "unit": "fps"
+  },
+  "api_rss": {
+    "max": 240000000,
+    "unit": "bytes"
+  },
+  "api_cpu": {
+    "max": 200,
+    "unit": "percent"
+  },
+  "api_write_p99": {
+    "max": 100,
+    "unit": "ms"
+  },
+  "api_write_rss": {
+    "max": 240000000,
+    "unit": "bytes"
+  },
+  "api_write_cpu": {
+    "max": 200,
+    "unit": "percent"
+  },
+  "db_size": {
+    "max": 100000000,
+    "unit": "bytes"
+  },
+  "db_growth": {
+    "max": 16000000,
+    "unit": "bytes"
+  },
+  "ws_snapshot_bytes": {
+    "max": 6000000,
+    "unit": "bytes"
+  },
+  "ws_snapshot_ms": {
+    "max": 2000,
+    "unit": "ms"
+  },
+  "bench_ingest_10x200_parse": {
+    "max": 20,
+    "unit": "ms"
+  },
+  "bench_ingest_10x200_topology": {
+    "max": 6,
+    "unit": "ms"
+  },
+  "bench_ingest_10x200_clients": {
+    "max": 2,
+    "unit": "ms"
+  },
+  "bench_ingest_10x200_metrics": {
+    "max": 1,
+    "unit": "ms"
+  },
+  "bench_ingest_10x200_tick": {
+    "max": 30,
+    "unit": "ms"
+  },
+  "bench_ingest_50x1000_parse": {
+    "max": 180,
+    "unit": "ms"
+  },
+  "bench_ingest_50x1000_topology": {
+    "max": 60,
+    "unit": "ms"
+  },
+  "bench_ingest_50x1000_clients": {
+    "max": 8,
+    "unit": "ms"
+  },
+  "bench_ingest_50x1000_metrics": {
+    "max": 8,
+    "unit": "ms"
+  },
+  "bench_ingest_50x1000_tick": {
+    "max": 250,
+    "unit": "ms"
+  },
+  "bench_render_gateway_home": {
+    "max": 2,
+    "unit": "ms"
+  },
+  "bench_render_ap_home": {
+    "max": 2,
+    "unit": "ms"
+  },
+  "bench_render_ap_triband_home": {
+    "max": 2,
+    "unit": "ms"
+  },
+  "bench_render_gateway_swconfig_pppoe": {
+    "max": 2,
+    "unit": "ms"
+  },
+  "bench_render_gateway_defaults": {
+    "max": 2,
+    "unit": "ms"
+  },
+  "bench_logs_parse": {
+    "max": 0.1,
+    "unit": "ms"
+  },
+  "bench_logs_annotate": {
+    "max": 0.1,
+    "unit": "ms"
   }
 }

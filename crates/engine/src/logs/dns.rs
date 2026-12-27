@@ -23,7 +23,7 @@ use uniwrt_model::{
 use uniwrt_node::NodeLink;
 use uniwrt_store::{DnsPrune, DnsQueryRepo, RevisionRepo};
 
-use crate::Engine;
+use crate::{ClockGuard, Engine};
 
 #[derive(Debug, Clone, Copy)]
 pub struct DnsStatsConfig {
@@ -34,6 +34,8 @@ pub struct DnsStatsConfig {
     pub keep_queries: Duration,
     pub keep_hours: Duration,
     pub prune_every: Duration,
+    /// Pruning is skipped while the controller's clock is outside this window.
+    pub clock_guard: ClockGuard,
     /// How often the clients' addresses and the site's local domain are read again.
     pub refresh_every: Duration,
 }
@@ -46,6 +48,7 @@ impl Default for DnsStatsConfig {
             keep_queries: Duration::from_hours(24),
             keep_hours: Duration::from_hours(30 * 24),
             prune_every: Duration::from_mins(15),
+            clock_guard: ClockGuard::default(),
             refresh_every: Duration::from_secs(30),
         }
     }
@@ -251,9 +254,16 @@ async fn run<L, S>(
 }
 
 async fn prune_old<S: DnsQueryRepo>(repo: &S, now: Timestamp, config: DnsStatsConfig) {
+    let Some(queries_before) = config.clock_guard.prune_before(now, config.keep_queries) else {
+        warn!(%now, "clock is implausible; skipping the DNS query prune");
+        return;
+    };
+    let Some(hours_before) = config.clock_guard.prune_before(now, config.keep_hours) else {
+        return;
+    };
     let prune = DnsPrune {
-        queries_before: now.saturating_sub(config.keep_queries),
-        hours_before: now.saturating_sub(config.keep_hours),
+        queries_before,
+        hours_before,
     };
     for _ in 0..PRUNES_PER_ROUND {
         match repo.prune_dns(prune).await {

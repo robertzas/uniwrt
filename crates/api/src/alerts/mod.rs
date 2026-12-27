@@ -11,10 +11,7 @@ pub(crate) mod rules;
 #[cfg(test)]
 mod tests;
 
-use axum::{
-    Json,
-    extract::{Path, Query, State, rejection::QueryRejection},
-};
+use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uniwrt_core::{AlertId, NodeId, RuleId, Timestamp};
@@ -25,7 +22,11 @@ use uniwrt_model::{
 };
 use uniwrt_store::{AlertRepo as _, AuditRepo as _};
 
-use crate::{Api, ApiError, ApiResult, Client, CurrentUser};
+use crate::{
+    Api, ApiError, ApiResult, Client, CurrentUser,
+    extract::{ApiPath, ApiQuery},
+    pagination::{self, fetch_limit, page},
+};
 
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1_000;
@@ -55,9 +56,8 @@ pub(crate) struct AlertsQuery {
 pub(crate) async fn list(
     State(api): State<Api>,
     _: CurrentUser,
-    query: Result<Query<AlertsQuery>, QueryRejection>,
+    ApiQuery(query): ApiQuery<AlertsQuery>,
 ) -> ApiResult<Json<AlertPage>> {
-    let Query(query) = query.map_err(|err| ApiError::BadRequest(err.body_text()))?;
     let ids = |value: Option<&str>, what: &str| -> ApiResult<Vec<i64>> {
         let values: Vec<&str> = value
             .unwrap_or_default()
@@ -108,17 +108,14 @@ pub(crate) async fn list(
         to: query.to.map(Timestamp::from_unix_ms),
     };
     let before = query.before.as_deref().map(cursor).transpose()?;
-    let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ApiError::BadRequest(format!(
-            "`limit` is from 1 to {MAX_LIMIT}"
-        )));
-    }
-    let alerts = api.store().alerts(filter, before, limit).await?;
-    let next = (alerts.len() == limit)
-        .then(|| alerts.last())
-        .flatten()
-        .map(|last| format!("{}:{}", last.state.started_at.as_unix_ms(), last.id));
+    let limit = pagination::limit(query.limit, DEFAULT_LIMIT, MAX_LIMIT)?;
+    let alerts = api
+        .store()
+        .alerts(filter, before, fetch_limit(limit))
+        .await?;
+    let (alerts, next) = page(alerts, limit, |last| {
+        format!("{}:{}", last.state.started_at.as_unix_ms(), last.id)
+    });
     Ok(Json(AlertPage { alerts, next }))
 }
 
@@ -133,7 +130,7 @@ pub(crate) async fn acknowledge(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
 ) -> ApiResult<Json<AlertRecord>> {
     admin(&user, "acknowledge alerts")?;
     let id = AlertId::new(id);

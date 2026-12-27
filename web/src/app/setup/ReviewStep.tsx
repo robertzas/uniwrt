@@ -178,7 +178,7 @@ export function ReviewStep(props: {
       </Switch>
 
       <Show when={issues().length > 0}>
-        <ul class="list-disc pl-5 text-crit text-sm">
+        <ul class="list-disc pl-5 text-crit-text text-sm">
           <For each={issues()}>{(issue) => <li>{issue}</li>}</For>
         </ul>
       </Show>

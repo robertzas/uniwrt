@@ -16,6 +16,7 @@ import * as services from "./collect/services.uc";
 import * as stations from "./collect/stations.uc";
 import * as system from "./collect/system.uc";
 import { BAD_REQUEST, FAILED } from "./proto.uc";
+import { budget_start, budget_left } from "./util.uc";
 
 const SETS = {
 	batman: batman.collect,
@@ -34,13 +35,22 @@ const SETS = {
 };
 
 // Collects the named sets: { sets: { name: data }, errors: { name: { code, msg } } }. Sets that
-// fail report an error each; the others are still collected.
+// fail report an error each; the others are still collected. One request (or tick) gets a
+// cooperative time budget: each set caps its commands to what is left, and sets that cannot
+// start within it report an error instead of holding the event loop up further (D-036).
+const BUDGET_MS = 5000;
+
 function run(names) {
+	budget_start(BUDGET_MS);
 	let result = { sets: {}, errors: {} };
 	for (let name in names) {
 		let set = SETS[name];
 		if (type(set) != "function") {
 			result.errors[name] = { code: BAD_REQUEST, msg: `unknown set ${name}` };
+			continue;
+		}
+		if (!budget_left()) {
+			result.errors[name] = { code: FAILED, msg: "the collect budget ran out" };
 			continue;
 		}
 		try {

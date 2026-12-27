@@ -72,6 +72,9 @@ export interface TableProps<T> {
   rowKey: (row: T) => string;
   /** Makes rows clickable and keyboard-activatable (Enter, Space). */
   onRowClick?: (row: T) => void;
+  /** Gives each row a real link in its primary cell (stretched over the row); takes precedence
+   * over `onRowClick` for keyboard and screen-reader users. */
+  rowHref?: (row: T) => string;
   /** Shown instead of the body when there are no rows. */
   empty?: JSX.Element;
   /** Virtualizes the body above this many rows (ui.md: 200). */
@@ -298,6 +301,7 @@ function Row<T>(props: {
   index?: number;
   ref?: (el: HTMLTableRowElement) => void;
 }) {
+  const clickable = () => props.table.onRowClick !== undefined && props.table.rowHref === undefined;
   const activate = (event: KeyboardEvent) => {
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
@@ -310,21 +314,22 @@ function Row<T>(props: {
       role="row"
       ref={props.ref}
       data-index={props.index}
-      tabindex={props.table.onRowClick ? 0 : undefined}
-      onClick={() => props.table.onRowClick?.(props.row)}
-      onKeyDown={(event) => (props.table.onRowClick ? activate(event) : undefined)}
+      tabindex={clickable() ? 0 : undefined}
+      onClick={() => clickable() && props.table.onRowClick?.(props.row)}
+      onKeyDown={(event) => (clickable() ? activate(event) : undefined)}
       class={[
         "group h-row border-edge border-b last:border-b-0",
         "max-md:grid max-md:h-auto max-md:grid-cols-[minmax(0,1fr)_auto] max-md:items-center max-md:gap-x-3 max-md:gap-y-1 max-md:px-4 max-md:py-3",
         {
-          "cursor-pointer outline-none hover:bg-raised/60 focus-visible:bg-raised":
-            props.table.onRowClick !== undefined,
+          "relative cursor-pointer outline-none hover:bg-raised/60 focus-visible:bg-raised focus-within:bg-raised/60 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent":
+            props.table.onRowClick !== undefined || props.table.rowHref !== undefined,
         },
       ]}
     >
       <For each={props.table.columns}>
         {(column) => {
           const place = () => props.layout.places.get(column.id) ?? "line";
+          const href = () => (place() === "title" ? props.table.rowHref?.(props.row) : undefined);
           return (
             <td
               // biome-ignore lint/a11y/noRedundantRoles: kept where the phone layout's display drops it.
@@ -339,7 +344,16 @@ function Row<T>(props: {
                 { "max-md:col-span-2": place() === "title" && !props.layout.aside },
               ]}
             >
-              {column.cell(props.row)}
+              <Show when={href()} fallback={column.cell(props.row)}>
+                {(link) => (
+                  <a
+                    href={link()}
+                    class="rounded-control after:absolute after:inset-0 focus-visible:outline-none"
+                  >
+                    {column.cell(props.row)}
+                  </a>
+                )}
+              </Show>
             </td>
           );
         }}

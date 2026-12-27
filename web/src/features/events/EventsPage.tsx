@@ -14,6 +14,7 @@ import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { Icon } from "../../ui/Icon";
+import { EventList, VIRTUALIZE_ABOVE } from "./EventList";
 import { EventRow } from "./EventRow";
 import { createEventFeed, type EventFeed, MAX_EVENTS } from "./feed";
 import {
@@ -44,14 +45,17 @@ export function dayLabel(ms: number, now = Date.now()): string {
   return dayFormat.format(new Date(ms));
 }
 
-/** Events newest first, in runs of one day. */
-export function byDay(events: readonly EventRecord[]): { day: string; events: EventRecord[] }[] {
-  const days: { day: string; events: EventRecord[] }[] = [];
+/** Events newest first, in runs of one day, with a stable day key for the list's diffing. */
+export function byDay(
+  events: readonly EventRecord[],
+): { day: string; label: string; events: EventRecord[] }[] {
+  const now = Date.now();
+  const days: { day: string; label: string; events: EventRecord[] }[] = [];
   for (const event of events) {
     const day = new Date(event.at).toDateString();
     const last = days.at(-1);
     if (last?.day === day) last.events.push(event);
-    else days.push({ day, events: [event] });
+    else days.push({ day, label: dayLabel(event.at, now), events: [event] });
   }
   return days;
 }
@@ -83,6 +87,7 @@ export function EventsPage() {
   const query = createMemo(() =>
     parseParams({
       categories: params.categories,
+      kinds: params.kinds,
       min: params.min,
       nodes: params.nodes,
       clients: params.clients,
@@ -125,7 +130,7 @@ export function EventsPage() {
     },
   );
 
-  const row = (event: EventRecord) => (
+  const row = (event: EventRecord, ref?: (el: HTMLLIElement) => void) => (
     <EventRow
       event={event}
       described={describeEvent(event, names)}
@@ -149,6 +154,7 @@ export function EventsPage() {
         setFilter({ ...filter(), nodes: event.node === null ? [] : [event.node] })
       }
       onOnlyCategory={() => setFilter({ ...filter(), categories: [event.category] })}
+      ref={ref}
     />
   );
 
@@ -194,18 +200,25 @@ export function EventsPage() {
           when={feed.events().length > 0}
           fallback={<Empty feed={feed} filter={filter()} onClear={() => setFilter(EMPTY_FILTER)} />}
         >
-          <For each={days()}>
-            {(group) => (
-              <section aria-label={dayLabel(group.events[0]?.at ?? 0)}>
-                <h2 class="sticky top-0 z-10 border-edge/60 border-b bg-surface/95 px-4 py-1.5 font-medium text-fg-subtle text-xs uppercase tracking-wide backdrop-blur">
-                  {dayLabel(group.events[0]?.at ?? 0)}
-                </h2>
-                <ul>
-                  <For each={group.events}>{(event) => row(event)}</For>
-                </ul>
-              </section>
-            )}
-          </For>
+          <Show
+            when={feed.events().length > VIRTUALIZE_ABOVE}
+            fallback={
+              <For each={days()} keyed={(group) => group.day}>
+                {(group) => (
+                  <section aria-label={group().label}>
+                    <h2 class="sticky top-0 z-10 border-edge/60 border-b bg-surface/95 px-4 py-1.5 font-medium text-fg-subtle text-xs uppercase tracking-wide backdrop-blur">
+                      {group().label}
+                    </h2>
+                    <ul>
+                      <For each={group().events}>{(event) => row(event)}</For>
+                    </ul>
+                  </section>
+                )}
+              </For>
+            }
+          >
+            <EventList days={days()} row={row} />
+          </Show>
           <Footer
             older={feed.olderStatus()}
             hasOlder={feed.hasOlder()}

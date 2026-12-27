@@ -1,7 +1,6 @@
-import { useQuery } from "@tanstack/solid-query";
 import { Show, useContext } from "solid-js";
-import { api } from "../../../lib/api";
 import { LiveContext } from "../../../lib/live";
+import { useSite } from "../../../lib/site";
 import * as strings from "../strings";
 
 const t = strings.adoptionPort;
@@ -12,10 +11,7 @@ const t = strings.adoptionPort;
  */
 export function PortNote() {
   const live = useContext(LiveContext);
-  const site = useQuery(() => ({
-    queryKey: ["site", live.config.head?.id],
-    queryFn: ({ signal }) => api.site.get(signal),
-  }));
+  const site = useSite();
   const gateway = () => live.fleet.nodes.find((node) => node.role === "gateway");
   /** The site's adoption port; tests' stubs may answer the site's read with another shape. */
   const port = () => {

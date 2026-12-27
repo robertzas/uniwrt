@@ -27,6 +27,7 @@ use super::{
     subs_alerts::AlertsPending,
     subs_clients::{ClientPending, ClientsPending},
     subs_config,
+    subs_dashboard::DashboardPending,
     subs_diag::DiagPending,
     subs_events::EventsPending,
     topic::{BadTopic, Topic},
@@ -93,6 +94,7 @@ enum Pending {
     },
     Clients(ClientsPending),
     Client(Box<ClientPending>),
+    Dashboard(DashboardPending),
     Events(EventsPending),
     Alerts(AlertsPending),
     /// The newest view announced since the last flush.
@@ -187,17 +189,25 @@ impl Subscriptions {
         let mut renew = Vec::new();
         for (name, sub) in &mut self.topics {
             match &mut sub.pending {
-                Pending::Fleet { records, dirty, .. } => {
+                Pending::Fleet {
+                    records,
+                    sent,
+                    dirty,
+                    removed,
+                } => {
                     for &node in nodes {
-                        if !records.contains_key(&node) {
-                            continue;
-                        }
                         match api.store().node(node).await {
                             Ok(Some(record)) => {
                                 records.insert(node, record);
                                 dirty.insert(node);
                             }
-                            Ok(None) => {}
+                            Ok(None) => {
+                                records.remove(&node);
+                                dirty.remove(&node);
+                                if sent.remove(&node).is_some() {
+                                    removed.insert(node);
+                                }
+                            }
                             Err(err) => {
                                 warn!(%err, node_id = %node, "cannot read a node for the fleet topic");
                             }
@@ -331,12 +341,23 @@ async fn fleet(api: &Api, topic: String) -> Result<(Sub, ServerMessage), BadTopi
     Ok((sub(pending, None), snapshot))
 }
 
-/// Whether `job` ended a job on nodes, which may have changed their records or what they hold.
+/// Whether `job` ended a lifecycle job that may have changed node records, a node's topic, or
+/// what the site's nodes hold (`config`). Other finished jobs (speed tests, firmware upgrades,
+/// backups, package changes) don't change those records, so their end needs no resync here.
 pub(crate) fn job_ended(job: &Job) -> bool {
     job.finished_at.is_some()
         && matches!(
             job.kind,
-            JobKind::Manage | JobKind::Unmanage | JobKind::Apply
+            JobKind::Adopt
+                | JobKind::Manage
+                | JobKind::Unmanage
+                | JobKind::Apply
+                | JobKind::Restore
+                | JobKind::Decommission
+                | JobKind::Forget
+                | JobKind::Replace
+                | JobKind::Reset
+                | JobKind::Retrust
         )
 }
 
@@ -398,6 +419,10 @@ async fn subscribe(api: &Api, name: &str) -> Result<(Sub, ServerMessage), BadTop
         Topic::Client(mac) => {
             let (pending, snapshot) = ClientPending::subscribe(api, topic, mac).await?;
             (sub(Pending::Client(Box::new(pending)), None), snapshot)
+        }
+        Topic::Dashboard => {
+            let (pending, snapshot) = DashboardPending::subscribe(api, topic);
+            (sub(Pending::Dashboard(pending), None), snapshot)
         }
         Topic::Events { node, min } => {
             let (pending, snapshot) = EventsPending::subscribe(api, topic, node, min).await?;
@@ -529,6 +554,7 @@ impl Pending {
             }
             Self::Clients(pending) => pending.apply(event),
             Self::Client(pending) => pending.apply(api, event),
+            Self::Dashboard(pending) => pending.apply(event),
             Self::Events(pending) => pending.apply(event),
             Self::Alerts(pending) => pending.apply(event),
             Self::Rf(latest) => {
@@ -620,6 +646,7 @@ impl Pending {
             }
             Self::Clients(pending) => pending.flush(topic),
             Self::Client(pending) => pending.flush(topic),
+            Self::Dashboard(pending) => pending.flush(api, topic),
             Self::Events(pending) => pending.flush(topic),
             Self::Alerts(pending) => pending.flush(topic),
             Self::Rf(latest) => latest.take().map(|view| ServerMessage::Rf { topic, view }),

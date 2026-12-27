@@ -86,6 +86,48 @@ fn the_hwsim_gateway_imports() {
 }
 
 #[test]
+fn secret_named_options_are_sealed_and_render_back() {
+    let mut packages = release!("25.12");
+    let network = format!(
+        "{}config route 'leak'\n\toption target '10.9.0.0/16'\n\toption token 'tok-123'\n\toption passphrase 'phrase-123'\n",
+        include_str!("../../../uci/fixtures/openwrt/25.12/network")
+    );
+    packages.extend(parse(&[("network", &network)]));
+    let found = [Found {
+        node: GATEWAY,
+        role: NodeRole::Gateway,
+        facts: x86_facts(),
+        packages,
+    }];
+    let import = run(&SiteConfig::defaults(None), &found);
+    assert_lossless(&import);
+    let raw = &import.site.nodes[0].raw;
+    let sealed: Vec<_> = raw
+        .iter()
+        .flat_map(|r| &r.options)
+        .filter_map(|(name, value)| match value {
+            RawValue::Secret { secret } => Some((name.as_str(), import.secrets[secret].as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sealed, [("passphrase", "phrase-123"), ("token", "tok-123")]);
+    assert!(
+        raw.iter()
+            .flat_map(|r| r.options.values())
+            .all(|v| !matches!(v, RawValue::Option(v) if v.contains("tok-123") || v.contains("phrase-123"))),
+        "no secret-named option stays in plain text"
+    );
+    let network = &rendered(&import, &found[0])["network"];
+    let route = network
+        .sections
+        .iter()
+        .find(|s| s.name.as_deref() == Some("leak"))
+        .unwrap();
+    assert_eq!(route.option("token"), Some("tok-123"));
+    assert_eq!(route.option("passphrase"), Some("phrase-123"));
+}
+
+#[test]
 fn raw_secrets_are_sealed_and_render_back() {
     let mut packages = release!("25.12");
     let wireguard = "

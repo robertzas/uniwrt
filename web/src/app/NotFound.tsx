@@ -14,6 +14,7 @@ export function NotFound() {
       title={text.title}
       description={text.description}
       actions={[{ label: text.home, href: "/" }]}
+      headingLevel={1}
     />
   );
 }

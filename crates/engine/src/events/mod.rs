@@ -29,7 +29,7 @@ use uniwrt_node::{NodeLink, proto::ops::Set};
 use uniwrt_store::{EventRepo, EventsPrune};
 use uniwrt_syslog::Patterns;
 
-use crate::{Engine, Event, engine::Context};
+use crate::{ClockGuard, Engine, Event, engine::Context};
 
 #[derive(Debug, Clone)]
 pub struct EventsConfig {
@@ -44,6 +44,8 @@ pub struct EventsConfig {
     pub retention: Duration,
     pub max_events: u64,
     pub prune_every: Duration,
+    /// Pruning is skipped while the controller's clock is outside this window.
+    pub clock_guard: ClockGuard,
     /// The controller's version, recorded as it starts; `None` records no start.
     pub started: Option<String>,
 }
@@ -58,6 +60,7 @@ impl Default for EventsConfig {
             retention: Duration::from_hours(60 * 24),
             max_events: 200_000,
             prune_every: Duration::from_mins(15),
+            clock_guard: ClockGuard::default(),
             started: None,
         }
     }
@@ -342,7 +345,11 @@ async fn upkeep<S: EventRepo>(
     loop {
         tokio::select! {
             _ = prune.tick() => {
-                let before = ctx.clock.now().saturating_sub(config.retention);
+                let now = ctx.clock.now();
+                let Some(before) = config.clock_guard.prune_before(now, config.retention) else {
+                    warn!(%now, "clock is implausible; skipping the events prune");
+                    continue;
+                };
                 let limits = EventsPrune { before, max_events: config.max_events };
                 for _ in 0..PRUNES_PER_ROUND {
                     match repo.prune_events(limits).await {

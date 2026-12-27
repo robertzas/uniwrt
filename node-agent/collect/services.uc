@@ -13,30 +13,30 @@
 import * as fs from "fs";
 import * as uci from "uci";
 import * as bus from "../bus.uc";
-import { read } from "../util.uc";
+import * as exec from "../exec.uc";
+import { read, budget_left, budget_seconds } from "../util.uc";
 
 const RUNDIR = "/var/run/ddns";
 const BLOCKLIST = "/tmp/dnsmasq.uniwrt.d/blocklist.servers";
 const BLOCKLIST_CONF = "/tmp/dnsmasq.uniwrt.d/blocklist.conf";
 const WG = "/usr/bin/wg";
 // netifd names the tunnel's device after its interface (render's `interface vpn`). The command is
-// a constant: no value goes into the shell. It is read through a pipe rather than `exec`, whose
-// output files would hold the private and preshared keys the dump starts each line with; `wg`
-// reads the kernel over netlink, so it doesn't wait on the network.
-const WG_DUMP = "/usr/bin/wg show vpn dump 2>/dev/null";
+// a constant and is read through a pipe rather than `exec`, whose output files would hold the
+// private and preshared keys the dump starts each line with; `wg` reads the kernel over netlink,
+// so it doesn't wait on the network. `exec.read_pipe` adds a hard timeout (it kills the command).
 const TAILSCALE = "/usr/sbin/tailscale";
 // tailscaled's default socket: the package's init script names none.
 const TS_SOCKET = "/var/run/tailscale/tailscaled.sock";
-// A constant command, answered by the local daemon without waiting on the network.
-const TS_STATUS = "/usr/sbin/tailscale status --json 2>/dev/null";
-// Its prefs, from its state file: the ones the controller sets (the `tailscale` op), and whether
-// it should run and is logged out. Read through a pipe like the status.
-const TS_PREFS = "/usr/sbin/tailscale debug prefs 2>/dev/null";
 // The most peers sent (model's TAILSCALE_MAX_PEERS), online ones first.
 const TS_PEERS = 200;
+// The most each piped command's output may hold.
+const WG_MAX = 1048576;
+const TS_MAX = 4194304;
 
 // The running instances of an init script's service, or null where procd has none.
 function instances(name) {
+	if (!budget_left())
+		return null;
 	let r = bus.call("service", "list", { name: name });
 	let service = r.code ? null : r.ok?.[name];
 	if (service == null)
@@ -55,12 +55,17 @@ function instances(name) {
 function wireguard() {
 	if (!fs.access("/sys/class/net/vpn") || !fs.access(WG, "x"))
 		return null;
-	let p = fs.popen(WG_DUMP, "r");
-	if (!p)
+	let seconds = budget_seconds(2);
+	if (!seconds)
+		return null;
+	let text = exec.read_pipe([WG, "show", "vpn", "dump"], seconds, WG_MAX);
+	if (text == null)
 		return null;
 	let tunnel = null;
-	for (let line = p.read("line"); length(line); line = p.read("line")) {
-		let f = split(rtrim(line, "\n"), "\t");
+	for (let line in split(text, "\n")) {
+		if (!length(line))
+			continue;
+		let f = split(line, "\t");
 		if (tunnel == null) {
 			if (length(f) < 4)
 				break;
@@ -69,18 +74,18 @@ function wireguard() {
 		else if (length(f) >= 8)
 			push(tunnel.peers, { public_key: f[0], endpoint: f[2], handshake: f[4], rx: f[5], tx: f[6] });
 	}
-	p.close();
 	return tunnel;
 }
 
 // The prefs the controller sets, and whether the daemon should run and is logged out; null where
 // it doesn't answer. Only these fields leave the agent.
 function tailscale_prefs() {
-	let p = fs.popen(TS_PREFS, "r");
-	if (!p)
+	let seconds = budget_seconds(1);
+	if (!seconds)
 		return null;
-	let text = p.read("all");
-	p.close();
+	let text = exec.read_pipe([TAILSCALE, "debug", "prefs"], seconds, TS_MAX);
+	if (text == null)
+		return null;
 	let s = null;
 	try {
 		s = json(text);
@@ -106,11 +111,12 @@ function tailscale() {
 		return null;
 	if (!fs.access(TS_SOCKET))
 		return { state: null };
-	let p = fs.popen(TS_STATUS, "r");
-	if (!p)
+	let seconds = budget_seconds(2);
+	if (!seconds)
 		return { state: null };
-	let text = p.read("all");
-	p.close();
+	let text = exec.read_pipe([TAILSCALE, "status", "--json"], seconds, TS_MAX);
+	if (text == null)
+		return { state: null };
 	let s = null;
 	try {
 		s = json(text);
@@ -155,6 +161,8 @@ function tailscale() {
 // dropbear's instances as procd runs them: whether each runs and its command line (no secrets:
 // options and file paths). Null where procd has no dropbear service.
 function ssh() {
+	if (!budget_left())
+		return null;
 	let r = bus.call("service", "list", { name: "dropbear" });
 	let service = r.code ? null : r.ok?.dropbear;
 	if (service == null)

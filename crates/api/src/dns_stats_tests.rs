@@ -173,6 +173,9 @@ async fn pages_filter_and_follow() {
     let (_, text) = get(&demo, &page("domain=%20MAIL%20")).await;
     assert_eq!(domains(&text), ["mail.example"]);
 
+    let (_, exact) = get(&demo, &page(&format!("client={mac}&limit=2"))).await;
+    assert_eq!(domains(&exact).len(), 2);
+    assert_eq!(exact["next"], Value::Null);
     let (_, first) = get(&demo, &page("limit=3")).await;
     assert_eq!(domains(&first).len(), 3);
     let next = first["next"].as_str().unwrap();

@@ -47,6 +47,8 @@ export function WanWizard(props: {
   const { draft, preset, job, failure, busy, running } = form;
   const [step, setStep] = createSignal<Step>("isp");
   const [saved, setSaved] = createSignal<number>();
+  const initial = untrack(() => JSON.stringify(form.draft()));
+  const dirty = () => JSON.stringify(form.draft()) !== initial;
 
   const testable = () => props.gateway?.mode === "managed";
   const pick = (chosen: Preset) => {
@@ -77,6 +79,9 @@ export function WanWizard(props: {
     <Dialog
       open
       onOpenChange={(open) => !open && !running() && props.onClose()}
+      confirmClose={() =>
+        saved() !== undefined || step() === "isp" || !dirty() || window.confirm(w.discard)
+      }
       title={w.title}
       size="lg"
     >

@@ -18,34 +18,41 @@ expect() {
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# Release assets, named after their family, back by package.sh's names.
-for family in aarch64 x86_64; do
+# Release assets, named after their family, back by package.sh's names. All three families and
+# both formats are required.
+for family in aarch64 armv7 x86_64; do
   mkdir -p "$tmp/pkgs/$family"
   echo "apk $family" >"$tmp/pkgs/$family/uniwrt-1.2.3.apk"
   echo "ipk $family" >"$tmp/pkgs/$family/uniwrt_1.2.3_all.ipk"
 done
 assets "$tmp/pkgs" 1.2.3 "$tmp/assets"
-expect "the assets" "uniwrt-1.2.3-openwrt-aarch64.apk uniwrt-1.2.3-openwrt-aarch64.ipk uniwrt-1.2.3-openwrt-x86_64.apk uniwrt-1.2.3-openwrt-x86_64.ipk" \
+expect "the assets" "uniwrt-1.2.3-openwrt-aarch64.apk uniwrt-1.2.3-openwrt-aarch64.ipk uniwrt-1.2.3-openwrt-armv7.apk uniwrt-1.2.3-openwrt-armv7.ipk uniwrt-1.2.3-openwrt-x86_64.apk uniwrt-1.2.3-openwrt-x86_64.ipk" \
   "$(cd "$tmp/assets" && echo *)"
 place "$tmp/assets" 1.2.3 "$tmp/in"
 expect "placed back" "ipk x86_64" "$(cat "$tmp/in/x86_64/uniwrt_1.2.3_all.ipk")"
 expect "placed back, apk" "apk aarch64" "$(cat "$tmp/in/aarch64/uniwrt-1.2.3.apk")"
-[[ ! -e $tmp/in/armv7 ]] || expect "a family without packages" absent present
+expect "placed back, armv7" "ipk armv7" "$(cat "$tmp/in/armv7/uniwrt_1.2.3_all.ipk")"
 if (assets "$tmp/none" 1.2.3 "$tmp/x" 2>/dev/null); then expect "no packages" refused accepted; fi
+rm -rf "$tmp/pkgs/armv7"
+if (assets "$tmp/pkgs" 1.2.3 "$tmp/x" 2>/dev/null); then expect "a missing family" refused accepted; fi
+rm "$tmp/pkgs/aarch64/uniwrt-1.2.3.apk"
+if (assets "$tmp/pkgs" 1.2.3 "$tmp/x" 2>/dev/null); then expect "a missing format" refused accepted; fi
 
 # The newest releases with packages: downloaded (here from a stub of gh), checked, placed.
 for tag in v1.2.3 v1.2.4; do
   mkdir -p "$tmp/rel/$tag"
-  for family in aarch64 x86_64; do
+  for family in aarch64 armv7 x86_64; do
     for ext in apk ipk; do echo "$tag $family" >"$tmp/rel/$tag/uniwrt-${tag#v}-openwrt-$family.$ext"; done
   done
   (cd "$tmp/rel/$tag" && sha256sum uniwrt-* >SHA256SUMS)
 done
 published=$tmp/rel # not $tmp, which releases() has a local of
+attest_fail=0
 gh() {
   case $1 in
   api) printf '%s\n' v1.2.4 v1.2.3 ;;
   release) cp "$published/$3/"* "$7/" ;; # release download TAG --repo REPO --dir DIR …
+  attestation) return "$attest_fail" ;;
   esac
 }
 expect "the newest" v1.2.4 "$(releases "$tmp/r1" 1)"
@@ -57,6 +64,16 @@ echo changed >"$tmp/rel/v1.2.3/uniwrt-1.2.3-openwrt-x86_64.apk"
 if (releases "$tmp/bad" 2>/dev/null >&2); then expect "a changed package" refused accepted; fi
 (cd "$tmp/rel/v1.2.3" && sha256sum uniwrt-*-x86_64.* >SHA256SUMS)
 if (releases "$tmp/bad2" 2>/dev/null >&2); then expect "a package SHA256SUMS doesn't list" refused accepted; fi
+# Restore the release, then check that a missing family and a missing attestation are refused.
+(cd "$tmp/rel/v1.2.3" && sha256sum uniwrt-* >SHA256SUMS)
+rm "$tmp/rel/v1.2.3/uniwrt-1.2.3-openwrt-armv7.apk"
+(cd "$tmp/rel/v1.2.3" && sha256sum uniwrt-* >SHA256SUMS)
+if (releases "$tmp/bad3" 2>/dev/null >&2); then expect "a release missing a family" refused accepted; fi
+echo "v1.2.3 armv7" >"$tmp/rel/v1.2.3/uniwrt-1.2.3-openwrt-armv7.apk"
+(cd "$tmp/rel/v1.2.3" && sha256sum uniwrt-* >SHA256SUMS)
+attest_fail=1
+if (releases "$tmp/bad4" 2>/dev/null >&2); then expect "a package without an attestation" refused accepted; fi
+attest_fail=0
 unset -f gh
 
 # opkg's stanza: the control file, then where the package is and its hash.
@@ -80,6 +97,13 @@ touch "$tmp/usign.sec"
 err=$( (FEED_APK_KEY=$tmp/apk.pem FEED_USIGN_KEY=$tmp/usign.sec build "$tmp/in" "$tmp/out") 2>&1 || true)
 expect "another apk key" "feed.sh: FEED_APK_KEY isn't the secret half of $ROOT/packaging/openwrt/keys/uniwrt.pem" "$err"
 [[ ! -e $tmp/out ]] || expect "nothing written" absent present
+
+# The feed verification refuses a feed missing a family's index before touching Docker.
+mkdir -p "$tmp/badfeed/keys" "$tmp/badfeed/apk" "$tmp/badfeed/ipk"
+cp packaging/openwrt/keys/uniwrt.pem packaging/openwrt/keys/uniwrt.usign.pub "$tmp/badfeed/keys/"
+if (verify "$tmp/badfeed" 2>/dev/null); then expect "an incomplete feed" refused accepted; fi
+err=$( (verify "$tmp/badfeed") 2>&1 || true)
+expect "an incomplete feed's message" "feed.sh: $tmp/badfeed lacks the aarch64 apk index" "$err"
 
 if ((fails)); then exit 1; fi
 echo "feed.test.sh: ok"

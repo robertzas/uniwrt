@@ -1,6 +1,7 @@
 import { type Accessor, createEffect } from "solid-js";
 import type { ControllerUpdate } from "../api/gen/ControllerUpdate";
 import type { RestoreState } from "../api/gen/RestoreState";
+import { visibleInterval } from "./poll";
 
 /** How often an install is followed. */
 export const INSTALL_POLL_MS = 2000;
@@ -53,21 +54,23 @@ export function followInstall(options: {
     if (!version) return;
     const controller = new AbortController();
     const started = now();
-    const timer = setInterval(async () => {
-      try {
-        const update = await options.fetch(controller.signal);
-        if (controller.signal.aborted) return;
-        options.onUpdate(update);
-        const outcome = installOutcome(version, update);
-        if (outcome) options.onOutcome(outcome);
-      } catch {
-        if (controller.signal.aborted) return;
-        if (now() - started > RESTART_LIMIT_MS) options.onOutcome({ kind: "lost", version });
-      }
+    const stop = visibleInterval(() => {
+      void (async () => {
+        try {
+          const update = await options.fetch(controller.signal);
+          if (controller.signal.aborted) return;
+          options.onUpdate(update);
+          const outcome = installOutcome(version, update);
+          if (outcome) options.onOutcome(outcome);
+        } catch {
+          if (controller.signal.aborted) return;
+          if (now() - started > RESTART_LIMIT_MS) options.onOutcome({ kind: "lost", version });
+        }
+      })();
     }, INSTALL_POLL_MS);
     return () => {
       controller.abort();
-      clearInterval(timer);
+      stop();
     };
   });
 }
@@ -91,9 +94,10 @@ export function followRestore(options: {
   const started = now();
   let away = false;
   let busy = false;
+  let stopFollow: (() => void) | undefined;
   const stop = () => {
     controller.abort();
-    clearInterval(timer);
+    stopFollow?.();
   };
   const end = (then: () => void) => {
     stop();
@@ -113,14 +117,15 @@ export function followRestore(options: {
       return true;
     }
   };
-  const timer = setInterval(async () => {
-    if (busy) return;
+  stopFollow = visibleInterval(() => {
+    if (busy || controller.signal.aborted) return;
     busy = true;
-    const back = await read();
-    busy = false;
-    if (controller.signal.aborted) return;
-    if (back) end(options.onBack);
-    else if (now() - started > RESTART_LIMIT_MS) end(options.onLost);
+    void read().then((back) => {
+      busy = false;
+      if (controller.signal.aborted) return;
+      if (back) end(options.onBack);
+      else if (now() - started > RESTART_LIMIT_MS) end(options.onLost);
+    });
   }, INSTALL_POLL_MS);
   return stop;
 }

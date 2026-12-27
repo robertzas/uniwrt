@@ -382,6 +382,16 @@ impl Demo {
         asu: Option<uniwrt_firmware::Asu>,
         github: Option<uniwrt_firmware::GitHub>,
     ) -> Self {
+        // A boxed future keeps the future size small enough for clippy's large_futures lint
+        // at every test call site, since this harness builds the whole stack.
+        Box::pin(Self::start_firmware_inner(dial, asu, github)).await
+    }
+
+    async fn start_firmware_inner(
+        dial: bool,
+        asu: Option<uniwrt_firmware::Asu>,
+        github: Option<uniwrt_firmware::GitHub>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let store = Store::open(dir.path().join("uniwrt.db"), Arc::clone(&clock))

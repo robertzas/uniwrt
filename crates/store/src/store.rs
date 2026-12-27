@@ -1,12 +1,16 @@
 //! The store handle: opening with migrations, reads through the pool, writes through the writer.
 
-use std::{fmt, path::PathBuf, sync::Arc};
+use std::{
+    fmt,
+    path::PathBuf,
+    sync::{Arc, RwLock},
+};
 
 use rusqlite::Connection;
 use tokio::task;
 use uniwrt_core::{Clock, Timestamp};
 
-use crate::{Error, Result, connection, readers::Readers, writer::Writer};
+use crate::{Error, Result, connection, readers::Readers, vault::Sealer, writer::Writer};
 
 /// Concurrent reads at most: one per core of a Raspberry Pi 4.
 const READERS: usize = 4;
@@ -22,6 +26,9 @@ struct Inner {
     clock: Arc<dyn Clock>,
     writer: Writer,
     readers: Arc<Readers>,
+    /// The vault's sealer, attached by [`Vault::open`](crate::Vault::open); configuration
+    /// snapshots refuse to be stored or opened before it is.
+    sealer: RwLock<Option<Arc<Sealer>>>,
 }
 
 impl Store {
@@ -40,6 +47,7 @@ impl Store {
                 clock,
                 writer,
                 readers,
+                sealer: RwLock::new(None),
             }),
         })
     }
@@ -69,6 +77,34 @@ impl Store {
         T: Send + 'static,
     {
         self.inner.writer.run(write).await
+    }
+
+    /// Compacts the database between write batches, rebuilding it to remove old plaintext rows.
+    pub(crate) async fn vacuum(&self) -> Result<()> {
+        self.inner.writer.vacuum().await
+    }
+
+    /// The database file's path.
+    pub fn path(&self) -> &std::path::Path {
+        &self.inner.path
+    }
+
+    /// The sealer the vault attached, or a clear refusal: configuration snapshots carry
+    /// resolved secrets and are never stored or read in plaintext.
+    pub(crate) fn sealer(&self) -> Result<Arc<Sealer>> {
+        self.inner
+            .sealer
+            .read()
+            .map_err(|_| Error::Aborted)?
+            .clone()
+            .ok_or(Error::VaultLocked)
+    }
+
+    /// Attaches the vault's sealer (its sealer is also set after resealing plaintext rows).
+    pub(crate) fn attach_sealer(&self, sealer: Arc<Sealer>) {
+        if let Ok(mut slot) = self.inner.sealer.write() {
+            *slot = Some(sealer);
+        }
     }
 }
 

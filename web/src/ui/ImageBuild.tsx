@@ -44,7 +44,7 @@ export function BuildRunning(props: { build: ImageBuild }) {
 export function BuildFailed(props: { build: ImageBuild }) {
   return (
     <div role="alert" class="flex flex-col gap-2">
-      <p class="font-medium text-crit text-sm">{t.state.failed}</p>
+      <p class="font-medium text-crit-text text-sm">{t.state.failed}</p>
       <Show when={props.build.error}>
         {(why) => (
           <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-control border border-edge bg-canvas px-3 py-2 font-mono text-fg-muted text-xs">

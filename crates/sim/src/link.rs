@@ -27,9 +27,13 @@ use crate::{
 
 mod backhaul;
 mod diag;
+mod faults;
 mod port;
 mod steering;
 mod terminal;
+
+pub use faults::LinkFaults;
+pub(crate) use faults::collect_with_faults;
 
 /// A simulated node's link. Clones share it.
 #[derive(Clone)]
@@ -144,7 +148,8 @@ impl SimLink {
             "collect" => {
                 let sets: Vec<Set> = field(op, args, "sets")?;
                 let disk = lock(&self.shared.nodes[self.node].disk);
-                render::collect(&world, self.node, &sets, &disk)
+                let faults = lock(&self.shared.nodes[self.node].faults).clone();
+                collect_with_faults(&world, self.node, &sets, &disk, &faults)
             }
             "read_file" => self.read_file(op, args)?,
             "subscribe" | "unsubscribe" => {
@@ -507,17 +512,55 @@ impl NodeLink for SimLink {
         &self,
         op: &str,
         args: &RawValue,
-        _timeout: Duration,
+        timeout: Duration,
     ) -> impl Future<Output = Result<Box<RawValue>>> + Send {
-        let answer = self.answer(op, args).and_then(|answer| {
-            serde_json::value::to_raw_value(&answer)
-                .map_err(|err| Error::Protocol(format!("cannot encode the answer: {err}")))
-        });
-        std::future::ready(answer)
+        let delay = lock(&self.shared.nodes[self.node].faults)
+            .op_delays
+            .get(op)
+            .copied();
+        let op = op.to_owned();
+        async move {
+            if let Some(delay) = delay
+                && self.running()
+            {
+                if delay >= timeout {
+                    tokio::time::sleep(timeout).await;
+                    return Err(Error::Timeout {
+                        what: format!("agent op {op}"),
+                        after: timeout,
+                    });
+                }
+                tokio::time::sleep(delay).await;
+            }
+            let answer = self.answer(&op, args).and_then(|answer| {
+                serde_json::value::to_raw_value(&answer)
+                    .map_err(|err| Error::Protocol(format!("cannot encode the answer: {err}")))
+            });
+            std::future::ready(answer).await
+        }
     }
 
     fn exec(&self, request: ExecRequest) -> impl Future<Output = Result<ExecOutput>> + Send {
-        std::future::ready(self.run(&request))
+        let delay = lock(&self.shared.nodes[self.node].faults)
+            .command_delays
+            .iter()
+            .find(|(prefix, _)| request.argv.starts_with(prefix))
+            .map(|(_, delay)| *delay);
+        async move {
+            if let Some(delay) = delay
+                && self.running()
+            {
+                if delay >= request.timeout {
+                    tokio::time::sleep(request.timeout).await;
+                    return Err(Error::Timeout {
+                        what: format!("`{}`", request.argv.first().map_or("", String::as_str)),
+                        after: request.timeout,
+                    });
+                }
+                tokio::time::sleep(delay).await;
+            }
+            std::future::ready(self.run(&request)).await
+        }
     }
 
     fn stream(&self, argv: Vec<String>) -> impl Future<Output = Result<ExecStream>> + Send {

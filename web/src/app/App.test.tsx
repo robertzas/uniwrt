@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthState } from "../api/gen/AuthState";
 import type { UserInfo } from "../api/gen/UserInfo";
 import { FakeWebSocket, stubWebSocket } from "../test/socket";
-import { Gate } from "./App";
+import { showToast } from "../ui/Toast";
+import { App, Gate } from "./App";
 
 const admin: UserInfo = { id: 1, username: "admin", role: "admin" };
 
@@ -114,6 +115,14 @@ describe("Gate", () => {
     await user.click(await screen.findByRole("button", { name: "Sign out" }));
     await screen.findByRole("heading", { name: "Sign in" });
     expect(screen.queryByText(/session ended/)).not.toBeInTheDocument();
+  });
+
+  it("shows toasts before signing in", async () => {
+    stubServer(authState({}));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Sign in" });
+    showToast({ title: "Pre-login toast" });
+    expect(await screen.findByText("Pre-login toast")).toBeInTheDocument();
   });
 
   it("says when setup closed without an admin", async () => {

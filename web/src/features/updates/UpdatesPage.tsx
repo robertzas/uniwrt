@@ -233,6 +233,7 @@ export function UpdatesPage() {
 
   return (
     <div class="flex flex-col gap-4">
+      <h1 class="sr-only">{t.title}</h1>
       <ControllerCard admin={admin()} />
       <Card class="mx-auto w-full max-w-7xl overflow-hidden" aria-label={t.title}>
         <CardHeader

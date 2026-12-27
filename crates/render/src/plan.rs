@@ -382,6 +382,7 @@ pub(crate) fn nets(site: &SiteConfig) -> Vec<Net<'_>> {
         .iter()
         .filter_map(|n| n.vlan)
         .chain(site.wan.lines.iter().map(|line| line.vlan))
+        .chain(std::iter::once(site.mesh.wired_vlan))
         .collect();
     let untagged_vid = (1..4095).find(|vid| !tagged.contains(vid)).unwrap_or(1);
     site.networks
@@ -591,5 +592,34 @@ pub(crate) const fn band_name(band: Band) -> &'static str {
         Band::G5 => "5 GHz",
         Band::G6 => "6 GHz",
         Band::G60 => "60 GHz",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_untagged_internal_vid_avoids_the_wired_backhaul_vlan() {
+        let mut site = SiteConfig::defaults(None);
+        site.mesh.wired_vlan = 1;
+        assert_eq!(nets(&site)[0].vid, 2, "VLAN 1 is the wired backhaul's");
+        site.mesh.wired_vlan = 2;
+        assert_eq!(nets(&site)[0].vid, 1);
+        site.networks.push(Network {
+            id: "iot".to_owned(),
+            name: "IoT".to_owned(),
+            purpose: uniwrt_model::site::network::Purpose::Iot,
+            vlan: Some(1),
+            ipv4: None,
+            ipv6: uniwrt_model::site::network::Ipv6Mode::Off,
+            ipv6_clients: uniwrt_model::site::network::Ipv6Clients::default(),
+            isolation: false,
+            mdns: false,
+            igmp_snooping: false,
+        });
+        site.mesh.wired_vlan = 3;
+        let nets = nets(&site);
+        assert_eq!(nets[0].vid, 2, "network VLAN and wired VLAN are skipped");
     }
 }

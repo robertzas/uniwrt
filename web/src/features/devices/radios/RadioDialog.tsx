@@ -110,7 +110,7 @@ export function RadioDialog(props: {
           <p class="text-fg-muted text-sm">{t.observed}</p>
         </Show>
         <Show when={props.node.mode === "managed" && !managed()}>
-          <p class="text-warn text-sm">{t.unmanaged}</p>
+          <p class="text-warn-text text-sm">{t.unmanaged}</p>
         </Show>
         <Checkbox
           label={t.enabled}

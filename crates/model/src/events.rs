@@ -191,6 +191,21 @@ pub enum EventKind {
         available_bytes: u64,
         total_bytes: u64,
     },
+    /// The controller's data directory is running out of space (raises `storage`).
+    StorageLow {
+        available_bytes: u64,
+        total_bytes: u64,
+    },
+    StorageOk {
+        available_bytes: u64,
+        total_bytes: u64,
+    },
+    /// The nightly controller backup could not be taken (raises `controller-backup`).
+    ControllerBackupFailed,
+    /// The newest controller backup is over 48 hours old (raises `controller-backup`).
+    ControllerBackupStale,
+    /// A controller backup was taken again, clearing a failed or stale state (`controller-backup`).
+    ControllerBackupOk,
     /// A mesh link between two adopted nodes went down: the event's node and `peer`, the
     /// topology's edge `link` (raises `mesh-down`).
     MeshLinkDown {
@@ -399,6 +414,9 @@ impl EventKind {
             Self::NodeOffline { .. } => (C::System, L::Critical),
             Self::NodeDegraded { .. }
             | Self::FlashLow { .. }
+            | Self::StorageLow { .. }
+            | Self::ControllerBackupFailed
+            | Self::ControllerBackupStale
             | Self::NodeRebooted { .. }
             | Self::ScheduledRebootMissed { .. }
             | Self::LedScheduleFailed { .. }
@@ -417,6 +435,8 @@ impl EventKind {
             | Self::NodeOnline { .. }
             | Self::NodeRecovered { .. }
             | Self::FlashOk { .. }
+            | Self::StorageOk { .. }
+            | Self::ControllerBackupOk
             | Self::ConfigDriftEnded { .. } => (C::System, L::Notice),
             Self::MeshLinkDown { .. } => (C::Mesh, L::Critical),
             Self::MeshLinkWeak { .. } => (C::Mesh, L::Warning),
@@ -474,6 +494,11 @@ impl EventKind {
             Self::TailscaleOk => "tailscale_ok",
             Self::FlashLow { .. } => "flash_low",
             Self::FlashOk { .. } => "flash_ok",
+            Self::StorageLow { .. } => "storage_low",
+            Self::StorageOk { .. } => "storage_ok",
+            Self::ControllerBackupFailed => "controller_backup_failed",
+            Self::ControllerBackupStale => "controller_backup_stale",
+            Self::ControllerBackupOk => "controller_backup_ok",
             Self::MeshLinkDown { .. } => "mesh_link_down",
             Self::MeshLinkUp { .. } => "mesh_link_up",
             Self::MeshLinkWeak { .. } => "mesh_link_weak",
@@ -719,6 +744,13 @@ mod tests {
             EventKind::NodeReplaced,
             EventKind::NodeReset,
             EventKind::HostKeyTrusted,
+            EventKind::StorageOk {
+                available_bytes: 1,
+                total_bytes: 2,
+            },
+            EventKind::ControllerBackupFailed,
+            EventKind::ControllerBackupStale,
+            EventKind::ControllerBackupOk,
             EventKind::ScheduledRebootMissed {
                 why: super::RebootMissed::Busy,
             },

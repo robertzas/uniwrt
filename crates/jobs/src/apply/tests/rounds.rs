@@ -10,7 +10,7 @@ use uniwrt_model::{
 use uniwrt_node::txn::TOOL;
 use uniwrt_store::{ApplyRepo as _, DriftRepo as _, NodeRepo as _};
 
-use super::fleet::{Fleet, commit, fleet, output};
+use super::fleet::{Fault, Fleet, commit, fleet, output};
 use crate::testing::states;
 
 const GW: (NodeRole, &str) = (NodeRole::Gateway, "192.168.1.1");
@@ -224,6 +224,35 @@ async fn an_access_point_that_stays_behind_rolls_everything_back() {
         "{network}"
     );
     assert_eq!(fleet.fake(0).tool.lock().unwrap().bounced.len(), 2);
+    assert_eq!(host(&fleet, 1).await, "192.168.1.21");
+}
+
+#[tokio::test]
+async fn a_renumbering_whose_gateway_fails_its_confirm_rolls_the_follows_node_back() {
+    let fleet = applied(&[GW, AP]).await;
+    let revision = fleet.head().await.meta.id;
+    renumber(&fleet).await;
+    // The gateway rolls back by itself just before its confirm.
+    *fleet.fake(0).fault.lock().unwrap() = Some(Fault::Late);
+    let job = fleet.apply().await;
+    assert_eq!(job.state, JobState::Failed);
+    let error = job.error.clone().unwrap();
+    assert_eq!(error.code, JobErrorCode::RolledBack, "{}", error.message);
+    // The following access point never confirmed a transaction and is marked rolled back.
+    let ap = job.nodes.iter().find(|node| node.name == "ap-1").unwrap();
+    assert_eq!(ap.state, JobNodeState::RolledBack, "{:?}", ap.detail);
+    assert_eq!(
+        job.nodes
+            .iter()
+            .filter(|n| n.state == JobNodeState::Confirmed)
+            .count(),
+        0
+    );
+    // Neither node holds the new revision; both still hold the old one.
+    let records = fleet.store.applied_revisions().await.unwrap();
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().all(|record| record.revision == revision));
+    assert_eq!(host(&fleet, 0).await, "192.168.1.1");
     assert_eq!(host(&fleet, 1).await, "192.168.1.21");
 }
 

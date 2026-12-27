@@ -1,6 +1,8 @@
 //! The node routes, with a session: `GET /api/v1/nodes` summarizes every adopted node (the WS
-//! hub's `fleet` topic carries the same [`NodeSummary`]s), and `GET /api/v1/nodes/{id}` is one
-//! node with its status and facts ([`NodeDetail`], the `node:<id>` topic's snapshot).
+//! hub's `fleet` topic carries the same [`NodeSummary`]s), `GET /api/v1/nodes/{id}` is one node
+//! with its status and facts ([`NodeDetail`], the `node:<id>` topic's snapshot), and `GET
+//! /api/v1/nodes/{id}/facts?sets=<names>` reads only the named parts of its facts
+//! ([`NodeFactsSlice`]).
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -19,7 +21,11 @@ use uniwrt_model::{
 };
 use uniwrt_store::NodeRepo as _;
 
-use crate::{Api, ApiError, ApiResult, CurrentUser};
+use crate::{
+    Api, ApiError, ApiResult, CurrentUser,
+    extract::{ApiPath, ApiQuery},
+    node_facts::{FactsQuery, NodeFactsSlice},
+};
 
 /// A node as the device list shows it: its record, its status and the headline numbers of its
 /// latest facts (`null` until any arrive).
@@ -173,6 +179,25 @@ pub(crate) async fn get(
     Ok(Json(NodeDetail::new(node, api.fleet().node(id))))
 }
 
+/// Only the named parts of the node's latest facts, for callers that poll a few fields.
+pub(crate) async fn facts(
+    State(api): State<Api>,
+    _: CurrentUser,
+    ApiPath(id): ApiPath<i64>,
+    ApiQuery(query): ApiQuery<FactsQuery>,
+) -> ApiResult<Json<NodeFactsSlice>> {
+    let id = NodeId::new(id);
+    if api.store().node(id).await?.is_none() {
+        return Err(ApiError::NotFound(format!("There is no node {id}")));
+    }
+    let view = api.fleet().node(id);
+    let slice = NodeFactsSlice::parse(
+        view.as_ref().and_then(|view| view.facts.as_deref()),
+        &query.sets,
+    )?;
+    Ok(Json(slice))
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -280,6 +305,54 @@ mod tests {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
         assert_eq!(json(res).await["detail"], "There is no node 999");
         let res = demo.send(demo.get("/v1/nodes/abc")).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn the_facts_slice_has_only_the_requested_sets() {
+        let demo = Demo::start().await;
+        let gateway = demo.ids[0];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while demo
+            .engine
+            .node(gateway)
+            .and_then(|view| view.facts)
+            .is_none()
+        {
+            assert!(Instant::now() < deadline, "no facts in time");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let res = demo
+            .send(demo.get(&format!("/v1/nodes/{gateway}/facts?sets=radios,stations")))
+            .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let slice = json(res).await;
+        assert!(slice["collected_at"].is_number());
+        assert!(slice["radios"].is_array());
+        assert!(slice["stations"].is_array());
+        assert!(slice.get("board").is_none());
+        assert!(slice.get("interfaces").is_none());
+        assert!(slice.get("leases").is_none());
+
+        let res = demo
+            .send(demo.get(&format!("/v1/nodes/{gateway}/facts?sets=interfaces")))
+            .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let slice = json(res).await;
+        assert!(slice["interfaces"].is_array());
+        assert!(slice.get("port_mappings").is_none());
+        assert!(slice.get("services").is_none());
+
+        for query in ["", "?sets=", "?sets=unknown", "?sets=radios,unknown"] {
+            let res = demo
+                .send(demo.get(&format!("/v1/nodes/{gateway}/facts{query}")))
+                .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{query:?}");
+            assert_eq!(res.headers()["content-type"], "application/problem+json");
+        }
+        let res = demo.send(demo.get("/v1/nodes/999/facts?sets=radios")).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let res = demo.send(demo.get("/v1/nodes/abc/facts?sets=radios")).await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     }
 }

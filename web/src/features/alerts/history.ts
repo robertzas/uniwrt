@@ -15,7 +15,7 @@ import type { Live } from "../../lib/live";
 /** Alerts per page read. */
 export const PAGE = 100;
 /** The most alerts the tab keeps; narrower filters reach further back. */
-export const MAX_ALERTS = 2_000;
+export const MAX_ALERTS = 500;
 
 export const RANGES = ["24h", "7d", "30d", "90d"] as const;
 export type HistoryRange = (typeof RANGES)[number];
@@ -99,6 +99,7 @@ export interface AlertHistory {
   alerts(): readonly AlertRecord[];
   status(): Status;
   hasOlder(): boolean;
+  capped(): boolean;
   olderStatus(): "idle" | "loading" | "failed";
   loadOlder(): void;
   retry(): void;
@@ -110,6 +111,11 @@ interface Session {
   filter: AlertFilter;
   /** Arrivals before the first page came. */
   early: AlertRecord[] | undefined;
+  /** Snapshots seen; a later one means the socket reconnected and some alerts may have resolved. */
+  snapshots: number;
+  /** Active alert ids from the latest snapshot, while a refresh is pending. */
+  active: Set<number> | undefined;
+  refreshing: boolean;
 }
 
 /** The alerts `query` finds, kept current by the `alerts` topic, while the caller lives. */
@@ -143,6 +149,37 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
     patch(s, (st) => ({ alerts: mergeAlerts(st.alerts, admitted).slice(0, MAX_ALERTS) }));
   };
 
+  /**
+   * Reads the newest page again after a reconnect. A snapshot carries only the alerts still
+   * firing, so alerts that resolved while the socket was away would otherwise stay firing here:
+   * merging the new page replaces them with their resolved records, and any unresolved record the
+   * full active snapshot no longer names is dropped (the page did not cover it).
+   */
+  const refresh = async (s: Session) => {
+    if (s.refreshing) return;
+    s.refreshing = true;
+    try {
+      const page = await api.alerts.page(s.filter, null, PAGE, s.controller.signal);
+      if (session !== s) return;
+      const active = s.active;
+      patch(s, (now) => {
+        const merged = mergeAlerts(now.alerts, page.alerts);
+        const reconciled =
+          active === undefined
+            ? merged
+            : merged.filter((alert) => alert.resolved_at !== null || active.has(alert.id));
+        return {
+          alerts: reconciled.slice(0, MAX_ALERTS),
+          next: page.next,
+        };
+      });
+    } catch {
+      // Keep what is shown; the next reconnect or a manual retry reads again.
+    } finally {
+      s.refreshing = false;
+    }
+  };
+
   createEffect(
     () => [key(), attempt()] as const,
     ([text]) => {
@@ -151,10 +188,20 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
         controller: new AbortController(),
         filter: filterOf(JSON.parse(text) as HistoryQuery, Date.now()),
         early: [],
+        snapshots: 0,
+        active: undefined,
+        refreshing: false,
       };
       session = s;
       const unsubscribe = live.socket.subscribe(TOPIC, (message: ServerMessage) => {
-        if (message.type === "alerts_snapshot" || message.type === "alerts_delta") {
+        if (message.type === "alerts_snapshot") {
+          s.snapshots += 1;
+          s.active = new Set(message.alerts.map((alert) => alert.id));
+          arrive(s, message.alerts);
+          // The first snapshot answers the initial subscription; after a reconnect, read the
+          // stored page again to reconcile alerts whose state changed while disconnected.
+          if (s.snapshots > 1 && s.early === undefined) void refresh(s);
+        } else if (message.type === "alerts_delta") {
           arrive(s, message.alerts);
         }
       });
@@ -163,7 +210,13 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
           if (session !== s) return;
           const early = s.early ?? [];
           s.early = undefined;
-          patch(s, () => ({ alerts: page.alerts, next: page.next, status: "ready" }));
+          const reconciled =
+            s.active === undefined
+              ? page.alerts
+              : page.alerts.filter(
+                  (alert) => alert.resolved_at !== null || s.active?.has(alert.id) !== false,
+                );
+          patch(s, () => ({ alerts: reconciled, next: page.next, status: "ready" }));
           arrive(s, early);
         },
         () => patch(s, () => ({ status: "failed" })),
@@ -182,6 +235,10 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
     hasOlder: () => {
       const st = current();
       return st !== undefined && st.next !== null && st.alerts.length < MAX_ALERTS;
+    },
+    capped: () => {
+      const st = current();
+      return st !== undefined && st.next !== null && st.alerts.length >= MAX_ALERTS;
     },
     olderStatus: () => current()?.older ?? "idle",
     loadOlder: () => {

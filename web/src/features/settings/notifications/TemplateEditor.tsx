@@ -65,7 +65,7 @@ export function TemplateEditor(props: {
           <span
             class={[
               "font-mono text-[0.6875rem] tabular-nums",
-              bytes() > MAX_TEMPLATE ? "text-crit" : "text-fg-subtle",
+              bytes() > MAX_TEMPLATE ? "text-crit-text" : "text-fg-subtle",
             ]}
           >
             {t.size(bytes(), MAX_TEMPLATE)}
@@ -101,7 +101,7 @@ export function TemplateEditor(props: {
               onClick={() => insert(p)}
               class={[
                 "rounded-full border px-2 py-0.5 font-mono text-[0.6875rem] transition-colors hover:bg-raised",
-                p.number ? "border-info/40 text-info" : "border-edge text-fg-muted",
+                p.number ? "border-info/40 text-info-text" : "border-edge text-fg-muted",
               ]}
             >
               {`{{${p.name}}}`}
@@ -132,7 +132,7 @@ export function TemplateEditor(props: {
         >
           {(why) => (
             <p role="alert" class="flex items-start gap-1.5 px-3 py-3 text-sm">
-              <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-crit" />
+              <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-crit-text" />
               {t.problem(why())}
             </p>
           )}

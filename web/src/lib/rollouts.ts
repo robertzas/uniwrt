@@ -6,6 +6,7 @@ import type { RolloutState } from "../api/gen/RolloutState";
 import type { UpgradeChoice } from "../api/gen/UpgradeChoice";
 import { api, errorText } from "./api";
 import { type FirmwareRow, openwrtSource } from "./firmware";
+import { visibleInterval } from "./poll";
 import * as strings from "./strings";
 
 const r = strings.firmware.rollouts.dialog;
@@ -173,17 +174,19 @@ export function createRollouts(options: { onChange?: (before: Rollout, after: Ro
     (id) => {
       if (id === undefined) return;
       const controller = new AbortController();
-      const timer = setInterval(async () => {
-        try {
-          put(await api.firmware.rollouts.get(id, controller.signal));
-          setError(undefined);
-        } catch (err) {
-          if (!controller.signal.aborted) setError(errorText(err));
-        }
+      const stop = visibleInterval(() => {
+        void (async () => {
+          try {
+            put(await api.firmware.rollouts.get(id, controller.signal));
+            setError(undefined);
+          } catch (err) {
+            if (!controller.signal.aborted) setError(errorText(err));
+          }
+        })();
       }, ROLLOUT_POLL_MS);
       return () => {
         controller.abort();
-        clearInterval(timer);
+        stop();
       };
     },
   );

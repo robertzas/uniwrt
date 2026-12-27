@@ -361,27 +361,19 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Confirms every transaction in order. A first confirm that fails rolls the rest back; a
-    /// later one leaves the apply partial, and the rest still confirm.
+    /// Confirms every transaction in order, then the nodes that only follow an address change.
+    /// A first confirm that fails rolls the rest back; a later one leaves the apply partial, and
+    /// the rest still confirm. Only real confirmed transactions count: follows nodes are
+    /// confirmed after them, and rolled-back nodes update their progress.
     pub(crate) async fn confirm(&mut self, progress: &mut Progress) -> Result<String, JobError> {
         let mut lost = Vec::new();
         let active = self.active();
         for &i in &active {
             let live = &self.lives[i];
-            let id = live.node.id;
             if live.follows() {
-                let live = &mut self.lives[i];
-                live.confirmed = true;
-                live.holds = Holds::Revision;
-                live.held = live.part.held.clone();
-                let detail = if live.host == live.node.host {
-                    format!("Stays at {}", live.host)
-                } else {
-                    format!("Moved to {}", live.host)
-                };
-                progress.node(id, JobNodeState::Confirmed, detail).await;
                 continue;
             }
+            let id = live.node.id;
             match live.tool(&txn::confirm(&self.txn)).await {
                 Ok(_) => {
                     let live = &mut self.lives[i];
@@ -418,12 +410,34 @@ impl<'a> Run<'a> {
             }
         }
         if !lost.is_empty() {
-            // A failed node rolls back by itself at its deadline, if it hasn't already.
+            // A failed node rolls back by itself at its deadline, if it hasn't already; the
+            // unconfirmed ones that have no transaction simply never applied.
             for &i in &active {
-                if !self.lives[i].confirmed {
-                    let _ = self.lives[i].tool(&txn::rollback(&self.txn)).await;
+                let live = &self.lives[i];
+                if live.confirmed || live.follows() {
+                    continue;
                 }
+                let done = rolled_back(live.tool(&txn::rollback(&self.txn)).await);
+                let live = &self.lives[i];
+                if progress.node_state(live.node.id) == Some(JobNodeState::Failed) {
+                    continue;
+                }
+                let detail = if done {
+                    "Rolled back after another node's confirm failed".to_owned()
+                } else {
+                    let left = live.deadline.map_or(Duration::ZERO, |deadline| {
+                        deadline.saturating_duration_since(Instant::now())
+                    });
+                    format!(
+                        "Unreachable: it rolls back by itself within {} s",
+                        left.as_secs()
+                    )
+                };
+                progress
+                    .node(live.node.id, JobNodeState::RolledBack, detail)
+                    .await;
             }
+            self.not_applied(progress).await;
             return Err(failed(
                 JobErrorCode::PartialApply,
                 format!(
@@ -432,6 +446,24 @@ impl<'a> Run<'a> {
                     lost.join(". ")
                 ),
             ));
+        }
+        // Every transaction confirmed: the nodes that only follow the gateway hold it too.
+        for &i in &active {
+            let live = &mut self.lives[i];
+            if !live.follows() {
+                continue;
+            }
+            live.confirmed = true;
+            live.holds = Holds::Revision;
+            live.held = live.part.held.clone();
+            let detail = if live.host == live.node.host {
+                format!("Stays at {}", live.host)
+            } else {
+                format!("Moved to {}", live.host)
+            };
+            progress
+                .node(live.node.id, JobNodeState::Confirmed, detail)
+                .await;
         }
         Ok(format!("Confirmed on {}", nodes(active.len())))
     }

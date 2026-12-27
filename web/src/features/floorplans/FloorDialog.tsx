@@ -5,7 +5,8 @@ import { api, errorText } from "../../lib/api";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
-import { FormField, INPUT, SELECT } from "../../ui/FormField";
+import { FormField, focusFirstInvalid, INPUT, SELECT } from "../../ui/FormField";
+import { focusOnMount } from "../../ui/focus";
 import { RequestError } from "../../ui/JobOutcome";
 import { TextField } from "../../ui/TextField";
 import { showToast } from "../../ui/Toast";
@@ -71,8 +72,12 @@ export function FloorDialog(props: {
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
     const valid = check();
-    if (!valid) return;
+    if (!valid) {
+      focusFirstInvalid(form);
+      return;
+    }
     setBusy(true);
     setFailure(undefined);
     try {
@@ -204,18 +209,19 @@ export function FloorDialog(props: {
                 <Button
                   type="button"
                   variant="ghost"
-                  class="mr-auto text-crit"
+                  class="mr-auto text-crit-text"
                   onClick={() => setConfirming(true)}
                 >
                   {t.delete}
                 </Button>
               }
             >
-              <p class="w-full text-crit text-sm">{t.confirmDelete}</p>
+              <p class="w-full text-crit-text text-sm">{t.confirmDelete}</p>
               <Button
                 type="button"
                 variant="secondary"
-                class="mr-auto text-crit"
+                class="mr-auto text-crit-text"
+                ref={focusOnMount}
                 disabled={busy()}
                 onClick={() => void remove()}
               >

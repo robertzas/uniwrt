@@ -192,7 +192,7 @@ A window lasts at most 30 days and must start within a year. To stop a window ea
 
 ![The Metrics page, charting the stored metrics](https://robertzas.github.io/uniwrt/guide/images/metrics.png)
 
-**Metrics** charts the stored history of any device, radio, interface, mesh link, client, WAN probe or the whole network. The list on the left, **Series**, groups everything that keeps history. Series appear a minute after a device first reports. History is kept as 15-second averages for two days, 1-minute averages for two weeks and hourly averages for about a year.
+**Metrics** charts the stored history of any device, radio, interface, mesh link, client, WAN probe or the whole network. The list on the left, **Series**, groups everything that keeps history. Series appear a minute after a device first reports. History is kept as 15-second averages for two days, 1-minute averages for two weeks and hourly averages for about a year. Clients keep a shorter tier: 15-second averages for 12 hours, 1-minute averages for two days and hourly averages for 90 days; the 24 h, 7 d and 30 d client charts still have their data (7 d and 30 d at hourly points).
 
 ### To chart a metric
 
@@ -281,7 +281,7 @@ A table of every network heard on the band, most disruptive first: **Network**, 
 
 ## Floor plans
 
-**Floor plans** puts your devices on a drawing of each floor and shows the Wi-Fi coverage they reach. Floor plans are not part of the network's configuration: nothing goes to a device, so every edit saves at once, without review. Viewers see the plans and the coverage but can't edit them.
+**Floor plans** puts your devices on a drawing of each floor and shows the Wi-Fi coverage they reach. Floor plans are not part of the network's configuration: nothing goes to a device, so every edit saves at once, without review or a revision. Viewers see the plans and the coverage but can't edit them.
 
 ### To add a floor
 

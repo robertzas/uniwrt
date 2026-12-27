@@ -6,7 +6,10 @@ use uniwrt_api::Certificate as _;
 use uniwrt_core::{ManualClock, Timestamp};
 use uniwrt_store::{MasterKey, Store, Vault, VaultRepo as _};
 
-use super::{CA_SECRET, LEAF_SECRET, Renewer, Tls, issue::RENEW_BEFORE, names::TlsName, start};
+use super::{
+    CA_SECRET, CHECK_EVERY, ClockWatch, LEAF_SECRET, Renewer, Tls, issue::RENEW_BEFORE,
+    names::TlsName, start,
+};
 
 /// 2026-10-30T00:00:00Z.
 const NOW: Timestamp = Timestamp::from_unix_secs(1_793_318_400);
@@ -117,5 +120,39 @@ async fn the_renewer_swaps_in_a_new_leaf_once_one_is_due() {
     // The renewed leaf is the one the vault holds for the next start.
     let (again, _) = start_with(&setup, &[]).await;
     assert_eq!(again.info().not_after, renewed.not_after);
+    setup.store.close().await;
+}
+
+#[tokio::test]
+async fn a_wall_clock_jump_is_noticed_within_one_tick_and_reissues_an_invalid_leaf() {
+    let setup = setup().await;
+    let (tls, renewals) = start_with(&setup, &[]).await;
+    let first = tls.info();
+    let mut watch = ClockWatch::new(NOW);
+    // Normal ticks wait for the full daily check.
+    assert!(!watch.due(NOW.saturating_add(Duration::from_mins(5)), CHECK_EVERY));
+    // A big forward step (a router getting NTP after booting without an RTC) triggers a check
+    // at the very next 5-minute tick, and the leaf is reissued at the new time.
+    let jumped = NOW.saturating_add(Duration::from_hours(400 * 24));
+    assert!(watch.due(jumped, CHECK_EVERY));
+    setup.clock.advance(Duration::from_hours(400 * 24));
+    assert!(renewals.check().await.unwrap());
+    assert_ne!(tls.info().not_after, first.not_after);
+    setup.store.close().await;
+}
+
+#[tokio::test]
+async fn a_backward_clock_jump_reissues_a_leaf_not_yet_valid_at_the_new_time() {
+    let setup = setup().await;
+    let (tls, renewals) = start_with(&setup, &[]).await;
+    let first = tls.info();
+    // The leaf is backdated one day; move the clock three days back and it is not yet valid.
+    setup
+        .clock
+        .set(NOW.saturating_sub(Duration::from_hours(3 * 24)));
+    assert!(renewals.check().await.unwrap());
+    let renewed = tls.info();
+    assert_ne!(renewed.not_after, first.not_after);
+    assert_eq!(renewed.ca_sha256, first.ca_sha256);
     setup.store.close().await;
 }

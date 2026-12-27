@@ -52,6 +52,9 @@ pub(crate) struct Leaf {
     cert: String,
     key: String,
     pub(crate) names: Names,
+    /// When the leaf starts being valid (backdated a day at issue); absent in older vaults.
+    #[serde(default)]
+    pub(crate) not_before: Option<Timestamp>,
     pub(crate) not_after: Timestamp,
     /// The issuing CA's common name: a leaf from another CA is reissued.
     pub(crate) issuer: String,
@@ -121,7 +124,8 @@ impl Ca {
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         params.use_authority_key_identifier_extension = true;
         let not_after = now.saturating_add(LEAF_LIFETIME).min(self.not_after);
-        params.not_before = datetime(now.saturating_sub(BACKDATE))?;
+        let not_before = now.saturating_sub(BACKDATE);
+        params.not_before = datetime(not_before)?;
         params.not_after = datetime(not_after)?;
         params.serial_number = Some(serial()?);
         let cert = params.signed_by(&key, &issuer)?;
@@ -129,6 +133,7 @@ impl Ca {
             cert: cert.pem(),
             key: key.serialize_pem(),
             names: names.clone(),
+            not_before: Some(not_before),
             not_after,
             issuer: self.name.clone(),
         })
@@ -152,6 +157,8 @@ impl Leaf {
             Some("its CA changed")
         } else if &self.names != names {
             Some("the names changed")
+        } else if self.not_before.is_some_and(|not_before| now < not_before) {
+            Some("its validity is in the future")
         } else if self.not_after.saturating_duration_since(now) < RENEW_BEFORE {
             Some("it expires soon")
         } else {

@@ -11,9 +11,9 @@ import { showToast } from "../../ui/Toast";
 
 /** The tile behind an alert's icon, tinted by its level. */
 export const TILES = {
-  crit: "border-crit/30 bg-crit/10 text-crit",
-  warn: "border-warn/30 bg-warn/10 text-warn",
-  info: "border-info/30 bg-info/10 text-info",
+  crit: "border-crit/30 bg-crit/10 text-crit-text",
+  warn: "border-warn/30 bg-warn/10 text-warn-text",
+  info: "border-info/30 bg-info/10 text-info-text",
   neutral: "border-edge bg-raised text-fg-subtle",
 } as const;
 

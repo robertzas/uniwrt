@@ -275,3 +275,187 @@ async fn only_the_public_routes_answer_without_a_session() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Sends a request with an arbitrary URI and body, as the UI would, with the viewer's session;
+/// `None` when a handler is still busy after five seconds.
+async fn call(
+    harness: &Harness,
+    method: &str,
+    uri: &str,
+    body: &str,
+    session: bool,
+) -> Option<(StatusCode, String, Vec<u8>)> {
+    let mut request = Request::builder()
+        .method(Method::from_bytes(method.as_bytes()).unwrap())
+        .uri(uri)
+        .header("x-uniwrt-csrf", "1")
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::CONTENT_TYPE, "application/json");
+    if session {
+        request = request.header(header::COOKIE, format!("{COOKIE}={TOKEN}"));
+    }
+    let request = with_client(request.body(Body::from(body.to_owned())).unwrap());
+    let response = tokio::time::timeout(
+        Duration::from_secs(5),
+        harness.router.clone().oneshot(request),
+    )
+    .await
+    .ok()?
+    .unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let bytes = body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap_or_default()
+        .to_vec();
+    Some((status, content_type, bytes))
+}
+
+#[tokio::test]
+async fn viewer_reads_stay_safe() {
+    let harness = harness().await;
+    // Viewer-safe reads answer 200 without admin rights.
+    for uri in [
+        "/v1/logs",
+        "/v1/events",
+        "/v1/alerts",
+        "/v1/clients",
+        "/v1/site",
+        "/v1/jobs",
+    ] {
+        let (status, content_type, _) = call(&harness, "GET", uri, "", true).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert!(
+            content_type.starts_with("application/json"),
+            "{uri}: {content_type}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_inputs_are_problem_json() {
+    let harness = harness().await;
+    // Malformed path, query and body failures carry RFC 9457 problem+json.
+    let cases = [
+        (
+            "GET",
+            "/v1/revisions/notanumber",
+            "",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v1/logs/notanumber/context",
+            "",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v1/logs?limit=abc",
+            "",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v1/topology/at/notanumber",
+            "",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v1/jobs/notanumber",
+            "",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v1/nodes/notanumber",
+            "",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v1/services/dns/queries?limit=x",
+            "",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v1/auth/login",
+            "{\"username\":",
+            false,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v1/auth/login",
+            "{}",
+            false,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v1/ztp/hello",
+            "{}",
+            false,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v1/auth/login",
+            &format!(
+                "{{\"username\":\"admin\",\"password\":\"{}\"}}",
+                "p".repeat(10_000)
+            ),
+            false,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+    ];
+    for (method, uri, body, session, expected) in cases {
+        let (status, content_type, bytes) =
+            call(&harness, method, uri, body, session).await.unwrap();
+        assert_eq!(status, expected, "{method} {uri}");
+        assert_eq!(content_type, "application/problem+json", "{method} {uri}");
+        let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(problem["status"], expected.as_u16(), "{method} {uri}");
+        assert!(problem["title"].is_string(), "{method} {uri}");
+        assert!(problem["detail"].is_string(), "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn every_refusal_and_error_response_is_problem_json() {
+    let harness = harness().await;
+    let mut wrong = Vec::new();
+    // Logging out would end the sweep's session; keep it for the rest.
+    for (method, path) in api_routes()
+        .into_iter()
+        .filter(|(_, path)| path != "/v1/auth/logout")
+    {
+        let Some((status, content_type, _)) =
+            call(&harness, &method, &uri(&path), "{}", true).await
+        else {
+            continue;
+        };
+        if (status.is_client_error() || status.is_server_error())
+            && content_type != "application/problem+json"
+        {
+            wrong.push(format!(
+                "{method} {path}: {status} with content-type {content_type:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

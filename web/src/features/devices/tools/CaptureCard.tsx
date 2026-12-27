@@ -217,7 +217,7 @@ function Progress(props: { state: CaptureState | undefined; now: number }) {
       </Match>
       <Match when={props.state?.phase === "failed"}>
         <div role="alert" class="text-sm">
-          <p class="font-medium text-crit">{t.failed}</p>
+          <p class="font-medium text-crit-text">{t.failed}</p>
           <p class="text-fg-muted">{(props.state as Phase<"failed">).error}</p>
         </div>
       </Match>
@@ -276,7 +276,7 @@ function Saved(props: { saved: Phase<"saved"> }) {
         )}
       </p>
       <Show when={props.saved.error}>
-        <p class="text-warn text-xs">{t.broke(props.saved.error ?? "")}</p>
+        <p class="text-warn-text text-xs">{t.broke(props.saved.error ?? "")}</p>
       </Show>
     </div>
   );

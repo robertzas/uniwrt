@@ -158,7 +158,7 @@ export function RuleEditor(props: {
           <Show when={failure()}>
             {(message) => (
               <p role="alert" class="mr-auto flex items-start gap-1.5 text-sm">
-                <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-crit" />
+                <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-crit-text" />
                 {message()}
               </p>
             )}

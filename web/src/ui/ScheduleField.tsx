@@ -111,7 +111,7 @@ export function ScheduleField(props: {
             </Button>
           </Show>
           <Show when={props.error}>
-            <p class="text-crit text-xs" role="alert">
+            <p class="text-crit-text text-xs" role="alert">
               {props.error}
             </p>
           </Show>

@@ -6,6 +6,8 @@ import { saveSite } from "../../lib/site";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { focusFirstInvalid } from "../../ui/FormField";
+import { focusOnMount } from "../../ui/focus";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { ApplyNote } from "./ApplyNote";
@@ -36,6 +38,8 @@ export function NetworkEditor(props: {
   onSaved?: (view: SiteView) => void;
 }) {
   const [draft, setDraft] = createSignal<NetworkDraft>(untrack(() => draftOf(props.network)));
+  const initial = untrack(() => draftOf(props.network));
+  const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
   const [errors, setErrors] = createSignal<DraftErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();
@@ -98,6 +102,7 @@ export function NetworkEditor(props: {
     <Dialog
       open
       onOpenChange={close}
+      confirmClose={() => saved() !== undefined || !dirty() || window.confirm(t.discard)}
       title={props.isNew ? t.titleNew : t.title(props.network.name)}
       size="lg"
     >
@@ -116,7 +121,9 @@ export function NetworkEditor(props: {
           class="flex flex-col gap-6 px-5 pt-1 pb-5"
           onSubmit={(event) => {
             event.preventDefault();
+            const form = event.currentTarget;
             save();
+            focusFirstInvalid(form);
           }}
         >
           <NetworkForm
@@ -137,7 +144,9 @@ export function NetworkEditor(props: {
           <Show when={failure()}>
             <div class="flex flex-col gap-1">
               <RequestError text={failure()} />
-              <For each={other()}>{(message) => <p class="text-crit text-xs">{message}</p>}</For>
+              <For each={other()}>
+                {(message) => <p class="text-crit-text text-xs">{message}</p>}
+              </For>
             </div>
           </Show>
           <Show when={deleting()}>
@@ -151,6 +160,7 @@ export function NetworkEditor(props: {
                   <Button
                     size="sm"
                     variant="primary"
+                    ref={focusOnMount}
                     disabled={busy()}
                     onClick={() =>
                       void store({ remove: props.network.id }, t.messageDelete(props.network.name))

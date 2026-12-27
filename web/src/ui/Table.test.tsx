@@ -57,6 +57,24 @@ describe("Table", () => {
     expect(onRowClick).toHaveBeenLastCalledWith(expect.objectContaining({ id: "n1" }));
   });
 
+  it("gives rows a real link in the primary cell when they navigate", () => {
+    render(() => (
+      <Table
+        label="Devices"
+        columns={columns}
+        rows={nodes(2)}
+        rowKey={(n) => n.id}
+        rowHref={(n) => `/devices/${n.id}`}
+      />
+    ));
+    const links = screen.getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/devices/n0", "/devices/n1"]);
+    expect(links[0]).toHaveClass("after:absolute");
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows[0]).not.toHaveAttribute("tabindex");
+    expect(rows[0]).toHaveClass("focus-within:outline-2");
+  });
+
   it("keeps rows in place when the data updates", () => {
     const [rows, setRows] = createSignal(nodes(2));
     render(() => <Table label="Devices" columns={columns} rows={rows()} rowKey={(n) => n.id} />);

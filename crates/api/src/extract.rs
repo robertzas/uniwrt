@@ -1,0 +1,238 @@
+//! Shared extractor wrappers that turn axum's own extraction failures into [`ApiError`]s: every
+//! malformed path, query or JSON body is then answered as `application/problem+json` (400), the
+//! same shape as a handler's own errors, instead of axum's plain-text rejection.
+//!
+//! [`ApiPath<T>`], [`ApiQuery<T>`] and [`ApiJson<T>`] mirror `Path`, `Query` and `Json`; they
+//! keep the same rejection statuses' meaning (a malformed request is a bad request). Handlers
+//! keep using `Result<Json<T>, JsonRejection>` only where they need to distinguish an absent
+//! optional body.
+
+use std::ops::{Deref, DerefMut};
+
+use axum::{
+    Json,
+    extract::{
+        FromRequest, FromRequestParts, Path, Query, Request,
+        rejection::{JsonRejection, PathRejection, QueryRejection},
+    },
+    http::{StatusCode, request::Parts},
+};
+use serde::de::DeserializeOwned;
+
+use crate::ApiError;
+
+/// `Path<T>`, with rejections mapped to [`ApiError::BadRequest`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ApiPath<T>(pub(crate) T);
+
+impl<T> Deref for ApiPath<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> DerefMut for ApiPath<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<S, T> FromRequestParts<S> for ApiPath<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned + Send,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        match Path::<T>::from_request_parts(parts, state).await {
+            Ok(Path(value)) => Ok(ApiPath(value)),
+            Err(rejection) => Err(path_rejection(&rejection)),
+        }
+    }
+}
+
+/// `Query<T>`, with rejections mapped to [`ApiError::BadRequest`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ApiQuery<T>(pub(crate) T);
+
+impl<T> Deref for ApiQuery<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> DerefMut for ApiQuery<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<S, T> FromRequestParts<S> for ApiQuery<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned + Send,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        match Query::<T>::from_request_parts(parts, state).await {
+            Ok(Query(value)) => Ok(ApiQuery(value)),
+            Err(rejection) => Err(query_rejection(&rejection)),
+        }
+    }
+}
+
+/// `Json<T>`, with rejections mapped to [`ApiError::BadRequest`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ApiJson<T>(pub(crate) T);
+
+impl<T> Deref for ApiJson<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> DerefMut for ApiJson<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<S, T> FromRequest<S> for ApiJson<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match Json::<T>::from_request(request, state).await {
+            Ok(Json(value)) => Ok(ApiJson(value)),
+            Err(rejection) => Err(json_rejection(&rejection)),
+        }
+    }
+}
+
+pub(crate) fn path_rejection(rejection: &PathRejection) -> ApiError {
+    ApiError::BadRequest(format!("Bad path parameter: {}", rejection.body_text()))
+}
+
+pub(crate) fn query_rejection(rejection: &QueryRejection) -> ApiError {
+    ApiError::BadRequest(format!("Bad query parameters: {}", rejection.body_text()))
+}
+
+pub(crate) fn json_rejection(rejection: &JsonRejection) -> ApiError {
+    if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        ApiError::PayloadTooLarge(rejection.body_text())
+    } else {
+        ApiError::BadRequest(rejection.body_text())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use axum::{
+        Json, Router,
+        body::Body,
+        http::{Method, Request, StatusCode, header},
+        routing::{get, post},
+    };
+    use serde::Deserialize;
+    use tower::ServiceExt as _;
+
+    use super::{ApiJson, ApiPath, ApiQuery};
+
+    #[derive(Deserialize)]
+    struct Query {
+        limit: usize,
+    }
+
+    #[derive(Deserialize)]
+    struct Payload {
+        n: u8,
+    }
+
+    async fn path(ApiPath(id): ApiPath<i64>) -> Json<i64> {
+        Json(id)
+    }
+
+    async fn query(ApiQuery(query): ApiQuery<Query>) -> Json<usize> {
+        Json(query.limit)
+    }
+
+    async fn json(ApiJson(body): ApiJson<Payload>) -> Json<u8> {
+        Json(body.n)
+    }
+
+    async fn any_query(ApiQuery(query): ApiQuery<HashMap<String, String>>) -> String {
+        format!("{query:?}")
+    }
+
+    fn app() -> Router {
+        Router::new()
+            .route("/p/{id}", get(path))
+            .route("/q", get(query))
+            .route("/any", get(any_query))
+            .route("/j", post(json))
+    }
+
+    async fn send(method: Method, uri: &str, body: &str) -> axum::response::Response {
+        app()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_owned()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn malformed_path_query_and_body_are_problem_json() {
+        for (method, uri, body) in [
+            (Method::GET, "/p/nope", ""),
+            (Method::GET, "/q?limit=abc", ""),
+            (Method::POST, "/j", r#"{"n":"#),
+            (Method::POST, "/j", r#"{"n":"not a number"}"#),
+        ] {
+            let res = send(method.clone(), uri, body).await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+            assert_eq!(
+                res.headers()[header::CONTENT_TYPE],
+                "application/problem+json",
+                "{method} {uri}"
+            );
+            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(problem["status"], 400);
+            assert!(problem["detail"].is_string());
+        }
+        assert_eq!(send(Method::GET, "/p/7", "").await.status(), StatusCode::OK);
+        assert_eq!(
+            send(Method::GET, "/q?limit=7", "").await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(Method::POST, "/j", r#"{"n":7}"#).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(Method::GET, "/any?x=y", "").await.status(),
+            StatusCode::OK
+        );
+    }
+}

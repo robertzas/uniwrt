@@ -23,15 +23,19 @@
 #            crates/node/fixtures/events/hwsim-a-<release>.jsonl
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The pinned OpenWrt images (scripts/pins.sh).
+# shellcheck source=scripts/pins.sh
+source scripts/pins.sh
 
 ROLES=(a b c)
-declare -A IMAGE=([a]=25.12.6 [b]=24.10.8 [c]=25.12.6)
+# The release each role runs (wifi-lab's matrix; scripts/pins.test.sh checks they are pinned).
+declare -A RELEASE=([a]=25.12.6 [b]=24.10.8 [c]=25.12.6)
 # The hwsim radios of each role, by index (hwsimN is radio N's device).
 declare -A RADIOS=([a]="0 1" [b]="2 3" [c]="4 5")
 HWSIM_RADIOS=6
 ENV_FILE=target/wifi-lab.env
 LOADED=target/wifi-lab.loaded
-HELPER_IMAGE=openwrt/rootfs:x86-64-25.12.6
+HELPER_IMAGE=$(openwrt_image 25.12.6)
 
 # Runs a command as root on the host: in a privileged container that shares the host's network
 # and PID namespaces and chroots into its filesystem.
@@ -63,8 +67,8 @@ modules() {
 }
 
 images() {
-  for version in $(printf '%s\n' "${IMAGE[@]}" | sort -u); do
-    docker build -q -f scripts/wifi-node.Dockerfile --build-arg "IMAGE=openwrt/rootfs:x86-64-$version" \
+  for version in $(printf '%s\n' "${RELEASE[@]}" | sort -u); do
+    docker build -q -f scripts/wifi-node.Dockerfile --build-arg "IMAGE=$(openwrt_image "$version")" \
       -t "uniwrt-wifi-node:$version" scripts >/dev/null
   done
 }
@@ -157,7 +161,7 @@ boot() {
     # the radio without it.
     docker create --name "uniwrt-wifi-$role" --cap-add NET_ADMIN --cap-add SYS_PTRACE \
       -p 127.0.0.1::22 \
-      -v "$PWD/scripts/wifi-lab/$role:/lab:ro" "uniwrt-wifi-node:${IMAGE[$role]}" \
+      -v "$PWD/scripts/wifi-lab/$role:/lab:ro" "uniwrt-wifi-node:${RELEASE[$role]}" \
       /bin/sh -c "$SETUP" "$password" "${#radios[@]}" >/dev/null
     docker start "uniwrt-wifi-$role" >/dev/null
     pid[$role]=$(docker inspect -f '{{.State.Pid}}' "uniwrt-wifi-$role")
@@ -246,7 +250,7 @@ install_agent() {
 capture() {
   local role release container
   for role in a b; do
-    release=${IMAGE[$role]}
+    release=${RELEASE[$role]}
     container=uniwrt-wifi-$role
     install_agent "$container"
     echo '{"id":1,"op":"collect","args":{}}' |
@@ -287,14 +291,14 @@ print(dump(clean(json.loads(sys.stdin.read())["ok"])))' "$(uname -r)" "${KERNEL[
 import json, sys
 both = json.load(sys.stdin)
 print(json.dumps({k: v["ok"] for k, v in both.items()}, indent=1))' \
-    >"crates/node/fixtures/collect/hwsim-a-${IMAGE[a]}-neighbors.json"
+    >"crates/node/fixtures/collect/hwsim-a-${RELEASE[a]}-neighbors.json"
 }
 
 # What a's agent pushes, line by line, sanitized like the collect captures: the topics' events
 # while the client is kicked off a's 2g AP and comes back, loopback goes down and up, and radio0
 # restarts; the log polled, then streamed; and a tick.
 capture_events() {
-  local release=${IMAGE[a]} kick='{"addr":"02:00:00:00:04:00","reason":5,"deauth":true,"ban_time":0}'
+  local release=${RELEASE[a]} kick='{"addr":"02:00:00:00:04:00","reason":5,"deauth":true,"ban_time":0}'
   # Commands run on the node print nothing: the block's output is the agent's input.
   a() { docker exec uniwrt-wifi-a "$@" >/dev/null; }
   install_agent uniwrt-wifi-a

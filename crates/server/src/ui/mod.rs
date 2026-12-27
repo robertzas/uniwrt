@@ -2,7 +2,7 @@
 //! the SPA fallback. `respond` is synchronous and pure, so tests drive it without a server.
 
 mod assets;
-mod encoding;
+pub(crate) mod encoding;
 mod respond;
 
 pub(crate) use assets::{Assets, EMBEDDED, Source};

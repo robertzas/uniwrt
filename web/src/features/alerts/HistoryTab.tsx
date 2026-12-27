@@ -10,7 +10,13 @@ import { Card } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { Segmented } from "../../ui/Segmented";
 import { AlertRow } from "./AlertRow";
-import { createAlertHistory, type HistoryQuery, type HistoryRange, RANGES } from "./history";
+import {
+  createAlertHistory,
+  type HistoryQuery,
+  type HistoryRange,
+  MAX_ALERTS,
+  RANGES,
+} from "./history";
 
 const t = strings.alerts.history;
 
@@ -152,7 +158,10 @@ export function HistoryTab(props: {
             when={history.olderStatus() !== "loading"}
             fallback={<span role="status">{t.loadingOlder}…</span>}
           >
-            <Show when={history.hasOlder()} fallback={<span>{t.end}</span>}>
+            <Show
+              when={history.hasOlder()}
+              fallback={<span>{history.capped() ? t.capped(MAX_ALERTS) : t.end}</span>}
+            >
               <div class="flex items-center gap-2">
                 <Show when={history.olderStatus() === "failed"}>
                   <span role="alert">{t.olderFailed}</span>

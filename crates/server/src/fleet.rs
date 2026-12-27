@@ -17,11 +17,10 @@ use uniwrt_core::Clock;
 use uniwrt_engine::{
     AlertEngine, Alerts, AlertsConfig, Bans, BansConfig, Blocklist, BlocklistConfig, BlocklistSync,
     ClientBans, ClientRecorder, ClientSteering, DriftConfig, DriftWatch, Drifts, Engine,
-    EngineConfig, EventRecorder, EventsConfig, FeedMirror, FeedMirrorConfig, FeedMirrorSync,
-    HistoryConfig, LedSchedule, LedScheduleConfig, LogRecorder, LogsConfig, MetricsConfig,
-    MetricsRecorder, NeighborReports, NeighborsConfig, Notifications, Notify, NotifyConfig,
-    RecorderConfig, Rf, RfConfig, RfScanner, SchedulesConfig, Snapshots, SteeringConfig,
-    TailscaleConfig, TailscaleSync, TopologyHistory, WanMonitor, WanMonitorConfig,
+    EngineConfig, EventRecorder, FeedMirror, FeedMirrorConfig, FeedMirrorSync, HistoryConfig,
+    LedSchedule, LedScheduleConfig, LogRecorder, MetricsRecorder, NeighborReports, NeighborsConfig,
+    Notifications, Notify, NotifyConfig, Rf, RfConfig, RfScanner, SchedulesConfig, Snapshots,
+    SteeringConfig, TailscaleConfig, TailscaleSync, TopologyHistory, WanMonitor, WanMonitorConfig,
     WanMonitorHandle, WlanSchedules,
 };
 use uniwrt_jobs::{BoxFuture, Dial, Jobs, JobsConfig, SshDial, Watch};
@@ -36,7 +35,7 @@ use uniwrt_sim::{SimConfig, SimFleet};
 use uniwrt_store::{FactsRepo, HostKeyRepo, NodeRepo, Store, Vault};
 use uniwrt_syslog::{Receiver, ReceiverConfig};
 
-use crate::{demo::DemoDial, fleet_link::FleetLink};
+use crate::{demo::DemoDial, fleet_link::FleetLink, retention::RetentionConfig};
 
 /// How often each node's facts are saved: recent enough for a restart to show them, rarely
 /// enough to spare the disk (D-037).
@@ -84,6 +83,8 @@ pub(crate) struct Fleet {
     own_files: Vec<std::path::PathBuf>,
     /// The catalog the feed mirror reads the upgrades on offer from.
     asu: Option<uniwrt_firmware::Asu>,
+    /// Retention settings for logs, events, metrics and clients.
+    retention: RetentionConfig,
 }
 
 impl Fleet {
@@ -94,11 +95,13 @@ impl Fleet {
         key: &ControllerKey,
         clock: Arc<dyn Clock>,
         syslog: Option<std::net::SocketAddr>,
+        retention: RetentionConfig,
     ) -> anyhow::Result<Self> {
         let syslog = receive_syslog(syslog, &clock).await?;
-        let engine = Engine::new(EngineConfig::default(), Arc::clone(&clock));
-        let clients =
-            ClientRecorder::start(&engine, store.clone(), RecorderConfig::default()).await;
+        let mut engine_config = EngineConfig::default();
+        engine_config.clients.forget_after = retention.client_retention;
+        let engine = Engine::new(engine_config, Arc::clone(&clock));
+        let clients = ClientRecorder::start(&engine, store.clone(), retention.clients()).await;
         for node in store.nodes().await.context("cannot read the nodes")? {
             let id = node.id;
             match link(store, &node, key, &clock).await {
@@ -116,10 +119,9 @@ impl Fleet {
         }
         let snapshots = Snapshots::spawn(&engine, store.clone(), SNAPSHOT_INTERVAL);
         let history = TopologyHistory::spawn(&engine, store.clone(), HistoryConfig::default());
-        let metrics = MetricsRecorder::spawn(&engine, store.clone(), MetricsConfig::default());
+        let metrics = MetricsRecorder::spawn(&engine, store.clone(), retention.metrics());
         let (syslog, received) = syslog.unzip();
-        let logs =
-            LogRecorder::start(&engine, store.clone(), received, LogsConfig::default()).await;
+        let logs = LogRecorder::start(&engine, store.clone(), received, retention.logs()).await;
         Ok(Self {
             engine,
             snapshots,
@@ -147,6 +149,7 @@ impl Fleet {
             via: Via::default(),
             own_files: Vec::new(),
             asu: None,
+            retention,
         })
     }
 
@@ -161,13 +164,15 @@ impl Fleet {
         controller_key: &ControllerKey,
         clock: Arc<dyn Clock>,
         syslog: Option<std::net::SocketAddr>,
+        retention: RetentionConfig,
     ) -> anyhow::Result<Self> {
         let syslog = receive_syslog(syslog, &clock).await?;
         let sim = SimFleet::spawn(config, clock.as_ref());
         let dial = Arc::new(DemoDial::new(&sim).context("cannot make the demo's host keys")?);
-        let engine = Engine::new(EngineConfig::default(), Arc::clone(&clock));
-        let clients =
-            ClientRecorder::start(&engine, store.clone(), RecorderConfig::default()).await;
+        let mut engine_config = EngineConfig::default();
+        engine_config.clients.forget_after = retention.client_retention;
+        let engine = Engine::new(engine_config, Arc::clone(&clock));
+        let clients = ClientRecorder::start(&engine, store.clone(), retention.clients()).await;
         let nodes = sim.nodes();
         // A factory-default gateway waits for the first-run wizard.
         let adopted = if config.factory {
@@ -204,10 +209,9 @@ impl Fleet {
         }
         let snapshots = Snapshots::spawn(&engine, store.clone(), SNAPSHOT_INTERVAL);
         let history = TopologyHistory::spawn(&engine, store.clone(), HistoryConfig::default());
-        let metrics = MetricsRecorder::spawn(&engine, store.clone(), MetricsConfig::default());
+        let metrics = MetricsRecorder::spawn(&engine, store.clone(), retention.metrics());
         let (syslog, received) = syslog.unzip();
-        let logs =
-            LogRecorder::start(&engine, store.clone(), received, LogsConfig::default()).await;
+        let logs = LogRecorder::start(&engine, store.clone(), received, retention.logs()).await;
         Ok(Self {
             engine,
             snapshots,
@@ -235,6 +239,7 @@ impl Fleet {
             via: Via::default(),
             own_files: Vec::new(),
             asu: None,
+            retention,
         })
     }
 
@@ -338,10 +343,8 @@ impl Fleet {
         jobs: &Jobs,
         state_dir: &Path,
     ) {
-        let config = EventsConfig {
-            started: Some(crate::build_info::VERSION.to_owned()),
-            ..EventsConfig::default()
-        };
+        let mut config = self.retention.events();
+        config.started = Some(crate::build_info::VERSION.to_owned());
         let recorder =
             EventRecorder::start(&self.engine, store.clone(), Some(jobs.subscribe()), config).await;
         self.events = Some(recorder);
@@ -695,6 +698,7 @@ mod tests {
     use uniwrt_store::{HostKeyRepo, NodeRepo, Store};
 
     use super::Fleet;
+    use crate::retention::RetentionConfig;
 
     fn new_node(last_octet: u8, port: u16) -> NewNode {
         NewNode {
@@ -731,7 +735,9 @@ mod tests {
             .unwrap();
         let unpinned = store.create_node(new_node(2, port)).await.unwrap();
 
-        let fleet = Fleet::start(&store, &key, clock, None).await.unwrap();
+        let fleet = Fleet::start(&store, &key, clock, None, RetentionConfig::default())
+            .await
+            .unwrap();
         let view = fleet.engine.node(pinned.id).unwrap();
         assert_eq!(view.status.state, NodeState::Offline);
         assert!(fleet.engine.node(unpinned.id).is_none());
@@ -757,6 +763,7 @@ mod tests {
             &key,
             clock,
             syslog,
+            RetentionConfig::default(),
         )
         .await
         .unwrap();

@@ -9,7 +9,7 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json,
-    extract::{Path, Query, State, rejection::JsonRejection, rejection::QueryRejection},
+    extract::{State, rejection::JsonRejection},
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -21,7 +21,10 @@ use uniwrt_model::{
 };
 use uniwrt_store::{AuditRepo as _, ClientRepo as _};
 
-use crate::{Api, ApiError, ApiResult, Client, CurrentUser};
+use crate::{
+    Api, ApiError, ApiResult, Client, CurrentUser,
+    extract::{ApiPath, ApiQuery},
+};
 
 /// How far back a client's detail goes for sessions.
 pub(crate) const SESSIONS_FOR: Duration = Duration::from_hours(24);
@@ -60,7 +63,7 @@ pub(crate) async fn list(State(api): State<Api>, _: CurrentUser) -> Json<Vec<Arc
 pub(crate) async fn get(
     State(api): State<Api>,
     _: CurrentUser,
-    mac: Path<String>,
+    mac: ApiPath<String>,
 ) -> ApiResult<Json<ClientDetail>> {
     let mac = parse_mac(&mac)?;
     detail(&api, mac)
@@ -72,11 +75,10 @@ pub(crate) async fn get(
 pub(crate) async fn sessions(
     State(api): State<Api>,
     _: CurrentUser,
-    mac: Path<String>,
-    query: Result<Query<SessionsQuery>, QueryRejection>,
+    mac: ApiPath<String>,
+    ApiQuery(query): ApiQuery<SessionsQuery>,
 ) -> ApiResult<Json<Vec<ClientSession>>> {
     let mac = parse_mac(&mac)?;
-    let Query(query) = query.map_err(|err| ApiError::BadRequest(err.body_text()))?;
     let now = api.now();
     let since = query
         .since
@@ -90,7 +92,7 @@ pub(crate) async fn patch(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    mac: Path<String>,
+    mac: ApiPath<String>,
     body: Result<Json<ClientPatch>, JsonRejection>,
 ) -> ApiResult<Json<Arc<ClientView>>> {
     let mac = parse_mac(&mac)?;

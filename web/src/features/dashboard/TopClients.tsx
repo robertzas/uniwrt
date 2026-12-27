@@ -1,26 +1,24 @@
 import { ArrowDown, ArrowUp } from "lucide";
-import { createMemo, For, Show } from "solid-js";
-import type { Client } from "../../api/gen/Client";
+import { For, Show } from "solid-js";
+import type { DashboardClient } from "../../api/gen/DashboardClient";
 import { clientName, kindIcons, upstreamName } from "../../lib/clients";
 import { formatBitrate } from "../../lib/format";
 import * as strings from "../../lib/strings";
 import { Card, CardHeader } from "../../ui/Card";
 import { Icon } from "../../ui/Icon";
-import { topClients } from "./health";
 
 const t = strings.dashboard.top;
-const COUNT = 5;
 
 /**
- * The clients moving the most traffic now (from their access points' counters), each with a bar
- * of its download and upload against the busiest one's.
+ * The clients moving the most traffic now (from their access points' counters, ranked by the
+ * server), each with a bar of its download and upload against the busiest one's.
  */
 export function TopClients(props: {
-  clients: readonly Client[];
+  clients: readonly DashboardClient[];
   nodeName: (id: number) => string;
 }) {
-  const top = createMemo(() => topClients(props.clients, COUNT));
-  const rate = (client: Client) => ({
+  const top = () => props.clients;
+  const rate = (client: DashboardClient) => ({
     down: client.connection?.traffic?.down_bps ?? 0,
     up: client.connection?.traffic?.up_bps ?? 0,
   });
@@ -87,11 +85,11 @@ export function TopClients(props: {
                       class="flex shrink-0 flex-col items-end text-xs tabular-nums"
                     >
                       <span class="inline-flex items-center gap-0.5">
-                        <Icon icon={ArrowDown} class="size-3 text-ok" />
+                        <Icon icon={ArrowDown} class="size-3 text-ok-text" />
                         {formatBitrate(now().down)}
                       </span>
                       <span class="inline-flex items-center gap-0.5 text-fg-subtle">
-                        <Icon icon={ArrowUp} class="size-3 text-info" />
+                        <Icon icon={ArrowUp} class="size-3 text-info-text" />
                         {formatBitrate(now().up)}
                       </span>
                     </span>

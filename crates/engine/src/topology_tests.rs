@@ -2,7 +2,9 @@
 //! and node b (an access point, 24.10) meshed over 802.11s and a wired backhaul (`bh0`) with
 //! batman-adv over both; client c on a's 2g AP (`…:04:00`) and b's 5g AP (`…:05:00`).
 
-use uniwrt_core::NodeId;
+use std::{sync::Arc, time::Duration};
+
+use uniwrt_core::{ManualClock, NodeId, Timestamp};
 use uniwrt_model::{facts::NodeFacts, node::NodeRole, status::NodeState};
 use uniwrt_node::{facts::apply, proto::ops::Collected};
 use uniwrt_topo::{Member, build};
@@ -90,4 +92,25 @@ fn the_lab_is_two_nodes_meshed_and_wired_with_the_client_at_both() {
         .iter()
         .find(|node| node.ips == ["172.17.0.1".parse::<std::net::IpAddr>().unwrap()]);
     assert_eq!(host.and_then(|host| host.parent.as_deref()), Some(switch));
+}
+
+#[tokio::test(start_paused = true)]
+async fn changes_during_the_debounce_share_one_build() {
+    let clock = Arc::new(ManualClock::new(Timestamp::from_unix_secs(1_800_000_000)));
+    let engine =
+        crate::Engine::<crate::testing::SharedLink>::new(crate::EngineConfig::default(), clock);
+    let (link, _script) = crate::testing::link();
+    engine
+        .add(NodeId::new(1), crate::testing::identity(), link, None)
+        .await;
+    let ctx = Arc::clone(engine.context());
+    let before = ctx.topology.builds();
+    // Keep changing while the 1 s debounce waits: the notifications must not leave a permit
+    // that forces another build after the first.
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        ctx.topology.changed();
+    }
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(ctx.topology.builds() - before, 1);
 }

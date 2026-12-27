@@ -27,8 +27,28 @@ export function mergeEvents(
   incoming: readonly EventRecord[],
 ): EventRecord[] {
   if (incoming.length === 0) return current as EventRecord[];
+  const unique = [...new Map(incoming.map((event) => [event.id, event])).values()];
+  if (current.length === 0) return unique.sort(compareEvents);
+  // The common live cases avoid rebuilding and sorting the whole list: all arrivals are newer
+  // than what is shown, or they only fold existing records by id (which keeps their place).
+  const first = current[0] as EventRecord;
+  if (unique.every((event) => compareEvents(event, first) <= 0)) {
+    // A fold of the newest event may still be among them.
+    const byId = new Map(unique.map((event) => [event.id, event]));
+    const replaced = current.map((event) => byId.get(event.id) ?? event);
+    if (replaced.every((event, i) => event === current[i])) {
+      return [...unique.sort(compareEvents), ...current];
+    }
+    const rest = unique.filter((event) => !current.some((known) => known.id === event.id));
+    return [...rest.sort(compareEvents), ...replaced];
+  }
+  const knownIds = new Set(current.map((event) => event.id));
+  if (unique.every((event) => knownIds.has(event.id))) {
+    const byId = new Map(unique.map((event) => [event.id, event]));
+    return current.map((event) => byId.get(event.id) ?? event);
+  }
   const byId = new Map(current.map((event) => [event.id, event]));
-  for (const event of incoming) byId.set(event.id, event);
+  for (const event of unique) byId.set(event.id, event);
   return [...byId.values()].sort(compareEvents);
 }
 
@@ -60,6 +80,8 @@ interface Session {
   window: { from: number; to: number | null };
   /** Arrivals before the first page came. */
   early: EventRecord[] | undefined;
+  /** The newest event shown before a reconnect, to tell whether the new page overlaps it. */
+  reconnectNewest: EventRecord | undefined;
   snapshots: number;
 }
 
@@ -109,12 +131,35 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
       const page = await api.events.page(filterOf(s), null, PAGE, s.controller.signal);
       if (session !== s) return;
       if (again) {
-        arrive(s, page.events);
+        // Like the logs tail: a reconnect can miss more than the snapshot carries. When the
+        // oldest event on the new page is still newer than the newest shown before the
+        // reconnect, there is a gap: replace what is shown rather than silently leaving the
+        // missing events out.
+        const newest = s.reconnectNewest ?? current()?.events[0];
+        s.reconnectNewest = undefined;
+        const oldest = page.events.at(-1);
+        const gap =
+          page.next !== null &&
+          newest !== undefined &&
+          oldest !== undefined &&
+          compareEvents(oldest, newest) < 0;
+        if (gap) {
+          patch(s, () => {
+            const kept = page.events.slice(0, MAX_EVENTS);
+            return { events: kept, next: page.next };
+          });
+        } else {
+          arrive(s, page.events);
+        }
         return;
       }
       const early = s.early ?? [];
       s.early = undefined;
-      patch(s, () => ({ events: page.events, next: page.next, status: "ready" }));
+      patch(s, () => ({
+        events: page.events.slice(0, MAX_EVENTS),
+        next: page.next,
+        status: "ready",
+      }));
       arrive(s, early);
     } catch {
       if (!again) patch(s, () => ({ status: "failed" }));
@@ -131,13 +176,19 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
         query: parsed,
         window: windowOf(parsed.range, Date.now()),
         early: [],
+        reconnectNewest: undefined,
         snapshots: 0,
       };
       session = s;
       const onMessage = (message: ServerMessage) => {
         if (message.type === "events_snapshot") {
           s.snapshots += 1;
-          if (s.snapshots > 1 && s.early === undefined) void read(s, true);
+          if (s.snapshots > 1 && s.early === undefined) {
+            // Remember the newest event before merging this snapshot: the API read below uses
+            // it to recognise a gap that the snapshot's own newest events would hide.
+            s.reconnectNewest = current()?.events[0] ?? s.reconnectNewest;
+            void read(s, true);
+          }
           arrive(s, admitted(s, message.events));
         } else if (message.type === "events_delta") {
           arrive(s, admitted(s, message.events));

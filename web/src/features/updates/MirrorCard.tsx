@@ -81,7 +81,7 @@ export function MirrorCard(props: { admin: boolean }) {
     setView(found);
     setError(undefined);
     clearTimeout(timer);
-    if (found.syncing) timer = setTimeout(read, MIRROR_POLL_MS);
+    if (found.syncing && !document.hidden) timer = setTimeout(read, MIRROR_POLL_MS);
   };
   const read = () => {
     controller?.abort();
@@ -95,7 +95,14 @@ export function MirrorCard(props: { admin: boolean }) {
   };
   onSettled(() => {
     read();
-    return () => controller?.abort();
+    const onVisible = () => {
+      if (!document.hidden && view()?.syncing) read();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      controller?.abort();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   });
   onCleanup(() => clearTimeout(timer));
 

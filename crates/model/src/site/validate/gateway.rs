@@ -152,7 +152,11 @@ pub(super) fn static_ipv4(
             "The address is a host of its subnet",
         );
     }
-    if !subnet.contains(&gateway) || gateway == address.addr() {
+    if !subnet.contains(&gateway)
+        || gateway == address.addr()
+        || (address.prefix_len() < 31
+            && (gateway == subnet.network() || gateway == subnet.broadcast()))
+    {
         issues.error(
             format!("{at}/gateway"),
             format!("The ISP's gateway is another host of {subnet}"),

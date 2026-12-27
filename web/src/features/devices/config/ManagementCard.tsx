@@ -112,7 +112,7 @@ export function ManagementCard(props: { node: Node; admin: boolean }) {
         <div class="flex items-start gap-3">
           <Icon
             icon={managed() ? ShieldCheck : Eye}
-            class={["mt-0.5 size-5 shrink-0", managed() ? "text-ok" : "text-info"]}
+            class={["mt-0.5 size-5 shrink-0", managed() ? "text-ok-text" : "text-info-text"]}
           />
           <div class="min-w-0 text-sm">
             <p class="font-medium">{strings.devices.mode[props.node.mode]}</p>

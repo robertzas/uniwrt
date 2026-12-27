@@ -72,7 +72,7 @@ export function FilterFields(props: {
               </For>
             </div>
           </Show>
-          <p class={["text-xs", props.errors.nodes ? "text-crit" : "text-fg-subtle"]}>
+          <p class={["text-xs", props.errors.nodes ? "text-crit-text" : "text-fg-subtle"]}>
             {props.errors.nodes ?? (d().someNodes ? t.someHint : t.everyHint)}
           </p>
         </div>

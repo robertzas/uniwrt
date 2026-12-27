@@ -76,10 +76,11 @@ export function TextField(props: TextFieldProps) {
         {(text) => (
           <p
             id={`${id}-note`}
+            role={props.error ? "alert" : undefined}
             class={["flex items-start gap-1.5 text-xs", props.error ? "text-fg" : "text-fg-subtle"]}
           >
             <Show when={props.error}>
-              <Icon icon={CircleAlert} class="mt-px size-3.5 shrink-0 text-crit" />
+              <Icon icon={CircleAlert} class="mt-px size-3.5 shrink-0 text-crit-text" />
             </Show>
             {text()}
           </p>

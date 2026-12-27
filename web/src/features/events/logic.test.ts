@@ -2,7 +2,15 @@ import { describe, expect, it } from "vitest";
 import type { EventRecord } from "../../api/gen/EventRecord";
 import { byDay, dayLabel, ongoing } from "./EventsPage";
 import { mergeEvents } from "./feed";
-import { filterParams, parseParams, rangeParams, topicOf, windowOf } from "./query";
+import {
+  EMPTY_FILTER,
+  filterParams,
+  isFiltered,
+  parseParams,
+  rangeParams,
+  topicOf,
+  windowOf,
+} from "./query";
 
 function event(id: number, at: number, extra: Partial<EventRecord> = {}): EventRecord {
   return {
@@ -33,6 +41,7 @@ describe("the events page's URL", () => {
     ).toEqual({
       filter: {
         categories: ["wan", "mesh"],
+        kinds: [],
         min: null,
         nodes: [3],
         clients: ["f0:18:98:00:00:01"],
@@ -47,6 +56,7 @@ describe("the events page's URL", () => {
     const filter = { categories: [], min: "warning" as const, nodes: [3], clients: [] };
     expect(filterParams(filter)).toEqual({
       categories: undefined,
+      kinds: undefined,
       min: "warning",
       nodes: "3",
       clients: undefined,
@@ -60,6 +70,14 @@ describe("the events page's URL", () => {
     expect(topicOf({ ...filter, nodes: [3, 4], min: null })).toBe("events");
     expect(windowOf({ preset: "1h" }, 10_000_000)).toEqual({ from: 6_400_000, to: null });
   });
+
+  it("carries the event kinds filter through the URL and the API", () => {
+    const query = parseParams({ kinds: "client_steered,wan_down,bad kind" });
+    expect(query.filter.kinds).toEqual(["client_steered", "wan_down"]);
+    expect(filterParams(query.filter).kinds).toBe("client_steered,wan_down");
+    expect(isFiltered(query.filter)).toBe(true);
+    expect(isFiltered(EMPTY_FILTER)).toBe(false);
+  });
 });
 
 describe("the events list", () => {
@@ -69,6 +87,9 @@ describe("the events list", () => {
     const merged = mergeEvents(shown, [event(3, 300), folded]);
     expect(merged.map((e) => e.id)).toEqual([3, 2, 1]);
     expect(merged[2]?.count).toBe(4);
+    // Unchanged records keep their identity so their rows do not re-render.
+    expect(merged[1]).toBe(shown[0]);
+    expect(merged[2]).toBe(folded);
   });
 
   it("groups by day and finds conditions still raised", () => {

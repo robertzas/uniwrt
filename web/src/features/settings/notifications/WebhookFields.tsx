@@ -125,7 +125,7 @@ export function WebhookFields(props: {
             </div>
           )}
         </For>
-        <p class="text-crit text-xs" hidden={!props.errors.headers}>
+        <p class="text-crit-text text-xs" hidden={!props.errors.headers}>
           {props.errors.headers}
         </p>
         <Button

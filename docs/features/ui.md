@@ -29,7 +29,7 @@ Professional, modern and fast: dense but calm. It should feel like a premium pro
   - **link-quality ramp**
 - **Type:** Inter for the UI and JetBrains Mono for MACs, IPs and values, with tabular numbers.
 - **Motion:** subtle (150–250 ms) and meaningful (state changes, live flows). `prefers-reduced-motion` is respected.
-- **Density modes:** comfortable and compact.
+- **Density modes:** planned (comfortable and compact); the app uses one comfortable density today.
 - **Skins (D-046):** Graphite pro (default), Midnight glass and UniFi-familiar, each with light and dark. Skin and theme are separate choices, saved per browser and applied before the first paint by `public/theme-init.js`.
 
 ## Information architecture
@@ -37,7 +37,7 @@ Professional, modern and fast: dense but calm. It should feel like a premium pro
 - **Sidebar:** Dashboard · Topology · Devices · Clients · Wi-Fi · Networks · Internet · Security · VPN · Insights (Logs, Events, Alerts, Metrics, RF, Floor plans) · Updates · Settings.
 - **Global:**
   - top bar: site health pill, search, pending changes, notifications, user menu
-  - **⌘K command palette:** navigate, find any client/device/MAC/IP, run actions ("reboot AP2", "optimize channels")
+  - **⌘K command palette:** navigates, finds any client/device/MAC/IP and guide section, switches skin and theme, signs out, opens this page's help and shows the checklist, and gives admins actions: *Adopt a device*, *Set up your internet router*, *Review and apply changes*, *Apply pending changes*, *Restart a device…*, *Back up the controller now*, *Add a Wi-Fi network*, *Add a network*, *Run a speed test* and *Download the support bundle* (destructive actions open their existing confirmation dialogs). Per-device and per-channel commands from the palette (such as "reboot AP2" or "optimize channels") are not built yet.
   - keyboard shortcuts, toasts, breadcrumbs
 - **Device page tabs:** Overview · Radios · Ports · Clients · Mesh · Config · Logs · Tools · Terminal (Overview, Ports, Mesh, Config and Tools so far, in the URL as `?tab=`).
 - **Client page tabs:** Overview · Timeline · Signal (M2.3) · Traffic (M2.4) · Doctor (M8).
@@ -45,7 +45,7 @@ Professional, modern and fast: dense but calm. It should feel like a premium pro
 ## Interaction patterns
 
 - **Staged changes:** edits collect in a Pending changes tray. **Review** shows a UCI diff per node and an impact summary ("Wi-Fi restarts on 3 nodes, about 5 s"). **Apply** shows live job progress. Any revision can be rolled back from history.
-- Everything is live through WebSocket deltas; there are no refresh buttons. Skeleton loaders while loading. Optimistic UI only for harmless operations.
+- Everything is live through WebSocket deltas; there are no refresh buttons. Queries show their loading line and hold the previous content while refetching; skeleton loaders are planned but not built. Optimistic UI only for harmless operations.
 - Empty states give guided next steps, and every alert links to a fix.
 - **Guided empty states (D-148):** `ui/EmptyState` says what's missing and takes `actions` (the first a primary link or button, the rest links beside it). `lib/nextStep.ts`'s `useNextSteps` gives the shared ones: *Adopt a device* while the fleet is read and empty (topology, clients, metrics, logs, events, RF; the clients page then offers *Set up Wi-Fi*), and *Adopt your gateway* or *Set up a new router* on the pages that need the gateway (Internet, Networks, Security, VPN). Pages with a step of their own take it (Wi-Fi's *Add WLAN*, Devices' adopt, Review's devices, floor plans' upload), a missing device or client links back to its list, and a filtered list offers clearing its filters instead. The dashboard's WAN card and the floor plans' device list add an inline link. Viewers get no action, only the description. Lists empty because all is well (no alert firing, no maintenance window) offer nothing.
 - **Get started (D-148):** after the first run, the dashboard opens with a checklist for admins (`features/dashboard/GetStarted.tsx`, the steps in `getStarted.ts`): adopt the access points (a node that isn't the gateway), set up Wi-Fi (a WLAN in the site), connect the access points (the mesh on, mesh links between adopted nodes seen, or every access point with a cable up), manage the devices (every node managed; the step counts them), back up the controller (the backups' passphrase set) and get notified (a notifier). Each step ticks itself from live state (the fleet, the topology, the site, `v1/controller/backups`, `v1/notifiers`) and links to where it is taken; the card shows only once every step can be told (no flicker), and its × hides it in that browser (`localStorage`, `lib/checklist.ts`); the palette's *Show the Get started checklist* and a note at the top of the help center's Getting started chapter show it again (M9.5d). Viewers, who can't take the steps, don't see it. On a phone, done steps drop their description.

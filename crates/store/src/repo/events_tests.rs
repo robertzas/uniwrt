@@ -197,3 +197,38 @@ async fn prunes_by_age_then_by_count() {
         [at(9), at(8), at(7), at(6)]
     );
 }
+
+#[tokio::test]
+async fn pruning_never_drops_the_latest_raised_condition_so_its_clear_still_fires() {
+    let (_dir, store, _clock) = open().await;
+    store
+        .record_events(inserts(vec![
+            offline(GW, 1),
+            offline(AP, 2),
+            joined(3),
+            joined(4),
+            joined(5),
+        ]))
+        .await
+        .unwrap();
+    // Everything old, count 0: only the raised conditions survive.
+    let prune = EventsPrune {
+        before: at(100),
+        max_events: 0,
+    };
+    assert_eq!(store.prune_events(prune).await.unwrap(), 3);
+    assert_eq!(
+        store.raised_conditions().await.unwrap(),
+        [
+            ("node:1/offline".to_owned(), at(1)),
+            ("node:2/offline".to_owned(), at(2))
+        ]
+    );
+    // Their clear events still find the raised rows, so the conditions go away.
+    store
+        .record_events(inserts(vec![online(GW, 10), online(AP, 11)]))
+        .await
+        .unwrap();
+    store.prune_events(prune).await.unwrap();
+    assert_eq!(store.raised_conditions().await.unwrap(), []);
+}

@@ -239,7 +239,9 @@ impl Session {
     }
 
     /// Writes `data` to the absolute `path` with permission bits `mode`. It goes to a temporary
-    /// file next to `path` first and is renamed over it, so readers never see half a file.
+    /// file next to `path` first and is renamed over it only after its size and SHA-256 match
+    /// what was sent, so readers never see half a file and a cancelled or timed-out transfer
+    /// leaves the destination alone.
     pub async fn upload(&self, path: &str, data: Bytes, mode: u32) -> Result<()> {
         let request = upload_request(path, data, mode)?;
         self.exec(&request).await?.check(&request.what())?;
@@ -289,8 +291,18 @@ impl fmt::Debug for Session {
     }
 }
 
-/// Moves stdin into place with POSIX `sh`; the path and mode are arguments, never syntax.
-const UPLOAD: &str = r#"umask 077 && cat >"$1.uniwrt-tmp" && chmod "$2" "$1.uniwrt-tmp" && mv -f "$1.uniwrt-tmp" "$1""#;
+/// Moves stdin into place with POSIX `sh`; the path, mode, expected length and SHA-256 are
+/// arguments, never syntax. Only a complete, verified temporary file is renamed over the
+/// destination; a partial transfer (cancelled or timed-out exec sees EOF on stdin) fails the
+/// checks and leaves both the destination and no temporary file behind.
+const UPLOAD: &str = r#"tmp="$1.uniwrt-tmp"
+trap 'rm -f "$tmp"' 0
+trap 'exit 1' 1 2 15
+umask 077
+cat >"$tmp" || exit 1
+[ "$(wc -c <"$tmp" | tr -d ' ')" = "$3" ] || { echo "upload incomplete" >&2; exit 1; }
+[ "$(sha256sum <"$tmp" | cut -d' ' -f1)" = "$4" ] || { echo "upload checksum mismatch" >&2; exit 1; }
+chmod "$2" "$tmp" && mv -f "$tmp" "$1""#;
 
 pub(crate) fn upload_request(path: &str, data: Bytes, mode: u32) -> Result<ExecRequest> {
     if !path.starts_with('/') {
@@ -299,13 +311,22 @@ pub(crate) fn upload_request(path: &str, data: Bytes, mode: u32) -> Result<ExecR
     if mode > 0o7777 {
         return Err(Error::InvalidArgv("a file mode has at most 12 bits"));
     }
+    let len = data.len().to_string();
+    let sha256 = crate::bundle::sha256_hex(&data);
     // Slow flash writes at a few hundred KB/s, on top of the usual allowance.
     let transfer = Duration::from_secs(u64::try_from(data.len() >> 18).unwrap_or(u64::MAX));
-    Ok(
-        ExecRequest::new(["sh", "-c", UPLOAD, "sh", path, &format!("{mode:o}")])
-            .stdin(data)
-            .timeout(exec::DEFAULT_TIMEOUT + transfer),
-    )
+    Ok(ExecRequest::new([
+        "sh",
+        "-c",
+        UPLOAD,
+        "sh",
+        path,
+        &format!("{mode:o}"),
+        &len,
+        &sha256,
+    ])
+    .stdin(data)
+    .timeout(exec::DEFAULT_TIMEOUT + transfer))
 }
 
 enum Handshake {
@@ -391,10 +412,51 @@ mod tests {
     }
 
     #[test]
-    fn uploads_pass_the_path_and_mode_as_arguments() {
+    fn uploads_pass_the_path_mode_length_and_hash_as_arguments() {
         let request = upload_request("/tmp/it's here", Bytes::from_static(b"x"), 0o640).unwrap();
-        assert_eq!(&request.argv[3..], ["sh", "/tmp/it's here", "640"]);
+        assert_eq!(&request.argv[3..5], ["sh", "/tmp/it's here"]);
+        assert_eq!(
+            &request.argv[5..],
+            ["640", "1", &crate::bundle::sha256_hex(b"x")]
+        );
         assert!(upload_request("relative", Bytes::new(), 0o600).is_err());
         assert!(upload_request("/tmp/x", Bytes::new(), 0o10000).is_err());
+    }
+
+    /// The remote script, run by the host's `sh`: a partial or wrong upload never replaces the
+    /// destination and cleans its temporary file; a complete one lands with its mode.
+    #[test]
+    fn an_incomplete_upload_never_replaces_the_destination() {
+        use std::{fs, io::Write as _, os::unix::fs::PermissionsExt as _, process::Stdio};
+
+        use super::UPLOAD;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("file");
+        fs::write(&dest, b"old").unwrap();
+        let data = b"hello";
+        let sha = crate::bundle::sha256_hex(data);
+        let run = |input: &[u8], len: &str, sha: &str| {
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", UPLOAD, "sh"])
+                .arg(dest.to_str().unwrap())
+                .args(["600", len, sha])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            child.wait().unwrap()
+        };
+        assert!(!run(b"he", "5", &sha).success());
+        assert_eq!(fs::read(&dest).unwrap(), b"old");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(!run(data, "5", &"0".repeat(64)).success());
+        assert_eq!(fs::read(&dest).unwrap(), b"old");
+        assert!(run(data, "5", &sha).success());
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        assert_eq!(
+            fs::metadata(&dest).unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

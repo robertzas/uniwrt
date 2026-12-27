@@ -64,6 +64,18 @@ describe("CommandPalette", () => {
     expect(currentSkin()).toBe("glass");
   });
 
+  it("announces how many commands match", async () => {
+    const user = userEvent.setup();
+    renderPalette();
+    const input = await screen.findByRole("combobox", { name: "Command palette" });
+    await user.type(input, "theme");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByRole("status")).toHaveTextContent("3 results");
+    await user.clear(input);
+    await user.type(input, "zzz");
+    expect(screen.getByRole("status")).toHaveTextContent("0 results");
+  });
+
   it("says when nothing matches", async () => {
     const user = userEvent.setup();
     renderPalette();

@@ -5,7 +5,7 @@
 import * as fs from "fs";
 import * as bus from "../bus.uc";
 import * as exec from "../exec.uc";
-import { read } from "../util.uc";
+import { read, budget_left, budget_timeout } from "../util.uc";
 
 const BATCTL = "/usr/sbin/batctl";
 const QUERIES = { mesh: "mj", hardifs: "hj", originators: "oj", neighbors: "nj", gateways: "gwj", global: "tgj",
@@ -15,6 +15,8 @@ const QUERIES = { mesh: "mj", hardifs: "hj", originators: "oj", neighbors: "nj",
 // the interface.
 function configured() {
 	let found = [];
+	if (!budget_left())
+		return found;
 	for (let iface in bus.get("network.interface", "dump")?.interface ?? [])
 		if (iface.proto == "batadv")
 			push(found, iface.l3_device ?? iface.interface);
@@ -25,6 +27,8 @@ function configured() {
 // interfaces are its lower devices. Macvlan and team devices look alike; `mj` tells them apart.
 function unconfigured(known) {
 	let found = [];
+	if (!budget_left())
+		return found;
 	for (let name in fs.lsdir("/sys/class/net") ?? []) {
 		let dir = `/sys/class/net/${name}`;
 		if (index(known, name) < 0 && length(fs.glob(`${dir}/lower_*`) ?? []) &&
@@ -35,7 +39,10 @@ function unconfigured(known) {
 }
 
 function query(dev, name) {
-	let r = exec.run({ argv: [BATCTL, "meshif", dev, name], timeout_ms: 5000, max_output: 4194304 });
+	let timeout_ms = budget_timeout(3000);
+	if (!timeout_ms)
+		return null;
+	let r = exec.run({ argv: [BATCTL, "meshif", dev, name], timeout_ms: timeout_ms, max_output: 4194304 });
 	if (r.ok?.code != 0)
 		return null;
 	try {

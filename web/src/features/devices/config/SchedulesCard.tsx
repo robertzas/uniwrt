@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/solid-query";
-import { createSignal, onCleanup, Show, useContext } from "solid-js";
+import { createSignal, onCleanup, Show } from "solid-js";
 import type { EventRecord } from "../../../api/gen/EventRecord";
 import type { Node } from "../../../api/gen/Node";
 import type { NodeFacts } from "../../../api/gen/NodeFacts";
@@ -7,13 +7,13 @@ import type { NodeReboot } from "../../../api/gen/NodeReboot";
 import type { SiteView } from "../../../api/gen/SiteView";
 import { api, errorText } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/format";
-import { LiveContext } from "../../../lib/live";
 import { nextTime, spanText, timeOf, timeText, zonedText } from "../../../lib/schedule";
-import { saveSite } from "../../../lib/site";
+import { saveSite, useSite } from "../../../lib/site";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Checkbox } from "../../../ui/Checkbox";
 import { RequestError } from "../../../ui/JobOutcome";
+import { QueryError } from "../../../ui/QueryError";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { Segmented } from "../../../ui/Segmented";
 import { WeeklyTimeField } from "../../../ui/WeeklyTimeField";
@@ -38,11 +38,7 @@ const KIND_FILTER = ["scheduled_reboot_missed", "led_schedule_failed", "led_sche
  * schedule; with the next restart, a recently missed one, its LEDs now and a refusal to follow.
  */
 export function SchedulesCard(props: { node: Node; facts: NodeFacts | null; admin: boolean }) {
-  const live = useContext(LiveContext);
-  const site = useQuery(() => ({
-    queryKey: ["site", live.config.head?.id],
-    queryFn: ({ signal }) => api.site.get(signal),
-  }));
+  const site = useSite();
   return (
     <Card aria-label={t.title}>
       <Show
@@ -51,7 +47,13 @@ export function SchedulesCard(props: { node: Node; facts: NodeFacts | null; admi
           <>
             <CardHeader title={t.title} />
             <div class="px-4 pb-4">
-              <RequestError text={site.error?.message} />
+              <Show when={site.isError}>
+                <QueryError
+                  compact
+                  description={errorText(site.error)}
+                  onRetry={() => void site.refetch()}
+                />
+              </Show>
             </div>
           </>
         }
@@ -209,7 +211,7 @@ function SchedulesForm(props: {
           <Show when={managed()}>
             <p class="text-sm">{next()}</p>
           </Show>
-          <Show when={missed()}>{(text) => <p class="text-warn text-xs">{text()}</p>}</Show>
+          <Show when={missed()}>{(text) => <p class="text-warn-text text-xs">{text()}</p>}</Show>
         </section>
         <section class="flex flex-col gap-2" aria-label={t.leds}>
           <h3 class="font-semibold text-sm">{t.leds}</h3>
@@ -234,7 +236,7 @@ function SchedulesForm(props: {
           </Show>
           <Show when={ledFailure()}>
             {(text) => (
-              <p class="text-crit text-xs" role="alert">
+              <p class="text-crit-text text-xs" role="alert">
                 {t.ledsFailed(text())}
               </p>
             )}

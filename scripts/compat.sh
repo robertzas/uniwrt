@@ -35,6 +35,11 @@ check() {
   gh release download "$tag" --dir "$out/release" --clobber \
     --pattern "uniwrt-$version-$target.tar.gz" --pattern SHA256SUMS
   (cd "$out/release" && sha256sum --quiet --check --ignore-missing SHA256SUMS)
+  # Every release asset must be listed: --ignore-missing would pass a tarball absent from it.
+  if ! grep -q " uniwrt-$version-$target.tar.gz\$" "$out/release/SHA256SUMS"; then
+    echo "compat.sh: $tag: uniwrt-$version-$target.tar.gz isn't in SHA256SUMS" >&2
+    return 1
+  fi
   tar -xzf "$out/release/uniwrt-$version-$target.tar.gz" -C "$out/release"
   if git cat-file -e "$tag:scripts/compat/write.sh" 2>/dev/null; then
     mkdir -p "$out/scripts"

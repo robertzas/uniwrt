@@ -98,12 +98,12 @@ describe("Device › Ports", () => {
       { port: "lan1", native: "lan", tagged: { kind: "all" }, backhaul: false },
       { port: "lan2", native: "iot", tagged: { kind: "none" }, backhaul: true },
     ]);
-    // The saved profile shows the opt-out.
+    // The saved profile shows the opt-out, seeded from the save without another read.
     ws.receive({ type: "config", topic: "config", head: revisionMeta(head), applied: [] });
     const reads = () => calls.filter((c) => c.method === "GET" && c.url === "/api/v1/site");
-    await waitFor(() => expect(reads().length).toBeGreaterThan(2));
     const saved = await within(card).findByRole("row", { name: "lan1" });
     expect(await within(saved).findByText("Opted out")).toBeInTheDocument();
     expect(within(card).getByText(/batman-adv may take it over/)).toBeInTheDocument();
+    expect(reads()).toHaveLength(2);
   });
 });

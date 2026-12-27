@@ -12,7 +12,6 @@ import { client, detail, NOW, session, steered } from "../../test/clients";
 import { summary } from "../../test/fixtures";
 import { metricsAnswer } from "../../test/metrics";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../test/providers";
-import { Toaster } from "../../ui/Toast";
 import { kickToast } from "./ClientActions";
 
 const MAC = "f0:18:98:00:00:01";
@@ -101,7 +100,6 @@ async function renderAt(path: string, topic: string, message: Record<string, unk
     <QueryClientProvider client={new QueryClient()}>
       <SignedInProviders socket={socket}>
         <Router />
-        <Toaster />
       </SignedInProviders>
     </QueryClientProvider>
   ));

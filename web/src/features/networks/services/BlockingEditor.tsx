@@ -159,7 +159,7 @@ export function BlockingEditor(props: {
               )}
             </For>
             <Show when={errors().customCount}>
-              {(text) => <p class="text-crit text-xs">{text()}</p>}
+              {(text) => <p class="text-crit-text text-xs">{text()}</p>}
             </Show>
             <Show when={draft().custom.length < MAX_CUSTOM}>
               <Button
@@ -205,7 +205,9 @@ export function BlockingEditor(props: {
           />
           <Show when={other().length > 0}>
             <div role="alert" class="flex flex-col gap-1">
-              <For each={other()}>{(message) => <p class="text-crit text-xs">{message}</p>}</For>
+              <For each={other()}>
+                {(message) => <p class="text-crit-text text-xs">{message}</p>}
+              </For>
             </div>
           </Show>
           <RequestError text={failure()} />
@@ -264,7 +266,9 @@ function Lists(props: {
       <p
         class={[
           "text-xs",
-          capacity() !== undefined && chosen() > (capacity() ?? 0) ? "text-warn" : "text-fg-subtle",
+          capacity() !== undefined && chosen() > (capacity() ?? 0)
+            ? "text-warn-text"
+            : "text-fg-subtle",
         ]}
       >
         {note()}

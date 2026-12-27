@@ -23,7 +23,9 @@ use uniwrt_model::{
     },
 };
 use uniwrt_node::Error;
-use uniwrt_store::{ApplyRepo as _, DriftRepo as _, NodeRepo as _, RevisionRepo as _, Store};
+use uniwrt_store::{
+    ApplyRepo as _, DriftRepo as _, MasterKey, NodeRepo as _, RevisionRepo as _, Store, Vault,
+};
 
 use super::{DriftConfig, DriftWatch, Drifts, task_sha256};
 use crate::{
@@ -56,6 +58,10 @@ impl Harness {
         let dir = tempfile::tempdir().unwrap();
         let clock = Arc::new(ManualClock::new(NOW));
         let store = Store::open(dir.path().join("test.db"), clock.clone())
+            .await
+            .unwrap();
+        // Confirmed configurations are sealed by the store's attached vault.
+        let _vault = Vault::open(&store, &MasterKey::generate().unwrap())
             .await
             .unwrap();
         let node = store

@@ -5,7 +5,10 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, PoisonError, RwLock},
+    sync::{
+        Arc, Mutex, PoisonError, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use tokio::sync::Notify;
@@ -41,7 +44,11 @@ pub(crate) struct TopologyState {
     identities: Mutex<BTreeMap<NodeId, Identity>>,
     /// The backhaul links' drops across builds.
     watch: Mutex<LinkWatch>,
+    /// Incremented on every change, so a debounce consumes all changes it waited through.
+    version: AtomicU64,
     changed: Notify,
+    #[cfg(test)]
+    pub(crate) builds: AtomicU64,
 }
 
 impl TopologyState {
@@ -66,7 +73,27 @@ impl TopologyState {
 
     /// Something the topology is built from changed: a build follows shortly.
     pub(crate) fn changed(&self) {
+        self.version.fetch_add(1, Ordering::Release);
         self.changed.notify_one();
+    }
+
+    fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    /// Waits until the version moved past `seen`.
+    async fn wait_change(&self, seen: u64) {
+        loop {
+            if self.version() != seen {
+                return;
+            }
+            self.changed.notified().await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn builds(&self) -> u64 {
+        self.builds.load(Ordering::Relaxed)
     }
 
     fn identities(&self) -> std::sync::MutexGuard<'_, BTreeMap<NodeId, Identity>> {
@@ -76,16 +103,22 @@ impl TopologyState {
     }
 }
 
-/// Builds the topology after each change, a moment later, until the engine stops.
+/// Builds the topology after each change, a moment later; the changes of that moment share one
+/// build, and notifications from during the debounce are consumed by it rather than producing
+/// another build after it.
 pub(crate) async fn run(ctx: Arc<Context>) {
+    let mut seen = ctx.topology.version();
     loop {
-        ctx.topology.changed.notified().await;
+        ctx.topology.wait_change(seen).await;
         tokio::time::sleep(ctx.config.topology_delay).await;
+        seen = ctx.topology.version();
         rebuild(&ctx);
     }
 }
 
 fn rebuild(ctx: &Context) {
+    #[cfg(test)]
+    ctx.topology.builds.fetch_add(1, Ordering::Relaxed);
     let views = ctx.live.all();
     let identities = ctx.topology.identities().clone();
     let members: Vec<Member<'_>> = views

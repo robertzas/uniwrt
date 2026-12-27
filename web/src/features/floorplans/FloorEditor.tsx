@@ -249,7 +249,7 @@ export function FloorEditor(props: {
                   >
                     {text()}
                     <Show when={scaleError()}>
-                      {(error) => <span class="mt-1 block text-crit text-xs">{error()}</span>}
+                      {(error) => <span class="mt-1 block text-crit-text text-xs">{error()}</span>}
                     </Show>
                   </p>
                 )}
@@ -302,7 +302,7 @@ export function FloorEditor(props: {
                     {t.scale.cancel}
                   </Button>
                   <Show when={scaleError()}>
-                    {(error) => <p class="w-full text-crit text-xs">{error()}</p>}
+                    {(error) => <p class="w-full text-crit-text text-xs">{error()}</p>}
                   </Show>
                 </form>
               </Show>

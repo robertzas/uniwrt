@@ -392,3 +392,84 @@ fn text_becomes_quoted_fts_phrases() {
     assert_eq!(terms("- * \"\" :::"), (vec![], vec![]));
     assert_eq!(terms(&"w ".repeat(40)).0.len(), 16);
 }
+#[tokio::test]
+async fn the_histogram_uses_its_covering_index_at_scale() {
+    let (_dir, store, _clock) = open().await;
+    let mut logs = Vec::with_capacity(20_000);
+    for i in 0..20_000_u64 {
+        let mut entry = log(
+            Some(GW),
+            i * 2,
+            if i % 50 == 0 {
+                Severity::Warning
+            } else {
+                Severity::Info
+            },
+            if i % 2 == 0 { "dnsmasq" } else { "hostapd" },
+            if i == 12_345 {
+                "hello needle here"
+            } else {
+                "hello ordinary line"
+            },
+        );
+        entry.received = at(i * 2);
+        entry.entry.time = at(i * 2);
+        logs.push(entry);
+    }
+    store.record_logs(logs).await.unwrap();
+    let plan: Vec<String> = store
+        .read(|conn| {
+            let mut statement = conn.prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT (time - 0) / 60000, severity, count(*) FROM logs
+                 WHERE time >= 0 AND time < 1000000 GROUP BY 1, 2",
+            )?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(3))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|detail| detail.contains("COVERING INDEX logs_time_severity")),
+        "{plan:?}"
+    );
+    let histogram = store
+        .log_histogram(
+            LogFilter::default(),
+            at(0),
+            at(40_000),
+            Duration::from_secs(3_600),
+        )
+        .await
+        .unwrap();
+    let total: u32 = histogram
+        .iter()
+        .map(|bucket| bucket.counts.iter().sum::<u32>())
+        .sum();
+    assert_eq!(total, 20_000);
+    assert_eq!(histogram.len(), 12);
+    let found = store.logs(filter_text("needle"), None, 10).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].entry.seq, Some(24_690));
+}
+
+#[tokio::test]
+async fn pruning_takes_at_most_one_batch() {
+    let (_dir, store, _clock) = open().await;
+    let batch = usize::try_from(super::PRUNE_BATCH).unwrap();
+    let logs: Vec<_> = (0..batch + 25)
+        .map(|i| {
+            let secs = u64::try_from(i).unwrap();
+            log(Some(GW), secs, Severity::Info, "p", "x")
+        })
+        .collect();
+    store.record_logs(logs).await.unwrap();
+    let prune = LogsPrune {
+        before: at(1_000_000),
+        max_bytes: u64::MAX,
+    };
+    assert_eq!(store.prune_logs(prune).await.unwrap(), batch);
+    assert_eq!(store.prune_logs(prune).await.unwrap(), 25);
+    assert_eq!(store.prune_logs(prune).await.unwrap(), 0);
+}

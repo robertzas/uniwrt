@@ -1,12 +1,10 @@
-import { useQuery } from "@tanstack/solid-query";
 import { Cable, TriangleAlert } from "lucide";
 import { createMemo, createSignal, For, Show, useContext } from "solid-js";
 import type { Node } from "../../../api/gen/Node";
 import type { NodeFacts } from "../../../api/gen/NodeFacts";
-import { api, errorText } from "../../../lib/api";
-import { LiveContext } from "../../../lib/live";
+import { errorText } from "../../../lib/api";
 import { SessionContext } from "../../../lib/session";
-import { saveSite } from "../../../lib/site";
+import { saveSite, useSite } from "../../../lib/site";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
@@ -15,6 +13,7 @@ import { EmptyState } from "../../../ui/EmptyState";
 import { INPUT } from "../../../ui/FormField";
 import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
+import { QueryError } from "../../../ui/QueryError";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { Segmented } from "../../../ui/Segmented";
 import * as strings from "../strings";
@@ -39,13 +38,9 @@ const onSwitch = (port: string) => port.includes(":");
  * networks it carries, untagged and tagged; admins change them as the site's next revision.
  */
 export function PortsTab(props: { node: Node; facts: NodeFacts | null }) {
-  const live = useContext(LiveContext);
   const session = useContext(SessionContext);
   const admin = () => session.user.role === "admin";
-  const site = useQuery(() => ({
-    queryKey: ["site", live.config.head?.id],
-    queryFn: ({ signal }) => api.site.get(signal),
-  }));
+  const site = useSite();
   const networks = () => site.data?.config.networks ?? [];
   const entry = () => site.data?.config.nodes.find((n) => n.node === props.node.id);
   const profiles = () => entry()?.ports ?? [];
@@ -117,16 +112,27 @@ export function PortsTab(props: { node: Node; facts: NodeFacts | null }) {
         <div class="flex flex-col gap-3 px-4 pb-4">
           <Show when={site.isSuccess && !(entry()?.managed ?? []).includes("network")}>
             <p class="flex items-start gap-2 rounded-control border border-warn/40 bg-warn/10 px-3 py-2 text-sm">
-              <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-warn" />
+              <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-warn-text" />
               {t.unmanaged}
             </p>
           </Show>
           <Show
             when={site.isSuccess}
             fallback={
-              <p role="status" class="text-fg-subtle text-sm">
-                {site.isError ? errorText(site.error) : `${t.loading}…`}
-              </p>
+              <Show
+                when={site.isError}
+                fallback={
+                  <p role="status" class="text-fg-subtle text-sm">
+                    {t.loading}…
+                  </p>
+                }
+              >
+                <QueryError
+                  compact
+                  description={errorText(site.error)}
+                  onRetry={() => void site.refetch()}
+                />
+              </Show>
             }
           >
             <Show
@@ -155,7 +161,7 @@ export function PortsTab(props: { node: Node; facts: NodeFacts | null }) {
                           <td class="py-2 pr-3 font-mono text-xs leading-7">
                             {row().port}
                             <Show when={!row().present}>
-                              <p class="font-sans text-warn text-xs leading-4">{t.missing}</p>
+                              <p class="font-sans text-warn-text text-xs leading-4">{t.missing}</p>
                             </Show>
                           </td>
                           <td class="py-2 pr-3 text-xs leading-7">

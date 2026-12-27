@@ -269,7 +269,41 @@ pub const SECRET_OPTIONS: [&str; 15] = [
     "r1kh",
 ];
 
-/// Whether a UCI option of that name holds a secret ([`SECRET_OPTIONS`]).
+/// The words in an option's name that say it holds a secret in any package: passwords, passphrases,
+/// secrets, pre-shared keys, tokens, private keys, credentials and API keys.
+const SECRET_WORDS: [&str; 9] = [
+    "passw",
+    "passphrase",
+    "secret",
+    "psk",
+    "token",
+    "private",
+    "credential",
+    "apikey",
+    "api_key",
+];
+
+/// The options render writes that contain a [`SECRET_WORDS`] word but are not secrets: booleans
+/// and technical settings. They stay visible in the explorer and review diffs.
+const PLAIN_OPTIONS: [&str; 5] = [
+    "ft_psk_generate_local",
+    "edns_client_subnet_private",
+    "upd_privateip",
+    "PasswordAuth",
+    "RootPasswordAuth",
+];
+
+/// Whether a UCI option of that name holds a secret ([`SECRET_OPTIONS`], or a name with a
+/// [`SECRET_WORDS`] word such as a brownfield raw section's `token` or `passphrase`, except a
+/// known plain option). The one rule the UCI explorer, brownfield import, validation, apply
+/// diffs and review screens share.
 pub fn is_secret_option(name: &str) -> bool {
-    SECRET_OPTIONS.contains(&name)
+    if SECRET_OPTIONS.contains(&name) {
+        return true;
+    }
+    if PLAIN_OPTIONS.contains(&name) {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    SECRET_WORDS.iter().any(|word| lower.contains(word))
 }

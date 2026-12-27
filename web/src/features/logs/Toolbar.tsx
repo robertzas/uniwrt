@@ -191,7 +191,8 @@ function SearchBox(props: { text: string | null; onSearch: (text: string | null)
       const target = event.target as HTMLElement | null;
       const typing =
         target?.isContentEditable ||
-        ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName ?? "");
+        ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName ?? "") ||
+        target?.closest('[role="dialog"]') != null;
       if (event.key === "/" && !typing && !event.metaKey && !event.ctrlKey) {
         event.preventDefault();
         input?.focus();

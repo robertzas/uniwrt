@@ -219,7 +219,7 @@ export function ControllerRestore(props: ControllerRestoreProps) {
                   <dd class="tabular-nums">{found().schema}</dd>
                 </dl>
                 <p class="flex items-start gap-2 rounded-control border border-warn/40 bg-warn/10 px-3 py-2 text-fg text-sm">
-                  <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-warn" />
+                  <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-warn-text" />
                   <span>{props.firstRun ? t.firstRun : `${t.replaces} ${t.signInAfter}`}</span>
                 </p>
                 <DialogFooter>

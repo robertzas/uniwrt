@@ -5,7 +5,10 @@
 # (a DHCP client on its LAN bridge, no DHCP server, Wi-Fi off), lets in only the controller's
 # key, and installs a service that calls the controller home until it is adopted (D-102).
 # The one-liner (Path D) runs it on a live device with a TOKEN: the hello carries it, which
-# pre-approves the device, and the changes take effect once the script has ended.
+# pre-approves the device, and the changes take effect once the script has ended. `TOKEN` is
+# empty for an image's first boot, so Path B never deletes anything.
+
+umask 077
 
 # --- values (the controller writes these) ---
 CONTROLLER_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleOnlyExampleOnlyExampleOnlyExam uniwrt'
@@ -13,6 +16,14 @@ URLS='https://uniwrt.lan:443'
 ROLE='ap'
 TOKEN=''
 # --- end of values ---
+
+# Path D left the fetched script in /var/run (it holds the single-use token). Remove it as soon
+# as this script is running: the shell reads the script through its open descriptor, so the
+# rest still runs, and nothing stale (or readable by another user) stays in /var/run. On an
+# image's first boot there is no TOKEN and nothing to remove.
+if [ -n "$TOKEN" ]; then
+	rm -f /var/run/uniwrt.sh
+fi
 
 # The controller's key, the only way in until adoption.
 keys=/etc/dropbear/authorized_keys
@@ -40,19 +51,92 @@ set dhcp.lan.ra='disabled'
 set dhcp.@dnsmasq[0].localuse='0'
 EOF
 
-# An access point or a bridge joins its WAN port to the bridge, as its first apply would: any
-# port then reaches the controller. A gateway keeps its WAN.
-if [ "$ROLE" != gateway ]; then
+# Moves the WAN port to the LAN bridge, as the first apply would: any port then reaches the
+# controller. On a plain or DSA device the WAN's device joins br-lan. On a swconfig switch the
+# WAN's device is a CPU VLAN device (eth0.2), which must not be bridged: its user port(s) move
+# into the LAN's switch_vlan(s) instead (untagged into an untagged LAN VLAN, tagged into a
+# tagged one) and the WAN VLAN goes. A gateway keeps its WAN.
+bridge_wan() {
 	wan=$(uci -q get network.wan.device)
+	[ -n "$wan" ] || return 0
+	case $wan in @*) return 0 ;; esac
 	bridge=''
 	for section in $(uci -q show network | sed -n 's/^network\.\([^.=]*\)=device$/\1/p'); do
 		[ "$(uci -q get "network.$section.name")" = br-lan ] && bridge=$section
 	done
-	if [ -n "$wan" ] && [ -n "$bridge" ] && [ "${wan#@}" = "$wan" ]; then
-		uci add_list "network.$bridge.ports=$wan"
-		uci -q delete network.wan
-		uci -q delete network.wan6
-	fi
+	[ -n "$bridge" ] || return 0
+	case $wan in
+	*.*)
+		vid=${wan##*.}
+		wan_vlan=''
+		wan_switch=''
+		for section in $(uci -q show network | sed -n 's/^network\.\([^.=]*\)=switch_vlan$/\1/p'); do
+			v=$(uci -q get "network.$section.vid")
+			[ -n "$v" ] || v=$(uci -q get "network.$section.vlan")
+			[ "$v" = "$vid" ] || continue
+			dev=$(uci -q get "network.$section.device")
+			[ -n "$dev" ] || continue
+			for sw in $(uci -q show network | sed -n 's/^network\.\([^.=]*\)=switch$/\1/p'); do
+				if [ "$(uci -q get "network.$sw.name")" = "$dev" ]; then
+					wan_vlan=$section
+					wan_switch=$dev
+					break 2
+				fi
+			done
+		done
+		if [ -n "$wan_vlan" ]; then
+			# A swconfig VLAN's user ports are untagged; its CPU port is tagged (`0t`).
+			# (If a WAN user port is tagged too, fall back to the ports no other VLAN lists.)
+			wan_ports=$(uci -q get "network.$wan_vlan.ports")
+			move=''
+			for p in $wan_ports; do
+				case $p in *t) ;; *) move="$move ${p%t}" ;; esac
+			done
+			if [ -z "$move" ]; then
+				others=' '
+				for section in $(uci -q show network | sed -n 's/^network\.\([^.=]*\)=switch_vlan$/\1/p'); do
+					[ "$section" != "$wan_vlan" ] || continue
+					[ "$(uci -q get "network.$section.device")" = "$wan_switch" ] || continue
+					others="$others$(uci -q get "network.$section.ports") "
+				done
+				for p in $wan_ports; do
+					base=${p%t}
+					case $others in
+					*" $base "* | *" ${base}t "*) continue ;;
+					esac
+					move="$move $base"
+				done
+			fi
+			for section in $(uci -q show network | sed -n 's/^network\.\([^.=]*\)=switch_vlan$/\1/p'); do
+				[ "$section" != "$wan_vlan" ] || continue
+				[ "$(uci -q get "network.$section.device")" = "$wan_switch" ] || continue
+				ports=$(uci -q get "network.$section.ports")
+				tag=t
+				for q in $ports; do
+					case $q in *t) ;; *) tag=''; break ;; esac
+				done
+				current=$ports
+				for p in $move; do
+					case " $current " in
+					*" $p "* | *" ${p}t "*) continue ;;
+					esac
+					current="$current $p$tag"
+				done
+				[ "$current" = "$ports" ] || uci set "network.$section.ports=$current"
+			done
+			uci -q delete "network.$wan_vlan"
+			uci -q delete network.wan
+			uci -q delete network.wan6
+			return 0
+		fi
+		;;
+	esac
+	uci add_list "network.$bridge.ports=$wan"
+	uci -q delete network.wan
+	uci -q delete network.wan6
+}
+if [ "$ROLE" != gateway ]; then
+	bridge_wan
 fi
 
 # Wi-Fi stays off until the controller configures it.
@@ -69,9 +153,11 @@ if [ ${#mac} -eq 12 ]; then
 fi
 uci commit
 
-# The call home.
+# The call home. Root's alone: the file carries the one-liner's token on Path D.
 mkdir -p /etc/uniwrt
+chmod 700 /etc/uniwrt
 printf "URLS='%s'\nROLE='%s'\nTOKEN='%s'\n" "$URLS" "$ROLE" "$TOKEN" >/etc/uniwrt/ztp.conf
+chmod 600 /etc/uniwrt/ztp.conf
 
 # The controller writes node-agent/ztp/uniwrt-hello in here.
 cat >/usr/sbin/uniwrt-hello <<'HELLO'
@@ -106,6 +192,11 @@ fingerprint=$(dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key 2>/dev/n
 echo "uniwrt: this device calls the controller home in a moment. Its host key is"
 echo "uniwrt:   ${fingerprint:-unknown}"
 echo "uniwrt: the controller shows the same one. This session ends once the network reloads."
-setsid sh -c 'trap "" HUP; sleep 3; reload_config; sleep 10; /etc/init.d/uniwrt-hello start' \
-	</dev/null >/dev/null 2>&1 &
+if command -v setsid >/dev/null 2>&1; then
+	setsid sh -c 'trap "" HUP; sleep 3; reload_config; sleep 10; /etc/init.d/uniwrt-hello start' \
+		</dev/null >/dev/null 2>&1 &
+else
+	sh -c 'trap "" HUP; sleep 3; reload_config; sleep 10; /etc/init.d/uniwrt-hello start' \
+		</dev/null >/dev/null 2>&1 &
+fi
 exit 0

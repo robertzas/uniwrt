@@ -158,7 +158,7 @@ export function ServerEditor(props: { view: SiteView; onClose: () => void }) {
             >
               <Show
                 when={ddns().length > 0}
-                fallback={<p class="text-crit text-xs">{errors().endpoint ?? t.noDdns}</p>}
+                fallback={<p class="text-crit-text text-xs">{errors().endpoint ?? t.noDdns}</p>}
               >
                 <FormField label={t.ddns} for="wg-ddns" error={errors().endpoint}>
                   <select
@@ -193,7 +193,9 @@ export function ServerEditor(props: { view: SiteView; onClose: () => void }) {
           <Show when={failure()}>
             <div class="flex flex-col gap-1">
               <RequestError text={failure()} />
-              <For each={other()}>{(message) => <p class="text-crit text-xs">{message}</p>}</For>
+              <For each={other()}>
+                {(message) => <p class="text-crit-text text-xs">{message}</p>}
+              </For>
             </div>
           </Show>
           <Show when={removing()}>

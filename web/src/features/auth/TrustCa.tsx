@@ -45,7 +45,7 @@ export function TrustCa() {
               )}
             </Match>
             <Match when={failed()}>
-              <p role="alert" class="mt-1 text-crit">
+              <p role="alert" class="mt-1 text-crit-text">
                 {t.failed}
               </p>
             </Match>

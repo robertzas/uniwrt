@@ -25,6 +25,12 @@ pub(super) fn addressing(config: &SiteConfig, issues: &mut Issues) {
             "The address space is a private (RFC 1918) prefix, such as 10.0.0.0/16",
         );
     }
+    if !(8..=24).contains(&plan.ipv4.prefix_len()) {
+        issues.error(
+            "addressing/ipv4",
+            "The address space is a /8 to /24 prefix, such as 10.0.0.0/16",
+        );
+    }
     if let Some(ula) = plan.ula
         && (ula.prefix_len() != 48
             || ula.addr().segments()[0] & 0xff00 != 0xfd00
@@ -37,6 +43,13 @@ pub(super) fn addressing(config: &SiteConfig, issues: &mut Issues) {
 /// Network ids that render's own UCI interfaces and firewall zones use, besides the `uw_`
 /// prefix.
 pub(super) const RESERVED_IDS: [&str; 6] = ["loopback", "wan", "wan6", "wan_6", "wanb", "bat0"];
+
+/// Whether a network id is a backup line's gateway interface (`wanl1`, `wanl2`, …; D-169).
+fn is_line_interface(id: &str) -> bool {
+    id.strip_prefix("wanl").is_some_and(|digits| {
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
 
 pub(super) fn networks(config: &SiteConfig, issues: &mut Issues) {
     let mut ids = BTreeSet::new();
@@ -66,7 +79,10 @@ pub(super) fn networks(config: &SiteConfig, issues: &mut Issues) {
                 ),
             );
         }
-        if RESERVED_IDS.contains(&network.id.as_str()) || network.id.starts_with("uw_") {
+        if RESERVED_IDS.contains(&network.id.as_str())
+            || network.id.starts_with("uw_")
+            || is_line_interface(&network.id)
+        {
             issues.error(
                 &at,
                 format!(

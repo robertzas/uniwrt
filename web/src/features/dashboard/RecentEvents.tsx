@@ -19,9 +19,9 @@ export const TOPIC = "events?min=notice";
 export const ALERTS = 3;
 
 const TILES = {
-  crit: "bg-crit/10 text-crit",
-  warn: "bg-warn/10 text-warn",
-  info: "bg-info/10 text-info",
+  crit: "bg-crit/10 text-crit-text",
+  warn: "bg-warn/10 text-warn-text",
+  info: "bg-info/10 text-info-text",
   neutral: "bg-raised text-fg-subtle",
 } as const;
 

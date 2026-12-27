@@ -13,6 +13,8 @@ use axum::{
     response::Response,
 };
 
+use tracing::warn;
+
 use crate::{ApiError, Client};
 
 /// Same-origin everything; `data:` images only for small inlined assets. No inline scripts or
@@ -100,6 +102,16 @@ pub(crate) fn check_origin(headers: &HeaderMap, client: Option<&Client>) -> Resu
         .as_deref()
         .is_none_or(|ours| origin.as_bytes() != ours.as_bytes())
     {
+        let shown: String = String::from_utf8_lossy(origin.as_bytes())
+            .chars()
+            .take(64)
+            .collect();
+        warn!(
+            origin = %shown,
+            expected = ?ours,
+            client = ?client.map(|client| client.ip),
+            "refusing a request whose Origin is not ours"
+        );
         return Err(ApiError::Forbidden(format!(
             "Requests from {} are refused",
             String::from_utf8_lossy(origin.as_bytes())

@@ -80,6 +80,10 @@ fn removals_unsets_and_matches_are_checked() {
     secret.merge = true;
     secret.matching.insert("key".to_owned(), one("hunter22"));
     secret.matching.insert("ssid".to_owned(), one("a\nb"));
+    secret.matching.insert("token".to_owned(), one("tok"));
+    secret
+        .matching
+        .insert("passphrase".to_owned(), one("phrase"));
     let mut fine = RawSection::new("firewall", "rule", None);
     fine.remove = true;
     fine.matching.insert("src".to_owned(), one("wan"));
@@ -93,7 +97,9 @@ fn removals_unsets_and_matches_are_checked() {
             "nodes/1/raw/3/unset/mtu",
             "nodes/1/raw/4/matching",
             "nodes/1/raw/5/matching/key",
+            "nodes/1/raw/5/matching/passphrase",
             "nodes/1/raw/5/matching/ssid",
+            "nodes/1/raw/5/matching/token",
         ]
     );
 }

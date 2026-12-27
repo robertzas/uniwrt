@@ -58,6 +58,7 @@ import type { ImportRequest } from "../api/gen/ImportRequest";
 import type { InstallBody } from "../api/gen/InstallBody";
 import type { Issue } from "../api/gen/Issue";
 import type { Job } from "../api/gen/Job";
+import type { JobId } from "../api/gen/JobId";
 import type { KickOutcome } from "../api/gen/KickOutcome";
 import type { LocalAdoptBody } from "../api/gen/LocalAdoptBody";
 import type { LocalGatewayView } from "../api/gen/LocalGatewayView";
@@ -76,6 +77,7 @@ import type { Network } from "../api/gen/Network";
 import type { NewUser } from "../api/gen/NewUser";
 import type { NewWindow } from "../api/gen/NewWindow";
 import type { NodeDetail } from "../api/gen/NodeDetail";
+import type { NodeFactsSlice } from "../api/gen/NodeFactsSlice";
 import type { NodeId } from "../api/gen/NodeId";
 import type { NodePackages } from "../api/gen/NodePackages";
 import type { NodeRole } from "../api/gen/NodeRole";
@@ -382,6 +384,24 @@ export function alertParams(filter: AlertFilter): URLSearchParams {
   return params;
 }
 
+/** A part of a node's facts `GET /api/v1/nodes/{id}/facts?sets=` can name (`crates/api/src/nodes.rs`). */
+export type NodeFactsSet =
+  | "board"
+  | "system"
+  | "capabilities"
+  | "interfaces"
+  | "devices"
+  | "phys"
+  | "radios"
+  | "stations"
+  | "leases"
+  | "port_mappings"
+  | "neighbors"
+  | "fdb"
+  | "batman"
+  | "config"
+  | "services";
+
 /** The local CA's certificate, as a plain link downloads it (public: needed before a login). */
 export const CA_URL = "/api/v1/tls/ca.crt";
 
@@ -413,6 +433,9 @@ export const api = {
   nodes: {
     list: (signal?: AbortSignal) => request<NodeSummary[]>("/nodes", { signal }),
     get: (id: NodeId, signal?: AbortSignal) => request<NodeDetail>(`/nodes/${id}`, { signal }),
+    /** Only the named parts of the node's latest facts (the light slices pages poll). */
+    facts: (id: NodeId, sets: readonly NodeFactsSet[], signal?: AbortSignal) =>
+      request<NodeFactsSlice>(`/nodes/${id}/facts?sets=${sets.join(",")}`, { signal }),
     /** Starts the job that turns management on or off (admins); the `jobs` topic follows it. */
     manage: (id: NodeId, enabled: boolean) =>
       request<Job>(`/nodes/${id}/management`, { method: "PUT", body: { enabled } }),
@@ -636,6 +659,12 @@ export const api = {
     wake: (mac: string) =>
       request<WakeOutcome>(`/clients/${encodeURIComponent(mac)}/wake`, { method: "POST" }),
   },
+  /** The job history, newest first (the `jobs` topic carries the latest 50 and every change); any session. */
+  jobs: {
+    list: (limit = 50, signal?: AbortSignal) =>
+      request<Job[]>(`/jobs?limit=${Math.round(limit)}`, { signal }),
+    get: (id: JobId, signal?: AbortSignal) => request<Job>(`/jobs/${id}`, { signal }),
+  },
   /** Restarts managed nodes one at a time, the gateway last: a job on the `jobs` topic; admins. */
   reboots: {
     start: (body: RebootBody) => request<Job>("/reboots", { method: "POST", body }),
@@ -808,10 +837,14 @@ export const api = {
     /** Queues scans of every radio, a node's, or one of its radios; admins only. */
     scan: (body: ScanRequest) => request<ScansQueued>("/rf/scans", { method: "POST", body }),
     /** Stored scans, newest first, without what they heard. */
-    scans: (query: { node?: number; radio?: string; limit?: number }, signal?: AbortSignal) => {
+    scans: (
+      query: { node?: number; radio?: string; before?: number; limit?: number },
+      signal?: AbortSignal,
+    ) => {
       const params = new URLSearchParams();
       if (query.node !== undefined) params.set("node", String(query.node));
       if (query.radio !== undefined) params.set("radio", query.radio);
+      if (query.before !== undefined) params.set("before", String(query.before));
       if (query.limit !== undefined) params.set("limit", String(query.limit));
       return request<ScanSummary[]>(`/rf/scans?${params}`, { signal });
     },

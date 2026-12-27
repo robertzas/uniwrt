@@ -9,15 +9,18 @@ import {
   onSettled,
   Show,
   untrack,
+  useContext,
 } from "solid-js";
 import type { HelpPanelProps } from "../features/help/HelpPanel";
 import { currentSkin } from "../lib/appearance";
 import { HELP_INDEX, type HelpTopic, helpTopic, isHelpPath } from "../lib/help";
+import { LiveContext } from "../lib/live";
 import { isPaletteShortcut } from "../lib/platform";
 import * as strings from "../lib/strings";
+import { StatusDot } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Drawer } from "../ui/Dialog";
-import { Toaster } from "../ui/Toast";
+import { pageTitle } from "./nav";
 import type { PaletteProps } from "./Palette";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
@@ -28,8 +31,11 @@ import { TopBar } from "./TopBar";
  * page stays in its pane.
  */
 export function Shell(props: { children?: JSX.Element }) {
+  const live = useContext(LiveContext);
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [paletteOpen, setPaletteOpen] = createSignal(false);
+  const [announcement, setAnnouncement] = createSignal("");
+  let main: HTMLElement | undefined;
   const location = useLocation();
   // Help beside the page: the panel's code and the guide load the first time it opens.
   const [helpOpen, setHelpOpen] = createSignal(false);
@@ -74,6 +80,16 @@ export function Shell(props: { children?: JSX.Element }) {
     },
     { defer: true },
   );
+  // A route change moves focus to the page content and announces its title.
+  createEffect(
+    () => location.pathname,
+    (pathname) => {
+      const title = pageTitle(pathname) ?? strings.page.notFound.title;
+      setAnnouncement(title);
+      main?.focus({ preventScroll: true });
+    },
+    { defer: true },
+  );
   // The panel follows the page; the help center replaces it.
   createEffect(
     () => location.pathname + location.search,
@@ -85,7 +101,9 @@ export function Shell(props: { children?: JSX.Element }) {
   );
   onSettled(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isPaletteShortcut(event)) {
+      const target = event.target;
+      const inDialog = target instanceof Element && target.closest('[role="dialog"]') !== null;
+      if (isPaletteShortcut(event) && (!inDialog || paletteOpen())) {
         event.preventDefault();
         openPalette(!paletteOpen());
       } else if (isHelpShortcut(event) && !helpPage()) {
@@ -100,6 +118,15 @@ export function Shell(props: { children?: JSX.Element }) {
 
   return (
     <div class="flex min-h-dvh">
+      <a
+        href="#main"
+        class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-control focus:bg-surface focus:px-3 focus:py-1.5 focus:font-medium focus:text-fg focus:text-sm focus:shadow-overlay"
+      >
+        {strings.common.skip}
+      </a>
+      <div role="status" aria-live="polite" class="sr-only">
+        {announcement()}
+      </div>
       <aside class="sticky top-0 hidden h-dvh w-sidebar shrink-0 border-edge border-r bg-surface md:block glass:backdrop-blur-panel">
         <Sidebar rail={rail()} />
       </aside>
@@ -119,8 +146,41 @@ export function Shell(props: { children?: JSX.Element }) {
           onOpenPalette={() => openPalette(true)}
           helpOpen={helpOpen()}
           onToggleHelp={() => (helpOpen() ? closeHelp() : openHelp())}
+          socketState={live.socket.state()}
         />
-        <main class="flex-1 px-4 py-6 md:px-8">
+        <Show when={live.socket.state() === "reconnecting"}>
+          <div
+            role="status"
+            class="flex items-center gap-2 border-warn/40 border-b bg-warn/10 px-4 py-1.5 text-warn-text text-xs md:px-8"
+          >
+            <StatusDot tone="warn" pulse />
+            <span>{strings.live.reconnecting}</span>
+          </div>
+        </Show>
+        <Show when={live.socket.lastError()}>
+          {(error) => (
+            <div
+              role="alert"
+              class="flex items-center gap-3 border-crit/40 border-b bg-crit/10 px-4 py-1.5 text-crit-text text-xs md:px-8"
+            >
+              <span class="min-w-0 flex-1">{strings.live.protocolError(error().message)}</span>
+              <button
+                type="button"
+                onClick={() => live.socket.clearError()}
+                class="font-medium underline underline-offset-2"
+              >
+                {strings.common.dismiss}
+              </button>
+            </div>
+          )}
+        </Show>
+        <main
+          id="main"
+          ref={main}
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: route changes move focus here (skip target).
+          tabindex="-1"
+          class="flex-1 px-4 py-6 outline-none md:px-8"
+        >
           <Errored fallback={(_, reset) => <PageError onRetry={reset} />}>{props.children}</Errored>
         </main>
       </div>
@@ -139,7 +199,6 @@ export function Shell(props: { children?: JSX.Element }) {
           />
         )}
       </Show>
-      <Toaster />
     </div>
   );
 }

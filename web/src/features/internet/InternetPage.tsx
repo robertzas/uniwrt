@@ -1,11 +1,13 @@
-import { useNavigate } from "@solidjs/router";
+import { useNavigate, useSearchParams } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
 import { Eye, Globe, TriangleAlert } from "lucide";
 import { createEffect, createSignal, For, Show, useContext } from "solid-js";
 import { api } from "../../lib/api";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
+import { createNow } from "../../lib/now";
 import { SessionContext } from "../../lib/session";
+import { useSite } from "../../lib/site";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
@@ -31,11 +33,9 @@ export function InternetPage() {
   const session = useContext(SessionContext);
   const next = useNextSteps();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams<{ run?: string }>();
   const admin = () => session.user.role === "admin";
-  const site = useQuery(() => ({
-    queryKey: ["site", live.config.head?.id],
-    queryFn: ({ signal }) => api.site.get(signal),
-  }));
+  const site = useSite();
   const presets = useQuery(() => ({
     queryKey: ["isp-presets"],
     queryFn: ({ signal }) => api.wan.presets(signal),
@@ -52,7 +52,7 @@ export function InternetPage() {
   const wan = () => site.data?.config.wan;
   const nodeName = (id: number) =>
     live.fleet.nodes.find((node) => node.id === id)?.name ?? `#${id}`;
-  const now = Date.now();
+  const now = createNow();
   /** The gateway, when its `network` package isn't managed: applies leave its WAN alone. */
   const unmanaged = () => {
     const node = gateway();
@@ -86,7 +86,7 @@ export function InternetPage() {
       <Show when={gateway()?.mode === "observe" ? gateway() : undefined}>
         {(node) => (
           <div class="flex flex-wrap items-center gap-3 rounded-control border border-info/40 bg-info/10 px-3 py-2.5 text-sm">
-            <Icon icon={Eye} class="size-4 shrink-0 text-info" />
+            <Icon icon={Eye} class="size-4 shrink-0 text-info-text" />
             <p class="min-w-0 flex-1">{t.observed(node().name)}</p>
             <Button
               size="sm"
@@ -101,7 +101,7 @@ export function InternetPage() {
       <Show when={unmanaged()}>
         {(node) => (
           <div class="flex flex-wrap items-center gap-3 rounded-control border border-warn/40 bg-warn/10 px-3 py-2.5 text-sm">
-            <Icon icon={TriangleAlert} class="size-4 shrink-0 text-warn" />
+            <Icon icon={TriangleAlert} class="size-4 shrink-0 text-warn-text" />
             <p class="min-w-0 flex-1">{t.unmanagedNetwork(node().name)}</p>
             <Button
               size="sm"
@@ -154,6 +154,8 @@ export function InternetPage() {
               admin={admin()}
               managed={gateway()?.mode === "managed"}
               sqmOn={current().sqm !== null}
+              autoRun={params.run === "speed"}
+              onAutoRun={() => setParams({ run: undefined }, { replace: true })}
               onTake={(suggestion) => {
                 setSuggested([suggestion.download_kbps, suggestion.upload_kbps]);
                 setTake((n) => n + 1);
@@ -173,8 +175,8 @@ export function InternetPage() {
               gateway={gateway()?.id}
               ipv4={current().proto.kind !== "none"}
             />
-            <MonitorCard admin={admin()} now={now} />
-            <TimelineCard nodeName={nodeName} now={now} />
+            <MonitorCard admin={admin()} now={now()} />
+            <TimelineCard nodeName={nodeName} now={now()} />
           </>
         )}
       </Show>

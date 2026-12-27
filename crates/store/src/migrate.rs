@@ -1,5 +1,13 @@
 //! Forward-only schema migrations, embedded at build time and tracked in `PRAGMA user_version`.
 
+use std::{
+    fs::{self, OpenOptions},
+    io,
+    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
 use rusqlite::Connection;
 use tracing::info;
 
@@ -48,6 +56,9 @@ const MIGRATIONS: &[Migration] = migrations![
     "0028_dns_domains",
     "0029_inventory_feeds",
     "0030_job_resume",
+    "0031_sealed_config",
+    "0032_retention_indexes",
+    "0033_logs_histogram",
 ];
 
 /// The schema version this uniwrt migrates to.
@@ -63,22 +74,167 @@ pub(crate) fn sources() -> impl Iterator<Item = (&'static str, &'static str)> {
         .map(|migration| (migration.name, migration.sql))
 }
 
+/// How many pre-migration snapshots are kept per database.
+const SNAPSHOTS_KEPT: usize = 3;
+/// Where pre-migration snapshots live, beside the database.
+pub(crate) fn snapshot_dir(db: &Path) -> PathBuf {
+    db.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join("migration-snapshots")
+}
+
+fn snapshot_prefix(db: &Path) -> String {
+    db.file_name().map_or_else(
+        || "database".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn is_snapshot(path: &Path, prefix: &str) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    name.starts_with(prefix)
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
+        && path.is_file()
+}
+
+/// The newest pre-migration snapshot of `db`, if one was kept.
+pub(crate) fn latest_snapshot(db: &Path) -> Option<PathBuf> {
+    let prefix = format!("{}.v", snapshot_prefix(db));
+    let dir = snapshot_dir(db);
+    fs::read_dir(&dir)
+        .ok()?
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            is_snapshot(&path, &prefix).then_some(path)
+        })
+        .max_by(|a, b| a.file_name().cmp(&b.file_name()))
+}
+
+/// The snapshot directory to name in errors about a database.
+pub(crate) fn snapshot_location(db: &Path) -> PathBuf {
+    latest_snapshot(db).unwrap_or_else(|| snapshot_dir(db))
+}
+
+/// Takes a private snapshot of the database before migrating it, and keeps the newest
+/// [`SNAPSHOTS_KEPT`].
+fn snapshot_before_migration(conn: &Connection, db: &Path, from: usize) -> Result<Option<PathBuf>> {
+    if from == 0 {
+        return Ok(None);
+    }
+    let dir = snapshot_dir(db);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|source| Error::Io {
+            what: format!("the pre-migration snapshot directory {}", dir.display()),
+            source,
+        })?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis());
+    let prefix = snapshot_prefix(db);
+    let mut path = dir.join(format!("{prefix}.v{from}.{now}.db"));
+    let mut attempt = 0u32;
+    loop {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(_) => break,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                attempt += 1;
+                path = dir.join(format!("{prefix}.v{from}.{now}-{attempt}.db"));
+            }
+            Err(source) => {
+                return Err(Error::Io {
+                    what: format!("the pre-migration snapshot {}", path.display()),
+                    source,
+                });
+            }
+        }
+    }
+    let utf8 = path.to_str().ok_or_else(|| Error::Io {
+        what: format!("the pre-migration snapshot {}", path.display()),
+        source: io::Error::new(io::ErrorKind::InvalidInput, "the path is not UTF-8"),
+    })?;
+    if let Err(source) = conn.execute("VACUUM INTO ?1", [utf8]) {
+        let _ = fs::remove_file(&path);
+        return Err(Error::Snapshot { path, source });
+    }
+    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    prune_snapshots(db);
+    info!(path = %path.display(), "saved a pre-migration database snapshot");
+    Ok(Some(path))
+}
+
+fn prune_snapshots(db: &Path) {
+    let prefix = format!("{}.v", snapshot_prefix(db));
+    let dir = snapshot_dir(db);
+    let mut snapshots: Vec<PathBuf> = fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            is_snapshot(&path, &prefix).then_some(path)
+        })
+        .collect();
+    snapshots.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    let remove = snapshots.len().saturating_sub(SNAPSHOTS_KEPT);
+    for path in snapshots.into_iter().take(remove) {
+        if let Err(err) = fs::remove_file(&path) {
+            tracing::warn!(%err, path = %path.display(), "cannot delete an old pre-migration snapshot");
+        }
+    }
+}
+
 /// Applies the migrations the database lacks, each in its own transaction.
+#[cfg(test)]
 pub(crate) fn run(conn: &mut Connection) -> Result<()> {
     run_to(conn, MIGRATIONS.len())
 }
 
-/// Applies the migrations up to schema `target` that the database lacks: a fixture of an older
-/// schema is loaded at its own (`compat`).
-pub(crate) fn run_to(conn: &mut Connection, target: usize) -> Result<()> {
+/// Applies pending migrations when a database is opened: checks the schema version first and
+/// snapshots the database before changing it, keeping the newest [`SNAPSHOTS_KEPT`].
+pub(crate) fn run_on_open(conn: &mut Connection, db: &Path) -> Result<()> {
     let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    let applied = usize::try_from(found)
+    let applied = checked_version(found, Some(snapshot_location(db)))?;
+    if applied < MIGRATIONS.len() {
+        snapshot_before_migration(conn, db, applied)?;
+        apply_from(conn, applied, MIGRATIONS.len())?;
+    }
+    Ok(())
+}
+
+fn checked_version(found: i64, snapshot: Option<PathBuf>) -> Result<usize> {
+    usize::try_from(found)
         .ok()
         .filter(|&applied| applied <= MIGRATIONS.len())
         .ok_or(Error::TooNew {
             found,
             supported: MIGRATIONS.len(),
-        })?;
+            snapshot,
+        })
+}
+
+/// Applies the migrations up to schema `target` that the database lacks: a fixture of an older
+/// schema is loaded at its own (`compat`).
+#[cfg(test)]
+pub(crate) fn run_to(conn: &mut Connection, target: usize) -> Result<()> {
+    let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let applied = checked_version(found, None)?;
+    apply_from(conn, applied, target)
+}
+
+fn apply_from(conn: &mut Connection, applied: usize, target: usize) -> Result<()> {
     for (version, migration) in (1_i64..).zip(MIGRATIONS).take(target).skip(applied) {
         let failed = |source| Error::Migration {
             name: migration.name,
@@ -129,7 +285,11 @@ mod tests {
         conn.pragma_update(None, "user_version", 999).unwrap();
         let err = run(&mut conn).unwrap_err();
         assert!(
-            matches!(err, Error::TooNew { found: 999, supported } if supported == MIGRATIONS.len()),
+            matches!(
+                err,
+                Error::TooNew { found: 999, supported, snapshot: None }
+                    if supported == MIGRATIONS.len()
+            ),
             "{err:?}"
         );
     }
@@ -152,5 +312,25 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(version(&conn), 0);
+    }
+
+    #[test]
+    fn old_snapshots_are_pruned_to_three() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("uniwrt.db");
+        let snaps = super::snapshot_dir(&db);
+        std::fs::create_dir_all(&snaps).unwrap();
+        for i in 0..5 {
+            std::fs::write(snaps.join(format!("uniwrt.db.v30.{i}.db")), "x").unwrap();
+        }
+        super::prune_snapshots(&db);
+        let left: Vec<_> = std::fs::read_dir(&snaps)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(left.len(), 3, "{left:?}");
+        assert!(left.contains(&"uniwrt.db.v30.2.db".to_owned()));
+        assert!(left.contains(&"uniwrt.db.v30.3.db".to_owned()));
+        assert!(left.contains(&"uniwrt.db.v30.4.db".to_owned()));
     }
 }

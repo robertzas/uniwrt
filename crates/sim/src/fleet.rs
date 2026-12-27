@@ -23,16 +23,14 @@ use uniwrt_node::{
 
 use crate::{
     SimConfig,
-    link::{Session, SimLink},
+    backoff::{self, Backoff},
+    link::{LinkFaults, Session, SimLink, collect_with_faults},
     render::{self, commands::Disk},
     world::{Happening, What, World},
 };
 
 /// Pushes a receiver may fall behind by before it skips ahead.
 const PUSH_CAPACITY: usize = 256;
-/// Seconds between attempts to reach a node that is down, at first and at most.
-const RETRY_MIN_S: u64 = 5;
-const RETRY_MAX_S: u64 = 30;
 
 /// A node of the fleet, as it would be adopted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +60,10 @@ pub(crate) struct Channel {
     pub(crate) pushes: broadcast::Sender<AgentEvent>,
     session: Mutex<Session>,
     connection: Mutex<Connection>,
+    /// Injectable link faults (`SimLink::fail_collect`, delays).
+    pub(crate) faults: Mutex<LinkFaults>,
+    /// This node's reconnect backoff, seeded from the fleet's seed.
+    backoff: Mutex<Backoff>,
     /// What survives reboots: `authorized_keys`, the transaction tool.
     pub(crate) disk: Mutex<Disk>,
 }
@@ -69,10 +71,12 @@ pub(crate) struct Channel {
 /// Where the controller's connection to a node stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Connection {
-    Up,
-    /// Down; the next attempt is at second `at`.
+    Up {
+        since_ms: i64,
+    },
+    /// Down; the next attempt is at world ms `at_ms`.
     Retrying {
-        at: u64,
+        at_ms: i64,
         attempt: u32,
     },
     Connecting {
@@ -82,17 +86,28 @@ enum Connection {
     Starting,
 }
 
+fn millis(duration: Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+}
+
 impl SimFleet {
     /// Builds the world `config` describes, starting at `clock`'s now, and runs it on tokio's
     /// clock. Must be called within a tokio runtime.
     pub fn spawn(config: &SimConfig, clock: &dyn Clock) -> Self {
         let mut world = World::new(config, clock.now());
+        let now_ms = world.now_ms();
         let nodes: Vec<_> = (0..world.nodes.len())
             .map(|node| Channel {
                 state: watch::channel(running(&world, node)).0,
                 pushes: broadcast::channel(PUSH_CAPACITY).0,
                 session: Mutex::new(Session::default()),
-                connection: Mutex::new(Connection::Up),
+                connection: Mutex::new(Connection::Up { since_ms: now_ms }),
+                faults: Mutex::new(LinkFaults::default()),
+                backoff: Mutex::new(Backoff::new(
+                    backoff::MIN,
+                    backoff::MAX,
+                    backoff::seed(config.seed, node),
+                )),
                 disk: Mutex::new(Disk::of(&world, node, config.factory)),
             })
             .collect();
@@ -220,7 +235,7 @@ impl Shared {
             follow_bounces(&mut world, node, &mut disk);
             drop(disk);
             self.connect(&world, node);
-            if *lock(&self.nodes[node].connection) == Connection::Up {
+            if matches!(*lock(&self.nodes[node].connection), Connection::Up { .. }) {
                 self.push_due(&world, node);
             }
         }
@@ -236,7 +251,7 @@ impl Shared {
             let Some((topic, name, data)) = render::notification(world, happening) else {
                 continue;
             };
-            let up = *lock(&self.nodes[node].connection) == Connection::Up;
+            let up = matches!(*lock(&self.nodes[node].connection), Connection::Up { .. });
             if up && self.session(node).topics.contains(&topic) {
                 self.push(
                     node,
@@ -250,28 +265,41 @@ impl Shared {
         }
     }
 
+    /// Drops the link when the node goes down: the next attempt is after the seeded, jittered
+    /// backoff, which starts over over once a connection stayed up long enough.
     fn drop_link(&self, world: &World, node: usize) {
         *self.session(node) = Session::default();
-        *lock(&self.nodes[node].connection) = Connection::Retrying {
-            at: world.now_s + RETRY_MIN_S,
+        let now_ms = world.now_ms();
+        let mut backoff = lock(&self.nodes[node].backoff);
+        let mut connection = lock(&self.nodes[node].connection);
+        if let Connection::Up { since_ms } = *connection
+            && now_ms.saturating_sub(since_ms) >= millis(backoff::STABLE_AFTER)
+        {
+            backoff.reset();
+        }
+        let delay = backoff.next_delay();
+        *connection = Connection::Retrying {
+            at_ms: now_ms.saturating_add(millis(delay)),
             attempt: 1,
         };
         self.nodes[node].state.send_replace(LinkState::Down {
             error: "connection lost: Connection reset by peer".to_owned(),
-            retry_at: world.now().saturating_add(Duration::from_secs(RETRY_MIN_S)),
+            retry_at: world.now().saturating_add(delay),
         });
     }
 
     /// Advances the connection to a node that is not up by one stage.
     fn connect(&self, world: &World, node: usize) {
+        let mut backoff = lock(&self.nodes[node].backoff);
         let mut connection = lock(&self.nodes[node].connection);
         let state = &self.nodes[node].state;
+        let now_ms = world.now_ms();
         *connection = match *connection {
-            Connection::Retrying { at, attempt } if world.now_s >= at => {
+            Connection::Retrying { at_ms, attempt } if now_ms >= at_ms => {
                 state.send_replace(LinkState::Connecting { attempt });
                 Connection::Connecting { attempt }
             }
-            Connection::Up | Connection::Retrying { .. } => return,
+            Connection::Up { .. } | Connection::Retrying { .. } => return,
             Connection::Connecting { .. } if world.nodes[node].up() => {
                 state.send_replace(LinkState::Up {
                     since: world.now(),
@@ -280,19 +308,19 @@ impl Shared {
                 Connection::Starting
             }
             Connection::Connecting { attempt } => {
-                let wait = (RETRY_MIN_S << attempt.min(3)).min(RETRY_MAX_S);
+                let delay = backoff.next_delay();
                 state.send_replace(LinkState::Down {
                     error: "cannot connect: No route to host".to_owned(),
-                    retry_at: world.now().saturating_add(Duration::from_secs(wait)),
+                    retry_at: world.now().saturating_add(delay),
                 });
                 Connection::Retrying {
-                    at: world.now_s + wait,
+                    at_ms: now_ms.saturating_add(millis(delay)),
                     attempt: attempt + 1,
                 }
             }
             Connection::Starting => {
                 state.send_replace(running(world, node));
-                Connection::Up
+                Connection::Up { since_ms: now_ms }
             }
         };
     }
@@ -300,6 +328,7 @@ impl Shared {
     /// The ticks and the log batch that are due.
     fn push_due(&self, world: &World, node: usize) {
         let now_ms = world.now_ms();
+        let faults = lock(&self.nodes[node].faults).clone();
         let mut pushes = Vec::new();
         {
             let mut session = self.session(node);
@@ -307,7 +336,7 @@ impl Shared {
                 if tick.due_ms <= now_ms {
                     let sets: Vec<Set> = tick.sets.iter().copied().collect();
                     let disk = lock(&self.nodes[node].disk);
-                    let body = render::collect(world, node, &sets, &disk);
+                    let body = collect_with_faults(world, node, &sets, &disk, &faults);
                     pushes.push(AgentEvent::Tick(raw(&body)));
                     tick.due_ms = (tick.due_ms + interval as i64).max(now_ms + 1);
                 }

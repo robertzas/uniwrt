@@ -4,8 +4,9 @@
 import * as ubus from "ubus";
 import { BAD_REQUEST, NOT_FOUND, TIMEOUT, DENIED, UNSUPPORTED, FAILED } from "./proto.uc";
 
-// How long a call may take; ubus applies it per connection.
-const TIMEOUT_S = 10;
+// How long a call may take; ubus applies it per connection, so one wedged daemon cannot hold the
+// event loop for longer than this (the collect sets add a shared budget on top).
+const TIMEOUT_S = 5;
 
 // The texts of ubus_strerror(), which prefix the module's error messages.
 const CODES = {

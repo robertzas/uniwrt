@@ -8,7 +8,7 @@ import * as uci from "uci";
 import * as bus from "../bus.uc";
 import { NOT_FOUND } from "../proto.uc";
 import { phys, request, interfaces } from "../wifi.uc";
-import { pick } from "../util.uc";
+import { pick, budget_left } from "../util.uc";
 
 const RADIO = ["band", "channel", "htmode", "country", "txpower", "path", "phy"];
 const SAVED = ["channel", "htmode"];
@@ -37,6 +37,8 @@ function saved() {
 }
 
 function wireless() {
+	if (!budget_left())
+		return {};
 	let reply = bus.call("network.wireless", "status");
 	// Without wifi-scripts (25.12 images without Wi-Fi), netifd has no wireless object.
 	if (reply.code == NOT_FOUND)

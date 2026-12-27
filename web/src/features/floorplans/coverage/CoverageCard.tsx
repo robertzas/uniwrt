@@ -82,7 +82,7 @@ export function CoverageCard(props: {
         <Show when={props.band}>
           <Switch>
             <Match when={props.state.query.isError}>
-              <p class="text-crit">{t.failed}</p>
+              <p class="text-crit-text">{t.failed}</p>
             </Match>
             <Match when={!props.state.query.isSuccess}>
               <p role="status" class="text-fg-subtle">{`${t.loading}…`}</p>

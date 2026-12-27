@@ -61,6 +61,8 @@ pub(crate) struct FakeNode {
     /// The tool refuses this command (`check`, `apply`, …) with `invalid`.
     pub(crate) refuse: Mutex<Option<&'static str>>,
     pub(crate) down: AtomicBool,
+    /// Delays every collect (tests of verification timing under paused time).
+    pub(crate) delay_collect: Mutex<Option<Duration>>,
     /// Rewrites what it collects from its `/etc/config` (the WAN test's ISP).
     pub(crate) collect_hook: Mutex<Option<CollectHook>>,
     /// Answers commands before the rest (the WAN test's `ping` and `wget`).
@@ -90,6 +92,7 @@ impl FakeNode {
             fault: Mutex::default(),
             refuse: Mutex::default(),
             down: AtomicBool::new(false),
+            delay_collect: Mutex::default(),
             collect_hook: Mutex::default(),
             exec_hook: Mutex::default(),
             renews_to: Mutex::default(),
@@ -249,6 +252,15 @@ impl Remote for FakeRemote {
 
     fn collect<'a>(&'a self, _sets: &'a [Set]) -> BoxFuture<'a, Result<Collected>> {
         Box::pin(async move {
+            let open = self.0.tool.lock().unwrap().open().is_some();
+            let delay = if open {
+                *self.0.delay_collect.lock().unwrap()
+            } else {
+                None
+            };
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
             if self.0.down.load(Ordering::SeqCst) {
                 return Err(Error::Disconnected {
                     what: "collect".to_owned(),
@@ -327,6 +339,22 @@ pub(crate) struct Fleet {
 /// Adopted nodes with these roles and addresses, managed, and the site's first revision
 /// (`super::super::plan::tests::site`) managing every package on them.
 pub(crate) async fn fleet(members: &[(NodeRole, &str)]) -> Fleet {
+    fleet_with_timing(
+        members,
+        ApplyTiming {
+            poll: Duration::from_millis(5),
+            verify: Duration::from_millis(300),
+            verify_uplink: Duration::from_millis(300),
+            wan_wait: Duration::from_millis(300),
+            cutover_lead: Duration::from_millis(50),
+            ..ApplyTiming::default()
+        },
+    )
+    .await
+}
+
+/// [`fleet`] with the apply's `timing`.
+pub(crate) async fn fleet_with_timing(members: &[(NodeRole, &str)], timing: ApplyTiming) -> Fleet {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(ManualClock::new(Timestamp::from_unix_secs(1_793_059_200)));
     let store = Store::open(dir.path().join("test.db"), clock.clone())
@@ -383,14 +411,7 @@ pub(crate) async fn fleet(members: &[(NodeRole, &str)]) -> Fleet {
             via: uniwrt_node::pkg::via::Via::default(),
             own_files: Vec::new(),
         },
-        ApplyTiming {
-            poll: Duration::from_millis(5),
-            verify: Duration::from_millis(300),
-            verify_uplink: Duration::from_millis(300),
-            wan_wait: Duration::from_millis(300),
-            cutover_lead: Duration::from_millis(50),
-            ..ApplyTiming::default()
-        },
+        timing,
     )
     .await
     .unwrap();

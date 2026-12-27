@@ -93,6 +93,10 @@ async fn entries_are_found_a_page_at_a_time() {
     );
     assert!(body["next"].is_null());
     assert_eq!(body["records"][1]["host"], "switch");
+    // A page exactly filling `limit` does not claim another page.
+    let body = json(demo.send(demo.get("/v1/logs?limit=4")).await).await;
+    assert_eq!(programs(&body).len(), 4);
+    assert!(body["next"].is_null());
 
     let gw = demo.ids[0];
     let uri = format!("/v1/logs?nodes={gw}&q=phone");

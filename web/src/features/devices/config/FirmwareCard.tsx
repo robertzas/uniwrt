@@ -52,7 +52,9 @@ export function FirmwareCard(props: { node: Node; admin: boolean }) {
                 icon={state() === "current" || state() === "unknown" ? PackageCheck : PackagePlus}
                 class={[
                   "mt-0.5 size-5 shrink-0",
-                  state() === "current" || state() === "unknown" ? "text-fg-subtle" : "text-info",
+                  state() === "current" || state() === "unknown"
+                    ? "text-fg-subtle"
+                    : "text-info-text",
                 ]}
               />
               <div class="min-w-0 text-sm">

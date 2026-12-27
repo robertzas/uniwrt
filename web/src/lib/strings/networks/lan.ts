@@ -110,6 +110,7 @@ export const editor = {
   close: "Close",
   delete: "Delete network",
   confirmDelete: (name: string) => `Delete ${name}? Its clients lose their addresses once applied.`,
+  discard: "Discard your unsaved changes?",
   used: (what: string) => `It can't be deleted while ${what} uses it.`,
   uses: {
     upnp: "UPnP",

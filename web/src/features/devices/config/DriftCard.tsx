@@ -75,7 +75,7 @@ export function DriftCard(props: { node: Node; admin: boolean }) {
             <p class="flex items-center gap-2 text-fg-muted text-sm" role="status">
               <Icon
                 icon={confirmed() ? CircleCheck : Eye}
-                class={["size-4 shrink-0", confirmed() ? "text-ok" : "text-fg-subtle"]}
+                class={["size-4 shrink-0", confirmed() ? "text-ok-text" : "text-fg-subtle"]}
               />
               {confirmed() ? d.none : d.waiting}
             </p>
@@ -129,7 +129,7 @@ function DriftItem(props: { drift: Drift; admin: boolean; now: number }) {
       <div class="flex flex-wrap items-center gap-2">
         <Icon
           icon={x().removed ? FileX : FilePen}
-          class={["size-4 shrink-0", x().acknowledged ? "text-fg-subtle" : "text-warn"]}
+          class={["size-4 shrink-0", x().acknowledged ? "text-fg-subtle" : "text-warn-text"]}
         />
         <span class="font-medium font-mono text-fg text-sm">{x().package}</span>
         <Show
@@ -153,7 +153,7 @@ function DriftItem(props: { drift: Drift; admin: boolean; now: number }) {
         <p class="text-fg-muted text-sm">{d.removedBody}</p>
       </Show>
       <Show when={x().error}>
-        {(error) => <p class="text-crit text-sm">{d.unreadable(error())}</p>}
+        {(error) => <p class="text-crit-text text-sm">{d.unreadable(error())}</p>}
       </Show>
       <Show when={x().diff.sections.length > 0}>
         <PackageDiff diff={x().diff} />

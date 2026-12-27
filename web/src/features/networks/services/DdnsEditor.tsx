@@ -8,7 +8,8 @@ import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
-import { FormField, SELECT } from "../../../ui/FormField";
+import { FormField, focusFirstInvalid, SELECT } from "../../../ui/FormField";
+import { focusOnMount } from "../../../ui/focus";
 import { RequestError } from "../../../ui/JobOutcome";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { Segmented } from "../../../ui/Segmented";
@@ -126,7 +127,9 @@ export function DdnsEditor(props: {
           class="flex flex-col gap-5 px-5 pt-1 pb-5"
           onSubmit={(event) => {
             event.preventDefault();
+            const form = event.currentTarget;
             save();
+            focusFirstInvalid(form);
           }}
         >
           <div class="grid gap-3 sm:grid-cols-2">
@@ -237,7 +240,9 @@ export function DdnsEditor(props: {
           <Show when={failure()}>
             <div class="flex flex-col gap-1">
               <RequestError text={failure()} />
-              <For each={other()}>{(message) => <p class="text-crit text-xs">{message}</p>}</For>
+              <For each={other()}>
+                {(message) => <p class="text-crit-text text-xs">{message}</p>}
+              </For>
             </div>
           </Show>
           <Show when={deleting()}>
@@ -250,6 +255,7 @@ export function DdnsEditor(props: {
                 <Button
                   size="sm"
                   variant="primary"
+                  ref={focusOnMount}
                   disabled={busy()}
                   onClick={() =>
                     props.ddns &&

@@ -73,8 +73,11 @@ pub fn staging(current: &BTreeMap<String, Package>) -> Result<Staging, Issue> {
     })
 }
 
-/// Adds the WAN's device to `br-lan`'s ports and drops `wan` and `wan6`, as the first-boot
-/// script does: only for a plain device (not an alias, `@lan`) and a `br-lan` device section.
+/// Moves the WAN to `br-lan` and drops `wan` and `wan6`, as the first-boot script does: only for
+/// a plain device (not an alias, `@lan`) and a `br-lan` device section. On a swconfig switch the
+/// WAN's device is a CPU VLAN device (`eth0.2`), so bridging it is wrong: its user port(s) move
+/// into the LAN's `switch_vlan`(s) instead (untagged into an untagged VLAN, tagged into an
+/// all-tagged one) and the WAN VLAN section goes.
 fn bridge_wan(network: &mut Package) {
     let Some(wan) = network
         .section("wan")
@@ -85,13 +88,18 @@ fn bridge_wan(network: &mut Package) {
     else {
         return;
     };
-    let Some(bridge) = network
+    let Some(bridge_index) = network
         .sections
-        .iter_mut()
-        .find(|s| s.kind == "device" && s.option("name") == Some("br-lan"))
+        .iter()
+        .position(|s| s.kind == "device" && s.option("name") == Some("br-lan"))
     else {
         return;
     };
+    if switch_wan(network, &wan) {
+        drop_wan_interfaces(network);
+        return;
+    }
+    let bridge = &mut network.sections[bridge_index];
     let has = bridge
         .get("ports")
         .map(Value::items)
@@ -99,9 +107,130 @@ fn bridge_wan(network: &mut Package) {
     if !has {
         bridge.add_list("ports", wan);
     }
+    drop_wan_interfaces(network);
+}
+
+fn drop_wan_interfaces(network: &mut Package) {
     network
         .sections
         .retain(|s| !(s.kind == "interface" && matches!(s.name.as_deref(), Some("wan" | "wan6"))));
+}
+
+/// The switch's effective VLAN id of a `switch_vlan` (`vid` if present, else `vlan`).
+fn switch_vlan_id(section: &uniwrt_uci::Section) -> Option<&str> {
+    section.option("vid").or_else(|| section.option("vlan"))
+}
+
+/// A switch VLAN's member tokens (`ports` is a space-separated option on swconfig).
+fn switch_ports(section: &uniwrt_uci::Section) -> Vec<String> {
+    section
+        .get("ports")
+        .map(Value::items)
+        .into_iter()
+        .flatten()
+        .flat_map(|ports| ports.split_whitespace().map(str::to_owned))
+        .collect()
+}
+
+/// Moves the WAN's switch user port(s) into the LAN's switch VLAN(s), removing the WAN VLAN.
+/// Returns false when the WAN is not on a swconfig switch, for the plain/DSA path.
+fn switch_wan(network: &mut Package, wan_device: &str) -> bool {
+    let Some((_, vid)) = wan_device.rsplit_once('.') else {
+        return false;
+    };
+    if vid.is_empty() {
+        return false;
+    }
+    let switches: Vec<String> = network
+        .sections_of("switch")
+        .filter_map(|s| s.option("name").map(str::to_owned))
+        .collect();
+    let Some(wan_vlan) = network.sections.iter().position(|s| {
+        s.kind == "switch_vlan"
+            && s.option("device")
+                .is_some_and(|d| switches.iter().any(|s| s == d))
+            && switch_vlan_id(s) == Some(vid)
+    }) else {
+        return false;
+    };
+    let switch = network.sections[wan_vlan]
+        .option("device")
+        .unwrap_or_default()
+        .to_owned();
+    let vlan_ports = switch_ports(&network.sections[wan_vlan]);
+    // A swconfig VLAN's user ports are untagged and its CPU port is tagged (`0t`). If the WAN
+    // user port is tagged too (a WAN VLAN on a rendered gateway), fall back to the port no
+    // other VLAN of the switch lists.
+    let mut moved: Vec<String> = vlan_ports
+        .iter()
+        .filter(|p| !p.ends_with('t'))
+        .map(|p| p.trim_end_matches('t').to_owned())
+        .collect();
+    if moved.is_empty() {
+        let others: Vec<String> = network
+            .sections
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| {
+                *i != wan_vlan
+                    && s.kind == "switch_vlan"
+                    && s.option("device") == Some(switch.as_str())
+            })
+            .flat_map(|(_, s)| switch_ports(s))
+            .map(|p| p.trim_end_matches('t').to_owned())
+            .collect();
+        moved = vlan_ports
+            .iter()
+            .map(|p| p.trim_end_matches('t').to_owned())
+            .filter(|base| !others.iter().any(|other| other == base))
+            .collect();
+    }
+    // The bridge must not name the WAN's CPU VLAN device.
+    if let Some(bridge) = network
+        .sections
+        .iter_mut()
+        .find(|s| s.kind == "device" && s.option("name") == Some("br-lan"))
+    {
+        let remaining: Vec<String> = bridge
+            .get("ports")
+            .map(Value::items)
+            .into_iter()
+            .flatten()
+            .filter(|port| port.as_str() != wan_device)
+            .cloned()
+            .collect();
+        if bridge.get("ports").is_some() {
+            if remaining.is_empty() {
+                bridge.remove("ports");
+            } else {
+                bridge.set("ports", remaining.join(" "));
+            }
+        }
+    }
+    for (index, section) in network.sections.iter_mut().enumerate() {
+        if index == wan_vlan
+            || section.kind != "switch_vlan"
+            || section.option("device") != Some(switch.as_str())
+        {
+            continue;
+        }
+        let mut ports = switch_ports(section);
+        let all_tagged = !ports.is_empty() && ports.iter().all(|p| p.ends_with('t'));
+        let mut changed = false;
+        for port in &moved {
+            let tagged = format!("{port}t");
+            if ports.iter().any(|p| p == port || p == &tagged) {
+                continue;
+            }
+            ports.push(if all_tagged { tagged } else { port.clone() });
+            changed = true;
+        }
+        if changed {
+            section.set("ports", ports.join(" "));
+        }
+    }
+    network.sections.remove(wan_vlan);
+    true
 }
 
 #[cfg(test)]
@@ -267,5 +396,127 @@ config wifi-iface 'default_radio1'
             .retain(|s| s.name.as_deref() != Some("lan"));
         let err = staging(&current).unwrap_err();
         assert_eq!(err.path, "network/lan");
+    }
+    const SWCONFIG_NETWORK: &str = "
+config interface 'loopback'
+	option device 'lo'
+	option proto 'static'
+
+config device
+	option name 'br-lan'
+	option type 'bridge'
+	list ports 'eth0.1'
+
+config interface 'lan'
+	option device 'br-lan'
+	option proto 'static'
+	option ipaddr '192.168.1.1'
+	option netmask '255.255.255.0'
+
+config interface 'wan'
+	option device 'eth0.2'
+	option proto 'dhcp'
+
+config interface 'wan6'
+	option device 'eth0.2'
+	option proto 'dhcpv6'
+
+config switch
+	option name 'switch0'
+	option reset '1'
+	option enable_vlan '1'
+
+config switch_vlan
+	option device 'switch0'
+	option vlan '1'
+	option ports '2 3 4 5 0t'
+
+config switch_vlan
+	option device 'switch0'
+	option vlan '2'
+	option ports '1 0t'
+";
+
+    #[test]
+    fn a_swconfig_wan_moves_its_user_port_into_the_lan_vlans() {
+        let mut current = BTreeMap::new();
+        current.insert(
+            "network".to_owned(),
+            uniwrt_uci::parse("network", SWCONFIG_NETWORK).unwrap(),
+        );
+        let staged = staging(&current).unwrap().packages;
+        let network = &staged["network"];
+        // The CPU VLAN device eth0.2 is not bridged.
+        let bridge = network.sections_of("device").next().unwrap();
+        assert_eq!(bridge.get("ports").unwrap().items(), ["eth0.1"]);
+        assert!(network.section("wan").is_none());
+        assert!(network.section("wan6").is_none());
+        let vlans: Vec<_> = network.sections_of("switch_vlan").collect();
+        assert_eq!(vlans.len(), 1);
+        assert_eq!(vlans[0].option("vlan"), Some("1"));
+        assert_eq!(vlans[0].option("ports"), Some("2 3 4 5 0t 1"));
+        network.validate().unwrap();
+    }
+
+    #[test]
+    fn a_swconfig_wan_port_is_tagged_only_in_tagged_lan_vlans() {
+        let text = "
+config device
+	option name 'br-lan'
+	option type 'bridge'
+	list ports 'eth0.1'
+
+config interface 'lan'
+	option device 'br-lan'
+	option proto 'static'
+
+config interface 'wan'
+	option device 'eth0.2'
+	option proto 'dhcp'
+
+config switch
+	option name 'switch0'
+
+config switch_vlan
+	option device 'switch0'
+	option vlan '1'
+	option vid '1'
+	option ports '2 3 0t'
+
+config switch_vlan
+	option device 'switch0'
+	option vlan '2'
+	option vid '30'
+	option ports '2t 3t 0t'
+
+config switch_vlan
+	option device 'switch0'
+	option vlan '3'
+	option vid '2'
+	option ports '1 4t'
+";
+        let mut current = BTreeMap::new();
+        current.insert(
+            "network".to_owned(),
+            uniwrt_uci::parse("network", text).unwrap(),
+        );
+        let staged = staging(&current).unwrap().packages;
+        let network = &staged["network"];
+        let ports = |vid: &str| {
+            network
+                .sections_of("switch_vlan")
+                .find(|s| s.option("vid") == Some(vid))
+                .and_then(|s| s.option("ports"))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(ports("1"), "2 3 0t 1");
+        assert_eq!(ports("30"), "2t 3t 0t 1t");
+        assert!(
+            network
+                .sections_of("switch_vlan")
+                .all(|s| s.option("vid") != Some("2"))
+        );
+        network.validate().unwrap();
     }
 }

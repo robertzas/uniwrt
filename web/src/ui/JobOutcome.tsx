@@ -17,7 +17,7 @@ export function JobErrorNote(props: { error: JobFailure; compact?: boolean }) {
       role="alert"
       class="flex items-start gap-2.5 rounded-control border border-crit/40 bg-crit/10 px-3 py-2.5 text-sm"
     >
-      <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-crit" />
+      <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-crit-text" />
       <div class="min-w-0">
         <p class="font-medium text-fg">{explained().title}</p>
         <Show when={!props.compact}>
@@ -36,7 +36,7 @@ export function JobSuccessNote(props: { text: string }) {
       role="status"
       class="flex items-start gap-2.5 rounded-control border border-ok/40 bg-ok/10 px-3 py-2.5 text-fg text-sm"
     >
-      <Icon icon={CircleCheck} class="mt-0.5 size-4 shrink-0 text-ok" />
+      <Icon icon={CircleCheck} class="mt-0.5 size-4 shrink-0 text-ok-text" />
       {props.text}
     </p>
   );
@@ -51,7 +51,7 @@ export function RequestError(props: { text: string | undefined }) {
           role="alert"
           class="flex items-start gap-2 rounded-control border border-crit/40 bg-crit/10 px-3 py-2 text-fg text-sm"
         >
-          <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-crit" />
+          <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-crit-text" />
           <span class="min-w-0 break-words">{text()}</span>
         </p>
       )}

@@ -249,3 +249,49 @@ async fn notifies_through_a_webhook() {
     assert!(clock.now() > START);
     notifications.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_does_not_block_other_alerts() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(START));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+        .await
+        .unwrap();
+    let (addr, mut bodies) = webhook(&["503 Service Unavailable"]).await;
+    let notifier = store
+        .create_notifier(config(WebhookFormat::Generic))
+        .await
+        .unwrap();
+    let mut secrets = Secrets::default();
+    secrets.url = Some(format!("http://{addr}/hook"));
+    vault
+        .put_secret(&Secrets::vault_name(notifier.id), secrets.to_json())
+        .await
+        .unwrap();
+    let engine = Engine::<crate::testing::SharedLink>::new(EngineConfig::default(), clock.clone());
+    let settings = NotifyConfig {
+        tick_every: Duration::from_secs(60),
+        gather: Duration::from_millis(20),
+        retries: vec![Duration::from_secs(30)],
+        queue: 8,
+    };
+    let sender = Sender::new("uniwrt/test").unwrap();
+    let notifications =
+        Notifications::start(&engine, store.clone(), vault.clone(), sender, settings).await;
+    let publish = |alerts: Vec<AlertRecord>| {
+        engine.context().publish(Event::Alerts {
+            alerts: alerts.into(),
+        });
+    };
+    // The warning's first try fails and waits 30 s for its retry.
+    publish(vec![alert(1, EventLevel::Warning)]);
+    assert_eq!(next(&mut bodies).await["alerts"][0]["id"], 1);
+    // A critical alert must not wait behind that retry.
+    publish(vec![alert(2, EventLevel::Critical)]);
+    let arrived = next(&mut bodies).await;
+    assert_eq!(arrived["alerts"][0]["id"], 2);
+    notifications.stop().await;
+}

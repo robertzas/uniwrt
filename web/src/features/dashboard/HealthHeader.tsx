@@ -1,28 +1,21 @@
 import type { JSX } from "@solidjs/web";
 import { Globe, Laptop, Router, Waypoints, Wifi } from "lucide";
-import type { Client } from "../../api/gen/Client";
+import type { DashboardSummary } from "../../api/gen/DashboardSummary";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
+import { scoreTone } from "../../lib/clients";
 import { formatBitrate, NONE } from "../../lib/format";
 import * as strings from "../../lib/strings";
 import { StatusDot } from "../../ui/Badge";
 import { Icon, type IconNode } from "../../ui/Icon";
 import type { Graph } from "../../viz/topology/graph";
-import {
-  clientsHealth,
-  gatewayOf,
-  internetHealth,
-  meshHealth,
-  nodesHealth,
-  type Tone,
-  wifiHealth,
-} from "./health";
+import { gatewayOf, internetHealth, meshHealth, nodesHealth, type Tone } from "./health";
 
 const t = strings.dashboard.health;
 
 const tints: Record<Tone, string> = {
-  ok: "bg-ok/10 text-ok",
-  warn: "bg-warn/10 text-warn",
-  crit: "bg-crit/10 text-crit",
+  ok: "bg-ok/10 text-ok-text",
+  warn: "bg-warn/10 text-warn-text",
+  crit: "bg-crit/10 text-crit-text",
   neutral: "bg-raised text-fg-subtle",
 };
 
@@ -61,13 +54,25 @@ function Tile(props: {
 export function HealthHeader(props: {
   nodes: readonly NodeSummary[];
   graph: Graph | undefined;
-  clients: readonly Client[];
+  summary: DashboardSummary | undefined;
 }) {
   const internet = () => internetHealth(props.nodes, props.graph);
   const mesh = () => meshHealth(props.graph);
-  const wifi = () => wifiHealth(props.clients);
+  const wifi = () => {
+    const score = props.summary?.experience.score ?? null;
+    return {
+      clients: props.summary?.clients.wifi ?? 0,
+      weak: props.summary?.clients.weak ?? 0,
+      score,
+      tone: scoreTone(score),
+    };
+  };
   const nodes = () => nodesHealth(props.nodes);
-  const clients = () => clientsHealth(props.clients);
+  const clients = () => ({
+    online: props.summary?.clients.online ?? 0,
+    wifi: props.summary?.clients.wifi ?? 0,
+    wired: props.summary?.clients.wired ?? 0,
+  });
 
   const internetDetail = () => {
     const now = internet();

@@ -16,6 +16,7 @@ export function SectionPage(props: { item: NavItem }) {
       icon={props.item.icon}
       title={props.item.label}
       description={props.item.description}
+      headingLevel={1}
     >
       <p class="mt-6 rounded-full border border-edge px-3 py-1 text-fg-subtle text-xs">
         {strings.page.soon}

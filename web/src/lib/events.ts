@@ -186,6 +186,22 @@ export function describeEvent(event: EventRecord, names: Names): Described {
         titles.flashOk(node),
         d.flash(formatBytes(what.available_bytes), formatBytes(what.total_bytes)),
       );
+    case "storage_low":
+      return withDetail(
+        titles.storageLow,
+        d.storage(formatBytes(what.available_bytes), formatBytes(what.total_bytes)),
+      );
+    case "storage_ok":
+      return withDetail(
+        titles.storageOk,
+        d.storage(formatBytes(what.available_bytes), formatBytes(what.total_bytes)),
+      );
+    case "controller_backup_failed":
+      return { title: titles.controllerBackupFailed };
+    case "controller_backup_stale":
+      return withDetail(titles.controllerBackupStale, d.controllerBackupStale);
+    case "controller_backup_ok":
+      return { title: titles.controllerBackupOk };
     case "mesh_link_down":
       return { title: titles.meshDown(names.node(what.peer), node) };
     case "mesh_link_up": {

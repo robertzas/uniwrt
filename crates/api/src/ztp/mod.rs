@@ -77,8 +77,8 @@ pub(crate) fn routes() -> axum::Router<Api> {
         )
 }
 
-/// Adopting a device from the inbox.
-#[derive(Debug, Default, Deserialize, TS)]
+/// Adopting a device from the inbox. Not `Debug`: it may hold a root password.
+#[derive(Default, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct ZtpAdoptBody {

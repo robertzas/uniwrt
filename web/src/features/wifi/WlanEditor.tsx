@@ -8,7 +8,8 @@ import { saveSite, sortNetworks } from "../../lib/site";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
-import { FormField, SELECT } from "../../ui/FormField";
+import { FormField, focusFirstInvalid, SELECT } from "../../ui/FormField";
+import { focusOnMount } from "../../ui/focus";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { ScheduleField } from "../../ui/ScheduleField";
@@ -65,9 +66,11 @@ export function WlanEditor(props: {
   // The editor mounts per open: its draft starts from the WLAN (or preset) it opened on.
   const opened = untrack(() => props.wlan ?? presetWlan("main", props.view.config));
   const isNew = untrack(() => props.wlan === undefined);
+  const initial = untrack(() => draftOf(opened));
   const [preset, setPreset] = createSignal<Preset>("main");
   const [current, setCurrent] = createSignal<Wlan>(opened);
-  const [draft, setDraft] = createSignal<WlanDraft>(untrack(() => draftOf(opened)));
+  const [draft, setDraft] = createSignal<WlanDraft>(initial);
+  const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
   const [errors, setErrors] = createSignal<DraftErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();
@@ -132,6 +135,7 @@ export function WlanEditor(props: {
     <Dialog
       open
       onOpenChange={(open) => !open && !busy() && props.onClose()}
+      confirmClose={() => saved() !== undefined || !dirty() || window.confirm(t.discard)}
       title={isNew ? t.titleNew : t.title(props.wlan?.ssid ?? "")}
       size="lg"
     >
@@ -150,7 +154,9 @@ export function WlanEditor(props: {
           class="flex flex-col gap-6 px-5 pt-1 pb-5"
           onSubmit={(event) => {
             event.preventDefault();
+            const form = event.currentTarget;
             save();
+            focusFirstInvalid(form);
           }}
         >
           <Show when={isNew}>
@@ -252,7 +258,7 @@ export function WlanEditor(props: {
                 )}
               </For>
             </div>
-            <p class={["text-xs", errors().bands ? "text-crit" : "text-fg-muted"]}>
+            <p class={["text-xs", errors().bands ? "text-crit-text" : "text-fg-muted"]}>
               {errors().bands ?? t.bandsHint}
             </p>
             <BandSecurity
@@ -287,7 +293,7 @@ export function WlanEditor(props: {
                 </For>
               </div>
               <Show when={errors().nodes}>
-                <p class="text-crit text-xs">{errors().nodes}</p>
+                <p class="text-crit-text text-xs">{errors().nodes}</p>
               </Show>
             </Show>
           </section>
@@ -333,7 +339,7 @@ export function WlanEditor(props: {
                 onChange={(fast) => change({ fast })}
               />
             </div>
-            <p class={["text-xs", fastHint(draft()).warn ? "text-warn" : "text-fg-muted"]}>
+            <p class={["text-xs", fastHint(draft()).warn ? "text-warn-text" : "text-fg-muted"]}>
               {fastHint(draft()).text}
             </p>
             <Checkbox
@@ -361,7 +367,9 @@ export function WlanEditor(props: {
           <Show when={failure()}>
             <div class="flex flex-col gap-1">
               <RequestError text={failure()} />
-              <For each={other()}>{(message) => <p class="text-crit text-xs">{message}</p>}</For>
+              <For each={other()}>
+                {(message) => <p class="text-crit-text text-xs">{message}</p>}
+              </For>
             </div>
           </Show>
           <Show when={deleting()}>
@@ -374,6 +382,7 @@ export function WlanEditor(props: {
                 <Button
                   size="sm"
                   variant="primary"
+                  ref={focusOnMount}
                   disabled={busy()}
                   onClick={() =>
                     props.wlan &&

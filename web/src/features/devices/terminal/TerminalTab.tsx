@@ -108,7 +108,7 @@ function Console(props: { node: Node }) {
         }
       />
       <p class="mx-4 mb-3 flex items-start gap-2 text-fg-muted text-xs" role="note">
-        <Icon icon={TriangleAlert} class="mt-px size-3.5 shrink-0 text-warn" />
+        <Icon icon={TriangleAlert} class="mt-px size-3.5 shrink-0 text-warn-text" />
         {t.drift}
       </p>
       <Switch>
@@ -117,7 +117,7 @@ function Console(props: { node: Node }) {
         </Match>
         <Match when={state().phase === "failed" && state()}>
           {(failed) => (
-            <p role="alert" class="mx-4 mb-3 text-crit text-sm">
+            <p role="alert" class="mx-4 mb-3 text-crit-text text-sm">
               {t.failed((failed() as { error: string }).error)}
             </p>
           )}

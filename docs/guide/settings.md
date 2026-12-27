@@ -25,7 +25,7 @@ A save changes nothing on the devices by itself. The country and time zone reach
 
 ### Schedules
 
-The **Schedules** card sets when the managed devices restart and when their LEDs are off, for the whole site. The controller runs these schedules itself, in the site's time zone. They don't change the devices' configuration, so a save needs no apply: the controller follows them from the moment you save.
+The **Schedules** card sets when the managed devices restart and when their LEDs are off, for the whole site. The controller runs these schedules itself, in the site's time zone. They don't change the devices' configuration, so a save needs no apply: the controller follows them from the moment you save. A schedule save is saved as the site's next revision like other site settings, even though nothing reaches the devices.
 
 Each schedule lists the devices that follow it under **Followed by**. A device can leave a schedule, or keep its own restart time, on its own page (see [Devices and adoption](devices.md)). Devices in observe mode never follow them.
 
@@ -60,7 +60,7 @@ Alerts always show in the bell at the top of the page. The **Notifications** tab
 
 Each notifier in the **Notifiers** list shows where it sends, which alerts it passes and how its last delivery went: **Nothing sent yet**, **Delivered** some time ago, or **Failed** with the reason.
 
-You can have at most 20 notifiers. Viewers see the list but can't change it.
+You can have at most 20 notifiers. Viewers see the list but can't change it. Saving a notifier or the messages' link address takes effect at once: it isn't a revision of the site.
 
 ### To add a notifier
 
@@ -130,7 +130,7 @@ Select **No links** to stop adding links.
 
 ## Revisions
 
-Every save of the site's configuration is a revision: an edit on any page, a restore, an import, or a device removed or replaced. The **Revisions** tab lists them, newest first, with their number, message, author, time and how many changes each made. **Latest** marks the newest. Select **Show older** to load more.
+Every save of the site's configuration is a revision: an edit on Networks, Wi-Fi, Internet, Security, VPN, a device's settings or this Site tab, a restore, an import, or a device removed or replaced. (Schedules are saved as revisions too, without needing an apply.) Settings that aren't part of the site — notifiers, floor plans, the WAN monitor's targets, backups and accounts — take effect at once and make no revision. The **Revisions** tab lists the revisions, newest first, with their number, message, author, time and how many changes each made. **Latest** marks the newest. Select **Show older** to load more.
 
 A revision is the configuration the site wants. Devices change only when you apply it. See [Changes: review, apply and history](changes.md).
 
@@ -191,7 +191,7 @@ Nothing changes on the devices until you apply. The VPN's server key and the pee
 
 ## Backups
 
-The **Backups** tab covers the controller's own backups. Each one is an encrypted file of the whole controller: devices, settings, users, all history, the secrets vault and its key. It doesn't hold firmware files. Backups of each router's configuration are on its device page instead (see [Devices and adoption](devices.md)).
+The **Backups** tab covers the controller's own backups. Each one is an encrypted file of the whole controller: devices, settings, users, all history, the secrets vault and its key. It doesn't hold firmware files. Backups of each router's configuration are on its device page instead (see [Devices and adoption](devices.md)). Taking, restoring and changing the passphrase take effect at once and aren't revisions of the site.
 
 Only administrators take, download and restore backups, because a backup holds every secret. Viewers see the list only.
 
@@ -308,7 +308,7 @@ You can also switch both from the command palette.
 
 ## Account
 
-The **Account** menu, at the foot of the sidebar under your initial, shows who is signed in and their role. Select **Sign out** to end your session.
+The **Account** menu, at the foot of the sidebar under your initial, shows who is signed in and their role. It has **Change password…** and **Sign out** (to end your session).
 
 ### To change your password
 

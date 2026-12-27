@@ -60,8 +60,13 @@ The site's `WanConfig` (schema v2) holds the result: `proto` (DHCP with its clie
 | `generic-static`, `generic-6rd`, `generic-dslite` | |
 | `us-lumen-ipoe` | VLAN 201 + DHCPv4 (Quantum Fiber and newer CenturyLink Fiber). IPv6 `auto`: native where offered, else 6rd (2602::/24, BR 205.171.2.64, mask 0). Community-sourced. |
 | `us-centurylink-pppoe` | Legacy: VLAN 201 + PPPoE, IPv6 over 6rd as above |
+| `de-telekom-pppoe` | Deutsche Telekom VDSL/FTTH: VLAN 7 + PPPoE, native IPv6 by DHCPv6 |
+| `nl-kpn-pppoe` | KPN fiber: VLAN 6 + PPPoE (any non-empty credentials), IPv6 by DHCPv6-PD; TV on VLAN 4 is separate |
+| `gb-bt-pppoe` | BT Broadband (Openreach): VLAN 101 + PPPoE (`bthomehub@btbroadband.com` / `bt`), IPv6 by DHCPv6 |
+| `ca-bell-pppoe` | Bell Canada Fibe (ONT directly): VLAN 35 + PPPoE, IPv6 by DHCPv6 |
+| `au-aussie-broadband-ipoe` | Aussie Broadband NBN/Opticomm: IPoE/DHCP with no VLAN, DHCPv6-PD `/48` |
 
-Candidates (shipped only with a verification source): AT&T Fiber (IP passthrough vs 802.1X), Google Fiber, Verizon Fios, Xfinity, Spectrum, Frontier, Ziply, BT/EE, Sky UK, Deutsche Telekom, Bell Canada, Telus, Orange FR.
+Candidates (shipped only with a verification source): AT&T Fiber (IP passthrough vs 802.1X), Google Fiber, Verizon Fios, Xfinity, Spectrum, Frontier, Ziply, Sky UK, Telus, Orange FR, TPG NBN.
 
 ## Rendering on the gateway
 

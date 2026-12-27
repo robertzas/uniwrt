@@ -1,6 +1,8 @@
 //! The book over builds: clients appearing, roaming, leaving and coming back; nodes going
 //! quiet; a restart; aliases and groups; samples and retries; forgetting; Wi-Fi capabilities.
 
+use std::time::Duration;
+
 use uniwrt_core::{MacAddr, NodeId, Timestamp};
 use uniwrt_model::{
     client::{ClientMedium, ClientRecord, ClientSession, ClientWifi, SessionEnd},
@@ -361,4 +363,38 @@ fn wifi_capabilities_are_learned_over_associations_and_kept() {
     assert_eq!(wifi.standard, Some(WifiStandard::He));
     assert_eq!(wifi.bands, [Band::G2, Band::G5].into());
     assert_eq!(wifi.capabilities.len(), 4);
+}
+
+#[test]
+fn samples_are_coarsened_under_a_cap_and_cleared_when_the_client_leaves() {
+    let mut world = World::new();
+    world.book = Book::new(BookConfig {
+        sample_every: Duration::from_secs(1),
+        max_samples: 8,
+        ..BookConfig::default()
+    });
+    world.associate(1, phone(), secs(0));
+    for at in 1..=40 {
+        world.build(secs(at));
+    }
+    let detail = world.book.detail(phone()).unwrap();
+    assert!(
+        detail.samples.len() <= 8,
+        "{} samples",
+        detail.samples.len()
+    );
+    assert!(detail.samples.len() >= 5);
+    assert_eq!(detail.samples.last().unwrap().at, secs(40));
+    assert!(
+        detail
+            .samples
+            .windows(2)
+            .all(|pair| pair[0].at < pair[1].at)
+    );
+    // The most recent half stayed at the full sampling rate.
+    assert!(detail.samples.iter().any(|sample| sample.at == secs(38)));
+    world.leave(phone());
+    let changes = world.build(secs(41));
+    assert!(changes.clients.iter().all(|client| !client.online));
+    assert_eq!(world.book.detail(phone()).unwrap().samples, []);
 }

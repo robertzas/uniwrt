@@ -69,6 +69,27 @@ fn packages_are_parsed_in_order_with_secrets_masked() {
 }
 
 #[test]
+fn options_named_like_secrets_are_masked_by_the_shared_rule() {
+    let tree = tree_of(
+        "uhttpd",
+        "config uhttpd 'main'\n\toption token 'tok-1'\n\toption passphrase 'pass-1'\n\toption public_key 'pub'\n",
+    );
+    let options: Vec<_> = tree.sections[0]
+        .options
+        .iter()
+        .map(|o| (o.name.as_str(), o.value.clone(), o.secret))
+        .collect();
+    assert_eq!(
+        options,
+        [
+            ("token", Value::Single(MASKED.to_owned()), true),
+            ("passphrase", Value::Single(MASKED.to_owned()), true),
+            ("public_key", Value::Single("pub".to_owned()), false),
+        ]
+    );
+}
+
+#[test]
 fn a_file_that_can_t_be_read_says_why() {
     let mut files = files(&[("broken", "config\n")]);
     files.insert(

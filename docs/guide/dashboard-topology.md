@@ -28,7 +28,7 @@ The progress line reads "3 of 6 done", and the title changes to **You're all set
 To hide the checklist, select the **×** button (**Hide the checklist**). It stays hidden in that browser. To show it again, run **Show the Get started checklist** from the command palette (Ctrl+K, or Cmd+K on a Mac), or select the same button at the top of the help center's [Getting started](getting-started.md) chapter.
 
 - Viewers don't see the checklist.
-- Once hidden, the checklist can't be shown again from the app.
+- Once hidden, the checklist stays hidden in that browser until you run **Show the Get started checklist** from the command palette or press the same button at the top of the help center's Getting started chapter.
 
 ### Network health
 
@@ -95,7 +95,7 @@ The top bar runs across every page. From left to right:
 - **Review changes** (admins, only when there is something to apply): a count of the managed devices that the latest revision hasn't reached yet. Select it to [review and apply](changes.md#review-changes). While an apply runs it reads **Applying…** with a spinner. If the apply ends while you are on another page, a message says whether it worked.
 - **Help**: opens [help](#help) for the page you are on, beside it. Not shown in the help center.
 - The alerts bell, described below.
-- The controller status: **Online** with the controller's version, **Connecting**, or **Unreachable** when the controller doesn't answer. Hover over it for the build's commit and date. This is the status of the controller itself, not of your network; the network's health is on the [Dashboard](#network-health).
+- The controller status: **Online** with the controller's version, **Degraded** when a readiness check fails (its tooltip names the failing checks), **Connecting**, or **Unreachable** when the controller doesn't answer. Hover over it for the build's commit and date. This is the status of the controller itself, not of your network; the network's health is on the [Dashboard](#network-health).
 
 On a phone, **Drift** and **Review changes** shrink to icons with a count, and the controller status leaves out the version.
 
@@ -125,7 +125,7 @@ You can also switch both from the [command palette](#command-palette).
 
 ## Account
 
-The **Account** menu sits below **Appearance** at the bottom of the sidebar, shown as your initial and user name. It shows your role (**Administrator** or **Viewer**) and has **Sign out**.
+The **Account** menu sits below **Appearance** at the bottom of the sidebar, shown as your initial and user name. It shows your role (**Administrator** or **Viewer**) and has **Change password…** and **Sign out** (see [Account](settings.md#account)).
 
 ## Command palette
 

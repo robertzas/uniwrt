@@ -13,7 +13,7 @@ Adopt, configure, visualize, troubleshoot and upgrade every OpenWrt router in yo
 </div>
 
 > [!NOTE]
-> **Status: heading for 1.0.** Every feature milestone (M0–M8) is done, and M9 (polish and 1.0) is under way; the 1.0 release waits for a run on real hardware. Track progress in [docs/STATUS.md](docs/STATUS.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: heading for 1.0.** Every feature milestone through M10 is done, including the controller's OpenWrt gateway package and signed feed; M11 (backup lines at access points) is under way. The 1.0 release waits for a run on real hardware. Track progress in [docs/STATUS.md](docs/STATUS.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Why
 
@@ -25,12 +25,13 @@ OpenWrt is the best firmware you can run on a router. Running *several* OpenWrt 
 - **Mesh made easy.** batman-adv over encrypted 802.11s, with automatic failover between wired and wireless backhaul and VLANs carried across the mesh.
 - **Seamless roaming.** 802.11r/k/v with controller-distributed neighbor reports, plus band and AP steering.
 - **Automatic RF planning.** Channel, width and transmit power chosen from real scans and node-to-node measurements, with an explainable score and coordinated changes.
-- **Options-based ISP setup.** Presets such as Lumen/Quantum Fiber IPoE (VLAN 201), PPPoE, 6rd or DHCPv6-PD, plus a live connectivity test before anything is committed.
+- **Guided ISP setup.** Presets such as Lumen/Quantum Fiber IPoE (VLAN 201), Deutsche Telekom, KPN, BT, Bell Fibe and Aussie Broadband, plus generic DHCP, PPPoE, static, 6rd and DHCPv6-PD profiles and a live connectivity test before anything is committed.
 - **See everything.** A live animated topology, which client is on which node, a roaming timeline, a spectrum view and a floor-plan coverage heatmap.
 - **Troubleshoot fast.** Searchable logs aggregated from every node, metrics, events and alerts. Run ping, traceroute, iperf3 or a packet capture from any node. A per-client "connection doctor" and a WAN quality monitor round it out.
-- **Safe changes.** Every change is reviewed as a per-node diff and applied as a transaction. If a node loses contact, it rolls back automatically. Full revision history.
+- **Safe changes.** Site changes are reviewed as a per-node diff and applied as a transaction. If a node loses contact, it rolls back automatically. Full revision history.
 - **Rolling upgrades.** Firmware is built with each node's exact package set (Attended Sysupgrade). Nodes upgrade one at a time, from the edge of the mesh to the gateway, with health checks between steps.
-- **Never SSH again.** DHCP, DNS, firewall, port forwards, WireGuard, SQM, DDNS and schedules. A built-in browser terminal and raw UCI editor cover the rare edge case.
+- **Never SSH again.** DHCP, DNS, firewall, port forwards, WireGuard, Tailscale, SQM, DDNS, schedules and a package manager. A built-in browser terminal and raw UCI editor cover the rare edge case.
+- **Runs on your gateway.** Install the controller on the OpenWrt gateway itself as an apk (25.12+) or ipk (24.10) on arm64, armv7 or x86_64, from a signed package feed. It adopts its own router over loopback, updates itself with verified releases (or by `apk`/`opkg`), and survives a firmware upgrade through sysupgrade's keep list.
 - **Tiny and fast.** One static Rust binary with the UI embedded, shipped as a `FROM scratch` image for amd64, 386, arm/v7 and arm64.
 
 ## How it works
@@ -66,7 +67,7 @@ docker run -d --name uniwrt --restart unless-stopped \
   ghcr.io/robertzas/uniwrt:latest
 ```
 
-Then open `https://<host>:8443` and create the admin account. The [user guide](https://robertzas.github.io/uniwrt/guide/) takes it from there. For safety, setup is open only during the first 10 minutes after a start without users; if you miss it, restart the container. Host networking is recommended because it makes discovery and log ingest simple. With bridge networking, publish `8443/tcp` and `5514/tcp+udp` instead, and on the first run name the host's address for the certificate (`-e UNIWRT_TLS_NAMES=192.168.1.10`).
+Then open `https://<host>:8443` and create the admin account. The [user guide](https://robertzas.github.io/uniwrt/guide/) takes it from there; on an OpenWrt gateway, its [install chapter](https://robertzas.github.io/uniwrt/guide/install.html#run-it-on-your-openwrt-gateway) installs the controller from the signed apk/ipk feed instead. For safety, setup is open only during the first 10 minutes after a start without users; if you miss it, restart the container. Host networking is recommended because it makes discovery and log ingest simple. With bridge networking, publish `8443/tcp` and `5514/tcp+udp` instead, and on the first run name the host's address for the certificate (`-e UNIWRT_TLS_NAMES=192.168.1.10`).
 
 The controller makes its own local CA, limited to local names and private addresses. Download it from `https://<host>:8443/api/v1/tls/ca.crt`, check its SHA-256 against the one the log prints, and trust it on your devices: the certificate warnings are then gone for good. Secrets (SSH keys, passwords) are encrypted under `/data/master.key`; back that file up apart from the data, or keep it outside the volume with `UNIWRT_MASTER_KEY_FILE`. Once an admin sets a backup passphrase, the controller backs itself up every night into `/data/backups`, as [age](https://age-encryption.org)-encrypted files holding the database and that key; `-e UNIWRT_BACKUP_DIR=/backups` with another volume keeps a copy elsewhere. `uniwrt restore FILE` (or the first-run screen of a new install) brings one back. Behind a reverse proxy that terminates TLS, let it reach port 8080 and list it in `UNIWRT_TRUSTED_PROXIES`. To keep the data in a host directory rather than the named volume, make that directory writable by UID 65532 first (`chown 65532:65532 <dir>`).
 

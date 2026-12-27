@@ -20,9 +20,13 @@ const FDB = ["dev", "master", "lladdr", "vlan"];
 
 function dump(rtnl, msg) {
 	let reply = rtnl.request(rtnl.const.RTM_GETNEIGH, rtnl.const.NLM_F_DUMP, msg);
-	if (reply == null && rtnl.error())
-		die(`rtnetlink: ${rtnl.error()}`);
-	return reply ?? [];
+	if (reply != null)
+		return reply;
+	// error() clears the module's error, so read it once before dying with it.
+	let err = rtnl.error();
+	if (err)
+		die(`rtnetlink: ${err}`);
+	return [];
 }
 
 function from_rtnl(rtnl) {

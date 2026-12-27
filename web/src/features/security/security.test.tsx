@@ -9,7 +9,7 @@ import type { SiteSave } from "../../api/gen/SiteSave";
 import { createAppRouter } from "../../app/routes";
 import { Shell } from "../../app/Shell";
 import { client } from "../../test/clients";
-import { detail, facts, summary } from "../../test/fixtures";
+import { summary } from "../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../test/providers";
 import { revisionMeta, siteConfig, siteView } from "../../test/site";
 
@@ -72,10 +72,10 @@ beforeEach(() => {
         config = (body as SiteSave).config;
         return Response.json(siteView(head, config));
       }
-      if (url === "/api/v1/nodes/1") {
-        const gateway = detail(facts(1));
-        if (gateway.facts) {
-          gateway.facts.port_mappings = [
+      if (url === "/api/v1/nodes/1/facts?sets=port_mappings") {
+        return Response.json({
+          collected_at: 1,
+          port_mappings: [
             {
               proto: "udp",
               external_port: 3074,
@@ -84,9 +84,8 @@ beforeEach(() => {
               description: "Xbox",
               expires_in_s: 3600,
             },
-          ];
-        }
-        return Response.json(gateway);
+          ],
+        });
       }
       return Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" });
     }),

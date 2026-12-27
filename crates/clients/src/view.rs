@@ -2,13 +2,16 @@
 //! `client:<mac>` carry it, its signal history's points ([`ClientSample`]), and what one
 //! topology build says about each client ([`observe`]).
 
-use std::{collections::BTreeMap, net::IpAddr};
+use std::{
+    collections::{BTreeMap, HashMap},
+    net::IpAddr,
+};
 
 use serde::{Deserialize, Serialize};
 use uniwrt_core::{MacAddr, NodeId, Timestamp};
 use uniwrt_model::{
     client::{ClientMedium, ClientWifi},
-    facts::{RadioFacts, Rate, StationCapability, StationFacts},
+    facts::{NodeFacts, RadioFacts, Rate, StationCapability, StationFacts},
     status::NodeState,
     wifi::{Band, WifiStandard},
 };
@@ -115,21 +118,40 @@ pub(crate) fn observe<'a>(
     topology: &'a Topology,
     members: &[Member<'a>],
 ) -> BTreeMap<MacAddr, Seen<'a>> {
-    let vertices: BTreeMap<&str, &TopoNode> = topology
+    let vertices: HashMap<&str, &TopoNode> = topology
         .nodes
         .iter()
         .map(|node| (node.id.as_str(), node))
         .collect();
-    let clients: BTreeMap<&str, &TopoNode> = vertices
+    let clients: HashMap<&str, &TopoNode> = vertices
         .iter()
         .filter(|(_, node)| node.kind == TopoKind::Client && node.mac.is_some())
         .map(|(id, node)| (*id, *node))
         .collect();
-    let mut client_ids = BTreeMap::new();
-    for facts in members.iter().filter_map(|member| member.facts) {
+    let mut nodes: HashMap<NodeId, (Option<&NodeFacts>, NodeState)> = HashMap::new();
+    let mut stations: HashMap<(NodeId, MacAddr, &str), &StationFacts> = HashMap::new();
+    let mut radios: HashMap<(NodeId, &str), &RadioFacts> = HashMap::new();
+    let mut client_ids: HashMap<MacAddr, &str> = HashMap::new();
+    for member in members {
+        nodes
+            .entry(member.id)
+            .or_insert((member.facts, member.state));
+        let Some(facts) = member.facts else { continue };
         for lease in &facts.leases {
             if let (Some(mac), Some(id)) = (lease.mac, lease.client_id.as_deref()) {
                 client_ids.entry(mac).or_insert(id);
+            }
+        }
+        for station in &facts.stations {
+            stations
+                .entry((member.id, station.mac, station.iface.as_str()))
+                .or_insert(station);
+        }
+        for radio in &facts.radios {
+            for iface in &radio.ifaces {
+                if let Some(name) = iface.name.as_deref() {
+                    radios.entry((member.id, name)).or_insert(radio);
+                }
             }
         }
     }
@@ -144,28 +166,22 @@ pub(crate) fn observe<'a>(
         };
         let Some(mac) = vertex.mac else { continue };
         let (node, port) = place(upstream, port);
-        let member = node.and_then(|node| members.iter().find(|member| member.id == node));
-        let facts = member.and_then(|member| member.facts);
+        let (facts, state) = node
+            .and_then(|node| nodes.get(&node))
+            .map_or((None, NodeState::Offline), |(facts, state)| {
+                (*facts, *state)
+            });
+        let member_known = node.is_some_and(|node| nodes.contains_key(&node));
         let medium = if edge.medium == Medium::Wifi {
             ClientMedium::Wifi
         } else {
             ClientMedium::Wired
         };
         let wifi_port = port.as_deref().filter(|_| medium == ClientMedium::Wifi);
-        let station = wifi_port.and_then(|port| {
-            facts?
-                .stations
-                .iter()
-                .find(|station| station.mac == mac && station.iface == port)
-        });
-        let radio = wifi_port.and_then(|port| {
-            facts?.radios.iter().find(|radio| {
-                radio
-                    .ifaces
-                    .iter()
-                    .any(|iface| iface.name.as_deref() == Some(port))
-            })
-        });
+        let station = wifi_port
+            .and_then(|port| node.and_then(|node| stations.get(&(node, mac, port)).copied()));
+        let radio =
+            wifi_port.and_then(|port| node.and_then(|node| radios.get(&(node, port)).copied()));
         seen.insert(
             mac,
             Seen {
@@ -178,7 +194,7 @@ pub(crate) fn observe<'a>(
                 node,
                 port,
                 medium,
-                online: edge.up && member.is_none_or(|member| member.state != NodeState::Offline),
+                online: edge.up && (!member_known || state != NodeState::Offline),
                 at: facts.map_or(topology.at, |facts| facts.collected_at),
                 station,
                 radio,

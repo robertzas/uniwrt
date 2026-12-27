@@ -22,9 +22,8 @@ use std::{
     time::Duration,
 };
 
-use tokio::{sync::watch, task::JoinHandle};
 use tracing::{info, warn};
-use uniwrt_api::Api;
+use uniwrt_api::{Api, HealthState};
 use uniwrt_core::{Clock, JobId, NodeId, RevisionId, Timestamp};
 use uniwrt_jobs::Jobs;
 use uniwrt_model::{
@@ -40,13 +39,16 @@ use uniwrt_rf::plan::{
 };
 use uniwrt_store::Store;
 
-use crate::fleet::Fleet;
+use crate::{
+    fleet::Fleet,
+    supervisor::{self, Supervised},
+};
 
 /// How often it looks whether the window is open.
 const LOOK_EVERY: Duration = Duration::from_mins(10);
 
 /// The optimizer's task; nothing runs without RF insight (no fleet).
-pub(crate) struct NightlyOptimizer(Option<(JoinHandle<()>, watch::Sender<bool>)>);
+pub(crate) struct NightlyOptimizer(Option<Supervised>);
 
 impl NightlyOptimizer {
     pub(crate) fn start(
@@ -55,38 +57,42 @@ impl NightlyOptimizer {
         jobs: &Jobs,
         api: &Api,
         clock: &Arc<dyn Clock>,
+        health: &HealthState,
     ) -> Self {
         let Some(rf) = fleet.rf() else {
             return Self(None);
         };
-        let site = ctx::Ctx {
-            store: store.clone(),
-            jobs: jobs.clone(),
-            engine: fleet.engine.clone(),
-            rf,
-            api: api.clone(),
-            clock: Arc::clone(clock),
-        };
-        let (stop, mut stopped) = watch::channel(false);
-        let task = tokio::spawn(async move {
-            let mut state = State::default();
-            let mut look = tokio::time::interval(LOOK_EVERY);
-            look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tokio::select! {
-                    _ = look.tick() => {}
-                    _ = stopped.changed() => return,
+        let (store, jobs, api, clock) =
+            (store.clone(), jobs.clone(), api.clone(), Arc::clone(clock));
+        let engine = fleet.engine.clone();
+        let task = supervisor::spawn("nightly-optimizer", health, true, move |mut stopped| {
+            let site = ctx::Ctx {
+                store: store.clone(),
+                jobs: jobs.clone(),
+                engine: engine.clone(),
+                rf: rf.clone(),
+                api: api.clone(),
+                clock: Arc::clone(&clock),
+            };
+            async move {
+                let mut state = State::default();
+                let mut look = tokio::time::interval(LOOK_EVERY);
+                look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tokio::select! {
+                        _ = look.tick() => {}
+                        () = supervisor::wait_stopped(&mut stopped) => return,
+                    }
+                    self::look(&site, &mut state).await;
                 }
-                self::look(&site, &mut state).await;
             }
         });
-        Self(Some((task, stop)))
+        Self(Some(task))
     }
 
     pub(crate) async fn stop(self) {
-        if let Some((task, stop)) = self.0 {
-            let _ = stop.send(true);
-            let _ = task.await;
+        if let Some(task) = self.0 {
+            task.stop().await;
         }
     }
 }

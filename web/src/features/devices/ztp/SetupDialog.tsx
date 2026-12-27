@@ -2,6 +2,7 @@ import { Download, ShieldCheck, Terminal } from "lucide";
 import { createEffect, createSignal, Match, Show, Switch } from "solid-js";
 import type { ZtpOneLiner } from "../../../api/gen/ZtpOneLiner";
 import { api, errorText } from "../../../lib/api";
+import { visibleInterval } from "../../../lib/poll";
 import { relative } from "../../../lib/rf";
 import { Button } from "../../../ui/Button";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
@@ -100,18 +101,20 @@ function OneLiner(props: { open: boolean; onCalledHome: () => void }) {
     (token) => {
       if (!token) return;
       const controller = new AbortController();
-      const timer = setInterval(async () => {
-        try {
-          const fresh = await api.ztp.oneLiners.get(token, controller.signal);
-          setMade(fresh);
-          if (fresh.state === "used") props.onCalledHome();
-        } catch {
-          // The next read tries again.
-        }
+      const stop = visibleInterval(() => {
+        void (async () => {
+          try {
+            const fresh = await api.ztp.oneLiners.get(token, controller.signal);
+            setMade(fresh);
+            if (fresh.state === "used") props.onCalledHome();
+          } catch {
+            // The next read tries again.
+          }
+        })();
       }, FOLLOW_MS);
       return () => {
         controller.abort();
-        clearInterval(timer);
+        stop();
       };
     },
   );
@@ -236,7 +239,7 @@ function OneLiner(props: { open: boolean; onCalledHome: () => void }) {
             </Switch>
             <ul class="flex flex-col gap-1.5 text-fg-subtle text-xs">
               <li class="flex gap-1.5">
-                <Icon icon={ShieldCheck} class="mt-0.5 size-3.5 shrink-0 text-ok" />
+                <Icon icon={ShieldCheck} class="mt-0.5 size-3.5 shrink-0 text-ok-text" />
                 {o.safety}
               </li>
               <li class="flex gap-1.5">

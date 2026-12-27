@@ -4,6 +4,7 @@ import type { NodeSummary } from "../../../api/gen/NodeSummary";
 import type { NotifierList } from "../../../api/gen/NotifierList";
 import type { NotifierView } from "../../../api/gen/NotifierView";
 import { api, errorText } from "../../../lib/api";
+import { visibleInterval } from "../../../lib/poll";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card } from "../../../ui/Card";
@@ -47,9 +48,9 @@ export function NotificationsTab(props: { nodes: readonly NodeSummary[]; admin: 
   onSettled(() => {
     const controller = new AbortController();
     load(controller.signal);
-    const timer = setInterval(() => load(controller.signal), POLL_MS);
+    const stop = visibleInterval(() => void load(controller.signal), POLL_MS);
     return () => {
-      clearInterval(timer);
+      stop();
       controller.abort();
     };
   });

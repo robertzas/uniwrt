@@ -90,7 +90,7 @@ function Bench(props: { name: string; job: Job; onClose: () => void }) {
               role="alert"
               class="flex min-w-0 flex-1 items-start gap-2.5 rounded-control border border-warn/40 bg-warn/10 px-3 py-2.5 text-sm"
             >
-              <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-warn" />
+              <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-warn-text" />
               <div class="min-w-0">
                 <p class="text-fg">{t.unconfigured(props.name)}</p>
                 <Show when={why()?.detail}>

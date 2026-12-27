@@ -27,6 +27,10 @@ describe("Wi-Fi › Radios", () => {
     const user = userEvent.setup();
     render(() => <BandsCard view={siteView(2, siteConfig())} admin />);
     const card = screen.getByRole("region", { name: "Radios" });
+    expect(within(card).getByRole("link", { name: "RF planner" })).toHaveAttribute(
+      "href",
+      "/insights/rf",
+    );
     const g5 = within(card).getByRole("row", { name: "5 GHz" });
     expect(within(g5).getByText("80 MHz")).toBeInTheDocument();
     expect(within(g5).getAllByText("Auto")).toHaveLength(2);
@@ -49,5 +53,9 @@ describe("Wi-Fi › Radios", () => {
   it("is read-only to viewers", () => {
     render(() => <BandsCard view={siteView(2, siteConfig())} admin={false} />);
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.getByRole("link", { name: "RF planner" })).toHaveAttribute(
+      "href",
+      "/insights/rf",
+    );
   });
 });

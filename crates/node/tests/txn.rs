@@ -556,11 +556,18 @@ async fn a_rollback_that_cannot_restore_keeps_its_snapshot_and_tries_again() {
     let rollback = exec(&session, &txn::rollback(&id)).await;
     let open = status(&session).await.open;
     let kept = shell_ok(&session, "[ -f /etc/uniwrt/journal/restore/config/system ]").await;
+    let state = run(&session, &["cat", "/etc/uniwrt/journal/restore/state"]).await;
+    let reason = run(&session, &["cat", "/etc/uniwrt/journal/restore/reason"]).await;
+    let deadline = run(&session, &["cat", "/etc/uniwrt/journal/restore/deadline"]).await;
     run(&session, &["rm", "-rf", "/etc/config/system.uniwrt"]).await;
     assert_eq!(txn_code(rollback), code::FAILED);
     assert_eq!(open.map(|open| open.state), Some(OpenState::RollingBack));
     assert!(kept, "the snapshot is kept");
-    // The timer tries again, for the same reason.
+    assert_eq!(state, "rolling_back\n");
+    assert_eq!(reason, "requested\n");
+    assert_eq!(deadline, "0\n");
+    // The timer retries restore-only (no reload or service side effects before it succeeds),
+    // for the same reason.
     let reason = wait_rolled_back(&session, &id, Duration::from_secs(40)).await;
     assert_eq!(reason, Reason::Requested);
     assert_eq!(run(&session, &["cat", "/etc/config/system"]).await, system);

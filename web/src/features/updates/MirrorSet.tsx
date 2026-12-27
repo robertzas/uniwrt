@@ -97,11 +97,13 @@ export function MirrorSet(props: { status: SetStatus }) {
           rowKey={(feed) => feed.url}
         />
         <Show when={props.status.missing.length > 0}>
-          <p class="px-3 text-warn text-xs">{t.set.missing(props.status.missing.join(", "))}</p>
+          <p class="px-3 text-warn-text text-xs">
+            {t.set.missing(props.status.missing.join(", "))}
+          </p>
         </Show>
         <Show when={props.status.failed.length > 0}>
           <div class="px-3 text-xs">
-            <p class="font-medium text-crit">{t.set.failed}</p>
+            <p class="font-medium text-crit-text">{t.set.failed}</p>
             <ul class="mt-1 flex flex-col gap-0.5 text-fg-muted">
               <For each={props.status.failed}>
                 {(why) => <li class="break-words font-mono">{why}</li>}

@@ -9,8 +9,9 @@ use tokio::{
     net::TcpListener,
 };
 use uniwrt_core::NotifierId;
+use uniwrt_model::user::AuditAction;
 use uniwrt_notify::Secrets;
-use uniwrt_store::VaultRepo as _;
+use uniwrt_store::{AuditRepo as _, VaultRepo as _};
 
 use crate::testing::{Demo, json, request};
 
@@ -263,4 +264,15 @@ async fn settings_and_tests() {
     );
     let (status, _) = send(&demo, Method::POST, test, Some(&generic(None))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    let audit = demo.store.audit_log(50).await.unwrap();
+    assert!(
+        audit.iter().any(|entry| {
+            entry.action == AuditAction::Notifier
+                && entry
+                    .detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.starts_with("tested the webhook notifier"))
+        }),
+        "a notifier test is audited: {audit:?}"
+    );
 }

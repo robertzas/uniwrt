@@ -13,7 +13,7 @@
 
 use axum::{
     Json,
-    extract::{Path, State, rejection::JsonRejection},
+    extract::{State, rejection::JsonRejection},
     http::StatusCode,
 };
 use serde::{Deserialize, Deserializer, Serialize};
@@ -29,6 +29,7 @@ use uniwrt_store::{NotifierRepo as _, SettingsRepo as _, Vault, VaultRepo as _};
 use crate::{
     Api, ApiError, ApiResult, Client, CurrentUser,
     alerts::{admin, audit},
+    extract::ApiPath,
 };
 
 /// The most notifiers a controller keeps.
@@ -83,8 +84,8 @@ pub struct NotifierList {
     pub placeholders: Vec<Placeholder>,
 }
 
-/// A notifier as users set it.
-#[derive(Debug, Clone, Deserialize, TS)]
+/// A notifier as users set it. Not `Debug`: it may carry secrets.
+#[derive(Clone, Deserialize, TS)]
 #[ts(export)]
 pub struct NotifierInput {
     #[serde(flatten)]
@@ -93,9 +94,10 @@ pub struct NotifierInput {
     pub secrets: SecretsInput,
 }
 
-/// Secrets to change: one left out is kept, `null` removes it, a value replaces it.
+/// Secrets to change: one left out is kept, `null` removes it, a value replaces it. Not `Debug`:
+/// it carries secret values.
 #[allow(clippy::option_option)] // absent, null or a value: TypeScript's `?: string | null`
-#[derive(Debug, Clone, Default, Deserialize, TS)]
+#[derive(Clone, Default, Deserialize, TS)]
 #[ts(export)]
 pub struct SecretsInput {
     #[serde(default, deserialize_with = "patch")]
@@ -113,7 +115,8 @@ pub struct SecretsInput {
     pub headers: Option<Vec<HeaderInput>>,
 }
 
-#[derive(Debug, Clone, Deserialize, TS)]
+/// A custom header; its value may be a secret. Not `Debug`.
+#[derive(Clone, Deserialize, TS)]
 #[ts(export)]
 pub struct HeaderInput {
     pub name: String,
@@ -127,8 +130,9 @@ fn patch<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<Str
     Option::<String>::deserialize(deserializer).map(Some)
 }
 
-/// A test of a notifier as given; with `id`, a stored one's secrets fill in those left out.
-#[derive(Debug, Clone, Deserialize, TS)]
+/// A test of a notifier as given; with `id`, a stored one's secrets fill in those left out. Not
+/// `Debug`: it may carry secrets.
+#[derive(Clone, Deserialize, TS)]
 #[ts(export)]
 pub struct NotifierTest {
     #[serde(default)]
@@ -196,7 +200,7 @@ pub(crate) async fn update(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
     body: Result<Json<NotifierInput>, JsonRejection>,
 ) -> ApiResult<Json<NotifierView>> {
     admin(&user, "set up notifications")?;
@@ -224,7 +228,7 @@ pub(crate) async fn delete(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
 ) -> ApiResult<StatusCode> {
     admin(&user, "set up notifications")?;
     let (notify, vault) = api.notify()?;
@@ -248,6 +252,7 @@ pub(crate) async fn delete(
 pub(crate) async fn test(
     State(api): State<Api>,
     user: CurrentUser,
+    client: Client,
     body: Result<Json<NotifierTest>, JsonRejection>,
 ) -> ApiResult<StatusCode> {
     admin(&user, "test notifiers")?;
@@ -268,6 +273,12 @@ pub(crate) async fn test(
         .test(&config.spec, &secrets, link_url.as_deref())
         .await
         .map_err(|err| ApiError::BadGateway(format!("The test failed: {err}")))?;
+    let detail = format!(
+        "tested the {} notifier {:?}",
+        config.spec.kind(),
+        config.name
+    );
+    audit(&api, &user, &client, AuditAction::Notifier, detail).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

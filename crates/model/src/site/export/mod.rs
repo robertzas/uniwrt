@@ -27,7 +27,7 @@ pub use self::import::{
     Head, NodeMatch, SecretImport, SecretSource, SiteFileInfo, SiteImport, SiteImportPreview,
     fill_secret, import,
 };
-use super::{SecretRef, SiteConfig, migrate::SchemaError};
+use super::{SecretRef, SiteConfig, migrate::SchemaError, refs::remap_node_refs};
 use crate::node::Node;
 
 /// The `format` of a site file.
@@ -93,9 +93,10 @@ impl SiteFile {
         secrets: Option<String>,
     ) -> Result<Self, FileError> {
         let mut config = config.clone();
-        config
-            .nodes
-            .retain(|entry| adopted.iter().any(|node| node.id == entry.node));
+        // References to nodes no longer adopted can't be named: drop them too.
+        remap_node_refs(&mut config, |id| {
+            adopted.iter().any(|node| node.id == id).then_some(id)
+        });
         let nodes = config
             .nodes
             .iter()

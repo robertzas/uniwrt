@@ -51,13 +51,87 @@ describe("LiveSocket", () => {
     socket.close();
   });
 
-  it("asks again for the snapshot when a second handler joins a topic", () => {
+  it("replays the cached snapshot and deltas when a second handler joins a topic", () => {
     const socket = new LiveSocket({ url: "ws://test", schedule: (f) => f() });
-    socket.subscribe("node:1", () => {});
+    const first: ServerMessage[] = [];
+    const second: ServerMessage[] = [];
+    socket.subscribe("node:1", (m) => first.push(m));
     const ws = FakeWebSocket.last;
     ws.open();
-    socket.subscribe("node:1", () => {});
+    ws.receive({ type: "node_snapshot", topic: "node:1", node: detail(facts(1)) });
+    ws.receive({
+      type: "node_delta",
+      topic: "node:1",
+      facts: { collected_at: 2, system: facts(2).system },
+      events: [],
+      roams: [],
+      removed: false,
+    });
+    socket.subscribe("node:1", (m) => second.push(m));
+    // No drop-and-readd resync: the joiner is caught up locally.
+    expect(ws.sent).toEqual([{ sub: ["node:1"] }]);
+    expect(second.map((m) => m.type)).toEqual(["node_snapshot", "node_delta"]);
+    expect(first).toHaveLength(2);
+    socket.close();
+  });
+
+  it("sends a removal immediately so an unsubscribe and resubscribe in one tick resyncs", async () => {
+    const socket = new LiveSocket({ url: "ws://test", schedule: (f) => f() });
+    const off = socket.subscribe("node:1", () => {});
+    const ws = FakeWebSocket.last;
+    ws.open();
+    ws.receive({ type: "node_snapshot", topic: "node:1", node: detail(facts(1)) });
+    off();
+    const got: ServerMessage[] = [];
+    socket.subscribe("node:1", (m) => got.push(m));
+    await tick();
     expect(ws.sent).toEqual([{ sub: ["node:1"] }, { sub: [] }, { sub: ["node:1"] }]);
+    // The old cached snapshot belonged to the released topic; the hub will send a new one.
+    expect(got).toHaveLength(0);
+    socket.close();
+  });
+
+  it("surfaces connection and topic errors instead of dropping them", () => {
+    const errors: { topic: string | null; message: string }[] = [];
+    const socket = new LiveSocket({
+      url: "ws://test",
+      schedule: (f) => f(),
+      onError: (error) => errors.push(error),
+    });
+    const ws = FakeWebSocket.last;
+    ws.open();
+    ws.receive({ type: "error", topic: null, message: "bad message" });
+    flush();
+    expect(socket.lastError()).toEqual({ topic: null, message: "bad message" });
+    ws.receive({ type: "error", topic: "node:9", message: "no such node" });
+    flush();
+    expect(errors).toHaveLength(2);
+    expect(socket.lastError()).toEqual({ topic: "node:9", message: "no such node" });
+    socket.clearError();
+    flush();
+    expect(socket.lastError()).toBeNull();
+    socket.close();
+  });
+
+  it("enforces the hub's 32-topic cap client-side and reports the refusal", async () => {
+    const errors: { topic: string | null; message: string }[] = [];
+    const socket = new LiveSocket({
+      url: "ws://test",
+      schedule: (f) => f(),
+      onError: (error) => errors.push(error),
+    });
+    const ws = FakeWebSocket.last;
+    ws.open();
+    for (let i = 0; i < 32; i++) socket.subscribe(`topic:${i}`, () => {});
+    await tick();
+    expect(ws.sent.at(-1)).toEqual({ sub: Array.from({ length: 32 }, (_, i) => `topic:${i}`) });
+    const off = socket.subscribe("topic:32", () => {});
+    off();
+    await tick();
+    expect(errors).toEqual([
+      { topic: "topic:32", message: "At most 32 live topics can be open at once." },
+    ]);
+    expect(ws.sent.at(-1)).toEqual({ sub: Array.from({ length: 32 }, (_, i) => `topic:${i}`) });
     socket.close();
   });
 

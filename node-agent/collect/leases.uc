@@ -7,6 +7,7 @@
 import * as fs from "fs";
 import * as uci from "uci";
 import * as bus from "../bus.uc";
+import { budget_left } from "../util.uc";
 
 const DEFAULT_LEASEFILE = "/tmp/dhcp.leases";
 const MAX_BYTES = 4194304;
@@ -22,6 +23,10 @@ function collect() {
 	});
 	let odhcpd = {};
 	for (let method in ["ipv4leases", "ipv6leases"]) {
+		if (!budget_left()) {
+			odhcpd[method] = null;
+			continue;
+		}
 		let r = bus.call("dhcp", method);
 		odhcpd[method] = r.code ? null : r.ok;
 	}

@@ -134,6 +134,78 @@ pub(crate) struct ServeArgs {
         default_value = "info"
     )]
     pub(crate) log: String,
+    /// Days of logs kept (before the byte cap also prunes them).
+    #[arg(
+        long,
+        env = "UNIWRT_LOG_RETENTION_DAYS",
+        value_name = "DAYS",
+        default_value_t = 14,
+        value_parser = clap::value_parser!(u32).range(1..=3650)
+    )]
+    pub(crate) log_retention_days: u32,
+    /// Estimated byte cap of stored logs, for example `1GiB`.
+    #[arg(
+        long,
+        env = "UNIWRT_LOG_MAX_BYTES",
+        value_name = "BYTES",
+        default_value = "1GiB",
+        value_parser = parse_bytes
+    )]
+    pub(crate) log_max_bytes: u64,
+    /// Days of events kept (also limited by `--event-max-events`).
+    #[arg(
+        long,
+        env = "UNIWRT_EVENT_RETENTION_DAYS",
+        value_name = "DAYS",
+        default_value_t = 60,
+        value_parser = clap::value_parser!(u32).range(1..=3650)
+    )]
+    pub(crate) event_retention_days: u32,
+    /// Most events kept.
+    #[arg(
+        long,
+        env = "UNIWRT_EVENT_MAX_EVENTS",
+        value_name = "N",
+        default_value_t = 200_000,
+        value_parser = clap::value_parser!(u64).range(100..=100_000_000)
+    )]
+    pub(crate) event_max_events: u64,
+    /// Hours of raw metric windows kept.
+    #[arg(
+        long,
+        env = "UNIWRT_METRICS_RAW_HOURS",
+        value_name = "HOURS",
+        default_value_t = 48,
+        value_parser = clap::value_parser!(u32).range(1..=8_760)
+    )]
+    pub(crate) metrics_raw_hours: u32,
+    /// Days of minute-resolution metric rollups kept.
+    #[arg(
+        long,
+        env = "UNIWRT_METRICS_MINUTE_DAYS",
+        value_name = "DAYS",
+        default_value_t = 14,
+        value_parser = clap::value_parser!(u32).range(1..=3650)
+    )]
+    pub(crate) metrics_minute_days: u32,
+    /// Days of hourly metric rollups kept.
+    #[arg(
+        long,
+        env = "UNIWRT_METRICS_HOUR_DAYS",
+        value_name = "DAYS",
+        default_value_t = 400,
+        value_parser = clap::value_parser!(u32).range(1..=36_500)
+    )]
+    pub(crate) metrics_hour_days: u32,
+    /// Days a client record or session is kept after it was last seen.
+    #[arg(
+        long,
+        env = "UNIWRT_CLIENT_RETENTION_DAYS",
+        value_name = "DAYS",
+        default_value_t = 30,
+        value_parser = clap::value_parser!(u32).range(1..=3650)
+    )]
+    pub(crate) client_retention_days: u32,
     /// Sample the CPU from start to exit and write a flamegraph (SVG) to FILE: builds with the
     /// `profiling` feature only (`just profile serve`, D-149).
     #[cfg(feature = "profiling")]
@@ -209,6 +281,31 @@ fn parse_syslog_listen(value: &str) -> Result<SyslogListen, String> {
         .parse()
         .map(SyslogListen::On)
         .map_err(|_| format!("{value:?} is not ADDR:PORT or off"))
+}
+
+/// Bytes with an optional binary suffix: `1048576`, `512KiB`, `1GiB` (also `K`, `M`, `G`).
+fn parse_bytes(value: &str) -> Result<u64, String> {
+    let text = value.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (digits, unit) = text.split_at(split);
+    if digits.is_empty() {
+        return Err(format!("{value:?} is not a byte size"));
+    }
+    let bytes: u64 = digits
+        .parse()
+        .map_err(|_| format!("{value:?} is not a byte size"))?;
+    let multiplier = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "ki" | "kib" => 1 << 10,
+        "m" | "mb" | "mi" | "mib" => 1 << 20,
+        "g" | "gb" | "gi" | "gib" => 1 << 30,
+        _ => return Err(format!("{value:?} has an unknown size suffix")),
+    };
+    bytes
+        .checked_mul(multiplier)
+        .ok_or_else(|| format!("{value:?} is too large"))
 }
 
 #[derive(Debug, Args)]
@@ -422,6 +519,63 @@ mod tests {
             cli.serve.backup_dir.as_deref().and_then(|p| p.to_str()),
             Some("/mnt/nas")
         );
+    }
+
+    #[test]
+    fn retention_flags_and_byte_sizes_parse() {
+        use super::parse_bytes;
+
+        assert_eq!(parse_bytes("1024").unwrap(), 1024);
+        assert_eq!(parse_bytes("1GiB").unwrap(), 1 << 30);
+        assert_eq!(parse_bytes("512MiB").unwrap(), 512 << 20);
+        assert_eq!(parse_bytes("64k").unwrap(), 64 << 10);
+        for bad in ["", "GiB", "1XB", "1.5GiB"] {
+            assert!(parse_bytes(bad).is_err(), "{bad:?}");
+        }
+        let cli = Cli::try_parse_from([
+            "uniwrt",
+            "serve",
+            "--log-retention-days",
+            "3",
+            "--log-max-bytes",
+            "256MiB",
+            "--event-retention-days",
+            "14",
+            "--event-max-events",
+            "50000",
+            "--metrics-raw-hours",
+            "24",
+            "--metrics-minute-days",
+            "7",
+            "--metrics-hour-days",
+            "90",
+            "--client-retention-days",
+            "14",
+        ])
+        .unwrap();
+        let Some(Command::Serve(args)) = cli.command else {
+            panic!("expected serve");
+        };
+        assert_eq!(args.log_retention_days, 3);
+        assert_eq!(args.log_max_bytes, 256 << 20);
+        assert_eq!(args.event_retention_days, 14);
+        assert_eq!(args.event_max_events, 50_000);
+        assert_eq!(args.metrics_raw_hours, 24);
+        assert_eq!(args.metrics_minute_days, 7);
+        assert_eq!(args.metrics_hour_days, 90);
+        assert_eq!(args.client_retention_days, 14);
+        assert!(Cli::try_parse_from(["uniwrt", "--log-retention-days", "0"]).is_err());
+        assert!(Cli::try_parse_from(["uniwrt", "--event-max-events", "1"]).is_err());
+        assert!(Cli::try_parse_from(["uniwrt", "--log-max-bytes", "1XB"]).is_err());
+        let defaults = Cli::try_parse_from(["uniwrt"]).unwrap().serve;
+        assert_eq!(defaults.log_retention_days, 14);
+        assert_eq!(defaults.log_max_bytes, 1 << 30);
+        assert_eq!(defaults.event_retention_days, 60);
+        assert_eq!(defaults.event_max_events, 200_000);
+        assert_eq!(defaults.metrics_raw_hours, 48);
+        assert_eq!(defaults.metrics_minute_days, 14);
+        assert_eq!(defaults.metrics_hour_days, 400);
+        assert_eq!(defaults.client_retention_days, 30);
     }
 
     #[test]

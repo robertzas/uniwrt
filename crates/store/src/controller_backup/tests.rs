@@ -50,7 +50,8 @@ async fn a_backup_holds_the_database_and_key_and_unpacks_whole() {
     assert!(!backups.running());
 
     let out = tempfile::tempdir().unwrap();
-    let manifest = unpack(fs::File::open(&file).unwrap(), PASS, out.path()).unwrap();
+    let (manifest, unpacked_key) =
+        unpack(fs::File::open(&file).unwrap(), PASS, out.path()).unwrap();
     assert_eq!(
         (manifest.version.as_str(), manifest.taken_at),
         ("1.2.3", testing::START)
@@ -59,14 +60,15 @@ async fn a_backup_holds_the_database_and_key_and_unpacks_whole() {
         manifest.schema,
         i64::try_from(crate::migrate::latest()).unwrap()
     );
-    let text = fs::read_to_string(out.path().join(MASTER_KEY)).unwrap();
-    assert_eq!(text.trim(), key.to_text().as_str());
+    assert!(
+        !out.path().join(MASTER_KEY).exists(),
+        "no plaintext key file"
+    );
+    assert_eq!(unpacked_key.to_text().as_str(), key.to_text().as_str());
     let restored = Store::open(out.path().join(DATABASE), Arc::new(SystemClock))
         .await
         .unwrap();
-    let vault = Vault::open(&restored, &MasterKey::parse(&text).unwrap())
-        .await
-        .unwrap();
+    let vault = Vault::open(&restored, &unpacked_key).await.unwrap();
     assert_eq!(
         vault.secret("a").await.unwrap().as_deref(),
         Some(&b"one".to_vec())
@@ -79,6 +81,20 @@ async fn a_backup_holds_the_database_and_key_and_unpacks_whole() {
     let mut cut = fs::read(&file).unwrap();
     cut.truncate(cut.len() - 20);
     assert!(unpack(cut.as_slice(), PASS, out.path()).is_err());
+}
+
+#[tokio::test]
+async fn backups_taken_in_the_same_second_get_distinct_names() {
+    let (dir, store, _clock) = testing::open().await;
+    let (key, _vault) = vault_with_a_secret(&store).await;
+    let backups = ControllerBackups::new(dir.path().join("b"), None).with_work_factor(4);
+    let first = backups.take(&store, &key, PASS, "1").await.unwrap();
+    let second = backups.take(&store, &key, PASS, "1").await.unwrap();
+    assert_ne!(first.backup.name, second.backup.name);
+    assert!(second.backup.name.contains("Z-2"));
+    assert_eq!(backups.list().await.unwrap().len(), 2);
+    assert!(backups.file(&first.backup.name).unwrap().is_file());
+    assert!(backups.file(&second.backup.name).unwrap().is_file());
 }
 
 #[tokio::test]
@@ -143,6 +159,27 @@ async fn a_restore_is_staged_from_an_upload_once_its_passphrase_opens_it() {
     assert_eq!(staged.manifest, manifest);
     assert_eq!(staged.key.to_text(), key.to_text());
     assert!(staged.dir.join(DATABASE).is_file());
+    // No plaintext backup key beside the staged database; it is sealed under the host key.
+    assert!(!staged.dir.join(MASTER_KEY).exists());
+    let sealed = staged.dir.join("master.key.sealed");
+    assert!(sealed.is_file());
+    let sealed_text = fs::read(&sealed).unwrap();
+    assert!(
+        !sealed_text
+            .windows(key.to_text().len())
+            .any(|window| window == key.to_text().as_bytes())
+    );
+    // A restore staged by an older uniwrt (plaintext master.key) is migrated when read.
+    fs::remove_file(&sealed).unwrap();
+    fs::write(
+        staged.dir.join(MASTER_KEY),
+        format!("{}\n", key.to_text().as_str()),
+    )
+    .unwrap();
+    let migrated = staging.ready().unwrap().unwrap();
+    assert_eq!(migrated.key.to_text(), key.to_text());
+    assert!(!staged.dir.join(MASTER_KEY).exists());
+    assert!(sealed.is_file());
 
     staging.discard().await;
     assert_eq!(staging.state().await, RestoreState::None);

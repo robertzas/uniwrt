@@ -2,7 +2,8 @@
 import type { HeaderInput } from "./HeaderInput";
 
 /**
- * Secrets to change: one left out is kept, `null` removes it, a value replaces it.
+ * Secrets to change: one left out is kept, `null` removes it, a value replaces it. Not `Debug`:
+ * it carries secret values.
  */
 export type SecretsInput = { url?: string | null, token?: string | null, password?: string | null, 
 /**

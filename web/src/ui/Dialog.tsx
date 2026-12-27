@@ -18,6 +18,11 @@ export interface DialogProps {
   /** `wide` fits lists and tables (64 rem), `lg` two-column forms (42 rem); `md` (32 rem) by default. */
   size?: "md" | "lg" | "wide";
   class?: string;
+  /**
+   * Called when the dialog is asked to close (Escape, the close button, a click outside). Return
+   * false to keep it open, e.g. while a form has unsaved edits; retrying asks again.
+   */
+  confirmClose?: () => boolean;
 }
 
 const overlay =
@@ -31,8 +36,12 @@ const overlay =
  */
 export function Dialog(props: DialogProps) {
   const focus = createFocusReturn();
+  const requestChange = (open: boolean) => {
+    if (!open && props.confirmClose && !props.confirmClose()) return;
+    props.onOpenChange(open);
+  };
   return (
-    <KDialog.Root open={props.open} onOpenChange={props.onOpenChange}>
+    <KDialog.Root open={props.open} onOpenChange={requestChange}>
       <KDialog.Portal>
         <KDialog.Overlay class={overlay} />
         <div class="fixed inset-0 z-50 flex items-start justify-center overflow-hidden px-4 pt-[12vh] pb-[6vh] max-md:items-end max-md:px-0 max-md:pt-3 max-md:pb-0">
@@ -64,8 +73,12 @@ export interface DrawerProps extends DialogProps {
 export function Drawer(props: DrawerProps) {
   const left = () => props.side === "left";
   const focus = createFocusReturn();
+  const requestChange = (open: boolean) => {
+    if (!open && props.confirmClose && !props.confirmClose()) return;
+    props.onOpenChange(open);
+  };
   return (
-    <KDialog.Root open={props.open} onOpenChange={props.onOpenChange}>
+    <KDialog.Root open={props.open} onOpenChange={requestChange}>
       <KDialog.Portal>
         <KDialog.Overlay class={overlay} />
         <KDialog.Content

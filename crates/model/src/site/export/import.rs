@@ -18,6 +18,7 @@ use crate::{
         SecretRef, SiteConfig, check_secret,
         diff::{Change, diff},
         migrate::upgrade,
+        refs::remap_node_refs,
         validate::{Issue, Severity, validate},
     },
 };
@@ -105,6 +106,10 @@ pub struct SiteImport {
     /// are given for them ([`fill_secret`]).
     pub rejected: Vec<Issue>,
     pub preview: SiteImportPreview,
+    /// The latest revision the preview compares with, to refresh it in [`fill_secret`].
+    base: SiteConfig,
+    /// The adopted nodes the imported document is checked against.
+    adopted: BTreeSet<NodeId>,
 }
 
 /// The latest revision: its document, and the values of its secrets by path (only those an
@@ -130,12 +135,10 @@ pub fn import(
         .unwrap_or(0);
     let opened = values.is_some();
     let mut site = upgrade(file.config)?;
+    let base = head.config.clone();
     let (nodes, map) = match_nodes(&file.nodes, adopted)?;
-    // Node ids of the file become the adopted nodes'; the unmatched nodes' entries go.
-    site.nodes.retain(|entry| map.contains_key(&entry.node));
-    for entry in &mut site.nodes {
-        entry.node = map[&entry.node];
-    }
+    // Node ids of the file become the adopted nodes'; unmatched nodes' entries go.
+    remap_node_refs(&mut site, |node| map.get(&node).copied());
     let values: BTreeMap<String, Zeroizing<String>> = values
         .unwrap_or_default()
         .into_iter()
@@ -195,6 +198,8 @@ pub fn import(
         values: sealed,
         rejected,
         preview,
+        base,
+        adopted: ids,
     })
 }
 
@@ -227,7 +232,28 @@ pub fn fill_secret(
             source: SecretSource::File,
         });
     }
+    refresh_preview(import);
     Ok(())
+}
+
+/// Recomputes the preview's issues and changes after a value was filled in.
+fn refresh_preview(import: &mut SiteImport) {
+    let mut checked = import.site.clone();
+    for secret in import
+        .preview
+        .secrets
+        .iter()
+        .filter(|secret| secret.source == SecretSource::Generated)
+    {
+        let made = placeholder(&checked, &import.values);
+        if let Some(slot) = checked.secret_mut(&secret.path) {
+            *slot = Some(made);
+        }
+    }
+    let mut issues = import.rejected.clone();
+    issues.extend(validate(&checked, &import.adopted));
+    import.preview.issues = issues;
+    import.preview.changes = diff(&import.base, &import.site);
 }
 
 /// The file's nodes matched to the adopted ones by MAC, and the map of their ids.

@@ -61,7 +61,7 @@ const WORK_FACTOR: u8 = if cfg!(test) {
 };
 
 /// An export with the secrets.
-#[derive(Debug, Deserialize, TS)]
+#[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct SiteExportBody {
@@ -69,7 +69,7 @@ pub struct SiteExportBody {
 }
 
 /// A file to import, and the passphrase of its secrets.
-#[derive(Debug, Deserialize, TS)]
+#[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct SiteImportBody {
@@ -81,7 +81,7 @@ pub struct SiteImportBody {
     pub passphrase: Option<String>,
 }
 
-#[derive(Debug, Deserialize, TS)]
+#[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct SiteImportAccept {

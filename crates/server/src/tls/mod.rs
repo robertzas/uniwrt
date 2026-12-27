@@ -3,8 +3,9 @@
 //!
 //! [`start`] loads both from the vault, making the CA on the first run and reissuing the leaf
 //! when its names, its CA or its expiry call for it; [`Tls`] serves the current leaf to rustls
-//! and describes it to the API; [`Renewer`] checks once a day and swaps in a new leaf, so no
-//! restart is needed.
+//! and describes it to the API; [`Renewer`] notices wall-clock jumps within
+//! [`CHECK_EVERY`] and fully checks the leaf once a day, swapping in a new leaf when needed, so
+//! no restart is needed.
 
 mod issue;
 pub(crate) mod listener;
@@ -27,6 +28,7 @@ use rustls::{
     sign::CertifiedKey,
 };
 use serde::Serialize;
+use tokio::sync::watch;
 use tracing::{info, warn};
 use uniwrt_api::{Certificate, TlsInfo};
 use uniwrt_core::Clock;
@@ -38,7 +40,13 @@ use names::{Host, Names, Permitted, TlsName};
 
 const CA_SECRET: &str = "tls/ca";
 const LEAF_SECRET: &str = "tls/leaf";
-const CHECK_EVERY: Duration = Duration::from_hours(24);
+/// How often the renewer wakes to notice a wall-clock jump.
+pub(super) const CHECK_EVERY: Duration = Duration::from_mins(5);
+/// A full check runs at least this often even without a jump.
+const FULL_CHECK_EVERY: Duration = Duration::from_hours(24);
+/// A wall-clock step larger than this triggers an immediate check (a router getting NTP after
+/// booting at 1970, for example, must not wait a day to reissue its leaf).
+const CLOCK_JUMP: Duration = Duration::from_hours(1);
 
 /// What the HTTPS listener serves now. Clones share it.
 #[derive(Clone)]
@@ -55,7 +63,8 @@ struct Current {
     info: TlsInfo,
 }
 
-/// Renews the leaf while the controller runs; see [`Renewer::run`].
+/// Renews the leaf while the controller runs; see [`Renewer::run_until`].
+#[derive(Clone)]
 pub(crate) struct Renewer {
     tls: Tls,
     vault: Vault,
@@ -162,13 +171,54 @@ impl fmt::Debug for Tls {
     }
 }
 
+/// Watches the wall clock between renewer ticks: a big step (in either direction) or a full day
+/// elapsed means check now.
+#[derive(Debug)]
+pub(super) struct ClockWatch {
+    last_now: uniwrt_core::Timestamp,
+    since_check: Duration,
+}
+
+impl ClockWatch {
+    pub(super) fn new(now: uniwrt_core::Timestamp) -> Self {
+        Self {
+            last_now: now,
+            since_check: Duration::ZERO,
+        }
+    }
+
+    pub(super) fn due(&mut self, now: uniwrt_core::Timestamp, elapsed: Duration) -> bool {
+        self.since_check = self.since_check.saturating_add(elapsed);
+        let step = i128::from(now.as_unix_ms()) - i128::from(self.last_now.as_unix_ms());
+        self.last_now = now;
+        let jump = CLOCK_JUMP.as_millis();
+        let jumped = step.unsigned_abs() > jump;
+        let full = self.since_check >= FULL_CHECK_EVERY;
+        if jumped || full {
+            self.since_check = Duration::ZERO;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 impl Renewer {
-    /// Checks the leaf once a day for as long as it runs; abort the task to stop it.
-    pub(crate) async fn run(self) {
+    /// Wakes every [`CHECK_EVERY`] and checks the leaf on a wall-clock jump or once a day; runs
+    /// until `stopped` turns true.
+    pub(crate) async fn run_until(self, mut stopped: watch::Receiver<bool>) {
+        let mut watch = ClockWatch::new(self.clock.now());
         loop {
-            tokio::time::sleep(CHECK_EVERY).await;
-            if let Err(err) = self.check().await {
-                warn!("cannot renew the HTTPS certificate: {err:#}");
+            tokio::select! {
+                () = tokio::time::sleep(CHECK_EVERY) => {
+                    let now = self.clock.now();
+                    if watch.due(now, CHECK_EVERY)
+                        && let Err(err) = self.check().await
+                    {
+                        warn!("cannot renew the HTTPS certificate: {err:#}");
+                    }
+                }
+                () = crate::supervisor::wait_stopped(&mut stopped) => return,
             }
         }
     }

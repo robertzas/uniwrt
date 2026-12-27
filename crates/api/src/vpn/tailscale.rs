@@ -53,8 +53,8 @@ pub struct TailscaleStatus {
     pub unapproved_routes: Vec<String>,
 }
 
-/// A login started.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+/// A login started. Not `Debug`: the login URL grants access to the tailnet.
+#[derive(Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export)]
 pub struct TailscaleLogin {
     /// The daemon's state afterwards.

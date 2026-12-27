@@ -112,7 +112,15 @@ pub(crate) async fn apply_staged(data_dir: &Path, key: &KeyFile<'_>) -> anyhow::
         let store = Store::open(&database, Arc::new(SystemClock))
             .await
             .context("cannot open the restored database")?;
-        let rekeyed = async { Vault::open(&store, &staged.key).await?.rekey(host).await }.await;
+        // The rekey is one transaction: either the vault still opens with the backup's key, or
+        // the previous start rekeyed it and stopped before cleaning up (so try the host's key).
+        let rekeyed = match Vault::open(&store, &staged.key).await {
+            Ok(vault) => vault.rekey(host).await.map(|_| ()),
+            Err(uniwrt_store::Error::WrongMasterKey { .. }) => {
+                Vault::open(&store, host).await.map(|_| ())
+            }
+            Err(err) => Err(err),
+        };
         store.close().await;
         rekeyed.context("cannot reseal the restored vault under this host's master key")?;
     }
@@ -167,3 +175,7 @@ fn move_if_there(from: &Path, to: &PathBuf) -> io::Result<()> {
 #[cfg(test)]
 #[path = "restore_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "restore_regression_tests.rs"]
+mod regression_tests;

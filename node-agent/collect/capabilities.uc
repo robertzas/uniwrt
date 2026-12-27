@@ -4,7 +4,7 @@
 
 import * as fs from "fs";
 import { status } from "../exec.uc";
-import { readjson } from "../util.uc";
+import { read, readjson, budget_left, budget_timeout } from "../util.uc";
 
 // Package managers, by the path of their binary.
 const PACKAGE_MANAGERS = { apk: "/usr/bin/apk", opkg: "/bin/opkg" };
@@ -31,9 +31,13 @@ function features(binary, names) {
 	if (!fs.access(binary, "x"))
 		return null;
 	let found = [];
-	for (let name in names)
-		if (status([binary, `-v${name}`], 2000) == 0)
+	for (let name in names) {
+		let timeout_ms = budget_timeout(2000);
+		if (!timeout_ms)
+			break;
+		if (status([binary, `-v${name}`], timeout_ms) == 0)
 			push(found, name);
+	}
 	return found;
 }
 
@@ -41,7 +45,18 @@ function features(binary, names) {
 // basic one) knows the `wnm_sleep_mode` option, and netifd writes it as asked, so a hostapd
 // without it would refuse the whole BSS. The binary names its options (D-085).
 function wnm(binary) {
-	return status(["grep", "-qF", "wnm_sleep_mode", binary], 5000) == 0;
+	let timeout_ms = budget_timeout(5000);
+	return timeout_ms > 0 && status(["grep", "-qF", "wnm_sleep_mode", binary], timeout_ms) == 0;
+}
+
+// DSA user ports have DEVTYPE=dsa in their uevent; the old globbed `dsa` attribute never existed.
+function dsa(root) {
+	root ??= "/sys/class/net";
+	for (let path in fs.glob(`${root}/*/uevent`) ?? [])
+		for (let line in split(read(path) ?? "", "\n"))
+			if (line == "DEVTYPE=dsa")
+				return true;
+	return false;
 }
 
 function hostapd() {
@@ -53,6 +68,9 @@ function hostapd() {
 
 function collect() {
 	let package_managers = [];
+	// A set started right at the end of the budget does no work rather than overrunning it.
+	if (!budget_left())
+		die("the collect budget ran out");
 	for (let name, path in PACKAGE_MANAGERS)
 		if (fs.access(path, "x"))
 			push(package_managers, name);
@@ -69,8 +87,8 @@ function collect() {
 		hostapd: hostapd(),
 		wpa_supplicant: features("/usr/sbin/wpa_supplicant", SUPPLICANT),
 		swconfig: readjson("/etc/board.json")?.switch != null,
-		dsa: length(fs.glob("/sys/class/net/*/dsa") ?? []) > 0,
+		dsa: dsa(),
 	};
 }
 
-export { collect };
+export { collect, dsa };

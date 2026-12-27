@@ -10,7 +10,7 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json,
-    extract::{Path, State, rejection::JsonRejection},
+    extract::{State, rejection::JsonRejection},
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -23,7 +23,7 @@ use uniwrt_model::{
 };
 use uniwrt_store::{AuditRepo as _, ClientRepo as _, NodeRepo as _};
 
-use crate::{Api, ApiError, ApiResult, Client, CurrentUser, clients::parse_mac};
+use crate::{Api, ApiError, ApiResult, Client, CurrentUser, clients::parse_mac, extract::ApiPath};
 
 /// What `POST /api/v1/clients/{mac}/kick` asks.
 #[derive(Debug, Deserialize, TS)]
@@ -144,7 +144,7 @@ pub(crate) async fn kick(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    mac: Path<String>,
+    mac: ApiPath<String>,
     body: Result<Json<ClientKick>, JsonRejection>,
 ) -> ApiResult<Json<KickOutcome>> {
     let Json(body) = body?;
@@ -172,7 +172,7 @@ pub(crate) async fn wake(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    mac: Path<String>,
+    mac: ApiPath<String>,
 ) -> ApiResult<Json<WakeOutcome>> {
     admin(&user, "wake")?;
     let mac = parse_mac(&mac)?;
@@ -238,7 +238,7 @@ pub(crate) async fn block(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    mac: Path<String>,
+    mac: ApiPath<String>,
 ) -> ApiResult<Json<Arc<ClientView>>> {
     set_block(api, user, client, &mac, true).await
 }
@@ -247,7 +247,7 @@ pub(crate) async fn unblock(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    mac: Path<String>,
+    mac: ApiPath<String>,
 ) -> ApiResult<Json<Arc<ClientView>>> {
     set_block(api, user, client, &mac, false).await
 }

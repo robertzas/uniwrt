@@ -8,29 +8,40 @@
 //! - `GET /feeds/{*path}` ([`feed_files`]), without a session, on the HTTPS listener: what a
 //!   node's package manager fetches, a planned feed's index or a package it lists (plain text
 //!   404 for anything else, 502 when upstream can't give it now). Nodes check the feeds'
-//!   signatures, so the controller's certificate isn't checked by them.
+//!   signatures, so the controller's certificate isn't checked by them. Because it is
+//!   unauthenticated it only answers adopted nodes' addresses, rate-limits each client, and
+//!   bounds the mirror's package cache and remembered requests.
+
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs as _},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{Path, State},
+    extract::State,
     http::{StatusCode, header},
     response::{IntoResponse as _, Response},
 };
 use serde::Serialize;
-use tokio::io::AsyncReadExt as _;
+use tokio::{io::AsyncReadExt as _, time::Instant};
 use ts_rs::TS;
+use uniwrt_core::client_key;
 use uniwrt_engine::FeedMirrorError;
 use uniwrt_feeds::{ServeError, Served};
 use uniwrt_model::{
     feeds::{MirrorSettings, MirrorStatus},
     user::AuditAction,
 };
-use uniwrt_store::SettingsRepo as _;
+use uniwrt_store::{FactsRepo as _, NodeRepo as _, SettingsRepo as _};
 
 use crate::{
     Api, ApiError, ApiResult, Client, CurrentUser,
     alerts::{admin, audit},
+    extract::{ApiJson, ApiPath},
 };
 
 /// The mirror's settings, and what it holds.
@@ -68,7 +79,7 @@ pub(crate) async fn put_settings(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Json(settings): Json<MirrorSettings>,
+    ApiJson(settings): ApiJson<MirrorSettings>,
 ) -> ApiResult<Json<FeedsView>> {
     admin(&user, "change the feed mirror")?;
     let feeds = api.feeds()?;
@@ -111,15 +122,169 @@ pub(crate) fn routes() -> Router<Api> {
 }
 
 /// The nodes' route to the mirror, to serve at the root of the HTTPS listener.
+///
+/// It is unauthenticated (a node's package manager has no session), so it only answers clients
+/// whose address belongs to an adopted node (its management address or one of its interfaces'
+/// addresses), limits each client to [`FEED_RATE_LIMIT`] requests per [`RATE_WINDOW`], and the
+/// mirror itself bounds its package cache (LRU eviction) and remembered requested names.
 pub fn feed_files(api: Api) -> Router {
     Router::new()
         .route("/feeds/{*path}", axum::routing::get(serve))
-        .with_state(api)
+        .with_state(FeedState {
+            api,
+            gate: Arc::new(FeedGate::default()),
+        })
 }
 
-async fn serve(State(api): State<Api>, Path(path): Path<String>) -> Response {
+/// How many package requests one client may make in [`RATE_WINDOW`]. A package installation
+/// fetches its packages and their dependencies in a short burst, so the window is generous.
+const FEED_RATE_LIMIT: usize = 600;
+const RATE_WINDOW: Duration = Duration::from_mins(1);
+/// The most clients tracked by the limiter before the least recently active is dropped.
+const RATE_TRACKED: usize = 1024;
+/// How long an adopted node's addresses are cached before the store is read again.
+const ADDRESS_TTL: Duration = Duration::from_secs(10);
+/// The longest `/feeds/…` path served; a real feed file path is far shorter.
+const MAX_PATH: usize = 1024;
+
+#[derive(Clone)]
+struct FeedState {
+    api: Api,
+    gate: Arc<FeedGate>,
+}
+
+#[derive(Default)]
+struct FeedGate {
+    rate: Mutex<RateState>,
+    nodes: tokio::sync::Mutex<Option<(Instant, HashSet<IpAddr>)>>,
+}
+
+#[derive(Default)]
+struct RateState {
+    clients: HashMap<IpAddr, VecDeque<Instant>>,
+}
+
+impl FeedGate {
+    /// Counts one request from `ip`, or says how long to wait before trying again.
+    fn allow_request(&self, ip: IpAddr) -> Result<(), Duration> {
+        let now = Instant::now();
+        let key = client_key(ip);
+        let mut state = self.rate.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.clients.contains_key(&key) && state.clients.len() >= RATE_TRACKED {
+            let oldest = state
+                .clients
+                .iter()
+                .min_by_key(|(_, queue)| queue.back().copied())
+                .map(|(key, _)| *key);
+            if let Some(oldest) = oldest {
+                state.clients.remove(&oldest);
+            }
+        }
+        let queue = state.clients.entry(key).or_default();
+        while queue
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= RATE_WINDOW)
+        {
+            queue.pop_front();
+        }
+        if queue.len() >= FEED_RATE_LIMIT {
+            let wait = queue.front().map_or(RATE_WINDOW, |oldest| {
+                RATE_WINDOW.saturating_sub(now.duration_since(*oldest))
+            });
+            return Err(wait.max(Duration::from_millis(1)));
+        }
+        queue.push_back(now);
+        Ok(())
+    }
+
+    /// The addresses of the adopted nodes, cached for [`ADDRESS_TTL`].
+    async fn node_addresses(&self, api: &Api) -> Result<HashSet<IpAddr>, uniwrt_store::Error> {
+        let mut cached = self.nodes.lock().await;
+        if let Some((at, addresses)) = cached.as_ref()
+            && at.elapsed() < ADDRESS_TTL
+        {
+            return Ok(addresses.clone());
+        }
+        let addresses = load_node_addresses(api).await?;
+        *cached = Some((Instant::now(), addresses.clone()));
+        Ok(addresses)
+    }
+}
+
+async fn load_node_addresses(api: &Api) -> Result<HashSet<IpAddr>, uniwrt_store::Error> {
+    let store = api.store();
+    let mut addresses = HashSet::new();
+    addresses.insert(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    addresses.insert(IpAddr::V6(Ipv6Addr::LOCALHOST));
+    for node in store.nodes().await? {
+        let host = node.host.trim();
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            addresses.insert(ip.to_canonical());
+        } else if !host.is_empty() {
+            // A node adopted by hostname: resolve it briefly when the cache is refreshed.
+            let host = host.to_owned();
+            let resolve = tokio::task::spawn_blocking(move || {
+                (host.as_str(), 0u16)
+                    .to_socket_addrs()
+                    .map(Iterator::collect::<Vec<_>>)
+            });
+            if let Ok(Ok(Ok(found))) =
+                tokio::time::timeout(Duration::from_millis(500), resolve).await
+            {
+                for address in found {
+                    addresses.insert(address.ip().to_canonical());
+                }
+            }
+        }
+        if let Some(facts) = store.latest_facts(node.id).await? {
+            for interface in &facts.interfaces {
+                for net in &interface.ipv4 {
+                    addresses.insert(IpAddr::V4(net.addr()).to_canonical());
+                }
+                for net in &interface.ipv6 {
+                    addresses.insert(IpAddr::V6(net.addr()).to_canonical());
+                }
+            }
+        }
+    }
+    Ok(addresses)
+}
+
+async fn serve(
+    State(state): State<FeedState>,
+    client: Client,
+    ApiPath(path): ApiPath<String>,
+) -> Response {
     let text = |status: StatusCode, why: String| (status, format!("{why}\n")).into_response();
-    let Ok(feeds) = api.feeds() else {
+    if let Err(wait) = state.gate.allow_request(client.ip) {
+        let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, secs.to_string())],
+            "Too many feed requests; try again shortly\n",
+        )
+            .into_response();
+    }
+    if path.len() > MAX_PATH {
+        return text(StatusCode::NOT_FOUND, ServeError::NotFound.to_string());
+    }
+    let allowed = match state.gate.node_addresses(&state.api).await {
+        Ok(addresses) => addresses.contains(&client.ip.to_canonical()),
+        Err(err) => {
+            tracing::warn!(%err, "cannot read the adopted nodes' addresses for the feed mirror");
+            return text(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The controller cannot read its nodes; its log has the details".to_owned(),
+            );
+        }
+    };
+    if !allowed {
+        return text(
+            StatusCode::FORBIDDEN,
+            "The feed mirror serves adopted nodes only".to_owned(),
+        );
+    }
+    let Ok(feeds) = state.api.feeds() else {
         return text(StatusCode::NOT_FOUND, ServeError::NotFound.to_string());
     };
     match feeds.serve(&path).await {
@@ -148,3 +313,26 @@ async fn serve(State(api): State<Api>, Path(path): Path<String>) -> Response {
 #[cfg(test)]
 #[path = "feeds_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod gate_tests {
+    use std::{net::IpAddr, time::Duration};
+
+    use super::{FEED_RATE_LIMIT, FeedGate};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_is_rate_limited_and_recovers_after_the_window() {
+        let gate = FeedGate::default();
+        let ip: IpAddr = "192.168.1.20".parse().unwrap();
+        for _ in 0..FEED_RATE_LIMIT {
+            assert!(gate.allow_request(ip).is_ok());
+        }
+        assert!(gate.allow_request(ip).is_err());
+        assert!(
+            gate.allow_request("192.168.1.21".parse().unwrap()).is_ok(),
+            "another client is not limited"
+        );
+        tokio::time::advance(Duration::from_mins(1) + Duration::from_secs(1)).await;
+        assert!(gate.allow_request(ip).is_ok());
+    }
+}

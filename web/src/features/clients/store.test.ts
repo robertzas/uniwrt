@@ -56,11 +56,15 @@ describe("one client", () => {
       removed: true,
     });
     expect(state.missing).toBe(true);
+    expect(state.detail).toBeNull();
+    expect(state.ready).toBe(true);
   });
 
-  it("is missing when the hub refuses the topic", () => {
+  it("is missing when the hub refuses the topic, and clears any stale detail", () => {
     const state = emptyClientView();
+    applyClient(state, { type: "client_snapshot", topic: "client:x", client: detail() });
+    expect(state.detail).not.toBeNull();
     applyClient(state, { type: "error", topic: "client:x", message: "There is no client" });
-    expect(state).toMatchObject({ ready: true, missing: true });
+    expect(state).toMatchObject({ ready: true, missing: true, detail: null });
   });
 });

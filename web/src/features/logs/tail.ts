@@ -37,14 +37,16 @@ export function mergeRecords(
   current: readonly LogRecord[],
   incoming: readonly LogRecord[],
   bound?: LogRecord,
+  known?: Set<number>,
 ): LogRecord[] {
-  const known = new Set(current.map((record) => record.id));
+  const ids = known ?? new Set(current.map((record) => record.id));
   const fresh = incoming.filter(
-    (record) => !known.has(record.id) && (bound === undefined || compareRecords(record, bound) < 0),
+    (record) => !ids.has(record.id) && (bound === undefined || compareRecords(record, bound) < 0),
   );
   if (fresh.length === 0) return current as LogRecord[];
   const unique = [...new Map(fresh.map((record) => [record.id, record])).values()];
   unique.sort(compareRecords);
+  for (const record of unique) ids.add(record.id);
   const first = current[0];
   const last = unique.at(-1);
   // Arrivals are usually all newer than what is shown: no need to sort everything again.
@@ -98,6 +100,8 @@ interface Session {
   /** Arrivals before the first page came. */
   early: LogRecord[] | undefined;
   held: Map<number, LogRecord>;
+  /** The ids shown, kept in step with the records so arrivals need no Set rebuilt. */
+  ids: Set<number>;
   /** More arrived than were held: releasing reads the newest page again. */
   overflow: boolean;
   snapshots: number;
@@ -128,19 +132,23 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
   /** Shows entries: merged (or, after a gap, in place of what was shown), within the cap. */
   const show = (s: Session, incoming: readonly LogRecord[], gap = false) =>
     patch(s, (st) => {
-      if (gap) return { records: incoming.slice(0, MAX_RECORDS), next: cursorAt(incoming) };
+      if (gap) {
+        const records = incoming.slice(0, MAX_RECORDS);
+        s.ids = new Set(records.map((record) => record.id));
+        return { records, next: cursorAt(incoming) };
+      }
       const bound = st.next === null ? undefined : st.records.at(-1);
-      const merged = mergeRecords(st.records, incoming, bound);
+      const merged = mergeRecords(st.records, incoming, bound, s.ids);
       if (merged.length <= MAX_RECORDS) return { records: merged };
       const kept = merged.slice(0, MAX_RECORDS);
       const last = kept.at(-1);
+      if (kept !== merged) s.ids = new Set(kept.map((record) => record.id));
       return { records: kept, next: last ? cursorOf(last) : st.next };
     });
 
   const hold = (s: Session, incoming: readonly LogRecord[]) => {
-    const shown = new Set((current()?.records ?? []).map((record) => record.id));
     for (const record of incoming) {
-      if (shown.has(record.id) || s.held.has(record.id)) continue;
+      if (s.ids.has(record.id) || s.held.has(record.id)) continue;
       if (s.held.size >= MAX_HELD) s.overflow = true;
       else s.held.set(record.id, record);
     }
@@ -166,6 +174,7 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
       if (!again) {
         const early = s.early ?? [];
         s.early = undefined;
+        s.ids = new Set(page.records.map((record) => record.id));
         patch(s, () => ({ records: page.records, next: page.next, status: "ready" }));
         arrive(s, early);
         return;
@@ -212,6 +221,7 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
         admit: admitter(parsed.filter, window),
         early: [],
         held: new Map(),
+        ids: new Set(),
         overflow: false,
         snapshots: 0,
       };
@@ -263,7 +273,11 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
         (page) =>
           patch(s, (now) =>
             now.next === before
-              ? { records: mergeRecords(now.records, page.records), next: page.next, older: "idle" }
+              ? {
+                  records: mergeRecords(now.records, page.records, undefined, s.ids),
+                  next: page.next,
+                  older: "idle",
+                }
               : { older: "idle" },
           ),
         () => patch(s, () => ({ older: "failed" })),

@@ -9,7 +9,7 @@ import { createAppRouter } from "../../app/routes";
 import { Shell } from "../../app/Shell";
 import { blocklistsView } from "../../test/blocklists";
 import { client } from "../../test/clients";
-import { detail, facts, summary } from "../../test/fixtures";
+import { facts, summary } from "../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../test/providers";
 import { revisionMeta, siteView } from "../../test/site";
 
@@ -64,19 +64,19 @@ beforeEach(() => {
         return Response.json(siteView(head, (body as SiteSave).config));
       }
       if (url === "/api/v1/services/blocklists") return Response.json(blocklistsView());
-      if (url === "/api/v1/nodes/1") {
-        const gateway = detail(facts(1));
-        if (gateway.facts) {
-          gateway.facts.leases = ["192.168.1.100", "192.168.1.101", "192.168.1.20"].map((ip) => ({
+      if (url === "/api/v1/nodes/1/facts?sets=leases,services") {
+        return Response.json({
+          collected_at: 1,
+          leases: ["192.168.1.100", "192.168.1.101", "192.168.1.20"].map((ip) => ({
             ip,
             mac: null,
             hostname: null,
             client_id: null,
             device: null,
             expires_in_s: 600,
-          }));
-        }
-        return Response.json(gateway);
+          })),
+          services: facts(1).services,
+        });
       }
       if (url === "/api/v1/ipam/network?purpose=guest") return Response.json(GUEST);
       return Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" });

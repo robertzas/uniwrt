@@ -177,7 +177,7 @@ export function ImageTab(props: { open: boolean }) {
               onChange={setBuildRole}
             />
             <p class="flex gap-1.5 text-fg-subtle text-xs">
-              <Icon icon={ShieldCheck} class="mt-0.5 size-3.5 shrink-0 text-ok" />
+              <Icon icon={ShieldCheck} class="mt-0.5 size-3.5 shrink-0 text-ok-text" />
               {t.noSecrets}
             </p>
             <div>

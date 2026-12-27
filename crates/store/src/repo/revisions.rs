@@ -145,6 +145,43 @@ impl RevisionRepo for Store {
         })
         .await
     }
+
+    async fn prune_revisions(&self, keep: usize) -> Result<usize> {
+        let keep = i64::try_from(keep).unwrap_or(i64::MAX);
+        self.write(move |conn| {
+            let Some(cutoff) = conn
+                .query_row(
+                    "SELECT id FROM revisions ORDER BY id DESC LIMIT 1 OFFSET ?1",
+                    [keep],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?
+            else {
+                return Ok(0);
+            };
+            // Revisions a node still holds must stay (their foreign keys name them).
+            let pinned = "SELECT revision_id FROM node_applied
+                          UNION SELECT revision_id FROM node_config";
+            conn.prepare_cached(&format!(
+                "UPDATE revisions SET parent = NULL
+                 WHERE parent IN (SELECT id FROM revisions WHERE id <= ?1
+                                  AND id NOT IN ({pinned}))"
+            ))?
+            .execute([cutoff])?;
+            conn.prepare_cached(&format!(
+                "UPDATE revisions SET restored_from = NULL
+                 WHERE restored_from IN (SELECT id FROM revisions WHERE id <= ?1
+                                         AND id NOT IN ({pinned}))"
+            ))?
+            .execute([cutoff])?;
+            Ok(conn
+                .prepare_cached(&format!(
+                    "DELETE FROM revisions WHERE id <= ?1 AND id NOT IN ({pinned})"
+                ))?
+                .execute([cutoff])?)
+        })
+        .await
+    }
 }
 
 fn full<P: rusqlite::Params>(

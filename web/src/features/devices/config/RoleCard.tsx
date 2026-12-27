@@ -100,7 +100,7 @@ export function RoleCard(props: { node: Node; admin: boolean }) {
           />
           <Show when={chosen() !== props.node.role}>
             <p
-              class={["text-sm", blocked() ? "text-crit" : "text-fg-muted"]}
+              class={["text-sm", blocked() ? "text-crit-text" : "text-fg-muted"]}
               role={blocked() ? "alert" : undefined}
             >
               {blocked() ?? r.becomes[chosen()]}

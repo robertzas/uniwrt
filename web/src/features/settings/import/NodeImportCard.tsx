@@ -21,8 +21,8 @@ const STATE_TONES: Record<NodeImportState, Tone> = {
   unread: "warn",
 };
 const FATE_TONES: Record<SectionFate, string> = {
-  mapped: "text-ok",
-  raw: "text-info",
+  mapped: "text-ok-text",
+  raw: "text-info-text",
   dropped: "text-fg-subtle",
 };
 
@@ -39,7 +39,7 @@ function Notes(props: { title: string; tone: "crit" | "warn"; children: JSX.Elem
       <p class="flex items-center gap-2 font-medium text-fg">
         <Icon
           icon={props.tone === "crit" ? CircleAlert : TriangleAlert}
-          class={["size-4 shrink-0", props.tone === "crit" ? "text-crit" : "text-warn"]}
+          class={["size-4 shrink-0", props.tone === "crit" ? "text-crit-text" : "text-warn-text"]}
         />
         {props.title}
       </p>

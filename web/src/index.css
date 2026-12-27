@@ -91,6 +91,11 @@
       transition-duration: 0.01ms !important;
       /* biome-ignore lint/complexity/noImportantStyles: as above, for animations */
       animation-duration: 0.01ms !important;
+      /* Infinite spins and pulses must not loop under reduced motion. */
+      /* biome-ignore lint/complexity/noImportantStyles: as above, for the iteration count */
+      animation-iteration-count: 1 !important;
+      /* biome-ignore lint/complexity/noImportantStyles: as above, for smooth scrolling */
+      scroll-behavior: auto !important;
     }
   }
 }

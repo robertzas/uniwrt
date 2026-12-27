@@ -91,7 +91,7 @@ function Cell(props: {
         onInput={(event) => props.onInput(event.currentTarget.value)}
       />
       <Show when={props.error}>
-        <p class="mt-1 text-crit text-xs">{props.error}</p>
+        <p class="mt-1 text-crit-text text-xs">{props.error}</p>
       </Show>
     </div>
   );

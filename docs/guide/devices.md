@@ -242,8 +242,10 @@ Sets how the device follows the site's restart and LED schedules (set in Setting
 
 ### Backups
 
-Configuration backups kept on the controller, sealed: at adoption, weekly, before every apply or upgrade, and on request. Press **Back up now**, **Download** a backup, or **Restore** one. A restore is a transaction that rolls back unless the device is as healthy afterwards.
+Configuration backups kept on the controller, sealed: at adoption, weekly, before every apply or upgrade, and on request. They are `sysupgrade -b` archives of the device's configuration. Press **Back up now**, **Download** a backup, or **Restore** one. A restore is a transaction that rolls back unless the device is as healthy afterwards. Backing up and restoring aren't revisions of the site.
 
+- **What a restore changes:** only the `/etc/config` packages in the backup that differ from the device's go back, as one transaction that backs up the current configuration first. The archive's other files (passwords, host keys and scripts) are not restored: download the archive and run `sysupgrade -r` on the device for those.
+- **After a restore:** the device differs from the site's configuration until the next apply, which writes the site's back (the difference shows as drift).
 - Only admins back up, download and restore. Restoring needs management on.
 
 ### Replace or remove

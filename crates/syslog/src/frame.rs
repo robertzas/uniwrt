@@ -64,7 +64,8 @@ impl Framer {
     }
 
     /// The frame starting at `start` and where the next starts, when it is complete; an
-    /// oversized one is cut and the rest marked to skip.
+    /// oversized one is cut and the rest marked to skip. A counted frame whose length is not a
+    /// number falls back to delimited framing, so a malformed header never wedges the buffer.
     fn next_frame(&mut self, start: usize) -> Option<(Vec<u8>, usize)> {
         let rest = &self.buf[start..];
         // Delimiters between frames (`\r\n` endings, keep-alive newlines).
@@ -76,32 +77,46 @@ impl Framer {
             return Some((Vec::new(), start + blank));
         }
         let first = *rest.first()?;
-        if first.is_ascii_digit() {
-            let space = rest.iter().take(8).position(|&b| b == b' ');
-            let Some(space) = space else {
-                // Not a count after all: up to 7 digits and a space, or it is delimited.
-                return (rest.len() >= 8).then(|| self.delimited(start)).flatten();
-            };
-            let len: usize = std::str::from_utf8(&rest[..space]).ok()?.parse().ok()?;
-            let body = &rest[space + 1..];
-            if len > MAX_FRAME {
-                let have = body.len().min(MAX_FRAME);
-                if have < MAX_FRAME {
-                    return None;
-                }
-                let frame = body[..MAX_FRAME].to_vec();
-                let taken = body.len().min(len);
-                if taken < len {
-                    self.skip = Skip::Bytes(len - taken);
-                }
-                return Some((frame, start + space + 1 + taken));
-            }
-            if body.len() < len {
+        if !first.is_ascii_digit() {
+            return self.delimited(start);
+        }
+        let prefix = &rest[..rest.len().min(8)];
+        let Some(space) = prefix.iter().position(|&b| b == b' ') else {
+            // Not a count (yet): a delimiter among the first bytes, or eight digits without a
+            // space, means delimited framing; otherwise the header may still arrive.
+            let delimiter = prefix.iter().any(|&b| b == b'\n' || b == 0);
+            return (delimiter || rest.len() >= 8)
+                .then(|| self.delimited(start))
+                .flatten();
+        };
+        let Some(len) = std::str::from_utf8(&rest[..space])
+            .ok()
+            .and_then(|digits| digits.parse::<usize>().ok())
+        else {
+            return self.delimited(start);
+        };
+        let body = &rest[space + 1..];
+        if len > MAX_FRAME {
+            let have = body.len().min(MAX_FRAME);
+            if have < MAX_FRAME {
                 return None;
             }
-            return Some((body[..len].to_vec(), start + space + 1 + len));
+            let frame = body[..MAX_FRAME].to_vec();
+            let taken = body.len().min(len);
+            if taken < len {
+                self.skip = Skip::Bytes(len - taken);
+            }
+            return Some((frame, start + space + 1 + taken));
         }
-        self.delimited(start)
+        if body.len() < len {
+            return None;
+        }
+        Some((body[..len].to_vec(), start + space + 1 + len))
+    }
+
+    #[cfg(test)]
+    fn buffered(&self) -> usize {
+        self.buf.len()
     }
 
     fn delimited(&mut self, start: usize) -> Option<(Vec<u8>, usize)> {
@@ -141,6 +156,43 @@ mod tests {
         // Waiting for the rest.
         assert_eq!(frames(&[b"10 <13>"]), Vec::<Vec<u8>>::new());
         assert_eq!(frames(&[b"<13>no end yet"]), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn malformed_octet_counts_fall_back_to_delimited_framing() {
+        // A bad count must not retain the buffer forever: the line is framed up to its newline
+        // and the next line still arrives.
+        assert_eq!(
+            frames(&[b"12x foo\n<13>ok\n"]),
+            [b"12x foo".to_vec(), b"<13>ok".to_vec()]
+        );
+        // An overflowed count is malformed too.
+        assert_eq!(
+            frames(&[b"99999999999999999999999999999 <13>hi\n<13>next\n"]),
+            [
+                b"99999999999999999999999999999 <13>hi".to_vec(),
+                b"<13>next".to_vec()
+            ]
+        );
+        // A delimiter before the space means delimited framing, not a count.
+        assert_eq!(frames(&[b"1\n<13>a\n"]), [b"1".to_vec(), b"<13>a".to_vec()]);
+        // Eight digits without a space are not a count.
+        assert_eq!(
+            frames(&[b"12345678\n<13>a\n"]),
+            [b"12345678".to_vec(), b"<13>a".to_vec()]
+        );
+        // An oversized counted frame cut at MAX_FRAME still leaves the buffer bounded.
+        let mut counted = format!("{} ", MAX_FRAME * 10).into_bytes();
+        counted.extend(std::iter::repeat_n(b'x', MAX_FRAME * 10 + 100));
+        counted.extend_from_slice(b"\n<13>tail\n");
+        let mut framer = Framer::new();
+        let mut got = Vec::new();
+        for chunk in counted.chunks(1024) {
+            got.extend(framer.push(chunk));
+            assert!(framer.buffered() <= MAX_FRAME + 16);
+        }
+        assert_ne!(got.len(), 0);
+        assert_eq!(got[0].len(), MAX_FRAME);
     }
 
     #[test]

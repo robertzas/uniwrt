@@ -17,7 +17,7 @@ use uniwrt_store::{Store, UserRepo as _, Vault};
 use zeroize::Zeroizing;
 
 use crate::{
-    ApiError, BuildInfo, Certificate, FirstSite, PasswordCost, SETUP_WINDOW,
+    ApiError, BuildInfo, Certificate, FirstSite, HealthState, PasswordCost, SETUP_WINDOW,
     auth::{limit::LoginLimiter, password, password::Passwords, setup::Setup},
 };
 
@@ -72,6 +72,8 @@ pub struct ApiConfig {
     pub local_host: Option<uniwrt_jobs::LocalHost>,
     /// A new site's first revision instead of the defaults (demo mode's).
     pub first_site: Option<FirstSite>,
+    /// Readiness state shared with the server's monitors and supervisors.
+    pub health: HealthState,
     pub password_cost: PasswordCost,
     /// How long setup stays open after a start without users ([`SETUP_WINDOW`]).
     pub setup_window: Duration,
@@ -113,6 +115,7 @@ impl ApiConfig {
             diag: DiagConfig::default(),
             local_host: None,
             first_site: None,
+            health: HealthState::default(),
             password_cost: PasswordCost::default(),
             setup_window: SETUP_WINDOW,
         }
@@ -163,6 +166,8 @@ struct Inner {
     self_update: Option<crate::controller_update::Updater>,
     controller_backups: Option<crate::controller_backups::Backups>,
     local_host: Option<uniwrt_jobs::LocalHost>,
+    /// Readiness reported by the health route.
+    health: HealthState,
     vault: Option<Vault>,
     passwords: Passwords,
     limiter: LoginLimiter,
@@ -170,6 +175,8 @@ struct Inner {
     hellos: crate::ztp::hello::HelloLimiter,
     /// The one-liners (`ztp/one_liner.rs`).
     one_liners: crate::ztp::one_liner::OneLiners,
+    /// Writes in flight, so shutdown can drain them before closing the store and jobs.
+    writes: crate::finish::WriteTracker,
     setup: Setup,
     /// True once the server stops: the WS connections close.
     closing: watch::Sender<bool>,
@@ -205,6 +212,7 @@ impl Api {
                 limiter: LoginLimiter::default(),
                 hellos: crate::ztp::hello::HelloLimiter::default(),
                 one_liners: crate::ztp::one_liner::OneLiners::default(),
+                writes: crate::finish::WriteTracker::default(),
                 setup: Setup::new(has_users, config.setup_window),
                 store: config.store,
                 fleet: config.fleet,
@@ -233,6 +241,7 @@ impl Api {
                 images: config.images,
                 self_update: config.self_update,
                 local_host: config.local_host,
+                health: config.health,
                 controller_backups: config
                     .controller_backups
                     .map(crate::controller_backups::Backups::new),
@@ -276,6 +285,27 @@ impl Api {
     pub fn close_sockets(&self) {
         self.inner.closing.send_replace(true);
         self.inner.rollouts.stop();
+    }
+
+    /// Waits up to `timeout` for detached state-changing handlers to finish; true when none is
+    /// left in flight. The server calls this after its listeners drain and before it closes the
+    /// store and stops the jobs.
+    pub async fn drain_writes(&self, timeout: Duration) -> bool {
+        self.inner.writes.drain(timeout).await
+    }
+
+    /// The writes currently in flight (after their client may have gone).
+    pub fn writes_in_flight(&self) -> usize {
+        self.inner.writes.in_flight()
+    }
+
+    pub(crate) fn write_tracker(&self) -> crate::finish::WriteTracker {
+        self.inner.writes.clone()
+    }
+
+    /// Add to the [`Api`]'s readiness state from the health route.
+    pub fn health_state(&self) -> HealthState {
+        self.inner.health.clone()
     }
 
     pub(crate) fn store(&self) -> &Store {

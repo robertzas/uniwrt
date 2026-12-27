@@ -1,4 +1,3 @@
-import { useNavigate } from "@solidjs/router";
 import { Search, Users } from "lucide";
 import { createEffect, createMemo, createSignal, For, Show, useContext } from "solid-js";
 import type { Client } from "../../api/gen/Client";
@@ -7,13 +6,14 @@ import { scoreTone } from "../../lib/clients";
 import { NONE } from "../../lib/format";
 import { LiveContext } from "../../lib/live";
 import { SET_UP_WIFI, useNextSteps } from "../../lib/nextStep";
+import { createNow } from "../../lib/now";
 import { Badge } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { Icon } from "../../ui/Icon";
 import { Stat } from "../../ui/Stat";
 import { Table } from "../../ui/Table";
-import { clientColumns, createNow } from "./columns";
+import { clientColumns } from "./columns";
 import { type ClientRow, groupClients } from "./store";
 import * as strings from "./strings";
 
@@ -47,7 +47,6 @@ function matches(row: ClientRow, filter: Filter, words: readonly string[]): bool
 export function ClientsPage() {
   const live = useContext(LiveContext);
   const next = useNextSteps();
-  const navigate = useNavigate();
   const view = createClientsView(live);
   const now = createNow();
   const [query, setQuery] = createSignal("");
@@ -87,6 +86,7 @@ export function ClientsPage() {
         }
       >
         <div class="mx-auto flex max-w-7xl flex-col gap-4">
+          <h1 class="sr-only">{t.title}</h1>
           <Summary clients={view.clients} nodeName={nodeName} />
           <Card class="overflow-hidden">
             <CardHeader
@@ -139,7 +139,7 @@ export function ClientsPage() {
               columns={columns}
               rows={rows()}
               rowKey={(row) => row.client.mac}
-              onRowClick={(row) => navigate(`/clients/${row.client.mac}`)}
+              rowHref={(row) => `/clients/${row.client.mac}`}
               empty={t.noMatch}
             />
           </Card>

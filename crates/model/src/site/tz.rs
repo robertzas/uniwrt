@@ -60,6 +60,12 @@ pub fn daily_window(now: Timestamp, offset_s: i32, at_min: u16, len_min: u16) ->
     (into < i64::from(len_min)).then(|| (local_min - into).div_euclid(24 * 60))
 }
 
+/// The zone's offset from UTC at `at`, in seconds east, daylight saving time included; `None`
+/// when the POSIX TZ string doesn't parse.
+pub fn offset_s(posix: &str, at: Timestamp) -> Option<i32> {
+    offset_at(posix, at.as_unix_ms().div_euclid(1_000))
+}
+
 /// The zone's offset from UTC at `utc_s`, in seconds east.
 fn offset_at(posix: &str, utc_s: i64) -> Option<i32> {
     let (std, rest) = standard(posix)?;

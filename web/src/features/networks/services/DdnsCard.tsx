@@ -114,7 +114,7 @@ function Row(props: {
       </div>
       <For each={props.warnings}>
         {(warning) => (
-          <p class="flex items-center gap-2 text-warn text-xs">
+          <p class="flex items-center gap-2 text-warn-text text-xs">
             <Icon icon={TriangleAlert} class="size-3.5 shrink-0" />
             {warning}
           </p>

@@ -183,7 +183,7 @@ export function SectionEditor(props: {
                   />
                 </Show>
                 <Show when={errors()[i]}>
-                  {(why) => <span class="text-crit text-xs">{why()}</span>}
+                  {(why) => <span class="text-crit-text text-xs">{why()}</span>}
                 </Show>
               </div>
               <label

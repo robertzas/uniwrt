@@ -2,7 +2,7 @@
 import type { TailscaleState } from "./TailscaleState";
 
 /**
- * A login started.
+ * A login started. Not `Debug`: the login URL grants access to the tailnet.
  */
 export type TailscaleLogin = { 
 /**

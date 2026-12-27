@@ -375,6 +375,10 @@ async fn one_job_at_a_time_per_target_and_a_stop_interrupts_it() {
     assert!(matches!(err, Error::Busy { .. }), "{err:?}");
 
     setup.jobs.shutdown().await;
+    assert!(
+        !setup.jobs.shared.busy("10.0.0.2:22"),
+        "shutdown releases the targets of interrupted jobs"
+    );
     let stopped = setup.store.job(job.id).await.unwrap().unwrap();
     assert_eq!(stopped.state, JobState::Failed);
     assert_eq!(stopped.error.unwrap().code, JobErrorCode::Interrupted);

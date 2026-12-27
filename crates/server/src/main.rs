@@ -46,9 +46,12 @@ mod profiling;
 mod recollect;
 mod reset_admin;
 mod restore;
+mod retention;
 mod scheduled_backups;
 mod scheduled_reboots;
 mod serve;
+mod storage;
+mod supervisor;
 mod tls;
 mod ui;
 mod version;
@@ -76,6 +79,7 @@ fn main() -> ExitCode {
     // kernel without the prctl keeps the system's setting.
     let _ = rustix::thread::disable_transparent_huge_pages(true);
     private::restrict_new_files();
+    logging::install_panic_hook();
     let cli = Cli::parse();
     let result = match cli.command {
         None => launcher::run(cli.serve),

@@ -448,9 +448,9 @@ export function RouterStep(props: {
 }
 
 const TONES = {
-  ok: { box: "border-ok/40 bg-ok/10", icon: "text-ok" },
+  ok: { box: "border-ok/40 bg-ok/10", icon: "text-ok-text" },
   info: { box: "border-edge", icon: "text-fg-muted" },
-  warn: { box: "border-warn/40 bg-warn/10", icon: "text-warn" },
+  warn: { box: "border-warn/40 bg-warn/10", icon: "text-warn-text" },
 } as const;
 
 /** A titled note with its tone's icon. */

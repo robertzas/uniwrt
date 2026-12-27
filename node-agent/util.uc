@@ -61,4 +61,35 @@ function mono_ms() {
 	return t[0] * 1000 + int(t[1] / 1000000);
 }
 
-export { read, readjson, shvars, pick, now_ms, mono_ms };
+// The time budget of one collect round. It is cooperative: the sets that run commands or wait
+// on daemons cap their timeouts to what is left and skip optional work once it is gone (D-036:
+// sets run in the event loop, so a budget bounds how long one tick can hold it up).
+let budget_end = 0;
+
+function budget_start(ms) {
+	budget_end = mono_ms() + ms;
+}
+
+function budget_left() {
+	if (!budget_end)
+		return 1 << 30;
+	let left = budget_end - mono_ms();
+	return left > 0 ? left : 0;
+}
+
+// At most `ms` milliseconds, or 0 when the budget is spent.
+function budget_timeout(ms) {
+	let left = budget_left();
+	return left > 0 ? min(ms, left) : 0;
+}
+
+// Whole seconds for a shell watchdog, at most `seconds`, or 0 when the budget is spent.
+function budget_seconds(seconds) {
+	let ms = budget_timeout(seconds * 1000);
+	if (ms <= 0)
+		return 0;
+	let whole = int(ms / 1000);
+	return whole > 0 ? whole : 1;
+}
+
+export { read, readjson, shvars, pick, now_ms, mono_ms, budget_start, budget_left, budget_timeout, budget_seconds };

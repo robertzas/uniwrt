@@ -108,7 +108,7 @@ function FormError(props: { text: string | undefined }) {
           role="alert"
           class="mb-4 flex items-start gap-2 rounded-control border border-crit/40 bg-crit/10 px-3 py-2 text-fg text-sm"
         >
-          <Icon icon={LockKeyhole} class="mt-0.5 size-4 shrink-0 text-crit" />
+          <Icon icon={LockKeyhole} class="mt-0.5 size-4 shrink-0 text-crit-text" />
           {text()}
         </p>
       )}
@@ -134,7 +134,7 @@ function LoginForm(props: SignInProps) {
             role="status"
             class="mb-4 flex items-start gap-2 rounded-control border border-edge bg-raised px-3 py-2 text-sm"
           >
-            <Icon icon={Info} class="mt-0.5 size-4 shrink-0 text-info" />
+            <Icon icon={Info} class="mt-0.5 size-4 shrink-0 text-info-text" />
             {notice()}
           </p>
         )}

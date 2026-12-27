@@ -197,6 +197,19 @@ async fn flash(setup: &Setup, id: NodeId, dir: &tempfile::TempDir) -> Job {
         }) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        // The script has started; wait until the job has recorded the reboot step it now
+        // sits in, as the sleeping controller is stopped.
+        loop {
+            let job = setup.store.job(started.id).await.unwrap().unwrap();
+            if job
+                .steps
+                .iter()
+                .any(|step| step.name == StepName::Reboot && step.state == StepState::Running)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     })
     .await
     .unwrap_or_else(|_| panic!("the flash didn't start: {:#?}", setup.node.commands()));

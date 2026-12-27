@@ -70,14 +70,27 @@ pub use adoption::Adoption;
 pub use backups::{BackupRepo, Kept};
 pub use ztp::ZtpRepo;
 
+/// How many audit entries are kept by default; older ones are pruned at startup.
+pub const AUDIT_KEPT: usize = 10_000;
+/// How many site revisions are kept by default; older unreferenced ones are pruned at startup.
+pub const REVISIONS_KEPT: usize = 500;
+/// How many finished jobs are kept by default; older ones are pruned at startup.
+pub const JOBS_KEPT: usize = 1_000;
+
 use crate::{Result, SealedSecret};
 
 /// The revision each node holds (features/lifecycle.md, Render → diff → apply).
 pub trait ApplyRepo: Send + Sync {
     /// Records that `applied.nodes` hold `applied.revision` (those with `holds`; the others
     /// only their packages, D-081), and moves each whose address changed, all or nothing. A
-    /// node removed meanwhile is left out.
+    /// node removed meanwhile is left out. The package files are sealed at rest under the
+    /// vault's master key; storing them without an open vault fails clearly
+    /// ([`Error::VaultLocked`](crate::Error::VaultLocked)).
     fn record_applied(&self, applied: Applied) -> impl Future<Output = Result<()>> + Send;
+
+    /// Forgets that `node` holds a revision (used after a restore puts another configuration
+    /// on it); whether it held one.
+    fn clear_applied(&self, node: NodeId) -> impl Future<Output = Result<bool>> + Send;
 
     /// The revision each node holds, by node id.
     fn applied_revisions(&self) -> impl Future<Output = Result<Vec<AppliedRevision>>> + Send;
@@ -343,6 +356,11 @@ pub trait JobRepo: Send + Sync {
     /// [`interrupt_jobs`](Self::interrupt_jobs). A record this version can't read is cleared,
     /// so that its job is interrupted instead.
     fn resumable_jobs(&self) -> impl Future<Output = Result<Vec<(Job, JobResume)>>> + Send;
+
+    /// Deletes the oldest finished jobs beyond the newest `keep_finished` (bounded retention;
+    /// [`JOBS_KEPT`](crate::JOBS_KEPT) is the default). Running jobs and jobs whose speed test
+    /// is kept stay. Returns how many went.
+    fn prune_jobs(&self, keep_finished: usize) -> impl Future<Output = Result<usize>> + Send;
 }
 
 /// Rolling firmware upgrades (D-125), kept as history and resumed after a restart.
@@ -401,6 +419,11 @@ pub trait RevisionRepo: Send + Sync {
         new: NewRevision,
         secrets: Vec<SealedSecret>,
     ) -> impl Future<Output = Result<RevisionMeta>> + Send;
+
+    /// Deletes the oldest revisions beyond the newest `keep` (bounded retention;
+    /// [`REVISIONS_KEPT`](crate::REVISIONS_KEPT) is the default), keeping every revision a node
+    /// still holds, and breaking the deleted links to it. Returns how many went.
+    fn prune_revisions(&self, keep: usize) -> impl Future<Output = Result<usize>> + Send;
 }
 
 /// Controller users and their password hashes.
@@ -518,6 +541,10 @@ pub trait AuditRepo: Send + Sync {
 
     /// The latest `limit` entries, newest first.
     fn audit_log(&self, limit: usize) -> impl Future<Output = Result<Vec<AuditEntry>>> + Send;
+
+    /// Deletes the audit log's oldest entries beyond the newest `keep` (bounded retention;
+    /// [`AUDIT_KEPT`](crate::AUDIT_KEPT) is the default). Returns how many went.
+    fn prune_audit(&self, keep: usize) -> impl Future<Output = Result<usize>> + Send;
 }
 
 /// One recorded state of the topology, as JSON the engine encodes: a keyframe (a whole
@@ -609,11 +636,15 @@ pub trait ClientRepo: Send + Sync {
 }
 
 /// Before when each resolution of the metrics is deleted ([`MetricsRepo::prune_metrics`]).
+/// Client series (`Entity::Client`) are the high-volume tier and have their own, shorter cutoffs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MetricsPrune {
     pub raw: Timestamp,
     pub minute: Timestamp,
     pub hour: Timestamp,
+    pub client_raw: Timestamp,
+    pub client_minute: Timestamp,
+    pub client_hour: Timestamp,
 }
 
 /// Metrics (features/observability.md, Metrics): series by entity and metric, as raw windows
@@ -649,8 +680,9 @@ pub trait MetricsRepo: Send + Sync {
         earliest: Timestamp,
     ) -> impl Future<Output = Result<bool>> + Send;
 
-    /// Deletes what each resolution holds from before its time, and the series left empty.
-    /// Returns how many points.
+    /// Deletes a bounded batch of what each resolution holds from before its time (and its
+    /// client tier's), and the series left empty. Returns how many points; a caller repeats
+    /// while it returns more than 0.
     fn prune_metrics(&self, before: MetricsPrune) -> impl Future<Output = Result<usize>> + Send;
 }
 

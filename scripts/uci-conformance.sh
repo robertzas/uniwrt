@@ -7,16 +7,19 @@
 # Usage: scripts/uci-conformance.sh [--check] [image…]   (--check compares instead of writing)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The pinned OpenWrt images (scripts/pins.sh); a run is reproducible across the test matrix.
+# shellcheck source=scripts/pins.sh
+source scripts/pins.sh
 
 check=false
 if [[ ${1:-} == --check ]]; then
   check=true
   shift
 fi
-# The releases in the test matrix (TESTING.md); pinned, so a run is reproducible.
+# The releases in the test matrix (TESTING.md); pass images to override them.
 images=("$@")
 if ((${#images[@]} == 0)); then
-  images=(openwrt/rootfs:x86-64-24.10.8 openwrt/rootfs:x86-64-25.12.6)
+  for release in "${OPENWRT_RELEASES[@]}"; do images+=("$(openwrt_image "$release")"); done
 fi
 
 fixtures=crates/uci/fixtures
@@ -43,7 +46,7 @@ rm -f /o/.stdout /o/.stderr'
 
 first=''
 for image in "${images[@]}"; do
-  out="$work/${image##*:}"
+  out="$work/$(image_release "$image")"
   mkdir -p "$out"
   docker run --rm --network none --user "$(id -u):$(id -g)" \
     -v "$PWD/$fixtures:/f:ro" -v "$out:/o" "$image" sh -c "$probe"

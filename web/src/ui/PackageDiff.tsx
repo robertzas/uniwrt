@@ -23,9 +23,9 @@ const t = strings.changes.diff;
 const OPEN_UP_TO = 8;
 
 const OPS: Record<OptionLine["op"], { sign: string; row: string; tone: string }> = {
-  "+": { sign: "+", row: "bg-ok/8", tone: "text-ok" },
-  "-": { sign: "−", row: "bg-crit/8", tone: "text-crit" },
-  "~": { sign: "~", row: "bg-warn/8", tone: "text-warn" },
+  "+": { sign: "+", row: "bg-ok/8", tone: "text-ok-text" },
+  "-": { sign: "−", row: "bg-crit/8", tone: "text-crit-text" },
+  "~": { sign: "~", row: "bg-warn/8", tone: "text-warn-text" },
 };
 
 const OP_WORDS = { "+": "added", "-": "removed", "~": "changed" } as const;

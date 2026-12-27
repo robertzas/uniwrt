@@ -122,7 +122,7 @@ export function UpnpCard(props: {
       <div class="flex flex-col gap-3 px-4 pb-4">
         <Show when={props.unmanaged && upnp().enabled}>
           <div class="flex items-center gap-3 rounded-control border border-warn/40 bg-warn/10 px-3 py-2.5 text-sm">
-            <Icon icon={TriangleAlert} class="size-4 shrink-0 text-warn" />
+            <Icon icon={TriangleAlert} class="size-4 shrink-0 text-warn-text" />
             <p class="min-w-0 flex-1">{t.unmanaged(props.unmanaged ?? "")}</p>
           </div>
         </Show>
@@ -148,7 +148,7 @@ export function UpnpCard(props: {
             )}
           </For>
           <Show when={error()}>
-            <p class="text-crit text-xs">{error()}</p>
+            <p class="text-crit-text text-xs">{error()}</p>
           </Show>
         </fieldset>
         <Show when={editing()}>

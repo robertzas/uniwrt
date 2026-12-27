@@ -1,14 +1,11 @@
 /**
  * What the dashboard's health header says (features/observability.md, Dashboard): the internet,
- * the mesh, Wi-Fi, the nodes and the clients, each as a state with a tone. Pure: it reads the
- * fleet, the live topology and the clients it is handed.
+ * the mesh and the nodes from the fleet and the live topology; the client tiles read the
+ * server-computed `dashboard` topic. Pure.
  */
-import type { Client } from "../../api/gen/Client";
 import type { InterfaceFacts } from "../../api/gen/InterfaceFacts";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import type { TopoEdge } from "../../api/gen/TopoEdge";
-import { averageScore } from "../../lib/clientList";
-import { scoreTone } from "../../lib/clients";
 import type { Graph } from "../../viz/topology/graph";
 
 export type Tone = "ok" | "warn" | "crit" | "neutral";
@@ -88,24 +85,6 @@ export function meshHealth(graph: Graph | undefined): MeshHealth {
   return { links: links.length, up: up.length, weakest, tone };
 }
 
-/** A signal this weak or worse counts as weak (the clients list's "weak signal"). */
-export const WEAK_DBM = -75;
-
-export interface WifiHealth {
-  /** Online Wi-Fi clients, those with a weak signal, and their mean experience score. */
-  clients: number;
-  weak: number;
-  score: number | null;
-  tone: Tone;
-}
-
-export function wifiHealth(clients: readonly Client[]): WifiHealth {
-  const wifi = clients.filter((c) => c.online && c.connection?.medium === "wifi");
-  const weak = wifi.filter((c) => (c.connection?.signal_dbm ?? 0) < WEAK_DBM).length;
-  const { score } = averageScore(wifi);
-  return { clients: wifi.length, weak, score, tone: scoreTone(score) };
-}
-
 export interface NodesHealth {
   total: number;
   online: number;
@@ -135,18 +114,6 @@ export function nodesHealth(nodes: readonly NodeSummary[]): NodesHealth {
   return { ...health, tone };
 }
 
-export interface ClientsHealth {
-  online: number;
-  wifi: number;
-  wired: number;
-}
-
-export function clientsHealth(clients: readonly Client[]): ClientsHealth {
-  const online = clients.filter((client) => client.online);
-  const wifi = online.filter((client) => client.connection?.medium === "wifi").length;
-  return { online: online.length, wifi, wired: online.length - wifi };
-}
-
 /**
  * The gateway's WAN interfaces, as the topology finds them: those with a default route, or named
  * like OpenWrt's WAN (`wan`, `wan6`) and configured. Those with a route first.
@@ -157,29 +124,4 @@ export function wanInterfaces(interfaces: readonly InterfaceFacts[]): InterfaceF
   return interfaces
     .filter((iface) => routed(iface) || (iface.name.startsWith("wan") && iface.proto !== "none"))
     .sort((a, b) => Number(routed(b)) - Number(routed(a)) || a.name.localeCompare(b.name));
-}
-
-/** The clients moving the most traffic now, busiest first; only those moving any. */
-export function topClients(clients: readonly Client[], count: number): Client[] {
-  const rate = (client: Client) =>
-    (client.connection?.traffic?.down_bps ?? 0) + (client.connection?.traffic?.up_bps ?? 0);
-  return clients
-    .filter((client) => client.online && rate(client) > 0)
-    .sort((a, b) => rate(b) - rate(a) || a.mac.localeCompare(b.mac))
-    .slice(0, count);
-}
-
-/** How the online Wi-Fi clients' scores spread: good (80+), fair (50+), poor. */
-export function scoreSpread(clients: readonly Client[]): {
-  ok: number;
-  warn: number;
-  crit: number;
-} {
-  const spread = { ok: 0, warn: 0, crit: 0 };
-  for (const client of clients) {
-    if (!client.online || client.connection?.medium !== "wifi" || !client.experience) continue;
-    const tone = scoreTone(client.experience.score);
-    if (tone !== "neutral") spread[tone] += 1;
-  }
-  return spread;
 }

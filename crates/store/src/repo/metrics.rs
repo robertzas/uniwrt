@@ -1,9 +1,9 @@
 //! [`MetricsRepo`] on SQLite: the `metric_series`, `metrics_raw`, `metrics_1m`, `metrics_1h`
 //! and `metric_rollups` tables.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use uniwrt_core::Timestamp;
 use uniwrt_model::metric::{Entity, Metric, Point, Resolution, Sample};
 
@@ -16,38 +16,29 @@ const MINUTES_PER_CALL: i64 = 60;
 const HOURS_PER_CALL: i64 = 24;
 const MINUTE: i64 = step_ms(Resolution::Minute);
 const HOUR: i64 = step_ms(Resolution::Hour);
+/// The most old points one prune removes per table and entity class, so the writer is never
+/// held for long; the engine repeats while a call deletes anything.
+const PRUNE_BATCH: i64 = 10_000;
+/// Bind parameters stay below SQLite's 999-variable floor on old builds.
+const ENTITY_CHUNK: usize = 400;
+const SERIES_CHUNK: usize = 400;
+const RAW_CHUNK: usize = 300;
 
 /// What `ts` and the IN list name in each statement: every series, so SQLite walks the
 /// primary key one series at a time instead of scanning the table.
 const EVERY_SERIES: &str = "series IN (SELECT id FROM metric_series)";
+/// Client series are the high-volume class, pruned with their own shorter retention tier.
+const CLIENT_SERIES: &str =
+    "series IN (SELECT id FROM metric_series WHERE substr(entity, 1, 7) = 'client:')";
+const OTHER_SERIES: &str =
+    "series IN (SELECT id FROM metric_series WHERE substr(entity, 1, 7) <> 'client:')";
 
 impl MetricsRepo for Store {
     async fn record_metrics(&self, samples: Vec<Sample>) -> Result<()> {
         if samples.is_empty() {
             return Ok(());
         }
-        self.write(move |conn| {
-            let mut series = conn.prepare_cached(
-                "INSERT INTO metric_series (entity, metric) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
-            )?;
-            let mut insert = conn.prepare_cached(
-                "INSERT INTO metrics_raw (series, ts, value)
-                 SELECT id, ?3, ?4 FROM metric_series WHERE entity = ?1 AND metric = ?2
-                 ON CONFLICT (series, ts) DO UPDATE SET value = excluded.value",
-            )?;
-            for sample in &samples {
-                let entity = sample.entity.to_string();
-                series.execute(params![entity, sample.metric.name()])?;
-                insert.execute(params![
-                    entity,
-                    sample.metric.name(),
-                    sample.at.as_unix_ms(),
-                    sample.value
-                ])?;
-            }
-            Ok(())
-        })
-        .await
+        self.write(move |conn| record(conn, &samples)).await
     }
 
     async fn metric_points(
@@ -140,16 +131,13 @@ impl MetricsRepo for Store {
     async fn prune_metrics(&self, before: MetricsPrune) -> Result<usize> {
         self.write(move |conn| {
             let mut deleted = 0;
-            for (table, before) in [
-                ("metrics_raw", before.raw),
-                ("metrics_1m", before.minute),
-                ("metrics_1h", before.hour),
+            for (table, other, client) in [
+                ("metrics_raw", before.raw, before.client_raw),
+                ("metrics_1m", before.minute, before.client_minute),
+                ("metrics_1h", before.hour, before.client_hour),
             ] {
-                deleted += conn
-                    .prepare_cached(&format!(
-                        "DELETE FROM {table} WHERE {EVERY_SERIES} AND ts < ?1"
-                    ))?
-                    .execute([before.as_unix_ms()])?;
+                deleted += prune_table(conn, table, OTHER_SERIES, other)?;
+                deleted += prune_table(conn, table, CLIENT_SERIES, client)?;
             }
             conn.prepare_cached(
                 "DELETE FROM metric_series WHERE
@@ -162,6 +150,125 @@ impl MetricsRepo for Store {
         })
         .await
     }
+}
+
+/// Records `samples` with one series lookup per entity and chunked multi-row upserts. Duplicate
+/// windows in the batch keep the last value, as separate calls do.
+fn record(conn: &Connection, samples: &[Sample]) -> Result<()> {
+    let mut grouped = BTreeMap::<String, BTreeMap<Metric, BTreeMap<i64, f64>>>::new();
+    for sample in samples {
+        grouped
+            .entry(sample.entity.to_string())
+            .or_default()
+            .entry(sample.metric)
+            .or_default()
+            .insert(sample.at.as_unix_ms(), sample.value);
+    }
+    let entities: Vec<&str> = grouped.keys().map(String::as_str).collect();
+    let mut ids = series_ids(conn, &entities)?;
+    let mut missing = Vec::new();
+    for (entity, metrics) in &grouped {
+        for metric in metrics.keys() {
+            let known = ids
+                .get(entity)
+                .is_some_and(|known| known.contains_key(metric));
+            if !known {
+                missing.push((entity.as_str(), metric.name()));
+            }
+        }
+    }
+    if !missing.is_empty() {
+        insert_series(conn, &missing)?;
+        ids = series_ids(conn, &entities)?;
+    }
+    let mut rows = Vec::with_capacity(samples.len());
+    for (entity, metrics) in &grouped {
+        let known = ids.get(entity);
+        for (metric, points) in metrics {
+            let Some(&series) = known.and_then(|known| known.get(metric)) else {
+                return Err(rusqlite::Error::QueryReturnedNoRows.into());
+            };
+            for (&at, &value) in points {
+                rows.push((series, at, value));
+            }
+        }
+    }
+    upsert_raw(conn, &rows)
+}
+
+/// The ids of the existing series of `entities`, in chunks of `entity IN (...)`.
+fn series_ids(
+    conn: &Connection,
+    entities: &[&str],
+) -> Result<HashMap<String, HashMap<Metric, i64>>> {
+    let mut ids = HashMap::new();
+    for chunk in entities.chunks(ENTITY_CHUNK) {
+        let marks = vec!["?"; chunk.len()].join(", ");
+        let sql = format!("SELECT id, entity, metric FROM metric_series WHERE entity IN ({marks})");
+        let mut statement = conn.prepare_cached(&sql)?;
+        let rows = statement.query_map(params_from_iter(chunk.iter().copied()), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, entity, metric) = row?;
+            // Names a newer uniwrt wrote are skipped, as in `metric_series`.
+            if let Ok(metric) = metric.parse::<Metric>() {
+                ids.entry(entity)
+                    .or_insert_with(HashMap::new)
+                    .insert(metric, id);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+fn insert_series(conn: &Connection, keys: &[(&str, &str)]) -> Result<()> {
+    for chunk in keys.chunks(SERIES_CHUNK) {
+        let values = vec!["(?, ?)"; chunk.len()].join(", ");
+        let sql = format!(
+            "INSERT INTO metric_series (entity, metric) VALUES {values} ON CONFLICT DO NOTHING"
+        );
+        let params = chunk.iter().flat_map(|&(entity, metric)| [entity, metric]);
+        conn.prepare_cached(&sql)?
+            .execute(params_from_iter(params))?;
+    }
+    Ok(())
+}
+
+fn upsert_raw(conn: &Connection, rows: &[(i64, i64, f64)]) -> Result<()> {
+    for chunk in rows.chunks(RAW_CHUNK) {
+        let values = vec!["(?, ?, ?)"; chunk.len()].join(", ");
+        let sql = format!(
+            "INSERT INTO metrics_raw (series, ts, value) VALUES {values}
+             ON CONFLICT (series, ts) DO UPDATE SET value = excluded.value"
+        );
+        let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() * 3);
+        for (series, ts, value) in chunk {
+            params.push(series);
+            params.push(ts);
+            params.push(value);
+        }
+        conn.prepare_cached(&sql)?.execute(params.as_slice())?;
+    }
+    Ok(())
+}
+
+/// Deletes at most [`PRUNE_BATCH`] rows of one table in `class` older than `before`.
+fn prune_table(conn: &Connection, table: &str, class: &str, before: Timestamp) -> Result<usize> {
+    let sql = format!(
+        "DELETE FROM {table} WHERE (series, ts) IN (
+             SELECT series, ts FROM {table}
+             WHERE {class} AND ts < ?1
+             LIMIT ?2
+         )"
+    );
+    Ok(conn
+        .prepare_cached(&sql)?
+        .execute(params![before.as_unix_ms(), PRUNE_BATCH])?)
 }
 
 fn points_at(

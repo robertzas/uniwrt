@@ -183,7 +183,7 @@ export function DnsCard(props: { view: SiteView; admin: boolean }) {
           )}
         </Show>
         <RequestError text={failure()} />
-        <For each={other()}>{(message) => <p class="text-crit text-xs">{message}</p>}</For>
+        <For each={other()}>{(message) => <p class="text-crit-text text-xs">{message}</p>}</For>
         <Show when={saved()}>{(revision) => <SavedRevision revision={revision()} />}</Show>
       </div>
     </Card>
@@ -207,7 +207,7 @@ function Input(props: {
         onInput={(event) => props.onInput(event.currentTarget.value)}
       />
       <Show when={props.error}>
-        <p class="mt-1 text-crit text-xs">{props.error}</p>
+        <p class="mt-1 text-crit-text text-xs">{props.error}</p>
       </Show>
     </div>
   );

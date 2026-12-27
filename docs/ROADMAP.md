@@ -228,4 +228,4 @@ Suggestions, most useful first. Each names what the review saw.
 
 ## Backlog (unscheduled; see the open options in DECISIONS.md)
 
-PPSK (O-8) · two-factor sign-in: TOTP, recovery codes and passkeys (D-163; features/security.md) · Home Assistant add-on, NAS templates (O-6 b, c) · DNS query analytics · PWA push notifications · secondary gateways (a second router that takes over from a dead gateway: VRRP, DHCP failover; D-169)
+PPSK (O-8) · two-factor sign-in: TOTP, recovery codes and passkeys (D-163; features/security.md) · Home Assistant add-on, NAS templates (O-6 b, c) · PWA push notifications · secondary gateways (a second router that takes over from a dead gateway: VRRP, DHCP failover; D-169)

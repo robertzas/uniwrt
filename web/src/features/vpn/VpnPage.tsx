@@ -7,8 +7,10 @@ import { api } from "../../lib/api";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
 import { SessionContext } from "../../lib/session";
+import { useSite } from "../../lib/site";
 import { EmptyState } from "../../ui/EmptyState";
 import { RequestError } from "../../ui/JobOutcome";
+import { QueryError } from "../../ui/QueryError";
 import { PeersCard } from "./PeersCard";
 import { ServerCard } from "./ServerCard";
 import { ServerEditor } from "./ServerEditor";
@@ -30,10 +32,7 @@ export function VpnPage() {
   const next = useNextSteps();
   const admin = () => session.user.role === "admin";
   const gateway = () => live.fleet.nodes.find((node) => node.role === "gateway");
-  const site = useQuery(() => ({
-    queryKey: ["site", live.config.head?.id],
-    queryFn: ({ signal }) => api.site.get(signal),
-  }));
+  const site = useSite();
   // Held here, not by the card: setting the server up swaps the card for one with its status,
   // and the editor stays open to show the saved revision.
   const [editing, setEditing] = createSignal<SiteView>();
@@ -63,9 +62,20 @@ export function VpnPage() {
       <Show
         when={site.data}
         fallback={
-          <p role="status" class="text-fg-muted text-sm">
-            {site.isError ? "" : `${t.loading}…`}
-          </p>
+          <Show
+            when={!site.isError}
+            fallback={
+              <QueryError
+                compact
+                description={site.error?.message}
+                onRetry={() => void site.refetch()}
+              />
+            }
+          >
+            <p role="status" class="text-fg-muted text-sm">
+              {t.loading}…
+            </p>
+          </Show>
         }
       >
         {(view) => (

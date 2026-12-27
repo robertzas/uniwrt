@@ -15,5 +15,13 @@ export const palette = {
   adopt: "Adopt a device",
   skin: (label: string) => `Use the ${label} skin`,
   theme: (label: string) => `Use the ${label.toLowerCase()} theme`,
+  restart: "Restart a device…",
+  backUp: "Back up the controller now",
+  addWlan: "Add a Wi-Fi network",
+  addNetwork: "Add a network",
+  speedTest: "Run a speed test",
+  support: "Download the support bundle",
+  applyChanges: "Apply pending changes",
+  results: (count: number) => `${count} ${count === 1 ? "result" : "results"}`,
   hint: { move: "to move", run: "to run", close: "to close" },
 } as const;

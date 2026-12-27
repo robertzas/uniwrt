@@ -272,6 +272,7 @@ export const internet = {
     review: "Review and apply",
     close: "Close",
     stale: "Someone saved another revision meanwhile: saving again on the latest.",
+    discard: "Discard this internet setup?",
   },
   fields: {
     vlan: { label: "VLAN ID", hint: "Leave empty if the ISP doesn't tag the line." },

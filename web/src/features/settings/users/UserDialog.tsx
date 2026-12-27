@@ -8,6 +8,7 @@ import { MIN_PASSWORD_CHARS, newPasswordError } from "../../../lib/session";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
+import { focusFirstInvalid } from "../../../ui/FormField";
 import { RequestError } from "../../../ui/JobOutcome";
 import { RadioCards } from "../../../ui/RadioCards";
 import { TextField } from "../../../ui/TextField";
@@ -44,7 +45,10 @@ export function UserDialog(props: {
         ? newPasswordError(password(), strings.account.password.tooShort)
         : undefined;
     setPasswordError(tooShort);
-    if (tooShort) return;
+    if (tooShort) {
+      focusFirstInvalid(event.currentTarget as HTMLFormElement);
+      return;
+    }
     setPending(true);
     try {
       if (user === undefined) {

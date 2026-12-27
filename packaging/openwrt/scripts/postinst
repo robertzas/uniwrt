@@ -4,8 +4,8 @@
 # with PKG_UPGRADE=1 (scripts/package.sh). After a refused install check (preinst), which apk
 # doesn't stop at, it leaves the service off.
 [ "${IPKG_NO_SCRIPT}" = 1 ] && exit 0
-if [ -e "${IPKG_INSTROOT}/tmp/uniwrt-refused" ]; then
-	rm -f "${IPKG_INSTROOT}/tmp/uniwrt-refused"
+if [ -e "${IPKG_INSTROOT}/var/run/uniwrt/refused" ]; then
+	rm -f "${IPKG_INSTROOT}/var/run/uniwrt/refused"
 	echo "uniwrt: not started, since this router failed the install check: remove it (apk del uniwrt)" >&2
 	exit 1
 fi

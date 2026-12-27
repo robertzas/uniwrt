@@ -185,6 +185,9 @@ async fn retention_deletes_old_points_and_empty_series() {
             raw: at(3_600),
             minute: at(3_600),
             hour: START,
+            client_raw: at(3_600),
+            client_minute: at(3_600),
+            client_hour: START,
         })
         .await
         .unwrap();
@@ -198,6 +201,9 @@ async fn retention_deletes_old_points_and_empty_series() {
             raw: at(3_600),
             minute: at(3_600),
             hour: at(3_600),
+            client_raw: at(3_600),
+            client_minute: at(3_600),
+            client_hour: at(3_600),
         })
         .await
         .unwrap();
@@ -205,4 +211,141 @@ async fn retention_deletes_old_points_and_empty_series() {
         store.metric_series(None).await.unwrap(),
         [(node, vec![Metric::Cpu])]
     );
+}
+
+fn client(i: u32) -> Entity {
+    Entity::Client(
+        format!("f0:18:98:00:{:02x}:{:02x}", i / 256, i % 256)
+            .parse()
+            .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn batched_upserts_span_chunks_and_keep_the_last_value() {
+    let (_dir, store, _clock) = open().await;
+    let mut samples = Vec::new();
+    for i in 0..450_u32 {
+        samples.push(sample(&client(i), Metric::Signal, 0, f64::from(i)));
+        samples.push(sample(&client(i), Metric::Signal, 15, f64::from(i) + 0.5));
+    }
+    // Within one batch, the later duplicate replaces the earlier window value.
+    samples.push(sample(&client(0), Metric::Signal, 0, 999.0));
+    store.record_metrics(samples).await.unwrap();
+    store.record_metrics(Vec::new()).await.unwrap();
+    assert_eq!(store.metric_series(None).await.unwrap().len(), 450);
+    let first = store
+        .metric_points(&client(0), Metric::Signal, Resolution::Raw, START, at(30))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&first), [999.0, 0.5]);
+    // A later call updates the same window instead of duplicating it.
+    store
+        .record_metrics(vec![sample(&client(10), Metric::Signal, 15, -5.0)])
+        .await
+        .unwrap();
+    let updated = store
+        .metric_points(&client(10), Metric::Signal, Resolution::Raw, START, at(30))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&updated), [10.0, -5.0]);
+}
+
+#[tokio::test]
+async fn pruning_takes_bounded_batches_then_collects_empty_series() {
+    let (_dir, store, _clock) = open().await;
+    let node = Entity::Node(NODE);
+    let batch = super::PRUNE_BATCH;
+    let samples: Vec<_> = (0..=batch)
+        .map(|i| Sample {
+            entity: node.clone(),
+            metric: Metric::Cpu,
+            at: START.saturating_add(Duration::from_secs(u64::try_from(i).unwrap() * 15)),
+            value: f64::from(u32::try_from(i).unwrap()),
+        })
+        .collect();
+    store.record_metrics(samples).await.unwrap();
+    let cutoff = at(2_000_000);
+    let prune = |client: Timestamp| MetricsPrune {
+        raw: cutoff,
+        minute: cutoff,
+        hour: cutoff,
+        client_raw: client,
+        client_minute: client,
+        client_hour: client,
+    };
+    assert_eq!(
+        store.prune_metrics(prune(cutoff)).await.unwrap(),
+        usize::try_from(batch).unwrap()
+    );
+    assert_eq!(store.metric_series(None).await.unwrap().len(), 1);
+    assert_eq!(store.prune_metrics(prune(cutoff)).await.unwrap(), 1);
+    assert_eq!(
+        store.metric_series(None).await.unwrap(),
+        Vec::<(Entity, Vec<Metric>)>::new()
+    );
+    assert_eq!(store.prune_metrics(prune(cutoff)).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn pruning_respects_the_shorter_client_tier() {
+    let (_dir, store, _clock) = open().await;
+    let client = client(1);
+    let node = Entity::Node(NODE);
+    store
+        .record_metrics(vec![
+            sample(&client, Metric::Signal, 0, -60.0),
+            sample(&client, Metric::Signal, 7_200, -55.0),
+            sample(&node, Metric::Cpu, 0, 5.0),
+            sample(&node, Metric::Cpu, 7_200, 6.0),
+            sample(&Entity::Site, Metric::Clients, 0, 3.0),
+        ])
+        .await
+        .unwrap();
+    // The global cutoff removes node and site windows even at 0 s, while the client tier's
+    // cutoff keeps both of the client's windows.
+    let deleted = store
+        .prune_metrics(MetricsPrune {
+            raw: at(3_600),
+            minute: START,
+            hour: START,
+            client_raw: START,
+            client_minute: START,
+            client_hour: START,
+        })
+        .await
+        .unwrap();
+    assert_eq!(deleted, 2);
+    let client_points = |store: crate::Store, client: Entity| async move {
+        store
+            .metric_points(&client, Metric::Signal, Resolution::Raw, START, at(7_200))
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        avgs(&client_points(store.clone(), client.clone()).await),
+        [-60.0]
+    );
+    // The client tier now removes its old window and keeps its newer one; node keeps its 7200.
+    let deleted = store
+        .prune_metrics(MetricsPrune {
+            raw: START,
+            minute: START,
+            hour: START,
+            client_raw: at(3_600),
+            client_minute: START,
+            client_hour: START,
+        })
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    assert_eq!(
+        avgs(&client_points(store.clone(), client.clone()).await),
+        Vec::<f64>::new()
+    );
+    let node_points = store
+        .metric_points(&node, Metric::Cpu, Resolution::Raw, START, at(7_300))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&node_points), [6.0]);
 }

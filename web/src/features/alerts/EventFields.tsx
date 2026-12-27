@@ -36,7 +36,7 @@ function Group(props: {
         {props.children}
       </div>
       <p
-        class={["text-xs", props.error ? "text-crit" : "text-fg-subtle"]}
+        class={["text-xs", props.error ? "text-crit-text" : "text-fg-subtle"]}
         hidden={!props.error && !props.hint}
       >
         {props.error ?? props.hint}

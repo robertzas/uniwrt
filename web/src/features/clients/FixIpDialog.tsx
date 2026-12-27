@@ -152,7 +152,7 @@ export function FixIpDialog(props: { client: Client; onClose: () => void }) {
           </Show>
         </Show>
         <RequestError text={failure()} />
-        <For each={issues()}>{(message) => <p class="text-crit text-xs">{message}</p>}</For>
+        <For each={issues()}>{(message) => <p class="text-crit-text text-xs">{message}</p>}</For>
         <Show when={saved() || found()?.suggestion.existing || !ip || (failure() && !found())}>
           <DialogFooter>
             <Button onClick={() => props.onClose()}>{t.close}</Button>

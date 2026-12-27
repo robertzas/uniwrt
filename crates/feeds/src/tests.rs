@@ -431,3 +431,39 @@ async fn whole_feeds_keep_everything_and_an_empty_plan_keeps_nothing() {
 
 #[path = "images_tests.rs"]
 mod images;
+
+#[tokio::test]
+async fn the_cache_budget_evicts_the_least_recently_used_package() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    // a and b are kept (9 bytes each); serve them in a known order so b is older than a.
+    h.mirror.set_budget(26);
+    assert_eq!(
+        body(&h.mirror, "b_1_x86_64.ipk").await.unwrap(),
+        b"package b"
+    );
+    assert_eq!(
+        body(&h.mirror, "a_1_x86_64.ipk").await.unwrap(),
+        b"package a"
+    );
+    // Fetching c brings the cache to 27 bytes, one over budget: b (LRU) is evicted.
+    assert_eq!(
+        body(&h.mirror, "c_1_x86_64.ipk").await.unwrap(),
+        b"package c"
+    );
+    let files = kept(&h.root);
+    assert!(!files.contains("b_1_x86_64.ipk"), "{files:?}");
+    assert!(files.contains("a_1_x86_64.ipk"));
+    assert!(files.contains("c_1_x86_64.ipk"));
+    let status = h.mirror.status();
+    assert_eq!((status.sets[0].kept, status.bytes), (2, 18));
+
+    // A package larger than the whole budget is refused instead of emptying the cache for it.
+    h.mirror.set_budget(5);
+    assert!(matches!(
+        body(&h.mirror, "b_1_x86_64.ipk").await,
+        Err(ServeError::Unavailable(why)) if why.contains("budget")
+    ));
+    assert!(kept(&h.root).contains("a_1_x86_64.ipk"));
+}

@@ -362,7 +362,10 @@ fn raw_secrets_are_slots_that_replace_secret_renames() {
     assert!(super::check_secret(&path, "aGVsbG8=").is_ok());
     assert!(super::check_secret(&path, "a\nb").is_err());
     assert!(super::node::is_secret_option("preshared_key"));
+    assert!(super::node::is_secret_option("token"));
+    assert!(super::node::is_secret_option("passphrase"));
     assert!(!super::node::is_secret_option("ssid"));
+    assert!(!super::node::is_secret_option("public_key"));
 }
 
 #[test]
@@ -448,7 +451,7 @@ fn network_identity() {
     assert!(has(&issues, "wlans/things/network", Severity::Error));
     let issues = issues_after(|c| c.addressing.ula = None);
     assert!(has(&issues, "networks/lan/ipv6", Severity::Error));
-    for reserved in ["wan", "bat0", "uw_mesh"] {
+    for reserved in ["wan", "bat0", "uw_mesh", "wanl1", "wanl12"] {
         let issues = issues_after(|c| c.networks[1].id = reserved.to_owned());
         assert!(
             has(&issues, &format!("networks/{reserved}"), Severity::Error),
@@ -457,6 +460,41 @@ fn network_identity() {
     }
     let issues = issues_after(|c| c.site.timezone = "Mars/Olympus".to_owned());
     assert!(has(&issues, "site/timezone", Severity::Error));
+}
+
+#[test]
+fn the_address_plan_and_static_gateways_are_checked() {
+    for (prefix, error) in [
+        ("10.0.0.0/8", false),
+        ("10.0.0.0/24", false),
+        ("10.0.0.0/25", true),
+        ("10.0.0.0/7", true),
+    ] {
+        let issues = issues_after(|c| c.addressing.ipv4 = prefix.parse().unwrap());
+        assert_eq!(
+            has(&issues, "addressing/ipv4", Severity::Error),
+            error,
+            "{prefix}: {issues:?}"
+        );
+    }
+    let issues_for = |gateway: &str| {
+        issues_after(|c| {
+            c.wan.proto = WanProto::Static {
+                address: "203.0.113.10/29".parse().unwrap(),
+                gateway: gateway.parse().unwrap(),
+                dns: vec!["203.0.113.9".parse().unwrap()],
+            };
+        })
+    };
+    for gateway in ["203.0.113.8", "203.0.113.15"] {
+        let issues = issues_for(gateway);
+        assert!(
+            has(&issues, "wan/proto/gateway", Severity::Error),
+            "{gateway}: {issues:?}"
+        );
+    }
+    let ok = issues_for("203.0.113.9");
+    assert!(!has(&ok, "wan/proto/gateway", Severity::Error), "{ok:?}");
 }
 
 #[test]

@@ -6,6 +6,7 @@ import { formatBytes, formatTime } from "../../lib/format";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
+import { focusOnMount } from "../../ui/focus";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 
@@ -131,11 +132,16 @@ export function UploadsCard(props: {
                         </Button>
                       }
                     >
-                      <span class="text-crit text-sm">{t.confirm(upload.name)}</span>
+                      <span class="text-crit-text text-sm">{t.confirm(upload.name)}</span>
                       <Button size="sm" variant="ghost" onClick={() => setConfirming(undefined)}>
                         {t.cancel}
                       </Button>
-                      <Button size="sm" class="text-crit" onClick={() => remove(upload.sha256)}>
+                      <Button
+                        size="sm"
+                        class="text-crit-text"
+                        ref={focusOnMount}
+                        onClick={() => remove(upload.sha256)}
+                      >
                         {t.delete}
                       </Button>
                     </Show>

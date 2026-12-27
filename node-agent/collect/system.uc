@@ -4,7 +4,7 @@
 
 import * as fs from "fs";
 import * as bus from "../bus.uc";
-import { read } from "../util.uc";
+import { read, budget_left } from "../util.uc";
 import { state as leds } from "../leds.uc";
 
 // Fewer jiffies than this since the previous sample (a collection right after another) keep
@@ -39,6 +39,8 @@ function thermal() {
 }
 
 function collect() {
+	if (!budget_left())
+		die("the collect budget ran out");
 	let now = cpu();
 	if (now && sample && now[1] - sample[1] >= MIN_JIFFIES) {
 		percent = 100.0 * (now[0] - sample[0]) / (now[1] - sample[1]);

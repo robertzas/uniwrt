@@ -11,6 +11,7 @@ import type { PlanBody } from "../api/gen/PlanBody";
 import type { UpgradeInstallBody } from "../api/gen/UpgradeInstallBody";
 import type { UpgradePlan } from "../api/gen/UpgradePlan";
 import { api, errorText } from "./api";
+import { visibleInterval } from "./poll";
 
 /**
  * Where a node's firmware stands; `listed` when a GitHub repo's releases are on offer (whether it
@@ -241,17 +242,19 @@ export function followBuild(options: {
     (hash) => {
       if (!hash) return;
       const controller = new AbortController();
-      const timer = setInterval(async () => {
-        try {
-          options.onBuild(await options.fetch(hash, controller.signal));
-          options.onError(undefined);
-        } catch (err) {
-          if (!controller.signal.aborted) options.onError(errorText(err));
-        }
+      const stop = visibleInterval(() => {
+        void (async () => {
+          try {
+            options.onBuild(await options.fetch(hash, controller.signal));
+            options.onError(undefined);
+          } catch (err) {
+            if (!controller.signal.aborted) options.onError(errorText(err));
+          }
+        })();
       }, FOLLOW_MS);
       return () => {
         controller.abort();
-        clearInterval(timer);
+        stop();
       };
     },
   );

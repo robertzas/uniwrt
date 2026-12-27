@@ -1,0 +1,139 @@
+//! The first-boot script's shell helpers, run by the host's `sh` against a stub `uci`: on a
+//! swconfig board the WAN's user port moves into the LAN `switch_vlan` and the CPU VLAN device
+//! (`eth0.2`) is not bridged.
+
+#![allow(clippy::unwrap_used)]
+
+use std::{fs, os::unix::fs::PermissionsExt as _, path::Path, process::Command};
+
+use uniwrt_model::node::NodeRole;
+use uniwrt_node::ztp::{Endpoint, first_boot};
+
+const KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wmN/Cr3JXqmLW7u+g9pTh+wyqDHpSQEIQczXkVx9q uniwrt";
+
+const UCI: &str = r#"#!/bin/sh
+[ "$1" = "-q" ] && shift
+cmd=$1; shift
+state=$UCI_STATE
+key_of() { pkg=${1%%.*}; rest=${1#*.}; }
+case $cmd in
+get)
+  key_of "$1"; sec=${rest%%.*}; opt=${rest#*.}
+  [ -f "$state/$sec.$opt" ] || exit 1
+  cat "$state/$sec.$opt"
+  ;;
+show)
+  while read -r sec kind; do
+    printf 'network.%s=%s\n' "$sec" "$kind"
+  done <"$state/sections"
+  ;;
+set)
+  key=${1%%=*}; value=${1#*=}
+  key_of "$key"; sec=${rest%%.*}; opt=${rest#*.}
+  printf '%s' "$value" >"$state/$sec.$opt"
+  ;;
+delete)
+  key_of "$1"
+  case $rest in
+  *.*)
+    sec=${rest%%.*}; opt=${rest#*.}
+    rm -f "$state/$sec.$opt"
+    ;;
+  *)
+    grep -v "^$rest " "$state/sections" >"$state/sections.new" &&
+      mv "$state/sections.new" "$state/sections"
+    rm -f "$state/$rest".*
+    ;;
+  esac
+  ;;
+esac
+"#;
+
+fn write_prop(dir: &Path, name: &str, value: &str) {
+    fs::write(dir.join(name), value).unwrap();
+}
+
+#[test]
+fn a_swconfig_wan_port_moves_into_the_lan_vlan_and_not_the_bridge() {
+    let script = first_boot(
+        KEY,
+        &[Endpoint {
+            host: "uniwrt.lan".to_owned(),
+            port: 443,
+        }],
+        NodeRole::Ap,
+        None,
+    )
+    .unwrap();
+    let start = script.find("bridge_wan() {").expect("the helper");
+    let end = script
+        .find("\nif [ \"$ROLE\" != gateway ]")
+        .expect("its call");
+    let helper = &script[start..end];
+
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    fs::write(
+        state.join("sections"),
+        "dev_lan device\nlan interface\nwan interface\nwan6 interface\nsw switch\nv1 switch_vlan\nv2 switch_vlan\n",
+    )
+    .unwrap();
+    write_prop(&state, "dev_lan.name", "br-lan");
+    write_prop(&state, "dev_lan.ports", "eth0.1");
+    write_prop(&state, "lan.device", "br-lan");
+    write_prop(&state, "wan.device", "eth0.2");
+    write_prop(&state, "wan6.device", "eth0.2");
+    write_prop(&state, "sw.name", "switch0");
+    write_prop(&state, "v1.device", "switch0");
+    write_prop(&state, "v1.vlan", "1");
+    write_prop(&state, "v1.ports", "2 3 4 5 0t");
+    write_prop(&state, "v2.device", "switch0");
+    write_prop(&state, "v2.vlan", "2");
+    write_prop(&state, "v2.ports", "1 0t");
+
+    let bin = root.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let uci = bin.join("uci");
+    fs::write(&uci, UCI).unwrap();
+    fs::set_permissions(&uci, fs::Permissions::from_mode(0o755)).unwrap();
+    let helper_file = root.path().join("helper.sh");
+    fs::write(&helper_file, format!("{helper}\nbridge_wan\n")).unwrap();
+
+    let output = Command::new("sh")
+        .arg(&helper_file)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("UCI_STATE", &state)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // The CPU VLAN device is not bridged; the WAN user port joins VLAN 1, and the WAN VLAN,
+    // wan and wan6 go.
+    assert_eq!(
+        fs::read_to_string(state.join("dev_lan.ports")).unwrap(),
+        "eth0.1"
+    );
+    assert_eq!(
+        fs::read_to_string(state.join("v1.ports")).unwrap(),
+        "2 3 4 5 0t 1"
+    );
+    for gone in [
+        "v2.device",
+        "v2.vlan",
+        "v2.ports",
+        "wan.device",
+        "wan6.device",
+    ] {
+        assert!(!state.join(gone).exists(), "{gone}");
+    }
+    let sections = fs::read_to_string(state.join("sections")).unwrap();
+    for gone in ["v2 ", "wan ", "wan6 "] {
+        assert!(!sections.contains(gone), "{sections}");
+    }
+}

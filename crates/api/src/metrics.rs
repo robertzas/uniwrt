@@ -108,7 +108,7 @@ pub(crate) async fn get(
             WIDTHS.end()
         )));
     }
-    let resolution = retention.resolution(from, to, now);
+    let resolution = retention.resolution_for(&entity, from, to, now);
     let mut series = Vec::with_capacity(metrics.len());
     for metric in metrics {
         let points = api

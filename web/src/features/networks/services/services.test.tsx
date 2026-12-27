@@ -10,7 +10,7 @@ import type { SiteSave } from "../../../api/gen/SiteSave";
 import { createAppRouter } from "../../../app/routes";
 import { Shell } from "../../../app/Shell";
 import { blocklistsView } from "../../../test/blocklists";
-import { detail, facts, summary } from "../../../test/fixtures";
+import { facts, summary } from "../../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../../test/providers";
 import { revisionMeta, siteConfig, siteView } from "../../../test/site";
 
@@ -79,10 +79,13 @@ beforeEach(() => {
         return Response.json(siteView(head, config));
       }
       if (url === "/api/v1/services/blocklists") return Response.json(blocklistsView());
-      if (url === "/api/v1/nodes/1") {
-        const gateway = detail(facts(1));
-        if (gateway.facts) gateway.facts.services = services;
-        return Response.json(gateway);
+      if (url === "/api/v1/nodes/1/facts?sets=leases,services") {
+        const gateway = facts(1);
+        return Response.json({
+          collected_at: gateway.collected_at,
+          leases: gateway.leases,
+          services,
+        });
       }
       return Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" });
     }),

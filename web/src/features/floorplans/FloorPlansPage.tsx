@@ -12,6 +12,7 @@ import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { Icon } from "../../ui/Icon";
+import { QueryError } from "../../ui/QueryError";
 import { Segmented } from "../../ui/Segmented";
 import { CoverageCard } from "./coverage/CoverageCard";
 import { COVERAGE_KEY, createCoverage } from "./coverage/createCoverage";
@@ -114,9 +115,14 @@ export function FloorPlansPage() {
       <Show
         when={query.isSuccess}
         fallback={
-          <p role="status" class="py-20 text-center text-fg-subtle text-sm">
-            {query.isError ? t.failed : `${t.loading}…`}
-          </p>
+          <Show
+            when={!query.isError}
+            fallback={<QueryError onRetry={() => void query.refetch()} />}
+          >
+            <p role="status" class="py-20 text-center text-fg-subtle text-sm">
+              {t.loading}…
+            </p>
+          </Show>
         }
       >
         <Show

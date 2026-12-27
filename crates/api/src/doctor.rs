@@ -6,10 +6,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use axum::{
-    Json,
-    extract::{Path, Query, State, rejection::QueryRejection},
-};
+use axum::{Json, extract::State};
 use serde::Deserialize;
 use uniwrt_clients::doctor::{Diagnosis, DnsInput, Input, WlanInfo, diagnose};
 use uniwrt_core::{MacAddr, Timestamp};
@@ -24,7 +21,11 @@ use uniwrt_store::{
     DnsClient, DnsQueryFilter, DnsQueryRepo as _, EventRepo as _, LogRepo as _, RevisionRepo as _,
 };
 
-use crate::{Api, ApiError, ApiResult, CurrentUser, clients::parse_mac};
+use crate::{
+    Api, ApiError, ApiResult, CurrentUser,
+    clients::parse_mac,
+    extract::{ApiPath, ApiQuery},
+};
 
 const HOURS: u64 = 24;
 const MAX_HOURS: u64 = 168;
@@ -41,11 +42,10 @@ pub(crate) struct DoctorQuery {
 pub(crate) async fn get(
     State(api): State<Api>,
     _: CurrentUser,
-    mac: Path<String>,
-    query: Result<Query<DoctorQuery>, QueryRejection>,
+    mac: ApiPath<String>,
+    ApiQuery(query): ApiQuery<DoctorQuery>,
 ) -> ApiResult<Json<Diagnosis>> {
     let mac = parse_mac(&mac)?;
-    let Query(query) = query.map_err(|err| ApiError::BadRequest(err.body_text()))?;
     let hours = query.hours.unwrap_or(HOURS);
     if !(1..=MAX_HOURS).contains(&hours) {
         return Err(ApiError::BadRequest(format!(

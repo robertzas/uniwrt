@@ -4,6 +4,7 @@
 //! the middleware both share. The HTTPS listener serves [`https`] around [`router`], the plain
 //! HTTP listener [`plain::router`]; each tells the API who the client is ([`Client`]).
 
+pub(crate) mod compress;
 pub(crate) mod plain;
 
 use axum::{
@@ -25,7 +26,10 @@ pub(crate) fn router(assets: &'static Assets, api: Api) -> Router {
     Router::new()
         .merge(uniwrt_api::bootstrap(api.clone()))
         .merge(uniwrt_api::feed_files(api.clone()))
-        .nest("/api", uniwrt_api::router(api))
+        .nest(
+            "/api",
+            uniwrt_api::router(api).layer(middleware::from_fn(compress::gzip_json)),
+        )
         .fallback(
             move |method: Method, uri: Uri, headers: HeaderMap| async move {
                 let path = uri.path();
@@ -176,7 +180,53 @@ mod tests {
                 "version": build_info::VERSION,
                 "commit": build_info::COMMIT,
                 "built_at": build_info::BUILT_AT,
+                "ready": true,
+                "degraded": false,
+                "checks": [{ "name": "store", "ok": true }],
+                "storage": null,
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn the_health_route_reports_degraded_readiness_with_coarse_checks() {
+        let (_dir, api) = test_api().await;
+        api.health_state().task_failed("tls-renewer");
+        api.health_state().set_storage(uniwrt_api::StorageHealth {
+            available_bytes: 50 << 20,
+            total_bytes: 10 << 30,
+            db_bytes: 1 << 20,
+            low: true,
+        });
+        let mut request = Request::builder()
+            .uri("/api/v1/health")
+            .body(Body::empty())
+            .unwrap();
+        let peer: SocketAddr = "192.168.1.20:50000".parse().unwrap();
+        request.extensions_mut().insert(ConnectInfo(Peer(peer)));
+        let res = https(router(&EMBEDDED, api))
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let json: Value = serde_json::from_slice(&body(res).await).unwrap();
+        assert_eq!(json["status"], "degraded");
+        assert_eq!(json["ready"], false);
+        assert_eq!(json["degraded"], true);
+        assert_eq!(json["storage"]["low"], true);
+        assert!(
+            json["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|check| check["name"] == "tls-renewer" && check["ok"] == false)
+        );
+        assert!(
+            json["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|check| check["name"] == "storage" && check["ok"] == false)
         );
     }
 
@@ -231,6 +281,48 @@ mod tests {
 
         let res = send("GET", "/api/v1/health", &[]).await;
         assert_eq!(header(&res, "referrer-policy"), Some("no-referrer"));
+    }
+
+    #[tokio::test]
+    async fn api_json_is_gzipped_when_asked_for_and_binaries_are_not() {
+        let (_dir, api) = test_api().await;
+        let mut request = Request::builder()
+            .uri("/api/v1/health")
+            .header("accept-encoding", "gzip")
+            .body(Body::empty())
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(Peer("192.168.1.20:50000".parse().unwrap())));
+        let res = https(router(&EMBEDDED, api.clone()))
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(header(&res, "content-encoding"), Some("gzip"));
+        assert_eq!(header(&res, "vary"), Some("Accept-Encoding"));
+        let compressed = body(res).await;
+        let mut decoder = flate2::read::GzDecoder::new(&compressed[..]);
+        let mut plain = String::new();
+        std::io::Read::read_to_string(&mut decoder, &mut plain).unwrap();
+        let json: Value = serde_json::from_str(&plain).unwrap();
+        assert_eq!(json["status"], "ok");
+
+        // A non-JSON response keeps its bytes.
+        let mut request = Request::builder()
+            .uri("/api/v1/tls/ca.crt")
+            .header("accept-encoding", "gzip")
+            .body(Body::empty())
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(Peer("192.168.1.20:50000".parse().unwrap())));
+        let res = https(router(&EMBEDDED, api))
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(header(&res, "content-encoding"), None);
     }
 
     #[tokio::test]

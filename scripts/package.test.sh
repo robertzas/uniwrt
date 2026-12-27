@@ -38,9 +38,9 @@ outcome() {
   local status=$2
   expect "$1" "$2" "$status_got"
   if [[ $status == 0 ]]; then
-    [[ ! -e $tmp/root/tmp/uniwrt-refused ]] || expect "$1: the marker" absent present
+    [[ ! -e $tmp/root/var/run/uniwrt/refused ]] || expect "$1: the marker" absent present
   else
-    [[ -e $tmp/root/tmp/uniwrt-refused ]] || expect "$1: the marker" present absent
+    [[ -e $tmp/root/var/run/uniwrt/refused ]] || expect "$1: the marker" present absent
     grep -q "$3" "$tmp/err" || expect "$1: the message" "$3" "$(cat "$tmp/err")"
   fi
 }
@@ -68,10 +68,11 @@ touch "$tmp/root/usr/bin/uniwrt"
 status_got=$(router x86_64 x86_64 $big 51200 '')
 outcome "an upgrade, 50 MB free" 0
 rm "$tmp/root/usr/bin/uniwrt"
-touch "$tmp/root/tmp/uniwrt-force"
+mkdir -p "$tmp/root/var/run/uniwrt"
+touch "$tmp/root/var/run/uniwrt/force"
 status_got=$(router aarch64 mips $big 0 '')
 outcome "forced" 0
-rm "$tmp/root/tmp/uniwrt-force"
+rm "$tmp/root/var/run/uniwrt/force"
 status_got=$(IPKG_INSTROOT=/build router aarch64 mips 0 0 '')
 outcome "an image build" 0
 

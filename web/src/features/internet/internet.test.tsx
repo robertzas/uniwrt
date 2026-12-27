@@ -434,6 +434,31 @@ describe("the WAN monitor", () => {
     expect(within(outages).getByText("Lasted 3m")).toBeInTheDocument();
   });
 
+  it("ticks the WAN clock and refreshes the timeline and outages every minute", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      monitor = monitorView({
+        health: { state: "down", fault: "line" },
+        since: Date.now() - 5 * 60_000,
+      });
+      await renderInternet();
+      const card = await screen.findByLabelText("Connection quality");
+      expect(await within(card).findByText(/5m/)).toBeInTheDocument();
+      const reads = () =>
+        calls.filter(
+          (c) =>
+            c.url.startsWith("/api/v1/events?") &&
+            (c.url.includes("categories=wan") || c.url.includes("from=")),
+        ).length;
+      const before = reads();
+      await vi.advanceTimersByTimeAsync(61_000);
+      await waitFor(() => expect(within(card).getByText(/6m/)).toBeInTheDocument());
+      await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("lets an admin add a target, checked before it is saved", async () => {
     const user = userEvent.setup();
     await renderInternet();

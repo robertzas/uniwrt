@@ -2,7 +2,7 @@
 import type { NodeRole } from "./NodeRole";
 
 /**
- * Adopting a device from the inbox.
+ * Adopting a device from the inbox. Not `Debug`: it may hold a root password.
  */
 export type ZtpAdoptBody = { 
 /**

@@ -103,7 +103,7 @@ impl ControllerBackups {
             key: "now".to_owned(),
         })?;
         let now = store.now();
-        let name = file_name(now);
+        let name = unique_file_name(&self.dir, self.extra.as_deref(), now);
         let dir = self.dir.clone();
         let snapshot = dir.join(format!(".snapshot-{}.db", now.as_unix_ms()));
         task::spawn_blocking({
@@ -257,24 +257,51 @@ impl Store {
     }
 }
 
-/// The file name of a backup taken at `at`, to the second.
-fn file_name(at: Timestamp) -> String {
+fn time_text(at: Timestamp) -> String {
     let time = Timestamp::from_unix_secs(at.as_unix_ms().div_euclid(1_000)).to_string();
-    format!("{PREFIX}{}{SUFFIX}", time.replace(':', ""))
+    time.replace(':', "")
+}
+
+/// A name for this backup that neither backup directory holds already: two backups in the same
+/// second get a numeric suffix instead of replacing each other.
+fn unique_file_name(dir: &Path, extra: Option<&Path>, at: Timestamp) -> String {
+    let time = time_text(at);
+    let exists = |name: &str| {
+        dir.join(name).exists() || extra.is_some_and(|extra| extra.join(name).exists())
+    };
+    let base = format!("{PREFIX}{time}{SUFFIX}");
+    if !exists(&base) {
+        return base;
+    }
+    for n in 2u32.. {
+        let name = format!("{PREFIX}{time}-{n}{SUFFIX}");
+        if !exists(&name) {
+            return name;
+        }
+    }
+    unreachable!("u32 has enough suffixes for one second's backups")
 }
 
 /// When the backup named `name` was taken, if it is a backup's name.
 fn parse_name(name: &str) -> Option<Timestamp> {
     let time = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
-    // 2026-11-18T020000Z
-    if time.len() != 18 || !time.is_ascii() {
+    // 2026-11-18T020000Z, optionally -<n> when another backup was taken that second.
+    let base = time.get(..18)?;
+    let rest = &time[18..];
+    if !rest.is_empty() {
+        let digits = rest.strip_prefix('-')?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    if !base.is_ascii() {
         return None;
     }
     Timestamp::parse_utc(&format!(
         "{}:{}:{}",
-        &time[..13],
-        &time[13..15],
-        &time[15..]
+        &base[..13],
+        &base[13..15],
+        &base[15..]
     ))
 }
 
