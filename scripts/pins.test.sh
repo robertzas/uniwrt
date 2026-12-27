@@ -41,11 +41,53 @@ done
 [[ $ALPINE_IMAGE =~ @sha256:[0-9a-f]{64}$ ]] || fail "ALPINE_IMAGE isn't digest-pinned"
 [[ $ALPINE_IMAGE =~ ^alpine:3\.23@ ]] || fail "ALPINE_IMAGE should be Alpine 3.23"
 
+# Every pinned release has a kernel version in the manifest, and no extra kernels.
+for release in "${OPENWRT_RELEASES[@]}"; do
+  kernel=${OPENWRT_KERNELS[$release]:-}
+  [[ -n $kernel ]] || fail "$release has no pinned kernel in OPENWRT_KERNELS"
+  [[ $kernel =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$release kernel isn't a version: $kernel"
+done
+for release in "${!OPENWRT_KERNELS[@]}"; do
+  found=0
+  for known in "${OPENWRT_RELEASES[@]}"; do [[ $known == "$release" ]] && found=1; done
+  ((found)) || fail "OPENWRT_KERNELS has $release, which isn't in OPENWRT_RELEASES"
+done
+grep -qF "OPENWRT_KERNELS[\$release]" scripts/wifi-lab.sh ||
+  fail "scripts/wifi-lab.sh doesn't use the pinned kernel map"
+if grep -q 'declare -A KERNEL=' scripts/wifi-lab.sh; then
+  fail "scripts/wifi-lab.sh has its own KERNEL map instead of using scripts/pins.sh"
+fi
+
+# Derived helper images are pinned by the manifest; scripts must use them rather than naming a
+# release directly.
+helper_release=$(printf '%s\n' "${OPENWRT_RELEASES[@]}" | sort -V | tail -n 1)
+expect "OPENWRT_HELPER_IMAGE" "$(openwrt_image "$helper_release")" "$OPENWRT_HELPER_IMAGE"
+usign_release=''
+for release in "${OPENWRT_RELEASES[@]}"; do
+  if [[ $release == 24.10.* ]]; then
+    usign_release=$release
+    break
+  fi
+done
+[[ -n $usign_release ]] || fail "OPENWRT_RELEASES has no 24.10 release for the usign image"
+expect "OPENWRT_USIGN_IMAGE" "$(openwrt_image "$usign_release")" "$OPENWRT_USIGN_IMAGE"
+grep -qF "HELPER_IMAGE=\$OPENWRT_HELPER_IMAGE" scripts/test-system.sh ||
+  fail "scripts/test-system.sh doesn't derive HELPER_IMAGE from scripts/pins.sh"
+grep -qF "HELPER_IMAGE=\$OPENWRT_HELPER_IMAGE" scripts/wifi-lab.sh ||
+  fail "scripts/wifi-lab.sh doesn't derive HELPER_IMAGE from scripts/pins.sh"
+grep -qF "OPENWRT=\$OPENWRT_USIGN_IMAGE" scripts/feed.sh ||
+  fail "scripts/feed.sh doesn't derive its usign image from scripts/pins.sh"
+
 # No other script or workflow may name a mutable OpenWrt rootfs tag.
 mutable=$(grep -rn 'openwrt/rootfs' scripts .github/workflows packaging \
   --exclude=pins.sh --exclude=pins.test.sh | grep -v '@sha256:' || true)
 [[ -z $mutable ]] || fail "mutable OpenWrt image references (pin them in scripts/pins.sh):
 $mutable"
+# Nor may a script name an OpenWrt release directly instead of deriving it from pins.sh.
+literal_release=$(grep -rnE 'openwrt_image[[:space:]]+["'\'']?[0-9]' scripts/*.sh \
+  --exclude=pins.sh --exclude=pins.test.sh || true)
+[[ -z $literal_release ]] || fail "scripts name a release directly (derive it from scripts/pins.sh):
+$literal_release"
 
 # CI's system matrix covers the pinned releases.
 matrix=$(sed -n 's/^[[:space:]]*release: \[\([^]]*\)\].*/\1/p' .github/workflows/ci.yml | head -n 1 | tr -d ' ')
@@ -55,18 +97,84 @@ expect "CI system matrix" "$want" "$matrix"
 # wifi-lab's role releases are pinned releases.
 roles=$(sed -n 's/^declare -A RELEASE=(.*/\0/p' scripts/wifi-lab.sh)
 [[ -n $roles ]] || fail "scripts/wifi-lab.sh has no RELEASE matrix"
-while read -r release; do
+role_spec=${roles#declare -A RELEASE=(}
+role_spec=${role_spec%)}
+declare -A wifi_release=()
+for pair in $role_spec; do
+  [[ $pair =~ ^\[([a-z]+)\]=([0-9]+\.[0-9]+\.[0-9]+)$ ]] ||
+    fail "scripts/wifi-lab.sh has a malformed RELEASE entry: $pair"
+  role=${BASH_REMATCH[1]}
+  release=${BASH_REMATCH[2]}
+  wifi_release[$role]=$release
   found=0
   for known in "${OPENWRT_RELEASES[@]}"; do [[ $known == "$release" ]] && found=1; done
   ((found)) || fail "wifi-lab uses unpinned release $release"
-done < <(grep -o '[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*' <<<"$roles")
+done
 
-# Releases named directly to openwrt_image are pinned releases too.
-while read -r release; do
-  found=0
+# Fixed fixture release names agree with the manifest: a pinned-release bump must update the
+# captured hwsim files, the x86-64 fixtures and the uci fixture release directories (or fail
+# loudly here until they are captured again).
+collect=crates/node/fixtures/collect
+events=crates/node/fixtures/events
+for role in a b; do
+  release=${wifi_release[$role]:-}
+  [[ -n $release ]] || { fail "wifi-lab has no release for role $role"; continue; }
+  [[ -f $collect/hwsim-$role-$release.json ]] ||
+    fail "missing wifi-lab collect fixture $collect/hwsim-$role-$release.json"
+done
+[[ -f $collect/hwsim-a-${wifi_release[a]:-}-neighbors.json ]] ||
+  fail "missing wifi-lab neighbors fixture for a (${wifi_release[a]:-})"
+[[ -f $events/hwsim-a-${wifi_release[a]:-}.jsonl ]] ||
+  fail "missing wifi-lab events fixture for a (${wifi_release[a]:-})"
+scan_fixture_release() {
+  local file=$1 release=$2 found=0 known
   for known in "${OPENWRT_RELEASES[@]}"; do [[ $known == "$release" ]] && found=1; done
-  ((found)) || fail "scripts name unpinned release $release"
-done < <(grep -rho 'openwrt_image [0-9][0-9.]*' scripts/*.sh | awk '{print $2}' | sort -u)
+  ((found)) || fail "fixture $file names stale release $release (pinned: ${OPENWRT_RELEASES[*]})"
+}
+while IFS= read -r f; do
+  base=${f##*/}
+  if [[ $base =~ ^hwsim-[a-z]-([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+    scan_fixture_release "$f" "${BASH_REMATCH[1]}"
+  fi
+done < <(find "$collect" "$events" -type f 2>/dev/null | sort)
+for release in "${OPENWRT_RELEASES[@]}"; do
+  [[ -f $collect/x86-64-$release.json ]] || fail "missing fixture $collect/x86-64-$release.json"
+done
+while IFS= read -r f; do
+  base=${f##*/}
+  if [[ $base =~ ^x86-64-([0-9]+\.[0-9]+\.[0-9]+)\.json$ ]]; then
+    scan_fixture_release "$f" "${BASH_REMATCH[1]}"
+  fi
+done < <(find "$collect" -maxdepth 1 -type f -name 'x86-64-*.json' | sort)
+for release in "${OPENWRT_RELEASES[@]}"; do
+  major=${release%.*}
+  [[ -d crates/uci/fixtures/openwrt/$major ]] ||
+    fail "missing uci fixture release directory openwrt/$major for $release"
+done
+while IFS= read -r d; do
+  major=${d##*/}
+  [[ $major =~ ^[0-9]+\.[0-9]+$ ]] || continue
+  found=0
+  for release in "${OPENWRT_RELEASES[@]}"; do [[ ${release%.*} == "$major" ]] && found=1; done
+  ((found)) || fail "stale uci fixture release directory $d (pinned: ${OPENWRT_RELEASES[*]})"
+done < <(find crates/uci/fixtures/openwrt -mindepth 1 -maxdepth 1 -type d | sort)
+# Rust code's fixed fixture and include_str! names agree with the manifest too.
+while IFS= read -r name; do
+  [[ -n $name ]] || continue
+  case $name in
+  hwsim-*) release=${name#hwsim-?-} ;;
+  x86-64-*) release=${name#x86-64-} ;;
+  esac
+  scan_fixture_release "a crates/ fixture reference ($name)" "$release"
+done < <(grep -rhoE '(hwsim-[ab]-|x86-64-)[0-9]+\.[0-9]+\.[0-9]+' crates --include='*.rs' | sort -u)
+while IFS= read -r name; do
+  [[ -n $name ]] || continue
+  major=${name#openwrt/}
+  major=${major%/}
+  found=0
+  for release in "${OPENWRT_RELEASES[@]}"; do [[ ${release%.*} == "$major" ]] && found=1; done
+  ((found)) || fail "a crates/ fixture reference names stale release $name (pinned: ${OPENWRT_RELEASES[*]})"
+done < <(grep -rhoE 'openwrt/[0-9]+\.[0-9]+/' crates --include='*.rs' | sort -u)
 
 # Tool versions: every pin in CI (ci.yml and fuzz.yml) agrees with `just setup`, the installer
 # scripts and scripts/cross.sh. All occurrences are checked, not just the first.

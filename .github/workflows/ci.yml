@@ -176,6 +176,9 @@ jobs:
           scripts/feed.test.sh
           scripts/pins.test.sh
           scripts/sbom.test.sh
+          scripts/uci-conformance.test.sh
+          scripts/wifi-lab.test.sh
+          scripts/init-script.test.sh
       - name: Layering (arch-check)
         run: scripts/arch-check.sh
       - name: Clippy
@@ -888,8 +891,8 @@ jobs:
         run: |
           scripts/sbom.sh ui dist/SBOM-ui.spdx.json "$VERSION"
           scripts/sbom.sh packages dist dist/SBOM-openwrt-packages.spdx.json "$VERSION"
-          scripts/sbom.sh check dist/SBOM-ui.spdx.json
-          scripts/sbom.sh check dist/SBOM-openwrt-packages.spdx.json
+          scripts/sbom.sh check dist/SBOM-ui.spdx.json 10 uniwrt-ui "$VERSION"
+          scripts/sbom.sh check dist/SBOM-openwrt-packages.spdx.json 10 uniwrt-openwrt-packages "$VERSION"
       - name: Checksums
         working-directory: dist
         run: |
@@ -908,34 +911,57 @@ jobs:
         run: |
           tag="v$VERSION"
           notes="Container image: \`ghcr.io/$GITHUB_REPOSITORY@$DIGEST\` (tags promoted after this release)."
+          created_tag=0
+          release_exists=0
+          cleanup_tag() {
+            local status=$?
+            trap - EXIT
+            # A tag created by this run is removed if the release failed before any release
+            # (draft or published) existed, so it cannot poison compat's release selection. Once a
+            # release exists, keep the tag for the rerun/repair that finishes it (compat skips
+            # drafts and unpublished tags).
+            if ((status != 0 && created_tag && !release_exists)); then
+              echo "removing tag $tag created by this run after the release failed" >&2
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" >/dev/null ||
+                echo "could not remove tag $tag (remove it by hand)" >&2
+            fi
+            exit "$status"
+          }
+          trap cleanup_tag EXIT
           # A draft release has no git tag, so push the tag at this commit explicitly: a repair
           # dispatch (`next-version.sh --repair`) requires the tag at HEAD even when a run stops
           # with a leftover draft. Keep an existing tag, refusing one that points elsewhere.
           # A missing tag makes `gh api` print an error body, so only trust a full commit SHA.
+          state=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null || echo missing)
+          [[ $state == missing ]] || release_exists=1
           existing=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha 2>/dev/null || true)
           if [[ ! $existing =~ ^[0-9a-f]{40}$ ]]; then
             gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
               -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+            created_tag=1
           elif [[ $existing != "$GITHUB_SHA" ]]; then
             echo "tag $tag points at $existing, not $GITHUB_SHA" >&2
             exit 1
           fi
-          state=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null || echo missing)
           if [[ $state == missing ]]; then
             # Create a draft first, upload every asset, then publish: a failure before the last
             # step leaves no public half-release, and a rerun finds the draft and finishes it.
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "$tag" --generate-notes --notes "$notes" --draft
+            release_exists=1
             gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY"
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
           else
             # Rerun or repair: refresh the assets and container digest on the existing release,
             # keeping its generated notes, then publish it if an earlier run left it a draft.
+            # Update the digest marker when it exists; otherwise append it, never replace notes.
             body=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
-            if [[ $body == *'Container image: `'* ]]; then
-              body=$(sed -E "s#Container image: \`ghcr.io/[^@]+@sha256:[0-9a-f]+\`#Container image: \`ghcr.io/$GITHUB_REPOSITORY@$DIGEST\`#" <<<"$body")
+            if grep -q '^Container image: `' <<<"$body"; then
+              body=$(sed -E "s#^Container image: \`.*\$#$notes#" <<<"$body")
+            elif [[ -n ${body//[[:space:]]/} ]]; then
+              body="$body"$'\n\n'"$notes"
             else
-              body="$notes"
+              body=$notes
             fi
             gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --notes "$body"
@@ -1113,8 +1139,8 @@ jobs:
             grep -q "  $name\$" verify/assets/SHA256SUMS ||
               { echo "$name isn't listed in SHA256SUMS" >&2; exit 1; }
           done
-          scripts/sbom.sh check verify/assets/SBOM-ui.spdx.json
-          scripts/sbom.sh check verify/assets/SBOM-openwrt-packages.spdx.json
+          scripts/sbom.sh check verify/assets/SBOM-ui.spdx.json 10 uniwrt-ui "$VERSION"
+          scripts/sbom.sh check verify/assets/SBOM-openwrt-packages.spdx.json 10 uniwrt-openwrt-packages "$VERSION"
           for f in verify/assets/uniwrt-*.tar.gz verify/assets/uniwrt-*-openwrt-* \
             verify/assets/SBOM-*.spdx.json verify/assets/SHA256SUMS; do
             gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \

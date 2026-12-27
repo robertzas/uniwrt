@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Verifies the buildx provenance and SBOM attestation manifests attached to a multi-arch image
 # index in the registry (Docker's `--provenance=mode=max --sbom=true`). Every release platform
-# must have both an in-toto provenance statement and a non-empty SPDX/CycloneDX SBOM statement.
+# must have both an in-toto provenance statement and a non-empty SPDX/CycloneDX SBOM statement
+# whose subject digest is that platform's manifest digest.
 # Usage: scripts/image-attestations.sh IMAGE DIGEST   (GH_TOKEN with packages:read)
 set -euo pipefail
 
@@ -49,6 +50,8 @@ for platform in "${platforms[@]}"; do
       and ((.annotations // {})["vnd.docker.reference.type"] // "") != "attestation-manifest")]
     | .[0].digest' <<<"$index") || die "the image index lacks $platform"
   [[ $pd == sha256:* ]] || die "the $platform manifest has no digest"
+  pd_hex=${pd#sha256:}
+  [[ $pd_hex =~ ^[0-9a-f]{64}$ ]] || die "the $platform manifest digest is malformed: $pd"
   mapfile -t attestations < <(jq -r --arg d "$pd" '
     .manifests[]
     | select(((.annotations // {})["vnd.docker.reference.type"] // "") == "attestation-manifest")
@@ -65,8 +68,11 @@ for platform in "${platforms[@]}"; do
       stype=$(jq -r '._type // empty' <<<"$blob")
       ptype=$(jq -r '.predicateType // empty' <<<"$blob")
       [[ $stype == *in-toto*Statement* ]] || die "attestation $ad isn't an in-toto statement"
-      jq -e '.subject | type == "array" and length > 0' >/dev/null <<<"$blob" ||
-        die "attestation $ad has no subject"
+      jq -e --arg digest "$pd_hex" '
+        .subject | type == "array" and length > 0 and
+        any(.[]; (.digest // {}) | to_entries | any(.key == "sha256" and .value == $digest))
+      ' >/dev/null <<<"$blob" ||
+        die "attestation $ad's subject doesn't match the $platform manifest digest $pd"
       case $ptype in
       *provenance*|*slsa*)
         jq -e '(.predicate | type == "object" and length > 0)
@@ -75,10 +81,27 @@ for platform in "${platforms[@]}"; do
         has_prov=1
         ;;
       *spdx*|*cyclonedx*)
-        jq -e '(.predicate | type == "object" and length > 0)
-          and ((.predicate.spdxVersion? | type == "string")
-            or (.predicate.bomFormat? | type == "string"))' >/dev/null <<<"$blob" ||
-          die "the SBOM attestation for $platform isn't a valid document"
+        jq -e '
+          (.predicate | type == "object" and length > 0) and
+          (if (.predicate.spdxVersion? | type) == "string" then
+            (.predicate.spdxVersion | startswith("SPDX-")) and
+            (.predicate.packages | type == "array" and length > 0) and
+            all(.predicate.packages[];
+              (.name | type == "string" and length > 0) and
+              (.SPDXID | type == "string" and length > 0)) and
+            any(.predicate.packages[];
+              (.versionInfo? // "") | type == "string" and length > 0)
+          elif (.predicate.bomFormat? | type) == "string" then
+            (.predicate.bomFormat == "CycloneDX") and
+            (.predicate.components | type == "array" and length > 0) and
+            all(.predicate.components[];
+              (.name | type == "string" and length > 0)) and
+            any(.predicate.components[];
+              (.version? // "") | type == "string" and length > 0)
+          else false
+          end)
+        ' >/dev/null <<<"$blob" ||
+          die "the SBOM attestation for $platform has no packages or is malformed"
         has_sbom=1
         ;;
       esac
