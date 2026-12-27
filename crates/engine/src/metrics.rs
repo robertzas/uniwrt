@@ -4,11 +4,16 @@
 //! [`MetricsConfig::roll_up_every`], retention every [`MetricsConfig::prune_every`].
 
 use std::{
+    any::Any,
     collections::{HashSet, VecDeque},
+    future::Future,
+    panic::{self, AssertUnwindSafe},
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    task::{Context as TaskContext, Poll},
     time::Duration,
 };
 
@@ -19,7 +24,7 @@ use tokio::{
     },
     task::JoinHandle,
 };
-use tracing::warn;
+use tracing::{error, warn};
 use uniwrt_metrics::{Retention, Sampler};
 use uniwrt_model::metric::Sample;
 use uniwrt_node::{NodeLink, proto::ops::Set};
@@ -74,6 +79,8 @@ const PRUNE_BUDGET: Duration = Duration::from_secs(2);
 pub struct MetricsRecorder {
     stop: oneshot::Sender<()>,
     tasks: [JoinHandle<()>; 3],
+    stopping: Arc<AtomicBool>,
+    degraded: Arc<AtomicBool>,
     store_failures: Arc<AtomicU64>,
     dropped_batches: Arc<AtomicU64>,
     prune_backlog: Arc<AtomicBool>,
@@ -90,35 +97,54 @@ impl MetricsRecorder {
         let (stop, stopped) = oneshot::channel();
         let (stop_upkeep, upkeep_stopped) = oneshot::channel();
         let (batches, queued) = mpsc::channel(QUEUED_WRITES);
+        let stopping = Arc::new(AtomicBool::new(false));
+        let degraded = Arc::new(AtomicBool::new(false));
         let store_failures = Arc::new(AtomicU64::new(0));
         let dropped_batches = Arc::new(AtomicU64::new(0));
         let prune_backlog = Arc::new(AtomicBool::new(false));
-        let writer = tokio::spawn(write(
-            Arc::clone(&ctx),
-            repo.clone(),
-            queued,
-            Arc::clone(&store_failures),
-            Arc::clone(&dropped_batches),
+        let writer = tokio::spawn(observe(
+            "writer",
+            Arc::clone(&stopping),
+            Arc::clone(&degraded),
+            write(
+                Arc::clone(&ctx),
+                repo.clone(),
+                queued,
+                Arc::clone(&store_failures),
+                Arc::clone(&dropped_batches),
+            ),
         ));
-        let sampling = tokio::spawn(sample(
-            Arc::clone(&ctx),
-            bus,
-            config,
-            stopped,
-            stop_upkeep,
-            batches,
-            Arc::clone(&dropped_batches),
+        let sampling = tokio::spawn(observe(
+            "sampler",
+            Arc::clone(&stopping),
+            Arc::clone(&degraded),
+            sample(
+                Arc::clone(&ctx),
+                bus,
+                config,
+                stopped,
+                stop_upkeep,
+                batches,
+                Arc::clone(&dropped_batches),
+            ),
         ));
-        let upkeep = tokio::spawn(upkeep(
-            ctx,
-            repo,
-            config,
-            upkeep_stopped,
-            Arc::clone(&prune_backlog),
+        let upkeep = tokio::spawn(observe(
+            "upkeep",
+            Arc::clone(&stopping),
+            Arc::clone(&degraded),
+            upkeep(
+                ctx,
+                repo,
+                config,
+                upkeep_stopped,
+                Arc::clone(&prune_backlog),
+            ),
         ));
         Self {
             stop,
             tasks: [sampling, writer, upkeep],
+            stopping,
+            degraded,
             store_failures,
             dropped_batches,
             prune_backlog,
@@ -142,13 +168,69 @@ impl MetricsRecorder {
         self.prune_backlog.load(Ordering::Relaxed)
     }
 
+    /// Whether any of the recorder's tasks panicked or stopped before it was asked to.
+    pub fn degraded(&self) -> bool {
+        self.degraded.load(Ordering::Relaxed)
+    }
+
     /// Writes every open window, and stops.
     pub async fn stop(self) {
+        self.stopping.store(true, Ordering::Relaxed);
         let _ = self.stop.send(());
         for task in self.tasks {
-            let _ = task.await;
+            if let Err(err) = task.await {
+                self.degraded.store(true, Ordering::Relaxed);
+                error!(%err, "a metrics task failed during stop");
+            }
         }
     }
+}
+
+/// Supervises one spawned task: a panic is caught and logged, and an exit before
+/// [`MetricsRecorder::stop`] marks the recorder degraded, so a dead task cannot go unnoticed.
+async fn observe<F>(
+    name: &'static str,
+    stopping: Arc<AtomicBool>,
+    degraded: Arc<AtomicBool>,
+    future: F,
+) where
+    F: Future<Output = ()>,
+{
+    if let Err(panic) = CatchUnwind(Box::pin(future)).await {
+        degraded.store(true, Ordering::Relaxed);
+        error!(
+            task = name,
+            panic = panic_message(panic.as_ref()),
+            "a metrics task panicked"
+        );
+    } else if !stopping.load(Ordering::Relaxed) {
+        degraded.store(true, Ordering::Relaxed);
+        error!(task = name, "a metrics task stopped unexpectedly");
+    }
+}
+
+/// A future that ends with its panic, if it panics.
+struct CatchUnwind<F>(Pin<Box<F>>);
+
+impl<F: Future<Output = ()>> Future for CatchUnwind<F> {
+    type Output = Result<(), Box<dyn Any + Send>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let inner = self.0.as_mut();
+        match panic::catch_unwind(AssertUnwindSafe(|| inner.poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(())) => Poll::Ready(Ok(())),
+            Err(panic) => Poll::Ready(Err(panic)),
+        }
+    }
+}
+
+fn panic_message(panic: &(dyn Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("(no message)")
 }
 
 async fn sample(
@@ -437,7 +519,7 @@ mod tests {
         metric::{Entity, Metric, Resolution, Sample},
     };
     use uniwrt_node::proto::ops::Set;
-    use uniwrt_store::{MetricsRepo as _, Store};
+    use uniwrt_store::{MetricsPrune, MetricsRepo as _, Store};
 
     use super::{MetricsConfig, MetricsRecorder, drain_pending};
     use crate::{Engine, EngineConfig, Event, testing::SharedLink};
@@ -545,6 +627,7 @@ mod tests {
                 .iter()
                 .any(|(entity, metrics)| *entity == lan && metrics.contains(&Metric::RxBps))
         );
+        assert!(!recorder.degraded());
         recorder.stop().await;
     }
 
@@ -705,5 +788,153 @@ mod tests {
             1,
             "a closed writer is counted"
         );
+    }
+
+    #[tokio::test]
+    async fn a_panicking_or_early_stopping_task_marks_the_recorder_degraded() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let stopping = Arc::new(AtomicBool::new(false));
+        let degraded = Arc::new(AtomicBool::new(false));
+        let task = tokio::spawn(super::observe(
+            "test",
+            Arc::clone(&stopping),
+            Arc::clone(&degraded),
+            async {
+                panic!("boom");
+            },
+        ));
+        task.await.unwrap();
+        assert!(degraded.load(Ordering::Relaxed));
+        assert!(!stopping.load(Ordering::Relaxed));
+
+        // Ending because the recorder is stopping is expected.
+        stopping.store(true, Ordering::Relaxed);
+        degraded.store(false, Ordering::Relaxed);
+        super::observe(
+            "test",
+            Arc::clone(&stopping),
+            Arc::clone(&degraded),
+            async {},
+        )
+        .await;
+        assert!(!degraded.load(Ordering::Relaxed));
+
+        // Ending before it is asked to is unexpected.
+        stopping.store(false, Ordering::Relaxed);
+        super::observe(
+            "test",
+            Arc::clone(&stopping),
+            Arc::clone(&degraded),
+            async {},
+        )
+        .await;
+        assert!(degraded.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn an_outage_longer_than_client_raw_retention_rolls_up_before_pruning() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = Timestamp::from_unix_secs(1_800_000_000);
+        let clock = ManualClock::new(start);
+        let at = |secs: u64| start.saturating_add(Duration::from_secs(secs));
+        let store = Store::open(dir.path().join("test.db"), Arc::new(clock.clone()))
+            .await
+            .unwrap();
+        let client = Entity::Client("f0:18:98:00:00:01".parse().unwrap());
+        let node = Entity::Node(NodeId::new(1));
+        // Prior rollups reached 01:00; the next raw windows at 02:00 were never rolled up.
+        store.roll_up_metrics(at(3_600), start).await.unwrap();
+        store
+            .record_metrics(vec![
+                Sample {
+                    entity: client.clone(),
+                    metric: Metric::Signal,
+                    at: at(7_200),
+                    value: -50.0,
+                },
+                Sample {
+                    entity: node.clone(),
+                    metric: Metric::Cpu,
+                    at: at(7_200),
+                    value: 10.0,
+                },
+            ])
+            .await
+            .unwrap();
+        // The controller was down for 24 h, longer than the 12 h client raw tier.
+        clock.advance(Duration::from_hours(24));
+        let retention = uniwrt_metrics::Retention::default();
+        let now = clock.now();
+        let before = MetricsPrune {
+            raw: now.saturating_sub(retention.raw),
+            minute: now.saturating_sub(retention.minute),
+            hour: now.saturating_sub(retention.hour),
+            client_raw: now.saturating_sub(retention.client().raw),
+            client_minute: now.saturating_sub(retention.client().minute),
+            client_hour: now.saturating_sub(retention.client().hour),
+        };
+        // A prune round that runs before any rollup must not delete the unrolled windows.
+        assert_eq!(store.prune_metrics(before).await.unwrap(), 0);
+        assert_eq!(
+            store
+                .metric_points(&client, Metric::Signal, Resolution::Raw, start, at(7_320))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let engine: Engine<SharedLink> =
+            Engine::new(EngineConfig::default(), Arc::new(clock.clone()));
+        let recorder = MetricsRecorder::spawn(
+            &engine,
+            store.clone(),
+            MetricsConfig {
+                retention,
+                flush_every: Duration::from_millis(10),
+                roll_up_every: Duration::from_millis(10),
+                prune_every: Duration::from_millis(10),
+                ..MetricsConfig::default()
+            },
+        );
+        // The rollup catches up and the client's minute survives even after its raw window,
+        // now older than the 12 h tier, is pruned.
+        let wait = async {
+            loop {
+                let minute = store
+                    .metric_points(
+                        &client,
+                        Metric::Signal,
+                        Resolution::Minute,
+                        start,
+                        at(7_320),
+                    )
+                    .await
+                    .unwrap();
+                let raw = store
+                    .metric_points(&client, Metric::Signal, Resolution::Raw, start, at(7_320))
+                    .await
+                    .unwrap();
+                if !minute.is_empty() && raw.is_empty() {
+                    return (minute, raw);
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let (minute, raw) = tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .unwrap();
+        assert_eq!(raw, []);
+        assert_eq!(minute.len(), 1);
+        assert_eq!(minute[0].avg, -50.0);
+        let node_minute = store
+            .metric_points(&node, Metric::Cpu, Resolution::Minute, start, at(7_320))
+            .await
+            .unwrap();
+        assert_eq!(node_minute.len(), 1);
+        assert_eq!(node_minute[0].avg, 10.0);
+        assert!(!recorder.degraded());
+        recorder.stop().await;
     }
 }

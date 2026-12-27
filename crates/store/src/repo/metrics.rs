@@ -131,15 +131,19 @@ impl MetricsRepo for Store {
         self.write(move |conn| {
             let (until, earliest) = (until.as_unix_ms(), earliest.as_unix_ms());
             let minutes_due = floor(until, MINUTE);
+            let earliest_minutes = floor(earliest, MINUTE);
             let stored_minutes = done_until(conn, "minute")?;
-            // A clock that stepped back must rewind the watermark to what is now due: rollups
-            // are idempotent, so redoing those windows is harmless, while keeping a future
-            // watermark would skip every window written until the clock catches up.
+            // Start where the last call stopped, clamped to what can still matter: an old
+            // watermark never makes a call grind through windows older than `earliest`, while a
+            // clock that stepped back rewinds the watermark to what is now due (rollups are
+            // idempotent, so redoing those windows is harmless, whereas keeping a future
+            // watermark would skip every window written until the clock catches up).
             let minutes_from = stored_minutes
-                .unwrap_or(floor(earliest, MINUTE))
+                .unwrap_or(earliest_minutes)
+                .max(earliest_minutes)
                 .min(minutes_due);
-            if stored_minutes.is_some_and(|done| done > minutes_due) {
-                set_done_until(conn, "minute", minutes_due)?;
+            if stored_minutes.is_some_and(|done| done != minutes_from) {
+                set_done_until(conn, "minute", minutes_from)?;
             }
             let minutes_to = minutes_due.min(minutes_from + MINUTES_PER_CALL * MINUTE);
             if minutes_to > minutes_from {
@@ -147,10 +151,14 @@ impl MetricsRepo for Store {
             }
             let minutes_done = minutes_to.max(minutes_from);
             let hours_due = floor(minutes_done, HOUR);
+            let earliest_hours = floor(earliest, HOUR);
             let stored_hours = done_until(conn, "hour")?;
-            let hours_from = stored_hours.unwrap_or(floor(earliest, HOUR)).min(hours_due);
-            if stored_hours.is_some_and(|done| done > hours_due) {
-                set_done_until(conn, "hour", hours_due)?;
+            let hours_from = stored_hours
+                .unwrap_or(earliest_hours)
+                .max(earliest_hours)
+                .min(hours_due);
+            if stored_hours.is_some_and(|done| done != hours_from) {
+                set_done_until(conn, "hour", hours_from)?;
             }
             let hours_to = hours_due.min(hours_from + HOURS_PER_CALL * HOUR);
             if hours_to > hours_from {
@@ -163,14 +171,32 @@ impl MetricsRepo for Store {
 
     async fn prune_metrics(&self, before: MetricsPrune) -> Result<usize> {
         self.write(move |conn| {
+            // Each finer resolution may only be pruned up to where its rollup has read: raw
+            // windows wait for the minute watermark, and minutes for the hour watermark (both
+            // series classes share the rollup's watermarks). Without a watermark nothing has
+            // been rolled up yet, so that level is left untouched.
+            let minute_done = done_until(conn, "minute")?;
+            let hour_done = done_until(conn, "hour")?;
             let mut deleted = 0;
             for (table, other, client) in [
-                ("metrics_raw", before.raw, before.client_raw),
-                ("metrics_1m", before.minute, before.client_minute),
-                ("metrics_1h", before.hour, before.client_hour),
+                (
+                    "metrics_raw",
+                    gated(before.raw, minute_done),
+                    gated(before.client_raw, minute_done),
+                ),
+                (
+                    "metrics_1m",
+                    gated(before.minute, hour_done),
+                    gated(before.client_minute, hour_done),
+                ),
+                ("metrics_1h", Some(before.hour), Some(before.client_hour)),
             ] {
-                deleted += prune_table(conn, table, OTHER_SERIES, other)?;
-                deleted += prune_table(conn, table, CLIENT_SERIES, client)?;
+                if let Some(other) = other {
+                    deleted += prune_table(conn, table, OTHER_SERIES, other)?;
+                }
+                if let Some(client) = client {
+                    deleted += prune_table(conn, table, CLIENT_SERIES, client)?;
+                }
             }
             conn.prepare_cached(
                 "DELETE FROM metric_series WHERE
@@ -183,6 +209,12 @@ impl MetricsRepo for Store {
         })
         .await
     }
+}
+
+/// A prune cutoff clamped to the rollup watermark that has already read it; `None` while no
+/// rollup has run for that resolution.
+fn gated(cutoff: Timestamp, watermark: Option<i64>) -> Option<Timestamp> {
+    watermark.map(|done| Timestamp::from_unix_ms(cutoff.as_unix_ms().min(done)))
 }
 
 /// A series' points over a range: the resolution asked for, then its tail from finer ones,

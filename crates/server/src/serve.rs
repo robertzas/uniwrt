@@ -250,7 +250,9 @@ async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
         &fleet,
         clock,
         &tls,
-        (&jobs, state_dir, &github, &updater, backup_api, asu, health),
+        (
+            &jobs, state_dir, &github, &updater, backup_api, asu, health, retention,
+        ),
     )
     .await?;
     let storage_monitor = StorageMonitor::start(data_dir, store, &fleet.engine, health, clock);
@@ -442,7 +444,7 @@ async fn start_api(
     fleet: &Fleet,
     clock: &Arc<dyn Clock>,
     tls: &crate::tls::Tls,
-    (jobs, state_dir, github, updater, controller_backups, asu, health): (
+    (jobs, state_dir, github, updater, controller_backups, asu, health, retention): (
         &uniwrt_jobs::Jobs,
         &Path,
         &uniwrt_firmware::GitHub,
@@ -450,6 +452,7 @@ async fn start_api(
         uniwrt_api::controller_backups::BackupConfig,
         Option<uniwrt_firmware::Asu>,
         &HealthState,
+        RetentionConfig,
     ),
 ) -> anyhow::Result<Api> {
     let uploads = uniwrt_firmware::Uploads::open(state_dir.join(UPLOADS))
@@ -479,6 +482,7 @@ async fn start_api(
         controller_backups: Some(controller_backups),
         // Demo mode's nodes are simulated: the host's own router is none of them.
         local_host: (!args.demo).then(uniwrt_jobs::LocalHost::system),
+        metrics_retention: retention.metrics().retention,
         health: (*health).clone(),
         diag: uniwrt_engine::DiagConfig {
             iperf3_listen: args.iperf3_listen.0,

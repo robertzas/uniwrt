@@ -12,6 +12,7 @@ use uniwrt_engine::{
 };
 use uniwrt_firmware::{Asu, GitHub, ImageCache, Uploads};
 use uniwrt_jobs::{Jobs, RolloutTiming, Rollouts};
+use uniwrt_metrics::Retention;
 use uniwrt_model::user::{Role, User};
 use uniwrt_store::{Store, UserRepo as _, Vault};
 use zeroize::Zeroizing;
@@ -72,6 +73,8 @@ pub struct ApiConfig {
     pub local_host: Option<uniwrt_jobs::LocalHost>,
     /// A new site's first revision instead of the defaults (demo mode's).
     pub first_site: Option<FirstSite>,
+    /// How long the metrics tiers are kept, for query resolution and span checks.
+    pub metrics_retention: Retention,
     /// Readiness state shared with the server's monitors and supervisors.
     pub health: HealthState,
     pub password_cost: PasswordCost,
@@ -115,6 +118,7 @@ impl ApiConfig {
             diag: DiagConfig::default(),
             local_host: None,
             first_site: None,
+            metrics_retention: Retention::default(),
             health: HealthState::default(),
             password_cost: PasswordCost::default(),
             setup_window: SETUP_WINDOW,
@@ -166,6 +170,8 @@ struct Inner {
     self_update: Option<crate::controller_update::Updater>,
     controller_backups: Option<crate::controller_backups::Backups>,
     local_host: Option<uniwrt_jobs::LocalHost>,
+    /// How long the metrics tiers are kept.
+    metrics_retention: Retention,
     /// Readiness reported by the health route.
     health: HealthState,
     vault: Option<Vault>,
@@ -250,6 +256,7 @@ impl Api {
                 images: config.images,
                 self_update: config.self_update,
                 local_host: config.local_host,
+                metrics_retention: config.metrics_retention,
                 health: config.health,
                 controller_backups: config
                     .controller_backups
@@ -385,6 +392,10 @@ impl Api {
 
     pub(crate) fn now(&self) -> Timestamp {
         self.inner.clock.now()
+    }
+
+    pub(crate) fn metrics_retention(&self) -> Retention {
+        self.inner.metrics_retention
     }
 
     pub(crate) fn build(&self) -> BuildInfo {

@@ -256,6 +256,10 @@ async fn pruning_takes_bounded_batches_then_collects_empty_series() {
     let (_dir, store, _clock) = open().await;
     let node = Entity::Node(NODE);
     let batch = super::PRUNE_BATCH;
+    let cutoff = at(160_000);
+    // Roll up the still-empty store so the prune cutoffs are not gated by a missing watermark;
+    // this test is about the bounded batches. Its bounded calls catch up in a few dozen steps.
+    while store.roll_up_metrics(cutoff, START).await.unwrap() {}
     let samples: Vec<_> = (0..=batch)
         .map(|i| Sample {
             entity: node.clone(),
@@ -265,7 +269,6 @@ async fn pruning_takes_bounded_batches_then_collects_empty_series() {
         })
         .collect();
     store.record_metrics(samples).await.unwrap();
-    let cutoff = at(2_000_000);
     let prune = |client: Timestamp| MetricsPrune {
         raw: cutoff,
         minute: cutoff,
@@ -292,6 +295,8 @@ async fn pruning_respects_the_shorter_client_tier() {
     let (_dir, store, _clock) = open().await;
     let client = client(1);
     let node = Entity::Node(NODE);
+    // Roll up the still-empty store so the prune cutoffs are not gated by a missing watermark.
+    store.roll_up_metrics(at(3_600), START).await.unwrap();
     store
         .record_metrics(vec![
             sample(&client, Metric::Signal, 0, -60.0),
@@ -419,4 +424,150 @@ async fn a_clock_step_back_rewinds_the_rollup_watermark_and_keeps_late_windows()
         .await
         .unwrap();
     assert_eq!(avgs(&after), [99.0]);
+}
+
+#[tokio::test]
+async fn an_old_watermark_is_clamped_to_the_retained_window() {
+    let (_dir, store, _clock) = open().await;
+    let node = Entity::Node(NODE);
+    // Watermarks at 02:00, then the controller is down or stuck until long after.
+    store.roll_up_metrics(at(7_200), START).await.unwrap();
+    store.roll_up_metrics(at(7_200), START).await.unwrap();
+    store
+        .record_metrics(vec![
+            sample(&node, Metric::Cpu, 50_000, 10.0),
+            sample(&node, Metric::Cpu, 100_000, 20.0),
+        ])
+        .await
+        .unwrap();
+
+    // Only data since `earliest` is rolled up: the old watermark is clamped up to 99,000 s.
+    assert!(
+        !store
+            .roll_up_metrics(at(101_000), at(99_000))
+            .await
+            .unwrap()
+    );
+    let minutes = store
+        .metric_points(&node, Metric::Cpu, Resolution::Minute, START, at(200_000))
+        .await
+        .unwrap();
+    assert_eq!(
+        minutes,
+        [Point {
+            at: at(99_960),
+            min: 20.0,
+            avg: 20.0,
+            max: 20.0
+        }]
+    );
+    let hours = store
+        .metric_points(&node, Metric::Cpu, Resolution::Hour, START, at(200_000))
+        .await
+        .unwrap();
+    assert_eq!(
+        hours,
+        [Point {
+            at: at(97_200),
+            min: 20.0,
+            avg: 20.0,
+            max: 20.0
+        }]
+    );
+    // Calling again is idempotent and leaves the rolled-up points unchanged.
+    assert!(
+        !store
+            .roll_up_metrics(at(101_000), at(99_000))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .metric_points(&node, Metric::Cpu, Resolution::Minute, START, at(200_000))
+            .await
+            .unwrap(),
+        minutes
+    );
+}
+
+#[tokio::test]
+async fn pruning_waits_for_each_rollup_watermark_for_both_series_classes() {
+    let (_dir, store, _clock) = open().await;
+    let client = client(1);
+    let node = Entity::Node(NODE);
+    store
+        .record_metrics(vec![
+            sample(&client, Metric::Signal, 0, -60.0),
+            sample(&client, Metric::Signal, 3_600, -55.0),
+            sample(&node, Metric::Cpu, 0, 1.0),
+            sample(&node, Metric::Cpu, 3_600, 2.0),
+            sample(&node, Metric::Cpu, 4_000, 3.0),
+        ])
+        .await
+        .unwrap();
+    let prune = |raw: Timestamp, minute: Timestamp, hour: Timestamp| MetricsPrune {
+        raw,
+        minute,
+        hour,
+        client_raw: raw,
+        client_minute: minute,
+        client_hour: hour,
+    };
+    // Without any rollup watermark, nothing at all is pruned.
+    assert_eq!(
+        store
+            .prune_metrics(prune(at(10_000), at(10_000), at(10_000)))
+            .await
+            .unwrap(),
+        0
+    );
+
+    // Roll up through 90 minutes in two bounded calls: the minute watermark reaches 01:30,
+    // but the hour watermark stays at 01:00 because the second hour is not complete yet.
+    while store.roll_up_metrics(at(5_400), START).await.unwrap() {}
+    // Raw is gated to the minute watermark (01:30), minutes to the hour watermark (01:00):
+    // the 01:00 and 01:06 minutes stay for the hour rollup, while the first hour is pruned.
+    assert_eq!(
+        store
+            .prune_metrics(prune(at(10_000), at(10_000), START))
+            .await
+            .unwrap(),
+        7
+    );
+    assert_eq!(
+        store
+            .metric_points(&node, Metric::Cpu, Resolution::Raw, START, at(10_000))
+            .await
+            .unwrap(),
+        []
+    );
+    let node_minutes = store
+        .metric_points(&node, Metric::Cpu, Resolution::Minute, START, at(7_200))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&node_minutes), [2.0, 3.0]);
+    let client_minutes = store
+        .metric_points(
+            &client,
+            Metric::Signal,
+            Resolution::Minute,
+            START,
+            at(7_200),
+        )
+        .await
+        .unwrap();
+    assert_eq!(avgs(&client_minutes), [-55.0]);
+
+    // Completing the rollup folds those minutes into the second hour.
+    assert!(!store.roll_up_metrics(at(7_200), START).await.unwrap());
+    let node_hours = store
+        .metric_points(&node, Metric::Cpu, Resolution::Hour, START, at(7_200))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&node_hours), [1.0, 2.5]);
+    let client_hours = store
+        .metric_points(&client, Metric::Signal, Resolution::Hour, START, at(7_200))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&client_hours), [-60.0, -55.0]);
 }
