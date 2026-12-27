@@ -7,7 +7,7 @@ use uniwrt_model::{
     job::{Job, JobErrorCode, JobState, StepName, StepState},
     node::{NodeMode, NodeRole},
 };
-use uniwrt_node::{ControllerKey, HostKey, Target};
+use uniwrt_node::{ControllerKey, ExecOutput, ExitStatus, HostKey, Target};
 use uniwrt_store::{
     BackupRepo as _, HostKeyRepo as _, InventoryRepo as _, JobRepo as _, NodeRepo as _,
     VaultRepo as _,
@@ -419,4 +419,37 @@ async fn wait_for(updates: &mut broadcast::Receiver<Arc<Job>>, done: impl Fn(&Jo
     })
     .await
     .expect("the update comes");
+}
+
+#[tokio::test]
+async fn a_failed_set_password_does_not_leave_a_pending_secret() {
+    let setup = setup(true).await;
+    setup.node.password.lock().unwrap().clear();
+    *setup.node.script.lock().unwrap() = Some(Box::new(|argv| {
+        (argv == ["passwd", "root"]).then(|| {
+            Ok(ExecOutput {
+                status: ExitStatus::Code(1),
+                stdout: Vec::new(),
+                stderr: b"passwd: denied".to_vec(),
+            })
+        })
+    }));
+    let (job, _) = setup.adopt(setup.request(Some(""))).await;
+    assert_eq!(job.state, JobState::Failed);
+    let set = job
+        .steps
+        .iter()
+        .find(|step| step.name == StepName::SetPassword)
+        .unwrap();
+    assert_eq!(set.state, StepState::Failed, "{set:?}");
+    let mac = "1e:09:3b:df:16:4c";
+    assert!(
+        setup
+            .vault
+            .secret(&format!("adopt/{mac}/root_password"))
+            .await
+            .unwrap()
+            .is_none(),
+        "the pending secret is removed when passwd fails"
+    );
 }

@@ -11,7 +11,7 @@ use tracing::{info, warn};
 use uniwrt_api::{HealthState, StorageHealth};
 use uniwrt_core::Clock;
 use uniwrt_engine::Engine;
-use uniwrt_model::events::{EventKind, NewEvent};
+use uniwrt_model::events::{EventKind, NewEvent, StorageLevel};
 use uniwrt_store::{EventRepo as _, SettingsRepo as _, Store};
 
 use crate::{
@@ -35,7 +35,7 @@ pub(crate) const fn low_space(available: u64, total: u64) -> bool {
         || (total > 0 && available.saturating_mul(100) < total.saturating_mul(LOW_SPACE_PERCENT))
 }
 
-/// The bytes used by the database and its WAL/SHM companions.
+/// The bytes used by the database, its WAL/SHM companions and the pre-migration snapshots.
 fn db_bytes(db: &Path) -> u64 {
     let mut total = 0u64;
     for path in [db.to_path_buf(), suffixed(db, "-wal"), suffixed(db, "-shm")] {
@@ -45,7 +45,34 @@ fn db_bytes(db: &Path) -> u64 {
             total = total.saturating_add(meta.len());
         }
     }
+    let snapshots = db
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join("migration-snapshots");
+    if let Ok(entries) = std::fs::read_dir(snapshots) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
     total
+}
+
+/// The free share of `total` bytes, rounded down to a whole percent.
+pub(crate) fn free_percent(available: u64, total: u64) -> u8 {
+    if total == 0 {
+        return 0;
+    }
+    let percent = u128::from(available)
+        .saturating_mul(100)
+        .checked_div(u128::from(total))
+        .unwrap_or(0)
+        .min(100);
+    u8::try_from(percent).unwrap_or(100)
 }
 
 fn suffixed(path: &Path, suffix: &str) -> PathBuf {
@@ -144,28 +171,27 @@ impl Ctx {
                     db_bytes,
                     low,
                 });
-                if low && *last_low != Some(true) {
-                    self.engine.note(
-                        NewEvent::new(
-                            now,
-                            EventKind::StorageLow {
-                                available_bytes,
-                                total_bytes,
-                            },
-                        )
-                        .condition(STORAGE_CONDITION, true),
-                    );
-                } else if !low && *last_low != Some(false) {
-                    self.engine.note(
-                        NewEvent::new(
-                            now,
-                            EventKind::StorageOk {
-                                available_bytes,
-                                total_bytes,
-                            },
-                        )
-                        .condition(STORAGE_CONDITION, false),
-                    );
+                // Only suppress the event when the store confirms the condition already has
+                // this state; if the earlier write was lost, emit it again on the next sample.
+                let persisted = self.persisted_low().await;
+                let emit = match persisted {
+                    Some(persisted) => persisted != low,
+                    // Unknown (the store could not be read): emit once per change in memory so
+                    // a stuck condition is cleared, without spamming every sample.
+                    None => *last_low != Some(low),
+                };
+                if emit {
+                    let level = StorageLevel {
+                        free_percent: free_percent(available_bytes, total_bytes),
+                        low,
+                    };
+                    let what = if low {
+                        EventKind::StorageLow(level)
+                    } else {
+                        EventKind::StorageOk(level)
+                    };
+                    self.engine
+                        .note(NewEvent::new(now, what).condition(STORAGE_CONDITION, low));
                 }
                 if *last_low != Some(low) {
                     if low {
@@ -210,10 +236,10 @@ mod tests {
 
     use uniwrt_core::{Clock, SystemClock, Timestamp};
     use uniwrt_engine::{Engine, EngineConfig, Event};
-    use uniwrt_model::events::{EventKind, EventWrite, NewEvent};
+    use uniwrt_model::events::{EventKind, EventWrite, NewEvent, StorageLevel};
     use uniwrt_store::{EventRepo as _, Store};
 
-    use super::{Ctx, LOW_SPACE_BYTES, STORAGE_CONDITION, low_space};
+    use super::{Ctx, LOW_SPACE_BYTES, STORAGE_CONDITION, db_bytes, free_percent, low_space};
     use crate::fleet_link::FleetLink;
 
     #[test]
@@ -298,10 +324,10 @@ mod tests {
             .record_events(vec![EventWrite::Insert(
                 NewEvent::new(
                     now,
-                    EventKind::StorageLow {
-                        available_bytes: 1,
-                        total_bytes: 100,
-                    },
+                    EventKind::StorageLow(StorageLevel {
+                        free_percent: 1,
+                        low: true,
+                    }),
                 )
                 .condition(STORAGE_CONDITION, true),
             )])
@@ -316,7 +342,7 @@ mod tests {
         let mut cleared = false;
         while let Ok(event) = bus.try_recv() {
             if let Event::Noted { event } = event
-                && matches!(event.what, EventKind::StorageOk { .. })
+                && matches!(event.what, EventKind::StorageOk(_))
             {
                 assert_eq!(event.condition.as_ref().map(|c| c.raised), Some(false));
                 cleared = true;
@@ -346,10 +372,10 @@ mod tests {
             .record_events(vec![EventWrite::Insert(
                 NewEvent::new(
                     Timestamp::from_unix_secs(1_800_000_000),
-                    EventKind::StorageLow {
-                        available_bytes: 1,
-                        total_bytes: 100,
-                    },
+                    EventKind::StorageLow(StorageLevel {
+                        free_percent: 1,
+                        low: true,
+                    }),
                 )
                 .condition(STORAGE_CONDITION, true),
             )])
@@ -366,7 +392,7 @@ mod tests {
         let mut cleared = false;
         while let Ok(event) = bus.try_recv() {
             if let Event::Noted { event } = event
-                && matches!(event.what, EventKind::StorageOk { .. })
+                && matches!(event.what, EventKind::StorageOk(_))
             {
                 assert_eq!(event.condition.as_ref().map(|c| c.raised), Some(false));
                 cleared = true;
@@ -396,5 +422,71 @@ mod tests {
         };
         store.close().await;
         assert_eq!(ctx.persisted_low().await, None);
+    }
+
+    #[test]
+    fn free_percent_is_a_rounded_down_share_and_snapshots_are_accounted() {
+        assert_eq!(free_percent(0, 0), 0);
+        assert_eq!(free_percent(1, 100), 1);
+        assert_eq!(free_percent(999, 1000), 99);
+        assert_eq!(free_percent(1000, 1000), 100);
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("uniwrt.db");
+        std::fs::write(&db, b"db").unwrap();
+        assert_eq!(db_bytes(&db), 2);
+        let snaps = dir.path().join("migration-snapshots");
+        std::fs::create_dir(&snaps).unwrap();
+        std::fs::write(snaps.join("uniwrt.db.v1.0.0.db"), b"snapshot").unwrap();
+        assert_eq!(db_bytes(&db), 2 + 8);
+    }
+
+    #[tokio::test]
+    async fn a_lost_condition_write_is_reemitted_while_the_store_still_says_raised() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let store = Store::open(dir.path().join("uniwrt.db"), clock.clone())
+            .await
+            .unwrap();
+        let engine = Engine::<FleetLink>::new(EngineConfig::default(), clock.clone());
+        let ctx = Ctx {
+            data_dir: dir.path().to_path_buf(),
+            db: store.path().to_path_buf(),
+            store: store.clone(),
+            engine: engine.clone(),
+            health: uniwrt_api::HealthState::default(),
+            clock,
+        };
+        store
+            .record_events(vec![EventWrite::Insert(
+                NewEvent::new(
+                    Timestamp::from_unix_secs(1_800_000_000),
+                    EventKind::StorageLow(StorageLevel {
+                        free_percent: 1,
+                        low: true,
+                    }),
+                )
+                .condition(STORAGE_CONDITION, true),
+            )])
+            .await
+            .unwrap();
+        let mut bus = engine.subscribe();
+        let mut low = Some(true);
+        let mut store_ok = true;
+        let mut emitted = 0;
+        // The store still has the raised condition (as if the clear write was lost), so each
+        // healthy sample emits the clear again instead of suppressing it forever.
+        for _ in 0..2 {
+            ctx.check(&mut low, &mut store_ok).await;
+            while let Ok(event) = bus.try_recv() {
+                if let Event::Noted { event } = event
+                    && let EventKind::StorageOk(level) = event.what
+                {
+                    assert!(!level.low && level.free_percent <= 100);
+                    assert_eq!(event.condition.as_ref().map(|c| c.raised), Some(false));
+                    emitted += 1;
+                }
+            }
+        }
+        assert_eq!(emitted, 2, "the clear was re-emitted until persisted");
     }
 }

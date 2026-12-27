@@ -22,8 +22,13 @@ pub(crate) mod order;
 mod tests;
 
 use std::{
+    any::Any,
     collections::{BTreeMap, BTreeSet},
+    future::Future,
+    panic::{self, AssertUnwindSafe},
+    pin::Pin,
     sync::{Arc, Mutex, OnceLock},
+    task::{Context as TaskContext, Poll},
     time::Duration,
 };
 
@@ -31,7 +36,7 @@ use tokio::{
     sync::{Notify, broadcast},
     task::AbortHandle,
 };
-use tracing::warn;
+use tracing::{error, warn};
 use uniwrt_core::{NodeId, RolloutId, UserId};
 use uniwrt_model::{
     facts::NodeFacts,
@@ -98,6 +103,12 @@ impl Default for RolloutTiming {
     }
 }
 
+/// How long the driver waits before restarting after a panic, and its cap; a run that lived
+/// this long resets the backoff.
+const DRIVER_RESTART_MIN: Duration = Duration::from_millis(100);
+const DRIVER_RESTART_MAX: Duration = Duration::from_secs(60);
+const DRIVER_STABLE: Duration = Duration::from_secs(60);
+
 /// Rolling upgrades. Clones share them.
 #[derive(Clone)]
 pub struct Rollouts {
@@ -136,7 +147,29 @@ impl Rollouts {
             return;
         }
         let inner = Arc::clone(&self.inner);
-        let task = tokio::spawn(async move { drive::run(inner).await });
+        let task = tokio::spawn(async move {
+            let mut delay = DRIVER_RESTART_MIN;
+            loop {
+                let started = tokio::time::Instant::now();
+                let outcome = CatchUnwind(Box::pin(drive::run(Arc::clone(&inner)))).await;
+                match outcome {
+                    Ok(()) => error!(
+                        "rollout: the driver stopped unexpectedly; restarting it in {delay:?}"
+                    ),
+                    Err(panic) => error!(
+                        panic = panic_message(panic.as_ref()),
+                        "rollout: the driver panicked; restarting it in {delay:?}"
+                    ),
+                }
+                let ran = started.elapsed();
+                tokio::time::sleep(delay).await;
+                if ran >= DRIVER_STABLE {
+                    delay = DRIVER_RESTART_MIN;
+                } else {
+                    delay = (delay * 2).min(DRIVER_RESTART_MAX);
+                }
+            }
+        });
         *self.task() = Some(task.abort_handle());
     }
 
@@ -406,4 +439,28 @@ fn not_now(rollout: &Rollout, what: &str) -> Error {
         "Rollout {} is {state}: it can't be {what}",
         rollout.id
     ))
+}
+
+/// A future that ends with its panic, if it panics.
+struct CatchUnwind<F>(Pin<Box<F>>);
+
+impl<F: Future> Future for CatchUnwind<F> {
+    type Output = Result<F::Output, Box<dyn Any + Send>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let inner = self.0.as_mut();
+        match panic::catch_unwind(AssertUnwindSafe(|| inner.poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Err(panic) => Poll::Ready(Err(panic)),
+        }
+    }
+}
+
+fn panic_message(panic: &(dyn Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("(no message)")
 }

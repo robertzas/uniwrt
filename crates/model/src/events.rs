@@ -169,6 +169,13 @@ pub enum EventKind {
     ScheduledRebootMissed {
         why: RebootMissed,
     },
+    /// The nightly node backup could not cover every due node before its window closed.
+    ScheduledBackupMissed {
+        /// Due nodes still offline when the window closed.
+        offline: u32,
+        /// Whether the backup job could not be started within the window.
+        failed: bool,
+    },
     /// The controller could not turn a node's LEDs off or on as the LEDs schedule wants (raises
     /// `led-schedule`, cleared once it could; D-138).
     LedScheduleFailed {
@@ -192,14 +199,8 @@ pub enum EventKind {
         total_bytes: u64,
     },
     /// The controller's data directory is running out of space (raises `storage`).
-    StorageLow {
-        available_bytes: u64,
-        total_bytes: u64,
-    },
-    StorageOk {
-        available_bytes: u64,
-        total_bytes: u64,
-    },
+    StorageLow(StorageLevel),
+    StorageOk(StorageLevel),
     /// The nightly controller backup could not be taken (raises `controller-backup`).
     ControllerBackupFailed,
     /// The newest controller backup is over 48 hours old (raises `controller-backup`).
@@ -405,6 +406,56 @@ pub enum EventKind {
     NeighborReportsOk,
 }
 
+/// Coarse storage health in an event: the free share and whether it is low, never exact byte
+/// counts (which stay behind an admin's session in the support bundle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(from = "StorageLevelFields")]
+pub struct StorageLevel {
+    /// Share of the volume free, rounded down to a whole percent (0–100).
+    pub free_percent: u8,
+    /// True below 10 % free or below 100 MiB free.
+    pub low: bool,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct StorageLevelFields {
+    free_percent: Option<u8>,
+    low: Option<bool>,
+    /// The exact fields old stored events carried; read to derive the coarse level, never
+    /// written again.
+    available_bytes: Option<u64>,
+    total_bytes: Option<u64>,
+}
+
+impl From<StorageLevelFields> for StorageLevel {
+    fn from(fields: StorageLevelFields) -> Self {
+        let computed_percent = match (fields.available_bytes, fields.total_bytes) {
+            (Some(available), Some(total)) if total > 0 => {
+                let percent = u128::from(available) * 100 / u128::from(total);
+                u8::try_from(percent.min(100)).unwrap_or(100)
+            }
+            _ => 0,
+        };
+        let low =
+            fields
+                .low
+                .unwrap_or_else(|| match (fields.available_bytes, fields.total_bytes) {
+                    (Some(available), Some(total)) => {
+                        available < 100 << 20
+                            || (total > 0
+                                && available.saturating_mul(100) < total.saturating_mul(10))
+                    }
+                    _ => false,
+                });
+        Self {
+            free_percent: fields.free_percent.unwrap_or(computed_percent),
+            low,
+        }
+    }
+}
+
 impl EventKind {
     /// Its usual category and level; a [`LogPattern`](Self::LogPattern)'s come from the pattern.
     pub const fn defaults(&self) -> (EventCategory, EventLevel) {
@@ -419,6 +470,7 @@ impl EventKind {
             | Self::ControllerBackupStale
             | Self::NodeRebooted { .. }
             | Self::ScheduledRebootMissed { .. }
+            | Self::ScheduledBackupMissed { .. }
             | Self::LedScheduleFailed { .. }
             | Self::TailscaleFailed { .. }
             | Self::LogPattern { .. }
@@ -488,14 +540,15 @@ impl EventKind {
             Self::NodeRecovered { .. } => "node_recovered",
             Self::NodeRebooted { .. } => "node_rebooted",
             Self::ScheduledRebootMissed { .. } => "scheduled_reboot_missed",
+            Self::ScheduledBackupMissed { .. } => "scheduled_backup_missed",
             Self::LedScheduleFailed { .. } => "led_schedule_failed",
             Self::LedScheduleOk => "led_schedule_ok",
             Self::TailscaleFailed { .. } => "tailscale_failed",
             Self::TailscaleOk => "tailscale_ok",
             Self::FlashLow { .. } => "flash_low",
             Self::FlashOk { .. } => "flash_ok",
-            Self::StorageLow { .. } => "storage_low",
-            Self::StorageOk { .. } => "storage_ok",
+            Self::StorageLow(_) => "storage_low",
+            Self::StorageOk(_) => "storage_ok",
             Self::ControllerBackupFailed => "controller_backup_failed",
             Self::ControllerBackupStale => "controller_backup_stale",
             Self::ControllerBackupOk => "controller_backup_ok",
@@ -705,7 +758,9 @@ mod tests {
     use serde_json::json;
     use uniwrt_core::{EventId, NodeId, Timestamp};
 
-    use super::{EventCategory, EventFilter, EventKind, EventLevel, EventRecord, NewEvent};
+    use super::{
+        EventCategory, EventFilter, EventKind, EventLevel, EventRecord, NewEvent, StorageLevel,
+    };
     use crate::log::Severity;
 
     fn record(what: EventKind) -> EventRecord {
@@ -744,15 +799,19 @@ mod tests {
             EventKind::NodeReplaced,
             EventKind::NodeReset,
             EventKind::HostKeyTrusted,
-            EventKind::StorageOk {
-                available_bytes: 1,
-                total_bytes: 2,
-            },
+            EventKind::StorageOk(StorageLevel {
+                free_percent: 50,
+                low: false,
+            }),
             EventKind::ControllerBackupFailed,
             EventKind::ControllerBackupStale,
             EventKind::ControllerBackupOk,
             EventKind::ScheduledRebootMissed {
                 why: super::RebootMissed::Busy,
+            },
+            EventKind::ScheduledBackupMissed {
+                offline: 1,
+                failed: false,
             },
             EventKind::LedScheduleOk,
             EventKind::TailscaleOk,
@@ -824,5 +883,54 @@ mod tests {
             to: Some(Timestamp::from_unix_ms(1_000)),
             ..EventFilter::default()
         }));
+    }
+}
+
+#[cfg(test)]
+mod storage_level_tests {
+    use super::{EventKind, StorageLevel};
+    use serde_json::json;
+
+    #[test]
+    fn storage_events_are_coarse_and_old_rows_still_deserialize() {
+        let old_low: EventKind = serde_json::from_value(json!({
+            "kind": "storage_low",
+            "available_bytes": 50u64 << 20,
+            "total_bytes": 10u64 << 30,
+        }))
+        .unwrap();
+        assert_eq!(
+            old_low,
+            EventKind::StorageLow(StorageLevel {
+                free_percent: 0,
+                low: true,
+            })
+        );
+        let old_ok: EventKind = serde_json::from_value(json!({
+            "kind": "storage_ok",
+            "available_bytes": 5u64 << 30,
+            "total_bytes": 10u64 << 30,
+        }))
+        .unwrap();
+        assert_eq!(
+            old_ok,
+            EventKind::StorageOk(StorageLevel {
+                free_percent: 50,
+                low: false,
+            })
+        );
+        let record = EventKind::StorageLow(StorageLevel {
+            free_percent: 7,
+            low: true,
+        });
+        let value = serde_json::to_value(&record).unwrap();
+        assert_eq!(
+            value,
+            json!({"kind": "storage_low", "free_percent": 7, "low": true})
+        );
+        assert!(value.get("available_bytes").is_none());
+        assert!(value.get("total_bytes").is_none());
+        let back: EventKind = serde_json::from_value(value).unwrap();
+        assert_eq!(back, record);
     }
 }

@@ -12,7 +12,6 @@ use uniwrt_engine::{Engine, Rf};
 use uniwrt_jobs::Jobs;
 use uniwrt_model::{
     events::{EventKind, NewEvent},
-    job::JobState,
     node::NodeMode,
     rf::{NIGHTLY_HEAVY_KBPS, RfSettings},
     site::{
@@ -107,10 +106,7 @@ impl Site for Ctx {
     }
 
     async fn job_running(&self) -> bool {
-        self.jobs
-            .jobs(20)
-            .await
-            .is_ok_and(|jobs| jobs.iter().any(|job| job.state == JobState::Running))
+        crate::auto_update::job_running(&self.store).await
     }
 
     async fn save(

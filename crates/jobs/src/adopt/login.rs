@@ -50,6 +50,12 @@ fn pending_name(mac: MacAddr) -> String {
     format!("adopt/{mac}/root_password")
 }
 
+/// Removes a pending password sealed for `mac`, when an adoption failed before the node's own
+/// password was set or the device left the controller.
+pub(crate) async fn clear_pending(shared: &Shared, mac: MacAddr) -> uniwrt_store::Result<bool> {
+    shared.vault.delete_secret(&pending_name(mac)).await
+}
+
 /// Logs in with the password the user gave (an empty one meaning none), or else with the
 /// controller's key, falling back to no password when the node refuses the key: a factory
 /// node then adopts with the password field left empty. A refusal of both reports the key's.
@@ -100,11 +106,18 @@ pub(crate) async fn set_password(
         )
         .await
         .map_err(|err| internal("cannot keep the root password", &err))?;
-    remote
+    if let Err(err) = remote
         .exec(root_password::set(&password))
         .await
         .and_then(|output| output.check("passwd"))
-        .map_err(|err| node_error(&err, "Cannot set the root password"))?;
+    {
+        // The password was not set (or its command failed): do not keep a pending secret that
+        // would later be restored as root's password.
+        if let Err(cleanup) = shared.vault.delete_secret(&pending_name(mac)).await {
+            tracing::warn!(%cleanup, "cannot remove the pending root password");
+        }
+        return Err(node_error(&err, "Cannot set the root password"));
+    }
     Ok(if blank {
         "Root had no password: it has a random one now, kept in the vault"
     } else {

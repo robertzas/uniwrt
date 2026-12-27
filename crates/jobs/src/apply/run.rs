@@ -348,15 +348,27 @@ impl<'a> Run<'a> {
         Ok(format!("Applied on {}", nodes(active.len())))
     }
 
-    /// Extends the timers of the nodes before `i` that have less than half theirs left.
-    async fn keep_alive(&self, i: usize) {
-        for live in self.lives[..i].iter().filter(|live| live.active) {
-            let (Some(deadline), timeout) = (live.deadline, live.part.timeout) else {
+    /// Extends the timers of the nodes before `i` that have less than half theirs left,
+    /// logging in again at their candidates when the login dropped or the extend failed.
+    async fn keep_alive(&mut self, i: usize) {
+        for j in 0..i {
+            if !self.lives[j].active {
+                continue;
+            }
+            let (Some(deadline), timeout) = (self.lives[j].deadline, self.lives[j].part.timeout)
+            else {
                 continue;
             };
-            if deadline.saturating_duration_since(Instant::now()) < timeout / 2 {
-                // Best effort: verifying extends it again over a new login.
-                let _ = live.tool(&txn::extend(&self.txn, timeout)).await;
+            if deadline.saturating_duration_since(Instant::now()) >= timeout / 2 {
+                continue;
+            }
+            // Best effort: verifying extends it again over a new login.
+            let command = txn::extend(&self.txn, timeout);
+            if self.lives[j].tool(&command).await.is_err() {
+                let candidates = self.lives[j].candidates();
+                if self.lives[j].reconnect(self.shared, &candidates).await {
+                    let _ = self.lives[j].tool(&command).await;
+                }
             }
         }
     }
@@ -369,21 +381,25 @@ impl<'a> Run<'a> {
         let mut lost = Vec::new();
         let active = self.active();
         for &i in &active {
-            let live = &self.lives[i];
-            if live.follows() {
+            if self.lives[i].follows() {
                 continue;
             }
-            let id = live.node.id;
-            match live.tool(&txn::confirm(&self.txn)).await {
+            let id = self.lives[i].node.id;
+            let name = self.lives[i].node.name.clone();
+            let confirm = txn::confirm(&self.txn);
+            match self.lives[i].tool(&confirm).await {
                 Ok(_) => self.mark_confirmed(i, progress).await,
                 Err(err) => {
                     // The node may have recorded the confirmation and only failed to report
                     // or finish its journal. Confirmed is terminal there and must never be
-                    // rolled back: ask its status before treating the confirm as failed.
-                    let status = live.tool(&txn::status()).await;
+                    // rolled back: log in again at its candidates if the connection dropped,
+                    // then ask its status before treating the confirm as failed.
+                    let candidates = self.lives[i].candidates();
+                    self.lives[i].reconnect(self.shared, &candidates).await;
+                    let status = self.lives[i].tool(&txn::status()).await;
                     if node_confirmed(&status, self.txn.as_str()) {
                         // Best effort: an idempotent confirm finishes the node's journal.
-                        let _ = live.tool(&txn::confirm(&self.txn)).await;
+                        let _ = self.lives[i].tool(&confirm).await;
                         self.mark_confirmed(i, progress).await;
                         continue;
                     }
@@ -393,7 +409,6 @@ impl<'a> Run<'a> {
                         }
                         _ => format!("The confirm failed: {}", chain(&err)),
                     };
-                    let name = live.node.name.clone();
                     progress.node(id, JobNodeState::Failed, &why).await;
                     if !active.iter().any(|&j| self.lives[j].confirmed) {
                         self.roll_back(progress).await;
@@ -410,11 +425,16 @@ impl<'a> Run<'a> {
             // A failed node rolls back by itself at its deadline, if it hasn't already; the
             // unconfirmed ones that have no transaction simply never applied.
             for &i in &active {
-                let live = &self.lives[i];
-                if live.confirmed || live.follows() {
+                if self.lives[i].confirmed || self.lives[i].follows() {
                     continue;
                 }
-                let done = rolled_back(live.tool(&txn::rollback(&self.txn)).await);
+                let mut done = rolled_back(self.lives[i].tool(&txn::rollback(&self.txn)).await);
+                if !done {
+                    let candidates = self.lives[i].anywhere();
+                    if self.lives[i].reconnect(self.shared, &candidates).await {
+                        done = rolled_back(self.lives[i].tool(&txn::rollback(&self.txn)).await);
+                    }
+                }
                 let live = &self.lives[i];
                 if progress.node_state(live.node.id) == Some(JobNodeState::Failed) {
                     continue;

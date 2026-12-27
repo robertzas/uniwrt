@@ -265,14 +265,19 @@ async fn keep_passwords(
     node: &uniwrt_model::node::Node,
     detail: &mut String,
 ) {
-    match login::keep_pending(shared, node.mac, node.id).await {
-        Ok(true) => detail.push_str("; its root password is kept in the vault"),
-        Ok(false) => {}
+    let moved = match login::keep_pending(shared, node.mac, node.id).await {
+        Ok(true) => {
+            detail.push_str("; its root password is kept in the vault");
+            true
+        }
+        Ok(false) => false,
         Err(err) => {
             warn!(%err, "cannot move the node's root password");
             detail.push_str("; its root password is kept in the vault under its MAC address");
+            true
         }
-    }
+    };
+    let mut kept_given = false;
     if let (true, Some(password)) = (
         request.remember_password,
         request
@@ -281,16 +286,53 @@ async fn keep_passwords(
             .filter(|password| !password.is_empty()),
     ) {
         let secret = Zeroizing::new(password.as_bytes().to_vec());
-        if let Err(err) = shared
+        match shared
             .vault
             .put_secret(&login::vault_name(node.id), secret)
             .await
         {
-            warn!(%err, "cannot keep the node's password");
-            detail.push_str("; the password could not be kept");
-        } else {
-            detail.push_str("; the password is kept in the vault");
+            Ok(()) => {
+                kept_given = true;
+                detail.push_str("; the password is kept in the vault");
+            }
+            Err(err) => {
+                warn!(%err, "cannot keep the node's password");
+                detail.push_str("; the password could not be kept");
+            }
         }
+    }
+    if !moved && !kept_given {
+        // A takeover or replacement must not leave the old device's root password behind when
+        // this device did not supply or keep one.
+        match shared
+            .vault
+            .delete_secret(&login::vault_name(node.id))
+            .await
+        {
+            Ok(_) => {}
+            Err(err) => warn!(%err, "cannot remove the node's old root password"),
+        }
+    }
+}
+
+/// Removes a pending password left by a failed adoption of the old device.
+pub(crate) async fn forget_pending_password(shared: &Shared, mac: uniwrt_core::MacAddr) {
+    if let Err(err) = login::clear_pending(shared, mac).await {
+        warn!(%err, "cannot remove the pending root password");
+    }
+}
+
+/// Removes pending or recorded root passwords for a device that is leaving or was reset.
+pub(crate) async fn forget_passwords(
+    shared: &Shared,
+    node: uniwrt_core::NodeId,
+    mac: uniwrt_core::MacAddr,
+) {
+    if let Err(err) = login::clear_pending(shared, mac).await {
+        warn!(%err, "cannot remove the pending root password");
+    }
+    if let Err(err) = shared.vault.delete_secret(&login::vault_name(node)).await {
+        warn!(%err, "cannot remove the node's root password");
     }
 }
 

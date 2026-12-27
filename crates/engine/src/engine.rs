@@ -167,7 +167,7 @@ impl<L: NodeLink> Engine<L> {
             .builder
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert_with(|| Task(Some(tokio::spawn(topology::run(Arc::clone(ctx))))));
+            .get_or_insert_with(|| Task(Some(tokio::spawn(supervise_topology(Arc::clone(ctx))))));
         let actor = supervise(
             Arc::clone(ctx),
             node,
@@ -398,6 +398,38 @@ async fn supervise<L: NodeLink>(
     }
 }
 
+/// Runs `fut` and catches a panic while polling it, returning the panic payload instead of
+/// unwinding the task.
+pub(crate) async fn catch_unwind<F: Future>(future: F) -> Result<F::Output, Box<dyn Any + Send>> {
+    CatchUnwind(Box::pin(future)).await
+}
+
+/// Runs the topology builder, restarting it with backoff if it panics or exits unexpectedly.
+async fn supervise_topology(ctx: Arc<Context>) {
+    let mut delay = RESTART_MIN;
+    loop {
+        let started = Instant::now();
+        let outcome = catch_unwind(topology::run(Arc::clone(&ctx))).await;
+        match outcome {
+            Ok(()) => {
+                error!("the topology builder stopped unexpectedly; restarting it in {delay:?}");
+            }
+            Err(panic) => {
+                error!(
+                    panic = panic_message(panic.as_ref()),
+                    "the topology builder panicked; restarting it in {delay:?}"
+                );
+            }
+        }
+        tokio::time::sleep(delay).await;
+        if started.elapsed() >= RESTART_STABLE {
+            delay = RESTART_MIN;
+        } else {
+            delay = (delay * 2).min(RESTART_MAX);
+        }
+    }
+}
+
 /// A future that ends with its panic, if it panics.
 struct CatchUnwind<F>(Pin<Box<F>>);
 
@@ -414,7 +446,7 @@ impl<F: Future> Future for CatchUnwind<F> {
     }
 }
 
-fn panic_message(panic: &(dyn Any + Send)) -> &str {
+pub(crate) fn panic_message(panic: &(dyn Any + Send)) -> &str {
     panic
         .downcast_ref::<&str>()
         .copied()

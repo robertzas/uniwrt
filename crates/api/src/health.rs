@@ -39,9 +39,9 @@ pub struct HealthCheck {
     pub ok: bool,
 }
 
-/// Coarse storage health of the controller's data directory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[ts(export)]
+/// Storage health of the controller's data directory for readiness and the support bundle.
+/// Exact sizes are admin-only and are not exported as a TypeScript type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct StorageHealth {
     pub available_bytes: u64,
     pub total_bytes: u64,

@@ -51,6 +51,20 @@ fn encode(what: &'static str, value: &impl Serialize) -> Result<String> {
     serde_json::to_string(value).map_err(|source| Error::Encode { what, source })
 }
 
+impl Store {
+    /// Whether any job is still running, found with an existence query (not limited to the
+    /// newest page of jobs).
+    pub async fn any_job_running(&self) -> Result<bool> {
+        self.read(|conn| {
+            Ok(conn
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM jobs WHERE state = 'running')")?
+                .query_row([], |row| row.get::<_, i64>(0))?
+                != 0)
+        })
+        .await
+    }
+}
+
 impl JobRepo for Store {
     async fn create_job(&self, job: NewJob) -> Result<Job> {
         let now = self.now().as_unix_ms();
@@ -500,5 +514,34 @@ mod tests {
             .collect();
         assert_eq!(left, [ids[4], ids[3], ids[2]]);
         assert_eq!(store.prune_jobs(2).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn any_job_running_finds_a_running_job_beyond_the_newest_twenty() {
+        let (_dir, store, _clock) = testing::open().await;
+        assert!(!store.any_job_running().await.unwrap());
+        let mut old = store.create_job(new_job("10.0.0.1:22")).await.unwrap();
+        for octet in 2..=25 {
+            let mut job = store
+                .create_job(new_job(&format!("10.0.0.{octet}:22")))
+                .await
+                .unwrap();
+            job.state = JobState::Succeeded;
+            job.finished_at = Some(testing::START);
+            store.update_job(&job).await.unwrap();
+        }
+        assert!(
+            !store
+                .jobs(20)
+                .await
+                .unwrap()
+                .iter()
+                .any(|job| job.id == old.id),
+            "the old running job is beyond the newest twenty"
+        );
+        assert!(store.any_job_running().await.unwrap());
+        old.state = JobState::Failed;
+        store.update_job(&old).await.unwrap();
+        assert!(!store.any_job_running().await.unwrap());
     }
 }
