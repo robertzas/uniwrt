@@ -205,7 +205,7 @@ To turn management on:
 The card says which revision the device holds. To stop, press **Turn management off**, then **Turn off**: uniwrt removes its tools and stops applying changes, and the device's configuration stays as it is.
 
 > [!WARNING]
-> For a device you configured yourself, import its configuration before you choose packages (Settings › Import). A managed package is owned whole: an apply replaces what the site doesn't hold.
+> For a device you configured yourself, import its configuration before you choose packages (Settings › Revisions → Import from the devices). A managed package is owned whole: an apply replaces what the site doesn't hold.
 
 ### Wi-Fi daemon, Firmware and Installed packages
 

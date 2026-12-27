@@ -182,7 +182,7 @@ The **Mesh backhaul** card sets the mesh that links your access points to the ga
   - **5 GHz**: the usual backhaul. On a dual-band device it shares the radio and its airtime with Wi-Fi clients.
   - **6 GHz**: the cleanest spectrum, but every device needs a 6 GHz radio. A device without one leaves the mesh.
 - **Routing**: **BATMAN V** picks paths by measured throughput and is the best for most meshes. **BATMAN IV** picks paths by packet loss, for meshes that must work with older devices.
-- **Mesh over cables**: a cable between two managed devices carries the mesh on a VLAN of its own and leaves the LAN. The LAN between those two devices pauses for about 4 seconds when it switches.
+- **Mesh over cables**: a cable between two managed devices carries the mesh on a VLAN of its own and leaves the LAN. The LAN between those two devices pauses for about 4 seconds when it switches; when the two devices also mesh over Wi-Fi, traffic between them pauses for about a minute (the lab measured about 50 seconds) while the bridge loop clears.
 - **Backhaul VLAN**: the VLAN those cables use, 1 to 4094. No network may use it.
 
 Settings you change while the mesh is off wait until it is on. Viewers see the settings but can't change them.

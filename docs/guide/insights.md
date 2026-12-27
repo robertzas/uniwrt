@@ -71,7 +71,7 @@ To use one, click **Saved** and pick it from the list. The button then shows its
 
 ![The Events page: what happened across the network, newest first](https://robertzas.github.io/uniwrt/guide/images/events.png)
 
-**Events** lists what happened across the network, newest first, grouped by day (**Today**, **Yesterday**, then the date). Events cover devices going offline and coming back, reboots, internet outages, mesh links going down or weak, clients joining, leaving, roaming and being steered, channel changes and congestion, nightly channel plans, configuration changed on a device, and problems recognized in the logs. A problem that repeats within a few minutes is shown once, with a count such as **×3**. A condition that hasn't cleared yet, such as a device that is still offline, is marked **Ongoing**.
+**Events** lists what happened across the network, newest first, grouped by day (**Today**, **Yesterday**, then the date). Events cover devices going offline and coming back, reboots, internet outages, mesh links going down or weak, clients joining, leaving, roaming and being steered, channel changes and congestion, nightly channel plans, configuration changed on a device, the controller running out of storage space and recovering, controller backups failing, going stale or being taken, and problems recognized in the logs. A problem that repeats within a few minutes is shown once, with a count such as **×3**. A condition that hasn't cleared yet, such as a device that is still offline, is marked **Ongoing**.
 
 By default, events are kept for 60 days (at most 200,000); an operator can change both (see [Install and first start › Settings reference](install.md#settings-reference)). The filters are part of the page's address, and the device and client pages link here.
 
@@ -135,7 +135,7 @@ Alerts that fire during a snooze are recorded silenced: they appear on the page,
 
 ### Rules
 
-**Rules** lists **Your rules**, then the **Built in** ones. The built-in rules ship with uniwrt and cover devices offline, degraded or rebooting, flash running out, high CPU, memory and temperature, failed jobs, configuration changed on a device, internet down, mesh links down or weak, congested channels, radar, Wi-Fi firmware trouble, problems in the logs and repeated wrong passwords. A few, such as new devices, are off until you turn them on. Each rule reads as a short line that says what it watches, when it fires and on which devices. A built-in rule you changed is marked **Modified**.
+**Rules** lists **Your rules**, then the **Built in** ones. The built-in rules ship with uniwrt and cover devices offline, degraded or rebooting, flash running out, controller storage running out, controller backup failed or stale, high CPU, memory and temperature, failed jobs, configuration changed on a device, internet down, mesh links down or weak, congested channels, radar, Wi-Fi firmware trouble, problems in the logs and repeated wrong passwords. A few, such as new devices, are off until you turn them on. Each rule reads as a short line that says what it watches, when it fires and on which devices. A built-in rule you changed is marked **Modified**.
 
 Viewers see the rules but can't change them.
 

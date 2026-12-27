@@ -197,7 +197,7 @@ Only administrators take, download and restore backups, because a backup holds e
 
 ### Controller backups
 
-Once a passphrase is set, the controller takes a backup every night (the card shows the time, 02:00 site time by default) and keeps the newest 7. The card shows:
+Once a passphrase is set, the controller takes a backup every night at 02:00 site time (the card shows the time) and keeps the newest 7. The card shows:
 
 - how the last backup went, with the error if it failed
 - the backups, newest first, with their time, size and file name
@@ -230,7 +230,7 @@ The file is a standard age-encrypted archive, so you can open it without uniwrt:
 
 ### Restore
 
-Restoring replaces the controller's whole state with a backup's: devices, settings, users, history and secrets. Use it to move the controller to a new host, or to go back after a disaster. The controller restarts to do it. What it replaces is kept in the data directory's `restore/previous` folder until the next restore.
+Restoring replaces the controller's whole state with a backup's: devices, settings, users, history and secrets. Use it to move the controller to a new host, or to go back after a disaster. The controller restarts to do it. What it replaces is kept in the data directory's `restore/previous` folder until the next restore; an interrupted restore is completed or safely retried at the next start, and the previous database and key stay until the restored one is in place.
 
 ### To restore a backup
 

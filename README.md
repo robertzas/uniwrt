@@ -13,7 +13,7 @@ Adopt, configure, visualize, troubleshoot and upgrade every OpenWrt router in yo
 </div>
 
 > [!NOTE]
-> **Status: heading for 1.0.** Every feature milestone through M10 is done, including the controller's OpenWrt gateway package and signed feed; M11 (backup lines at access points) is under way, with two multi-angle audit rounds' hardening landed (D-171, D-172). The 1.0 release waits for a run on real hardware. Track progress in [docs/STATUS.md](docs/STATUS.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: heading for 1.0.** Every feature milestone through M10 is done, including the controller's OpenWrt gateway package and signed feed; M11 (backup lines at access points) is under way. The 2026-12-22 review's fixes (D-170) are on `main`; the follow-up multi-angle hardening rounds (D-171, D-172 and this round) are on the hardening branch (PR #57), not yet merged. The 1.0 release waits for a run on real hardware. Track progress in [docs/STATUS.md](docs/STATUS.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Why
 
@@ -49,13 +49,13 @@ flowchart LR
   engine -- "SSH" --> ap2["Mesh AP"]
   gw -. mesh backhaul .-> ap1
   ap1 -. mesh backhaul .-> ap2
-  gw -- "remote syslog" --> syslog
+  gw -- "syslog (if set)" --> syslog
   engine -- "HTTPS" --> asu["OpenWrt Attended Sysupgrade"]
 ```
 
 - The controller keeps one SSH session open per node and runs an **ephemeral ucode agent** over it. (ucode is the scripting runtime built into OpenWrt.) The agent speaks JSON-RPC and pushes events in real time. It installs nothing permanent and works on every CPU architecture.
 - The controller owns the **desired state**. It renders each node's UCI config, diffs it against the node, and applies it as a **transaction**. A dead-man timer on the node rolls the change back if the controller can't confirm it.
-- Logs arrive through the agent, which follows each node's log with no change on the node, or through OpenWrt's built-in remote syslog when it is configured; other devices can send syslog too. Firmware images come from OpenWrt's Attended Sysupgrade service.
+- Logs arrive through the agent, which follows each node's log with no change on the node, or through OpenWrt's built-in remote syslog if you configure it on the node yourself; other devices can send syslog too. Firmware images come from OpenWrt's Attended Sysupgrade service.
 
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -67,7 +67,7 @@ docker run -d --name uniwrt --restart unless-stopped \
   ghcr.io/robertzas/uniwrt:latest
 ```
 
-Then open `https://<host>:8443` and create the admin account. The [user guide](https://robertzas.github.io/uniwrt/guide/) takes it from there; on an OpenWrt gateway, its [install chapter](https://robertzas.github.io/uniwrt/guide/install.html#run-it-on-your-openwrt-gateway) installs the controller from the signed apk/ipk feed instead. For safety, setup is open only during the first 10 minutes after a start without users; if you miss it, restart the container. Host networking is recommended because it makes discovery and log ingest simple. With bridge networking, publish `8443/tcp` and `5514/tcp+udp` instead, and on the first run name the host's address for the certificate (`-e UNIWRT_TLS_NAMES=192.168.1.10`).
+Then open `https://<host>:8443` and create the admin account. The [user guide](https://robertzas.github.io/uniwrt/guide/) takes it from there; on an OpenWrt gateway, its [install chapter](https://robertzas.github.io/uniwrt/guide/install.html#run-it-on-your-openwrt-gateway) installs the controller from the signed apk/ipk feed instead. For safety, setup is open only during the first 10 minutes after a start without users; if you miss it, restart the container. Host networking is recommended because it makes discovery and log ingest simple. With bridge networking, publish `8443/tcp`, `8080/tcp` (redirect and health), `5514/tcp+udp` (syslog) and, for throughput tests, `5201/tcp` — see the guide's [Ports table](https://robertzas.github.io/uniwrt/guide/install.html#ports) — and on the first run name the host's address for the certificate (`-e UNIWRT_TLS_NAMES=192.168.1.10`).
 
 The controller makes its own local CA, limited to local names and private addresses. Download it from `https://<host>:8443/api/v1/tls/ca.crt`, check its SHA-256 against the one the log prints, and trust it on your devices: the certificate warnings are then gone for good. Secrets (SSH keys, passwords) are encrypted under `/data/master.key`; back that file up apart from the data, or keep it outside the volume with `UNIWRT_MASTER_KEY_FILE`. Once an admin sets a backup passphrase, the controller backs itself up every night into `/data/backups`, as [age](https://age-encryption.org)-encrypted files holding the database and that key; `-e UNIWRT_BACKUP_DIR=/backups` with another volume keeps a copy elsewhere. `uniwrt restore FILE` (or the first-run screen of a new install) brings one back. Behind a reverse proxy that terminates TLS, let it reach port 8080 and list it in `UNIWRT_TRUSTED_PROXIES`. To keep the data in a host directory rather than the named volume, make that directory writable by UID 65532 first (`chown 65532:65532 <dir>`).
 
