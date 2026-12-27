@@ -135,24 +135,28 @@ pub(crate) fn plan<'a>(
         radio: None,
     };
     match &line.uplink {
-        Uplink::Wifi { .. } => match line.client_radio(&facts.radios, mesh) {
-            Some(radio)
-                if config.radios.iter().any(|override_radio| {
-                    override_radio.radio == radio.name && override_radio.disabled
-                }) =>
-            {
-                fail(format!(
-                    "The node's radio {} is turned off: the line's Wi-Fi client needs it on",
-                    radio.name
-                ));
+        Uplink::Wifi { band, .. } => {
+            if let Some(radio) = line.client_radio(&facts.radios, mesh, Some(config)) {
+                planned.radio = Some(radio);
+            } else {
+                let candidate = facts
+                    .radios
+                    .iter()
+                    .find(|radio| radio.band == *band && Some(radio.name.as_str()) != mesh);
+                if let Some(radio) = candidate {
+                    fail(format!(
+                        "The node's radio {} is turned off: the line's Wi-Fi client needs it on",
+                        radio.name
+                    ));
+                } else {
+                    fail(
+                        "The node has no radio of the line's band that the mesh doesn't use: the \
+                             line's radio follows the upstream's channel"
+                            .to_owned(),
+                    );
+                }
             }
-            Some(radio) => planned.radio = Some(radio),
-            None => fail(
-                "The node has no radio of the line's band that the mesh doesn't use: the \
-                     line's radio follows the upstream's channel"
-                    .to_owned(),
-            ),
-        },
+        }
         Uplink::Port { port, vlan } => {
             if !crate::ports::port_names(role, facts).contains(port) || port.contains(':') {
                 fail(format!("The node has no Ethernet port {port} of its own"));

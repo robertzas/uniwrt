@@ -20,30 +20,38 @@ pub(super) fn interfaces(
             *name = Some(new.clone());
         }
     };
+    // A reference to an interface, named directly or as its `@interface` device alias.
+    let reference = |value: &str| match value.strip_prefix('@') {
+        Some(name) => map.get(name).map(|new| format!("@{new}")),
+        None => map.get(value).cloned(),
+    };
     for (package, content) in packages.iter_mut() {
         for section in &mut content.sections {
             match (package, section.kind.as_str()) {
-                (ManagedPackage::Network, "interface") => rename(&mut section.name),
-                (ManagedPackage::Network, "route") => {
-                    replace_items(section, "interface", |i| map.get(i).cloned());
+                (ManagedPackage::Network, "interface") => {
+                    rename(&mut section.name);
+                    replace_items(section, "device", reference);
                 }
-                (ManagedPackage::Network, "rule") => {
+                (ManagedPackage::Network, "route" | "route6") => {
+                    replace_items(section, "interface", reference);
+                }
+                (ManagedPackage::Network, "rule" | "rule6") => {
                     for option in ["in", "out"] {
-                        replace_items(section, option, |i| map.get(i).cloned());
+                        replace_items(section, option, reference);
                     }
                 }
                 (ManagedPackage::Dhcp, "dhcp") => {
                     rename(&mut section.name);
-                    replace_items(section, "interface", |i| map.get(i).cloned());
+                    replace_items(section, "interface", reference);
                 }
                 (ManagedPackage::Dhcp, "boot") => {
-                    replace_items(section, "networkid", |i| map.get(i).cloned());
+                    replace_items(section, "networkid", reference);
                 }
                 (ManagedPackage::Wireless, "wifi-iface") | (ManagedPackage::Firewall, "zone") => {
-                    replace_items(section, "network", |i| map.get(i).cloned());
+                    replace_items(section, "network", reference);
                 }
                 (ManagedPackage::Upnpd, "upnpd") => {
-                    replace_items(section, "internal_iface", |i| map.get(i).cloned());
+                    replace_items(section, "internal_iface", reference);
                 }
                 _ => {}
             }
@@ -167,41 +175,58 @@ mod tests {
     use super::interfaces;
 
     #[test]
-    fn routes_and_rules_follow_renamed_interfaces() {
-        let mut packages = BTreeMap::from([(
-            ManagedPackage::Network,
-            Package {
-                name: "network".to_owned(),
-                sections: vec![
-                    Section::named("interface", "old"),
-                    Section::anonymous("route")
-                        .with("interface", "old")
-                        .with("target", "10.0.0.0/8"),
-                    Section::anonymous("rule")
-                        .with("in", "old")
-                        .with("out", "@old")
-                        .with("lookup", "main"),
-                    Section::anonymous("rule").with("in", ["old", "other"]),
-                ],
-            },
-        )]);
-        interfaces(
-            &mut packages,
-            &BTreeMap::from([("old".to_owned(), "newid".to_owned())]),
-        );
+    fn routes_rules_aliases_and_v6_follow_renamed_interfaces() {
+        let original = Package {
+            name: "network".to_owned(),
+            sections: vec![
+                Section::named("interface", "old"),
+                Section::named("interface", "lan").with("device", "@old"),
+                Section::anonymous("route")
+                    .with("interface", "old")
+                    .with("target", "10.0.0.0/8"),
+                Section::anonymous("route6")
+                    .with("interface", "old")
+                    .with("target", "fd00::/8"),
+                Section::anonymous("rule")
+                    .with("in", "old")
+                    .with("out", "@old")
+                    .with("lookup", "main"),
+                Section::anonymous("rule").with("in", ["old", "other"]),
+                Section::anonymous("rule6")
+                    .with("in", "@old")
+                    .with("out", "old")
+                    .with("lookup", "main"),
+            ],
+        };
+        let mut packages = BTreeMap::from([(ManagedPackage::Network, original.clone())]);
+        let forward = BTreeMap::from([("old".to_owned(), "newid".to_owned())]);
+        interfaces(&mut packages, &forward);
         let network = &packages[&ManagedPackage::Network];
         assert_eq!(
             network.section("newid").unwrap().name.as_deref(),
             Some("newid")
         );
-        let route = &network.sections[1];
-        assert_eq!(route.option("interface"), Some("newid"));
-        let rule = &network.sections[2];
-        assert_eq!(rule.option("in"), Some("newid"));
-        assert_eq!(rule.option("out"), Some("@old"));
         assert_eq!(
-            network.sections[3].get("in"),
+            network.section("lan").unwrap().option("device"),
+            Some("@newid")
+        );
+        let route = &network.sections[2];
+        assert_eq!(route.option("interface"), Some("newid"));
+        assert_eq!(network.sections[3].option("interface"), Some("newid"));
+        let rule = &network.sections[4];
+        assert_eq!(rule.option("in"), Some("newid"));
+        assert_eq!(rule.option("out"), Some("@newid"));
+        assert_eq!(
+            network.sections[5].get("in"),
             Some(&Value::List(vec!["newid".to_owned(), "other".to_owned()]))
         );
+        let rule6 = &network.sections[6];
+        assert_eq!(rule6.option("in"), Some("@newid"));
+        assert_eq!(rule6.option("out"), Some("newid"));
+
+        // Renaming back restores the original package.
+        let back = BTreeMap::from([("newid".to_owned(), "old".to_owned())]);
+        interfaces(&mut packages, &back);
+        assert_eq!(packages[&ManagedPackage::Network], original);
     }
 }

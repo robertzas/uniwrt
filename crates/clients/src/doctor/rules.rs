@@ -28,11 +28,10 @@ use super::{
     DhcpFailure, DhcpStep, Fix, Input, Issue, IssueSeverity, Problem, TimelineEntry, WifiStep,
     WlanInfo,
 };
-use crate::Connection;
+use crate::{Connection, WEAK_SIGNAL_DBM};
 
 const RECENT: Duration = Duration::from_mins(15);
 const MIN_SAMPLES: usize = 3;
-const WEAK_DBM: i16 = -75;
 const VERY_WEAK_DBM: i16 = -82;
 const STRONG_DBM: i16 = -65;
 /// How long a client stays at a place before staying counts against it.
@@ -104,7 +103,7 @@ fn signal(input: &Input<'_>, issues: &mut Vec<Issue>) {
     let Some(connection) = on_wifi(input) else {
         return;
     };
-    let Some(signal_dbm) = recent_signal(input).filter(|dbm| *dbm < WEAK_DBM) else {
+    let Some(signal_dbm) = recent_signal(input).filter(|dbm| *dbm < WEAK_SIGNAL_DBM) else {
         return;
     };
     let severity = if signal_dbm < VERY_WEAK_DBM {

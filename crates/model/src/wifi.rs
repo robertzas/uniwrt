@@ -255,7 +255,10 @@ mod tests {
         assert_eq!(WifiStandard::Legacy.generation(), None);
     }
 
-    /// The channels and widths the UI offers (`web/src/lib/radio.ts`: `BAND_CHANNELS`, `BAND_WIDTHS`).
+    /// The channels and widths the UI offers, read from the real `web/src/lib/radio.ts` so UI and
+    /// Rust drift fails this test rather than a copied table.
+    const RADIO_TS: &str = include_str!("../../../web/src/lib/radio.ts");
+
     const ALL_WIDTHS: [ChannelWidth; 5] = [
         ChannelWidth::Mhz20,
         ChannelWidth::Mhz40,
@@ -264,40 +267,114 @@ mod tests {
         ChannelWidth::Mhz320,
     ];
 
-    fn ui_channels(band: Band) -> Vec<u16> {
-        match band {
-            Band::G2 => (1..=13).collect(),
-            Band::G5 => (36..=64)
-                .step_by(4)
-                .chain((100..=144).step_by(4))
-                .chain((149..=177).step_by(4))
-                .collect(),
-            Band::G6 => (1..=233).step_by(4).collect(),
-            Band::G60 => Vec::new(),
-        }
+    fn ts_object(name: &str) -> Vec<(String, String)> {
+        let marker = format!("export const {name}");
+        let start = RADIO_TS
+            .find(&marker)
+            .unwrap_or_else(|| panic!("{name} in web/src/lib/radio.ts"));
+        let rest = &RADIO_TS[start..];
+        let open = rest.find('{').unwrap_or_else(|| panic!("{name} object"));
+        let body = &rest[open + 1..];
+        let end = body.find("};").unwrap_or_else(|| panic!("{name} end"));
+        body[..end]
+            .lines()
+            .filter_map(|line| {
+                let (key, value) = line.trim().split_once(':')?;
+                Some((
+                    key.trim().trim_matches('"').to_owned(),
+                    value.trim().trim_end_matches(',').trim().to_owned(),
+                ))
+            })
+            .collect()
     }
 
-    fn ui_widths(band: Band) -> &'static [ChannelWidth] {
-        const W2: &[ChannelWidth] = &[ChannelWidth::Mhz20, ChannelWidth::Mhz40];
-        const W5: &[ChannelWidth] = &[
-            ChannelWidth::Mhz20,
-            ChannelWidth::Mhz40,
-            ChannelWidth::Mhz80,
-            ChannelWidth::Mhz160,
-        ];
-        const W6: &[ChannelWidth] = &[
-            ChannelWidth::Mhz20,
-            ChannelWidth::Mhz40,
-            ChannelWidth::Mhz80,
-            ChannelWidth::Mhz160,
-            ChannelWidth::Mhz320,
-        ];
-        match band {
-            Band::G2 => W2,
-            Band::G5 => W5,
-            Band::G6 => W6,
-            Band::G60 => &[],
+    fn ts_entry(name: &str, band: &str) -> String {
+        ts_object(name)
+            .into_iter()
+            .find_map(|(key, value)| (key == band).then_some(value))
+            .unwrap_or_else(|| panic!("{name}.{band}"))
+    }
+
+    fn eval_range(expr: &str) -> Vec<u16> {
+        let args = expr
+            .trim()
+            .strip_prefix("range(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("range expression {expr:?}"));
+        let numbers: Vec<u16> = args
+            .split(',')
+            .map(|arg| {
+                arg.trim()
+                    .parse()
+                    .unwrap_or_else(|_| panic!("range arg {arg:?}"))
+            })
+            .collect();
+        let (from, to, step) = (numbers[0], numbers[1], numbers[2]);
+        (from..=to).step_by(usize::from(step)).collect()
+    }
+
+    fn eval_channels(expr: &str) -> Vec<u16> {
+        let expr = expr.trim();
+        let Some(list) = expr
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        else {
+            return eval_range(expr);
+        };
+        let mut channels = Vec::new();
+        let mut start = 0;
+        let mut depth = 0_u32;
+        for (index, ch) in list
+            .char_indices()
+            .chain(std::iter::once((list.len(), ',')))
+        {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    let item = list[start..index].trim();
+                    if !item.is_empty() {
+                        let range = item.strip_prefix("...").unwrap_or(item);
+                        channels.extend(eval_range(range));
+                    }
+                    start = index + ch.len_utf8();
+                }
+                _ => {}
+            }
         }
+        channels
+    }
+
+    fn ui_channels(band: Band) -> Vec<u16> {
+        let key = match band {
+            Band::G2 => "2g",
+            Band::G5 => "5g",
+            Band::G6 => "6g",
+            Band::G60 => return Vec::new(),
+        };
+        eval_channels(&ts_entry("BAND_CHANNELS", key))
+    }
+
+    fn ui_widths(band: Band) -> Vec<ChannelWidth> {
+        let key = match band {
+            Band::G2 => "2g",
+            Band::G5 => "5g",
+            Band::G6 => "6g",
+            Band::G60 => return Vec::new(),
+        };
+        let expr = ts_entry("BAND_WIDTHS", key);
+        expr.trim()
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .unwrap_or_else(|| panic!("widths {expr:?}"))
+            .split(',')
+            .filter_map(|item| {
+                let item = item.trim();
+                (!item.is_empty())
+                    .then(|| ChannelWidth::try_from(item.parse::<u16>().ok()?).ok())
+                    .flatten()
+            })
+            .collect()
     }
 
     #[test]
@@ -321,6 +398,17 @@ mod tests {
                     widths.contains(&width),
                     "{band:?} @ {} MHz",
                     width.mhz()
+                );
+            }
+        }
+        // The Rust predicate offers exactly the UI's channels, no more and no fewer.
+        for band in [Band::G2, Band::G5, Band::G6] {
+            let offered = ui_channels(band);
+            for channel in 0..=255 {
+                assert_eq!(
+                    band.has_channel(channel),
+                    offered.contains(&channel),
+                    "{band:?} channel {channel}"
                 );
             }
         }

@@ -142,6 +142,18 @@ pub(super) fn static_ipv4(
     dns: &[IpAddr],
     issues: &mut Issues,
 ) {
+    static_address(at, address, gateway, issues);
+    if dns.is_empty() {
+        issues.warn(
+            format!("{at}/dns"),
+            "Without DNS servers, names do not resolve",
+        );
+    }
+}
+
+/// A static IPv4 address and its gateway, without a DNS warning: for uplinks whose DNS render
+/// doesn't write (a line's static uplink resolves through the gateway).
+pub(super) fn static_address(at: &str, address: Ipv4Net, gateway: Ipv4Addr, issues: &mut Issues) {
     let subnet = address.trunc();
     if address.prefix_len() > 30
         || address.addr() == subnet.network()
@@ -160,12 +172,6 @@ pub(super) fn static_ipv4(
         issues.error(
             format!("{at}/gateway"),
             format!("The ISP's gateway is another host of {subnet}"),
-        );
-    }
-    if dns.is_empty() {
-        issues.warn(
-            format!("{at}/dns"),
-            "Without DNS servers, names do not resolve",
         );
     }
 }
@@ -234,10 +240,18 @@ fn failover(config: &SiteConfig, failover: &Failover, wan: &WanConfig, issues: &
         if let Some(other) = super::network::tunnel_subnet(config) {
             clash(other, format!("the VPN tunnel's {other}"));
         }
-        clash(
-            config.wan.transit,
-            format!("the transit {}", config.wan.transit),
-        );
+        if config.adoption_port.is_some() {
+            clash(
+                AdoptionPort::SUBNET,
+                format!("the adoption port's {}", AdoptionPort::SUBNET),
+            );
+        }
+        if !config.wan.lines.is_empty() {
+            clash(
+                config.wan.transit,
+                format!("the transit {}", config.wan.transit),
+            );
+        }
     }
     if matches!(wan.proto, WanProto::None) {
         issues.error(

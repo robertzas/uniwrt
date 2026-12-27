@@ -25,6 +25,7 @@ pub mod firewall;
 pub mod gateway;
 pub mod ipam;
 pub mod lines;
+pub mod mesh;
 pub mod migrate;
 pub mod network;
 pub mod node;

@@ -1,11 +1,17 @@
 //! Shared extractor wrappers that turn axum's own extraction failures into [`ApiError`]s: every
-//! malformed path, query or JSON body is then answered as `application/problem+json` (400), the
-//! same shape as a handler's own errors, instead of axum's plain-text rejection.
+//! malformed path, query or JSON body is then answered as `application/problem+json`, the same
+//! shape as a handler's own errors, instead of axum's plain-text rejection.
 //!
-//! [`ApiPath<T>`], [`ApiQuery<T>`] and [`ApiJson<T>`] mirror `Path`, `Query` and `Json`; they
-//! keep the same rejection statuses' meaning (a malformed request is a bad request). Handlers
-//! keep using `Result<Json<T>, JsonRejection>` only where they need to distinguish an absent
-//! optional body.
+//! - **Convention:** new handlers take [`ApiPath<T>`], [`ApiQuery<T>`] and [`ApiJson<T>`], which
+//!   mirror axum's `Path`, `Query` and `Json` and reject with `ApiError::BadRequest` (or the
+//!   JSON rejection's status mapping: 413/415/422 otherwise 400) directly.
+//! - **Existing handlers:** many older routes still take axum's
+//!   `Result<Path<T>, PathRejection>`, `Result<Query<T>, QueryRejection>` or
+//!   `Result<Json<T>, JsonRejection>`. `From<JsonRejection> for ApiError` maps a JSON rejection
+//!   through [`json_rejection`] (used by `?`), while path/query rejections are mapped with
+//!   [`path_rejection`] / [`query_rejection`] or a handler-specific 400 detail.
+//!   `Result<Option<Json<T>>, JsonRejection>` is used where an absent body is meaningful (site
+//!   import). Those forms stay valid; migrating them is mechanical, not a contract change.
 
 use std::ops::{Deref, DerefMut};
 
@@ -87,7 +93,8 @@ where
     }
 }
 
-/// `Json<T>`, with rejections mapped to [`ApiError::BadRequest`].
+/// `Json<T>`, with rejections mapped to [`ApiError`] (`json_rejection`: 413, 415 or 422, else
+/// 400).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ApiJson<T>(pub(crate) T);
 

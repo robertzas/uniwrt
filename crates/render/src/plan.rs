@@ -2,7 +2,7 @@
 //! on the bridge, the bridge's ports, the WAN's device, the mesh radio and the wired backhaul,
 //! and the issues found.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::{
     Issue, Secrets, Target,
@@ -475,17 +475,7 @@ pub(crate) fn mesh_radios<'a>(
     config: &NodeConfig,
     facts: &'a NodeFacts,
 ) -> Vec<&'a RadioFacts> {
-    let band = site.mesh.band.unwrap_or(Band::G5);
-    let disabled: BTreeMap<&str, bool> = config
-        .radios
-        .iter()
-        .map(|r| (r.radio.as_str(), r.disabled))
-        .collect();
-    facts
-        .radios
-        .iter()
-        .filter(|r| r.band == band && !disabled.get(r.name.as_str()).copied().unwrap_or(false))
-        .collect()
+    uniwrt_model::site::mesh::radios(site, Some(config), facts)
 }
 
 fn mesh<'a>(
@@ -519,21 +509,8 @@ fn mesh<'a>(
         ));
         return None;
     }
-    // The high band's radio of a tri-band node: the one that reaches the highest channel.
-    let top = |radio: &RadioFacts| {
-        facts
-            .phys
-            .iter()
-            .find(|phy| Some(&phy.name) == radio.phy.as_ref())
-            .and_then(|phy| phy.bands.iter().find(|b| b.band == band))
-            .and_then(|b| b.channels.iter().map(|c| c.number).max())
-            .unwrap_or(0)
-    };
-    let Some(radio) = candidates
-        .iter()
-        .copied()
-        .max_by_key(|r| (top(r), std::cmp::Reverse(&r.name)))
-    else {
+    // The radio reaching the highest channel, as the model helper shared with the RF planner.
+    let Some(radio) = uniwrt_model::site::mesh::radio(site, Some(config), facts) else {
         warnings.push(Issue::new(
             "mesh",
             format!(

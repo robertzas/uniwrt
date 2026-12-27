@@ -81,8 +81,9 @@ pub struct UciTreeOption {
 
 /// Whether the explorer masks an option of that name: one that holds a secret by the shared
 /// rule ([`is_secret_option`]): render's known secret options and names that say so in any
-/// package (`password`, `passwd`, `secret`, `psk`, `token`, a private key, credentials, an API
-/// key), as the explorer shows packages render doesn't know.
+/// package (`password`, `passwd`, `secret`, `psk`, `token`, `pre_shared_key`, `community`, a
+/// private/auth/shared key, credentials, an API key), as the explorer shows packages render
+/// doesn't know.
 pub fn is_masked_option(name: &str) -> bool {
     is_secret_option(name)
 }
@@ -107,11 +108,29 @@ mod tests {
             "api_key",
             "psk_file",
             "credentials",
+            "community",
+            "pre_shared_key",
+            "Pre-Shared-Key",
+            "shared_key",
+            "privkey",
+            "priv_key",
+            "auth_key",
+            "authkey",
+            "wpa_psk",
+            "psk_key",
+            "KEY",
         ] {
             assert!(is_masked_option(name), "{name}");
             assert!(is_secret_option(name), "{name}");
         }
-        for name in ["ssid", "public_key", "encryption", "bypass", "keepalive"] {
+        for name in [
+            "ssid",
+            "public_key",
+            "encryption",
+            "bypass",
+            "keepalive",
+            "monkey",
+        ] {
             assert!(!is_masked_option(name), "{name}");
             assert!(!is_secret_option(name), "{name}");
         }

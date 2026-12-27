@@ -119,7 +119,7 @@ fn tunnel(config: &SiteConfig, address: Ipv4Net) -> Result<(), String> {
     {
         return Err(format!("The tunnel's subnet overlaps backup line {id}'s"));
     }
-    if overlap(subnet, config.wan.transit) {
+    if !config.wan.lines.is_empty() && overlap(subnet, config.wan.transit) {
         return Err("The tunnel's subnet overlaps the transit".to_owned());
     }
     Ok(())

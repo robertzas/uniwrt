@@ -248,39 +248,54 @@ pub enum RawValue {
 }
 
 /// The UCI options that hold secrets in the packages render writes: Wi-Fi keys and RADIUS
-/// secrets, passwords of WAN protocols, WireGuard's keys. Rendered packages carry their values,
-/// so review screens mask them; raw sections hold them sealed ([`RawValue::Secret`]).
-pub const SECRET_OPTIONS: [&str; 15] = [
+/// secrets, passwords of WAN protocols, WireGuard's keys and common OpenWrt/VPN/SNMP names.
+/// Rendered packages carry their values, so review screens mask them; raw sections hold them
+/// sealed ([`RawValue::Secret`]).
+pub const SECRET_OPTIONS: [&str; 24] = [
     "key",
     "key1",
     "key2",
     "key3",
     "key4",
     "password",
+    "passwd",
     "sae_password",
     "auth_secret",
     "acct_secret",
     "dae_secret",
     "priv_key_pwd",
     "private_key",
+    "privkey",
     "preshared_key",
+    "pre_shared_key",
+    "shared_key",
+    "auth_key",
+    "authkey",
+    "wpa_psk",
+    "psk_key",
+    "community",
     // 802.11r key holders: each entry ends with the key their frames are protected with.
     "r0kh",
     "r1kh",
 ];
 
 /// The words in an option's name that say it holds a secret in any package: passwords, passphrases,
-/// secrets, pre-shared keys, tokens, private keys, credentials and API keys.
-const SECRET_WORDS: [&str; 9] = [
+/// secrets, pre-shared keys, shared keys, private keys, auth keys, tokens, credentials, API keys
+/// and SNMP community strings. Matching is case-insensitive and ignores `_` and `-`.
+const SECRET_WORDS: [&str; 13] = [
     "passw",
     "passphrase",
     "secret",
     "psk",
+    "preshared",
+    "sharedkey",
+    "privkey",
+    "authkey",
     "token",
     "private",
     "credential",
     "apikey",
-    "api_key",
+    "community",
 ];
 
 /// The options render writes that contain a [`SECRET_WORDS`] word but are not secrets: booleans
@@ -293,10 +308,20 @@ const PLAIN_OPTIONS: [&str; 5] = [
     "RootPasswordAuth",
 ];
 
+/// The option name lowercased, without underscores or hyphens, for matching names written in
+/// different styles (`pre_shared_key`, `Pre-Shared-Key`, `preshared_key`).
+fn normalized(name: &str) -> String {
+    name.chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
 /// Whether a UCI option of that name holds a secret ([`SECRET_OPTIONS`], or a name with a
-/// [`SECRET_WORDS`] word such as a brownfield raw section's `token` or `passphrase`, except a
-/// known plain option). The one rule the UCI explorer, brownfield import, validation, apply
-/// diffs and review screens share.
+/// [`SECRET_WORDS`] word such as a brownfield raw section's `token`, `pre_shared_key` or
+/// `privkey`, except a known plain option). Matching ignores case, underscores and hyphens; the
+/// exact option names keep `key` and `r0kh` secret without making every `...key` name one. The
+/// one rule the UCI explorer, brownfield import, validation, apply diffs and review screens share.
 pub fn is_secret_option(name: &str) -> bool {
     if SECRET_OPTIONS.contains(&name) {
         return true;
@@ -304,6 +329,20 @@ pub fn is_secret_option(name: &str) -> bool {
     if PLAIN_OPTIONS.contains(&name) {
         return false;
     }
-    let lower = name.to_ascii_lowercase();
-    SECRET_WORDS.iter().any(|word| lower.contains(word))
+    let normalized_name = normalized(name);
+    if SECRET_OPTIONS
+        .iter()
+        .any(|option| normalized(option) == normalized_name)
+    {
+        return true;
+    }
+    if PLAIN_OPTIONS
+        .iter()
+        .any(|option| normalized(option) == normalized_name)
+    {
+        return false;
+    }
+    SECRET_WORDS
+        .iter()
+        .any(|word| normalized_name.contains(&normalized(word)))
 }

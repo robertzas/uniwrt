@@ -5,10 +5,17 @@
 
 use std::time::Duration;
 
-/// The default link retry bounds and stability window (`uniwrt_node::RetryConfig::default`).
-pub(crate) const MIN: Duration = Duration::from_secs(1);
-pub(crate) const MAX: Duration = Duration::from_secs(60);
-pub(crate) const STABLE_AFTER: Duration = Duration::from_secs(60);
+use uniwrt_node::RetryConfig;
+
+/// The real link's default retry bounds (`uniwrt_node::RetryConfig::default`).
+pub(crate) fn retry() -> RetryConfig {
+    RetryConfig::default()
+}
+
+/// The default stability window after which the backoff starts over.
+pub(crate) fn stable_after() -> Duration {
+    retry().stable_after
+}
 
 /// A deterministic per-node seed for the reconnect backoff.
 pub(crate) fn seed(fleet: u64, node: usize) -> u64 {
@@ -31,6 +38,12 @@ pub(crate) struct Backoff {
 }
 
 impl Backoff {
+    /// A backoff using the real link's default bounds, seeded from the fleet's seed.
+    pub(crate) fn for_retry(seed: u64) -> Self {
+        let retry = retry();
+        Self::new(retry.min, retry.max, seed)
+    }
+
     pub(crate) fn new(min: Duration, max: Duration, seed: u64) -> Self {
         Self {
             min,
@@ -75,22 +88,34 @@ impl SplitMix64 {
 mod tests {
     use std::time::Duration;
 
-    use super::{Backoff, MAX, MIN, seed};
+    use uniwrt_node::RetryConfig;
+
+    use super::{Backoff, retry, seed, stable_after};
+
+    #[test]
+    fn defaults_derive_from_the_real_link_retry_config() {
+        let defaults = RetryConfig::default();
+        assert_eq!(retry().min, defaults.min);
+        assert_eq!(retry().max, defaults.max);
+        assert_eq!(stable_after(), defaults.stable_after);
+    }
 
     #[test]
     fn delays_double_to_the_cap_with_jitter_in_the_upper_half() {
-        let mut backoff = Backoff::new(MIN, MAX, 42);
+        let retry = retry();
+        let mut backoff = Backoff::for_retry(42);
         for step in [1, 2, 4, 8, 16, 32, 60, 60, 60] {
             let step = Duration::from_secs(step);
             let delay = backoff.next_delay();
             assert!(delay >= step / 2 && delay <= step, "{delay:?} for {step:?}");
+            assert!(delay <= retry.max);
         }
     }
 
     #[test]
     fn the_seed_makes_it_deterministic_and_spreads_a_fleet() {
         let delays = |seed| {
-            let mut backoff = Backoff::new(MIN, MAX, seed);
+            let mut backoff = Backoff::for_retry(seed);
             (0..8).map(|_| backoff.next_delay()).collect::<Vec<_>>()
         };
         assert_eq!(delays(7), delays(7));
@@ -104,19 +129,21 @@ mod tests {
 
     #[test]
     fn reset_starts_over() {
-        let mut backoff = Backoff::new(MIN, MAX, 9);
+        let retry = retry();
+        let mut backoff = Backoff::for_retry(9);
         for _ in 0..20 {
             backoff.next_delay();
         }
         backoff.reset();
-        assert!(backoff.next_delay() <= MIN);
+        assert!(backoff.next_delay() <= retry.min);
     }
 
     #[test]
     fn many_attempts_do_not_overflow() {
-        let mut backoff = Backoff::new(MIN, MAX, 1);
+        let retry = retry();
+        let mut backoff = Backoff::for_retry(1);
         for _ in 0..100 {
-            assert!(backoff.next_delay() <= MAX);
+            assert!(backoff.next_delay() <= retry.max);
         }
     }
 }

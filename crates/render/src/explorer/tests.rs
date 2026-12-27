@@ -72,7 +72,7 @@ fn packages_are_parsed_in_order_with_secrets_masked() {
 fn options_named_like_secrets_are_masked_by_the_shared_rule() {
     let tree = tree_of(
         "uhttpd",
-        "config uhttpd 'main'\n\toption token 'tok-1'\n\toption passphrase 'pass-1'\n\toption public_key 'pub'\n",
+        "config uhttpd 'main'\n\toption token 'tok-1'\n\toption passphrase 'pass-1'\n\toption pre_shared_key 'shared'\n\toption community 'public'\n\toption privkey 'priv'\n\toption public_key 'pub'\n",
     );
     let options: Vec<_> = tree.sections[0]
         .options
@@ -84,6 +84,9 @@ fn options_named_like_secrets_are_masked_by_the_shared_rule() {
         [
             ("token", Value::Single(MASKED.to_owned()), true),
             ("passphrase", Value::Single(MASKED.to_owned()), true),
+            ("pre_shared_key", Value::Single(MASKED.to_owned()), true),
+            ("community", Value::Single(MASKED.to_owned()), true),
+            ("privkey", Value::Single(MASKED.to_owned()), true),
             ("public_key", Value::Single("pub".to_owned()), false),
         ]
     );

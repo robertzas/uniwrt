@@ -392,7 +392,7 @@ impl SimLink {
             .timeout(Duration::from_millis(request.timeout_ms.max(1)))
             .max_output(usize::try_from(request.max_output).unwrap_or(usize::MAX));
         let output = self.run_with_world(world, &request);
-        if output.stdout.len() + output.stderr.len() > request.max_output {
+        if !within_limit(output.stdout.len(), output.stderr.len(), request.max_output) {
             return Err(remote(op, "too_large", "the command's output is too large"));
         }
         let (code, signal) = match &output.status {
@@ -543,6 +543,12 @@ fn unsupported(op: &str) -> Error {
     }
 }
 
+/// Whether a command's output fits the agent's per-stream limit (`node-agent/exec.uc` checks
+/// stdout and stderr each against `max_output`, not their sum).
+fn within_limit(stdout_len: usize, stderr_len: usize, max_output: usize) -> bool {
+    stdout_len <= max_output && stderr_len <= max_output
+}
+
 /// The signal number the agent's exec op reports for a signal's name.
 fn signal_number(name: &str) -> Option<i32> {
     Some(match name {
@@ -566,19 +572,39 @@ impl NodeLink for SimLink {
         args: &RawValue,
         timeout: Duration,
     ) -> impl Future<Output = Result<Box<RawValue>>> + Send {
-        let delay = lock(&self.shared.nodes[self.node].faults)
-            .op_delays
-            .get(op)
-            .copied();
+        let delay = {
+            let faults = lock(&self.shared.nodes[self.node].faults);
+            let op_delay = faults.op_delays.get(op).copied();
+            // The `exec` op runs a command too: apply the same command-delay fault as `exec()`.
+            let command = (op == "exec")
+                .then(|| serde_json::from_str::<uniwrt_node::proto::ops::Exec>(args.get()).ok())
+                .flatten()
+                .and_then(|request| {
+                    let delay = faults
+                        .command_delays
+                        .iter()
+                        .find(|(prefix, _)| request.argv.starts_with(prefix))
+                        .map(|(_, delay)| *delay)?;
+                    Some((delay, request.argv.first().cloned().unwrap_or_default()))
+                });
+            match (op_delay, command) {
+                (op_delay, Some((command_delay, argv0))) => Some((
+                    op_delay.unwrap_or_default() + command_delay,
+                    format!("`{argv0}`"),
+                )),
+                (Some(delay), None) => Some((delay, format!("agent op {op}"))),
+                (None, None) => None,
+            }
+        };
         let op = op.to_owned();
         async move {
-            if let Some(delay) = delay
+            if let Some((delay, what)) = delay
                 && self.running()
             {
                 if delay >= timeout {
                     tokio::time::sleep(timeout).await;
                     return Err(Error::Timeout {
-                        what: format!("agent op {op}"),
+                        what,
                         after: timeout,
                     });
                 }
@@ -663,5 +689,21 @@ impl NodeLink for SimLink {
 
     fn state(&self) -> watch::Receiver<LinkState> {
         self.shared.nodes[self.node].state.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::within_limit;
+
+    #[test]
+    fn exec_output_limits_are_per_stream() {
+        assert!(
+            within_limit(60, 60, 100),
+            "sum is over the limit, each stream is not"
+        );
+        assert!(within_limit(100, 100, 100));
+        assert!(!within_limit(101, 0, 100));
+        assert!(!within_limit(0, 101, 100));
     }
 }

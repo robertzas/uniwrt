@@ -103,11 +103,7 @@ impl SimFleet {
                 session: Mutex::new(Session::default()),
                 connection: Mutex::new(Connection::Up { since_ms: now_ms }),
                 faults: Mutex::new(LinkFaults::default()),
-                backoff: Mutex::new(Backoff::new(
-                    backoff::MIN,
-                    backoff::MAX,
-                    backoff::seed(config.seed, node),
-                )),
+                backoff: Mutex::new(Backoff::for_retry(backoff::seed(config.seed, node))),
                 disk: Mutex::new(Disk::of(&world, node, config.factory)),
             })
             .collect();
@@ -273,7 +269,7 @@ impl Shared {
         let mut backoff = lock(&self.nodes[node].backoff);
         let mut connection = lock(&self.nodes[node].connection);
         if let Connection::Up { since_ms } = *connection
-            && now_ms.saturating_sub(since_ms) >= millis(backoff::STABLE_AFTER)
+            && now_ms.saturating_sub(since_ms) >= millis(backoff::stable_after())
         {
             backoff.reset();
         }

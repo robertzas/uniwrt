@@ -378,7 +378,7 @@ fn extreme_signal_and_noise_saturate_the_snr_sample() {
 }
 
 #[test]
-fn samples_are_coarsened_under_a_cap_and_cleared_when_the_client_leaves() {
+fn samples_are_coarsened_under_a_cap_and_retained_until_the_window_passes() {
     let mut world = World::new();
     world.book = Book::new(BookConfig {
         sample_every: Duration::from_secs(1),
@@ -405,8 +405,81 @@ fn samples_are_coarsened_under_a_cap_and_cleared_when_the_client_leaves() {
     );
     // The most recent half stayed at the full sampling rate.
     assert!(detail.samples.iter().any(|sample| sample.at == secs(38)));
+    let kept = detail.samples;
     world.leave(phone());
     let changes = world.build(secs(41));
     assert!(changes.clients.iter().all(|client| !client.online));
+    // A transient offline build keeps the history.
+    assert_eq!(world.book.detail(phone()).unwrap().samples, kept);
+    world.build(secs(80));
+    assert_eq!(world.book.detail(phone()).unwrap().samples, kept);
+    // Past the sample window it is dropped.
+    world.build(secs(80 + 3_601));
     assert_eq!(world.book.detail(phone()).unwrap().samples, []);
+}
+
+#[test]
+fn a_missed_build_keeps_history_until_the_client_returns() {
+    let mut world = World::new();
+    world.associate(1, phone(), secs(0));
+    world.build(secs(5));
+    world.build(secs(10));
+    let before = world.book.detail(phone()).unwrap().samples.clone();
+    assert!(before.len() >= 2);
+    // One build misses the client (a topology gap); the next one shows it again.
+    world.leave(phone());
+    world.build(secs(15));
+    assert_eq!(world.book.detail(phone()).unwrap().samples, before);
+    world.associate(1, phone(), secs(10));
+    let changes = world.build(secs(20));
+    assert!(changes.clients[0].online);
+    let detail = world.book.detail(phone()).unwrap();
+    assert_eq!(&detail.samples[..before.len()], before.as_slice());
+}
+
+#[test]
+fn an_ap_reboot_keeps_samples_and_roams_until_a_long_offline_expires_them() {
+    let mut world = World::new();
+    world.associate(1, phone(), secs(0));
+    world.build(secs(5));
+    world.build(secs(10));
+    world.associate(2, phone(), secs(12));
+    world.build(secs(15));
+    let before = world.book.detail(phone()).unwrap().samples.clone();
+    assert!(before.len() >= 2);
+    // The AP reboots: its link is offline for one build, then the association goes on.
+    world.states[1] = NodeState::Offline;
+    world.build(secs(20));
+    assert!(!world.book.detail(phone()).unwrap().client.online);
+    assert_eq!(world.book.detail(phone()).unwrap().samples, before);
+    world.states[1] = NodeState::Online;
+    let changes = world.build(secs(25));
+    assert!(changes.clients[0].online);
+    assert_eq!(
+        &world.book.detail(phone()).unwrap().samples[..before.len()],
+        before.as_slice()
+    );
+    let roaming = |changes: &crate::Changes| {
+        changes.clients[0]
+            .experience
+            .as_ref()
+            .unwrap()
+            .parts
+            .iter()
+            .find(|part| part.factor == Factor::Roaming)
+            .unwrap()
+            .value
+    };
+    assert!(
+        (roaming(&changes) - 1.0).abs() < f32::EPSILON,
+        "the roam survived"
+    );
+    // A long offline period past the sample window expires history and roams.
+    world.states[1] = NodeState::Offline;
+    world.build(secs(30));
+    world.build(secs(30 + 3_601));
+    assert_eq!(world.book.detail(phone()).unwrap().samples, []);
+    world.states[1] = NodeState::Online;
+    let changes = world.build(secs(30 + 3_602));
+    assert!(roaming(&changes).abs() < f32::EPSILON, "old roams expired");
 }
