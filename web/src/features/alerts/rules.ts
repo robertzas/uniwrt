@@ -53,6 +53,7 @@ export const KIND_GROUPS: readonly { group: keyof typeof t.kindGroups; kinds: Ki
       "node_recovered",
       "node_rebooted",
       "scheduled_reboot_missed",
+      "scheduled_backup_missed",
       "led_schedule_failed",
       "led_schedule_ok",
       "tailscale_failed",

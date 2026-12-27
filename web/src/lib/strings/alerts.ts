@@ -160,6 +160,7 @@ export const alerts = {
     node_recovered: "Device recovered",
     node_rebooted: "Device restarted",
     scheduled_reboot_missed: "Scheduled restart missed",
+    scheduled_backup_missed: "Scheduled backup missed",
     led_schedule_failed: "LED schedule not followed",
     led_schedule_ok: "LED schedule followed again",
     tailscale_failed: "Tailscale not set up",
