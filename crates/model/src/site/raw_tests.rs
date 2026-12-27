@@ -61,6 +61,10 @@ fn any_package_may_be_patched_without_a_warning() {
 fn secret_named_options_must_be_sealed() {
     let mut plain = RawSection::new("network", "interface", None);
     plain.options.insert("token".to_owned(), one("tok-123"));
+    plain
+        .options
+        .insert("pre_shared_key".to_owned(), one("shared"));
+    plain.options.insert("community".to_owned(), one("public"));
     plain.options.insert(
         "passphrase".to_owned(),
         RawValue::List(vec!["one".to_owned(), "two".to_owned()]),
@@ -68,7 +72,9 @@ fn secret_named_options_must_be_sealed() {
     assert_eq!(
         errors_with(vec![plain]),
         [
+            "nodes/1/raw/0/options/community",
             "nodes/1/raw/0/options/passphrase",
+            "nodes/1/raw/0/options/pre_shared_key",
             "nodes/1/raw/0/options/token"
         ]
     );
@@ -81,9 +87,15 @@ fn secret_named_options_must_be_sealed() {
             secret: secret.clone(),
         },
     );
+    sealed.options.insert(
+        "passphrase".to_owned(),
+        RawValue::Secret {
+            secret: secret.clone(),
+        },
+    );
     sealed
         .options
-        .insert("passphrase".to_owned(), RawValue::Secret { secret });
+        .insert("community".to_owned(), RawValue::Secret { secret });
     assert_eq!(errors_with(vec![sealed.clone()]), Vec::<String>::new());
     // The sealed section saves and imports back unchanged; an invalid reference doesn't read.
     let json = serde_json::to_value(&sealed).unwrap();

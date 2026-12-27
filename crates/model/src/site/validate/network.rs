@@ -10,6 +10,7 @@ use uniwrt_core::Ipv4Net;
 use super::{Issues, names};
 use crate::site::{
     SiteConfig,
+    adoption::AdoptionPort,
     gateway::{BackupProto, WanProto},
     network::{Ipv4Config, Ipv6Clients, Ipv6Mode, Network, Purpose},
 };
@@ -207,7 +208,16 @@ fn overlaps_other_subnets(config: &SiteConfig, subnet: Ipv4Net, path: &str, issu
             format!("The subnet overlaps the VPN tunnel's {other}"),
         );
     }
-    if overlap(subnet, config.wan.transit) {
+    if config.adoption_port.is_some() && overlap(subnet, AdoptionPort::SUBNET) {
+        issues.error(
+            path,
+            format!(
+                "The subnet overlaps the adoption port's {}",
+                AdoptionPort::SUBNET
+            ),
+        );
+    }
+    if !config.wan.lines.is_empty() && overlap(subnet, config.wan.transit) {
         issues.error(
             path,
             format!(

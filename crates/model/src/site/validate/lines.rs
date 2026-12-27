@@ -8,7 +8,7 @@ use uniwrt_core::NodeId;
 
 use super::{
     Issues,
-    gateway::{device_name, static_ipv4},
+    gateway::{device_name, static_address},
     network::{CGNAT, FACTORY, failover_subnet, line_subnets, overlap, tunnel_subnet, wan_subnet},
 };
 use crate::{
@@ -79,14 +79,12 @@ pub(super) fn lines(config: &SiteConfig, adopted: &BTreeSet<NodeId>, issues: &mu
 /// subnets and the earlier lines.
 fn line_static(config: &SiteConfig, line: &ApLine, index: usize, at: &str, issues: &mut Issues) {
     let BackupProto::Static {
-        address,
-        gateway,
-        dns,
+        address, gateway, ..
     } = &line.proto
     else {
         return;
     };
-    static_ipv4(&format!("{at}/proto"), *address, *gateway, dns, issues);
+    static_address(&format!("{at}/proto"), *address, *gateway, issues);
     let path = format!("{at}/proto/address");
     let subnet = address.trunc();
     for network in &config.networks {
@@ -151,6 +149,11 @@ fn transit(config: &SiteConfig, issues: &mut Issues) {
             path,
             "The transit is a private (RFC 1918) subnet of /30 or larger",
         );
+    }
+    // The transit is unused without backup lines: its overlaps only matter once one exists, so a
+    // site with no lines may still use 172.31.0.0/16 for a network.
+    if config.wan.lines.is_empty() {
+        return;
     }
     if let Some(network) = config.networks.iter().find(|network| {
         network

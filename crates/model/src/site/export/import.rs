@@ -170,10 +170,9 @@ pub fn import(
         .iter()
         .filter(|s| s.source == SecretSource::Generated)
     {
+        // Generated slots are not raw options, but `set_secret` covers every slot uniformly.
         let made = placeholder(&checked, &sealed);
-        if let Some(slot) = checked.secret_mut(&secret.path) {
-            *slot = Some(made);
-        }
+        checked.set_secret(&secret.path, Some(made));
     }
     issues.extend(validate(&checked, &ids));
     let preview = SiteImportPreview {
@@ -217,11 +216,9 @@ pub fn fill_secret(
     };
     check_secret(path, &value).map_err(error)?;
     let placeholder = placeholder(&import.site, &import.values);
-    let slot = import
-        .site
-        .secret_mut(path)
-        .ok_or_else(|| error("The document has no secret here"))?;
-    *slot = Some(placeholder.clone());
+    if !import.site.set_secret(path, Some(placeholder.clone())) {
+        return Err(error("The document has no secret here"));
+    }
     import.values.insert(placeholder, value);
     import.rejected.retain(|issue| issue.path != path);
     if let Some(secret) = import.preview.secrets.iter_mut().find(|s| s.path == path) {
@@ -246,9 +243,7 @@ fn refresh_preview(import: &mut SiteImport) {
         .filter(|secret| secret.source == SecretSource::Generated)
     {
         let made = placeholder(&checked, &import.values);
-        if let Some(slot) = checked.secret_mut(&secret.path) {
-            *slot = Some(made);
-        }
+        checked.set_secret(&secret.path, Some(made));
     }
     let mut issues = import.rejected.clone();
     issues.extend(validate(&checked, &import.adopted));

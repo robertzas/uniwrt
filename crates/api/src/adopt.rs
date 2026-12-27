@@ -23,13 +23,14 @@ use uniwrt_node::{HostKey, Target};
 use uniwrt_store::AuditRepo as _;
 use zeroize::Zeroizing;
 
-use crate::{Api, ApiError, ApiResult, Client, CurrentUser, jobs::jobs_error};
+use crate::{
+    Api, ApiError, ApiResult, Client, CurrentUser, auth::password::MAX_PASSWORD_BYTES,
+    jobs::jobs_error,
+};
 
 /// The longest host name (RFC 1035) or address.
 const MAX_HOST: usize = 253;
 const MAX_NAME_CHARS: usize = 64;
-/// As for controller users' passwords.
-const MAX_PASSWORD_BYTES: usize = 1024;
 
 /// The port when a request leaves it out.
 pub(crate) const SSH_PORT: u16 = 22;

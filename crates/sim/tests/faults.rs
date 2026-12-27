@@ -64,6 +64,63 @@ async fn op_and_command_timeouts_fire_on_the_calls_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_exec_op_applies_command_delays_and_limits_each_stream() {
+    let fleet = SimFleet::spawn(&config(), &ManualClock::new(Timestamp::from_unix_secs(1)));
+    let link = fleet.link(0).unwrap();
+    // A command delay applies to the agent's `exec` op too, with the command's name in the
+    // timeout error when the caller's deadline is shorter.
+    link.delay_command(&["cat"], Duration::from_secs(1));
+    let before = tokio::time::Instant::now();
+    let out = link
+        .request(
+            &Exec::new(["cat", "/etc/openwrt_release"]),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    assert!(before.elapsed() >= Duration::from_secs(1));
+    assert!(out.stdout.contains("OpenWrt"), "{out:?}");
+    link.clear_faults();
+    link.delay_command(&["cat"], Duration::from_secs(60));
+    let err = link
+        .request(
+            &Exec::new(["cat", "/etc/openwrt_release"]),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+    match err {
+        Error::Timeout { what, after } => {
+            assert_eq!(what, "`cat`");
+            assert_eq!(after, Duration::from_secs(1));
+        }
+        other => panic!("expected a timeout, got {other:?}"),
+    }
+    link.clear_faults();
+
+    // `exec` checks stdout and stderr each against max_output.
+    for argv in [vec!["cat", "/etc/openwrt_release"], vec!["no-such-command"]] {
+        let mut request = Exec::new(argv.clone());
+        request.max_output = 4;
+        let err = link
+            .request(&request, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::Remote { code, .. } if code == "too_large"),
+            "{argv:?}: {err:?}"
+        );
+    }
+    let mut request = Exec::new(["cat", "/etc/openwrt_release"]);
+    request.max_output = u64::MAX;
+    let out = link
+        .request(&request, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(out.stdout.contains("OpenWrt"), "{out:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_agent_op_exec_answers_commands_like_the_exec_path() {
     let fleet = SimFleet::spawn(&config(), &ManualClock::new(Timestamp::from_unix_secs(1)));
     let link = fleet.link(0).unwrap();

@@ -233,6 +233,12 @@ mod tests {
             ("key", "old-key"),
             ("secret", "old-secret"),
             ("api_key", "old-api"),
+            ("pre_shared_key", "old-shared"),
+            ("community", "old-community"),
+            ("privkey", "old-priv"),
+            ("auth_key", "old-auth"),
+            ("wpa_psk", "old-wpa"),
+            ("passwd", "old-passwd"),
             ("ssid", "home"),
             ("public_key", "pub"),
             ("bypass", "0"),
@@ -257,7 +263,19 @@ mod tests {
                 .and_then(|o| o.after.as_ref())
                 .map(|v| v.items().join(" "))
         };
-        for name in ["token", "passphrase", "key", "secret", "api_key"] {
+        for name in [
+            "token",
+            "passphrase",
+            "key",
+            "secret",
+            "api_key",
+            "pre_shared_key",
+            "community",
+            "privkey",
+            "auth_key",
+            "wpa_psk",
+            "passwd",
+        ] {
             assert_eq!(shown(name).as_deref(), Some(MASKED), "{name}");
         }
         assert_eq!(shown("ssid").as_deref(), Some("home-after"));

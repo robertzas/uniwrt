@@ -229,6 +229,10 @@ impl Book {
                 self.active.remove(&mac);
             }
         }
+        // Offline clients keep their recent samples and roams until their windows pass.
+        for entry in self.entries.values_mut() {
+            entry.expire(topology.at, &self.config);
+        }
         self.refresh(&touched, &mut changes);
         changes
     }
@@ -320,6 +324,9 @@ impl Book {
     pub fn prune(&mut self, now: Timestamp) -> Changes {
         let before = now.saturating_sub(self.config.forget_after);
         let mut changes = Changes::default();
+        for entry in self.entries.values_mut() {
+            entry.expire(now, &self.config);
+        }
         self.entries.retain(|mac, entry| {
             let keep = entry.online
                 || entry.session.is_some()

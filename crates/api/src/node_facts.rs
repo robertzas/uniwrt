@@ -68,71 +68,53 @@ pub struct NodeFactsSlice {
     pub services: Option<ServiceFacts>,
 }
 
-/// One part of [`NodeFacts`] a caller may name in `?sets=`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum FactSet {
-    Board,
-    System,
-    Capabilities,
-    Interfaces,
-    Devices,
-    Phys,
-    Radios,
-    Stations,
-    Leases,
-    PortMappings,
-    Neighbors,
-    Fdb,
-    Batman,
-    Config,
-    Services,
+macro_rules! fact_sets {
+    ($($variant:ident => $name:literal),+ $(,)?) => {
+        /// One part of [`NodeFacts`] a caller may name in `?sets=`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum FactSet {
+            $($variant),+
+        }
+
+        impl FactSet {
+            /// Every set; generated with the enum so no variant can be left out.
+            const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name),+
+                }
+            }
+        }
+    };
 }
 
+fact_sets!(
+    Board => "board",
+    System => "system",
+    Capabilities => "capabilities",
+    Interfaces => "interfaces",
+    Devices => "devices",
+    Phys => "phys",
+    Radios => "radios",
+    Stations => "stations",
+    Leases => "leases",
+    PortMappings => "port_mappings",
+    Neighbors => "neighbors",
+    Fdb => "fdb",
+    Batman => "batman",
+    Config => "config",
+    Services => "services",
+);
+
 impl FactSet {
-    const ALL: [Self; 15] = [
-        Self::Board,
-        Self::System,
-        Self::Capabilities,
-        Self::Interfaces,
-        Self::Devices,
-        Self::Phys,
-        Self::Radios,
-        Self::Stations,
-        Self::Leases,
-        Self::PortMappings,
-        Self::Neighbors,
-        Self::Fdb,
-        Self::Batman,
-        Self::Config,
-        Self::Services,
-    ];
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Board => "board",
-            Self::System => "system",
-            Self::Capabilities => "capabilities",
-            Self::Interfaces => "interfaces",
-            Self::Devices => "devices",
-            Self::Phys => "phys",
-            Self::Radios => "radios",
-            Self::Stations => "stations",
-            Self::Leases => "leases",
-            Self::PortMappings => "port_mappings",
-            Self::Neighbors => "neighbors",
-            Self::Fdb => "fdb",
-            Self::Batman => "batman",
-            Self::Config => "config",
-            Self::Services => "services",
-        }
-    }
-
     fn parse_list(text: &str) -> ApiResult<BTreeSet<Self>> {
         let mut sets = BTreeSet::new();
         for name in text.split(',') {
             let name = name.trim();
             let set = Self::ALL
-                .into_iter()
+                .iter()
+                .copied()
                 .find(|set| set.name() == name)
                 .ok_or_else(|| {
                     let names: Vec<String> =
@@ -163,23 +145,43 @@ impl NodeFactsSlice {
             return Ok(Self::default());
         };
         let has = |set| sets.contains(&set);
+        // Destructured without `..`: a new NodeFacts field fails this compile until the slice,
+        // FactSet and TypeScript contract include it too.
+        let NodeFacts {
+            collected_at,
+            board,
+            system,
+            capabilities,
+            interfaces,
+            devices,
+            phys,
+            radios,
+            stations,
+            leases,
+            port_mappings,
+            neighbors,
+            fdb,
+            batman,
+            config,
+            services,
+        } = facts;
         Ok(Self {
-            collected_at: Some(facts.collected_at),
-            board: has(FactSet::Board).then(|| facts.board.clone()),
-            system: has(FactSet::System).then(|| facts.system.clone()),
-            capabilities: has(FactSet::Capabilities).then(|| facts.capabilities.clone()),
-            interfaces: has(FactSet::Interfaces).then(|| facts.interfaces.clone()),
-            devices: has(FactSet::Devices).then(|| facts.devices.clone()),
-            phys: has(FactSet::Phys).then(|| facts.phys.clone()),
-            radios: has(FactSet::Radios).then(|| facts.radios.clone()),
-            stations: has(FactSet::Stations).then(|| facts.stations.clone()),
-            leases: has(FactSet::Leases).then(|| facts.leases.clone()),
-            port_mappings: has(FactSet::PortMappings).then(|| facts.port_mappings.clone()),
-            neighbors: has(FactSet::Neighbors).then(|| facts.neighbors.clone()),
-            fdb: has(FactSet::Fdb).then(|| facts.fdb.clone()),
-            batman: has(FactSet::Batman).then(|| facts.batman.clone()),
-            config: has(FactSet::Config).then(|| facts.config.clone()),
-            services: has(FactSet::Services).then(|| facts.services.clone()),
+            collected_at: Some(*collected_at),
+            board: has(FactSet::Board).then(|| board.clone()),
+            system: has(FactSet::System).then(|| system.clone()),
+            capabilities: has(FactSet::Capabilities).then(|| capabilities.clone()),
+            interfaces: has(FactSet::Interfaces).then(|| interfaces.clone()),
+            devices: has(FactSet::Devices).then(|| devices.clone()),
+            phys: has(FactSet::Phys).then(|| phys.clone()),
+            radios: has(FactSet::Radios).then(|| radios.clone()),
+            stations: has(FactSet::Stations).then(|| stations.clone()),
+            leases: has(FactSet::Leases).then(|| leases.clone()),
+            port_mappings: has(FactSet::PortMappings).then(|| port_mappings.clone()),
+            neighbors: has(FactSet::Neighbors).then(|| neighbors.clone()),
+            fdb: has(FactSet::Fdb).then(|| fdb.clone()),
+            batman: has(FactSet::Batman).then(|| batman.clone()),
+            config: has(FactSet::Config).then(|| config.clone()),
+            services: has(FactSet::Services).then(|| services.clone()),
         })
     }
 }
@@ -205,5 +207,71 @@ mod tests {
         assert!(NodeFactsSlice::parse(Some(&facts), "interfaces,nope").is_err());
         assert!(NodeFactsSlice::parse(Some(&facts), "").is_err());
         assert!(NodeFactsSlice::parse(Some(&facts), "interfaces,").is_err());
+    }
+
+    #[test]
+    fn every_fact_set_matches_the_slice_and_typescript_contract() {
+        // Destructuring without `..` also guards the slice mapping: adding a NodeFacts field
+        // breaks the compile until this test and `parse` cover it.
+        fn check_field_coverage(facts: &NodeFacts) {
+            let NodeFacts {
+                collected_at: _,
+                board: _,
+                system: _,
+                capabilities: _,
+                interfaces: _,
+                devices: _,
+                phys: _,
+                radios: _,
+                stations: _,
+                leases: _,
+                port_mappings: _,
+                neighbors: _,
+                fdb: _,
+                batman: _,
+                config: _,
+                services: _,
+            } = facts;
+        }
+        let facts = NodeFacts::default();
+        check_field_coverage(&facts);
+        let names: Vec<&str> = FactSet::ALL.iter().map(|set| set.name()).collect();
+        let slice = NodeFactsSlice::parse(Some(&facts), &names.join(",")).unwrap();
+        let value = serde_json::to_value(&slice).unwrap();
+        let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        let mut expected: Vec<String> = std::iter::once("collected_at".to_owned())
+            .chain(names.iter().map(|name| (*name).to_owned()))
+            .collect();
+        expected.sort();
+        assert_eq!(keys, expected);
+
+        // The hand-written `NodeFactsSet` union in web/src/lib/api.ts and the generated slice
+        // type carry every set name and field.
+        let api_ts = include_str!("../../../web/src/lib/api.ts");
+        let union = api_ts
+            .split_once("export type NodeFactsSet =")
+            .and_then(|(_, rest)| rest.split_once(';'))
+            .map(|(union, _)| union)
+            .expect("NodeFactsSet union");
+        let mut ts_names: Vec<String> = union
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect();
+        ts_names.sort();
+        let mut expected_ts: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+        expected_ts.sort();
+        assert_eq!(ts_names, expected_ts);
+        let slice_ts = include_str!("../../../web/src/api/gen/NodeFactsSlice.ts");
+        assert!(slice_ts.contains("collected_at: Timestamp | null"));
+        for set in FactSet::ALL {
+            assert!(
+                slice_ts.contains(&format!("{}?:", set.name())),
+                "NodeFactsSlice.ts lacks {}",
+                set.name()
+            );
+        }
     }
 }

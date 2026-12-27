@@ -9,7 +9,7 @@
 //!   returns its [`Changes`]. [`Book::clients`] and
 //!   [`Book::detail`] read it. A client now is a [`Client`] (identity, [`Connection`],
 //!   [`Experience`]); its recent history is [`ClientSample`]s, capped and coarsened as it
-//!   grows and cleared when the client goes offline. [`vendor`] names the
+//!   grows and kept while it is offline until the sample window passes. [`vendor`] names the
 //!   organization a MAC address is assigned to; [`classify`] guesses a [`ClientKind`].
 //!   [`doctor::diagnose`] is the Connection Doctor (D-144): one client's timeline over a span
 //!   (its events, the DHCP and Wi-Fi log lines naming it, its failed DNS queries) and the
@@ -34,6 +34,11 @@
 //!   (inflating the vendor table); ts-rs behind the `ts` feature.
 //! - **Tests:** unit tests per module; `tests/` drives a book through builds of scenarios
 //!   made in code (`cargo nextest run -p uniwrt-clients`).
+
+/// The Wi-Fi signal level (dBm) below which a client counts as weak: shared by the Connection
+/// Doctor (weak signal) and the dashboard's weak-signal count (the clients list uses the same
+/// threshold in the UI).
+pub const WEAK_SIGNAL_DBM: i16 = -75;
 
 mod book;
 pub mod doctor;

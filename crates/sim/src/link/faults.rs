@@ -16,7 +16,8 @@ pub struct LinkFaults {
     /// Delay before answering an agent op (`call`); the caller's `timeout` fires first when it
     /// is no longer than the delay.
     pub op_delays: BTreeMap<String, Duration>,
-    /// Delays before running a command whose argv starts with the prefix.
+    /// Delays before running a command whose argv starts with the prefix, through `exec` or the
+    /// agent's `exec` op.
     pub command_delays: Vec<(Vec<String>, Duration)>,
     /// Collect sets that fail with these errors instead of arriving; the other requested sets
     /// still arrive, as `node-agent/collect.uc` reports a failed set.

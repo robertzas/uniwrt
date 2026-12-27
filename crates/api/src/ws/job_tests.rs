@@ -20,24 +20,41 @@ use super::{
 };
 use crate::{Api, testing};
 
-const KINDS: [JobKind; 16] = [
-    JobKind::Adopt,
-    JobKind::Manage,
-    JobKind::Unmanage,
-    JobKind::Apply,
-    JobKind::WanTest,
-    JobKind::SpeedTest,
-    JobKind::Wpad,
-    JobKind::RadioRestart,
-    JobKind::Upgrade,
-    JobKind::Backup,
-    JobKind::Restore,
-    JobKind::Decommission,
-    JobKind::Forget,
-    JobKind::Replace,
-    JobKind::Reset,
-    JobKind::Retrust,
-];
+/// Every `JobKind`, generated alongside an exhaustive match so adding a variant fails to
+/// compile until the matrix below covers it.
+macro_rules! job_kinds {
+    ($($kind:ident),+ $(,)?) => {
+        fn every_kind() -> Vec<JobKind> {
+            fn exhaustive(kind: JobKind) -> JobKind {
+                match kind {
+                    $(JobKind::$kind => kind,)+
+                }
+            }
+            [$(JobKind::$kind),+].into_iter().map(exhaustive).collect()
+        }
+    };
+}
+
+job_kinds!(
+    Adopt,
+    Manage,
+    Unmanage,
+    Apply,
+    WanTest,
+    SpeedTest,
+    Wpad,
+    RadioRestart,
+    Upgrade,
+    Backup,
+    Restore,
+    Decommission,
+    Forget,
+    Replace,
+    Reset,
+    Retrust,
+    Reboot,
+    Packages,
+);
 
 struct Harness {
     _dir: tempfile::TempDir,
@@ -124,7 +141,7 @@ fn the_lifecycle_predicate_matrix_covers_every_job_kind() {
         JobKind::Reset,
         JobKind::Retrust,
     ];
-    for kind in KINDS {
+    for kind in every_kind() {
         let finished = job(kind, None);
         assert_eq!(
             subs::job_ended(&finished),

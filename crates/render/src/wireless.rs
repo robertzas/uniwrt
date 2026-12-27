@@ -72,6 +72,15 @@ pub(crate) fn render(plan: &mut Plan<'_>) -> Package {
             ifaces.extend(mesh::wifi_iface(plan));
             carried += 1;
         }
+        // The radio carrying the line's Wi-Fi client is in use even without a WLAN or the mesh.
+        let line_here = plan
+            .line
+            .as_ref()
+            .and_then(|line| line.radio)
+            .is_some_and(|r| r.name == radio.name);
+        if line_here && !off {
+            carried += 1;
+        }
         if let Some(device) = device(plan, radio, tweak, carried == 0 || off) {
             devices.push(device);
         }
@@ -135,7 +144,33 @@ fn device(
         .iter()
         .filter(|_| !client)
         .find(|p| p.node == plan.config.node && p.radio == radio.name && p.band == radio.band);
-    let channel = channel(plan, radio, tweak, phy, planned, &at);
+    // The upstream sets the channel of a line's Wi-Fi client: keep the radio on Auto, ignoring
+    // the band's channel and any saved plan entry, and say so when the site fixed a channel.
+    let channel = if client {
+        let fixed = tweak
+            .and_then(|t| t.channel)
+            .or_else(|| {
+                plan.site
+                    .radio
+                    .bands
+                    .iter()
+                    .find(|p| p.band == radio.band)
+                    .map(|p| p.channel)
+            })
+            .filter(|channel| *channel != Channel::Auto);
+        if let Some(Channel::Fixed(n)) = fixed {
+            plan.warnings.push(Issue::new(
+                &at,
+                format!(
+                    "The radio carries the line's Wi-Fi client, which keeps it on the upstream's \
+                     channel, not {n}"
+                ),
+            ));
+        }
+        "auto".to_owned()
+    } else {
+        channel(plan, radio, tweak, phy, planned, &at)
+    };
     // The plan's width goes with its channel: the mesh's on every node, else the radio's own.
     let mesh_width = plan
         .mesh

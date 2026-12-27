@@ -152,7 +152,7 @@ fn the_line_s_client_radio_ignores_the_rf_plan() {
     let facts = gateway_facts();
     let mut site = site();
     let client = site.wan.lines[0]
-        .client_radio(&facts.radios, None)
+        .client_radio(&facts.radios, None, None)
         .unwrap()
         .clone();
     let wireless = |site: &SiteConfig| {
@@ -221,7 +221,7 @@ fn a_wifi_line_on_a_disabled_radio_is_refused() {
     let facts = gateway_facts();
     let mut site = site();
     let radio = site.wan.lines[0]
-        .client_radio(&facts.radios, None)
+        .client_radio(&facts.radios, None, None)
         .unwrap()
         .name
         .clone();
@@ -285,5 +285,109 @@ fn what_keeps_a_line_from_rendering() {
     assert!(
         found.iter().any(|e| e.contains("must manage firewall")),
         "{found:?}"
+    );
+}
+
+#[test]
+fn a_radio_carrying_only_the_lines_client_stays_on_and_auto() {
+    let facts = gateway_facts();
+    let mut site = site();
+    // Only 5 GHz WLANs; the 2.4 GHz radio carries nothing but the line's Wi-Fi client.
+    for wlan in &mut site.wlans {
+        wlan.bands = vec![Band::G5];
+    }
+    let rendered = ok(run(&site, AP, NodeRole::Ap, &facts));
+    let wireless = &rendered.packages[&ManagedPackage::Wireless];
+    let up = wireless.section("uw_up").unwrap();
+    assert_eq!(up.option("device"), Some("radio0"));
+    let radio = wireless.section("radio0").unwrap();
+    assert_eq!(
+        radio.option("disabled"),
+        None,
+        "the client radio is carried"
+    );
+    assert_eq!(radio.option("channel"), Some("auto"));
+    assert!(
+        wireless
+            .sections_of("wifi-iface")
+            .all(|iface| iface.option("device") != Some("radio0")
+                || iface.name.as_deref() == Some("uw_up"))
+    );
+
+    // A fixed band channel is ignored with a warning: the upstream sets the channel.
+    site.radio
+        .bands
+        .iter_mut()
+        .find(|policy| policy.band == Band::G2)
+        .unwrap()
+        .channel = uniwrt_model::site::wireless::Channel::Fixed(6);
+    let rendered = ok(run(&site, AP, NodeRole::Ap, &facts));
+    let wireless = &rendered.packages[&ManagedPackage::Wireless];
+    assert_eq!(
+        wireless.section("radio0").unwrap().option("channel"),
+        Some("auto")
+    );
+    assert!(
+        rendered
+            .warnings
+            .iter()
+            .any(|issue| issue.message.contains("line's Wi-Fi client")),
+        "{:?}",
+        rendered.warnings
+    );
+}
+
+#[test]
+fn a_disabled_first_dual_5ghz_radio_leaves_the_line_to_the_second() {
+    let facts = triband_facts();
+    let mut configured = site();
+    configured.mesh.enabled = false;
+    configured.wan.lines[0].uplink = wifi(Band::G5);
+    let ap = configured.nodes.iter_mut().find(|n| n.node == AP).unwrap();
+    // radio1 is the first 5 GHz radio; radio2 stays enabled for the line.
+    ap.radios.push(RadioOverride {
+        radio: "radio1".to_owned(),
+        disabled: true,
+        channel: None,
+        width: None,
+        tx_power: None,
+    });
+    let selected = configured.wan.lines[0]
+        .client_radio(&facts.radios, None, Some(ap))
+        .unwrap();
+    assert_eq!(selected.name, "radio2");
+    let rendered = ok(run(&configured, AP, NodeRole::Ap, &facts));
+    let wireless = &rendered.packages[&ManagedPackage::Wireless];
+    assert_eq!(
+        wireless.section("uw_up").unwrap().option("device"),
+        Some("radio2")
+    );
+    assert_eq!(
+        wireless.section("radio1").unwrap().option("disabled"),
+        Some("1")
+    );
+    assert_eq!(wireless.section("radio2").unwrap().option("disabled"), None);
+
+    // The same when the facts, rather than an override, mark the first radio disabled.
+    let mut facts = triband_facts();
+    facts
+        .radios
+        .iter_mut()
+        .find(|radio| radio.name == "radio1")
+        .unwrap()
+        .disabled = true;
+    let mut from_facts = site();
+    from_facts.mesh.enabled = false;
+    from_facts.wan.lines[0].uplink = wifi(Band::G5);
+    let config = from_facts.nodes.iter().find(|n| n.node == AP).unwrap();
+    let selected = from_facts.wan.lines[0]
+        .client_radio(&facts.radios, None, Some(config))
+        .unwrap();
+    assert_eq!(selected.name, "radio2");
+    let rendered = ok(run(&from_facts, AP, NodeRole::Ap, &facts));
+    let wireless = &rendered.packages[&ManagedPackage::Wireless];
+    assert_eq!(
+        wireless.section("uw_up").unwrap().option("device"),
+        Some("radio2")
     );
 }

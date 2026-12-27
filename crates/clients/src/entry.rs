@@ -261,7 +261,8 @@ impl Entry {
     }
 
     /// The client is gone, or its node stopped reporting: its session ends when it was last
-    /// seen. True when anything its view shows changed.
+    /// seen. Its samples and roams stay while it is away and expire after the sample window in
+    /// [`Entry::expire`]. True when anything its view shows changed.
     pub(crate) fn offline(&mut self, changes: &mut Changes) -> bool {
         if !self.online && self.session.is_none() {
             return false;
@@ -270,10 +271,6 @@ impl Entry {
         self.online = false;
         self.experience = None;
         self.counters = None;
-        // The Signal and Traffic tabs show the last hour of a client that is online; an
-        // offline client's samples only take memory (up to tens of MB at a thousand clients).
-        self.samples.clear();
-        self.roams.clear();
         let end = self.record.last_seen;
         if self.session.is_some() {
             self.close(end, SessionEnd::Left, changes);
@@ -282,6 +279,24 @@ impl Entry {
             self.save(changes);
         }
         view_changed
+    }
+
+    /// Drops samples and roams that fell out of their retention windows at `now`.
+    pub(crate) fn expire(&mut self, now: Timestamp, config: &BookConfig) {
+        while self
+            .samples
+            .front()
+            .is_some_and(|sample| now.saturating_duration_since(sample.at) > config.samples_kept)
+        {
+            self.samples.pop_front();
+        }
+        while self
+            .roams
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) > ROAMS_KEPT)
+        {
+            self.roams.pop_front();
+        }
     }
 
     fn close(&mut self, end: Timestamp, by: SessionEnd, changes: &mut Changes) {

@@ -383,6 +383,78 @@ fn missing_secrets_are_cleared_and_can_be_given() {
 }
 
 #[test]
+fn a_missing_raw_secret_can_be_filled() {
+    let mut site = head();
+    let old = site.nodes[1].raw[0].options.remove("key").unwrap();
+    site.nodes[1].raw[0]
+        .options
+        .insert("pre_shared_key".to_owned(), old);
+    let file = exported(&site, &adopted());
+    assert!(
+        exported_secrets(&site, &adopted())
+            .iter()
+            .any(|(path, _)| path == "nodes/2/raw/0/pre_shared_key")
+    );
+    let mut there = head();
+    there.nodes[1].raw[0].options.remove("key");
+    let none = BTreeMap::new();
+    let at = Head {
+        config: &there,
+        values: &none,
+    };
+    let mut imported = import(file, None, at, &adopted()).unwrap();
+    assert_eq!(
+        sources(&imported).last(),
+        Some(&("nodes/2/raw/0/pre_shared_key", SecretSource::Missing))
+    );
+    assert!(
+        !imported.site.nodes[1].raw[0]
+            .options
+            .contains_key("pre_shared_key")
+    );
+    assert!(
+        fill_secret(
+            &mut imported,
+            "nodes/2/raw/9/pre_shared_key",
+            Zeroizing::new("new shared value".to_owned())
+        )
+        .is_err()
+    );
+    fill_secret(
+        &mut imported,
+        "nodes/2/raw/0/pre_shared_key",
+        Zeroizing::new("new shared value".to_owned()),
+    )
+    .unwrap();
+    let secret = imported
+        .site
+        .secret("nodes/2/raw/0/pre_shared_key")
+        .unwrap();
+    assert_eq!(imported.values[secret].as_str(), "new shared value");
+    assert!(matches!(
+        imported.site.nodes[1].raw[0].options.get("pre_shared_key"),
+        Some(RawValue::Secret { .. })
+    ));
+    assert_eq!(
+        sources(&imported).last(),
+        Some(&("nodes/2/raw/0/pre_shared_key", SecretSource::File))
+    );
+    assert!(
+        !has_errors(&imported.preview.issues),
+        "{:?}",
+        imported.preview.issues
+    );
+    assert!(
+        fill_secret(
+            &mut imported,
+            "nodes/2/raw/0/pre_shared_key",
+            Zeroizing::new("a\nb".to_owned())
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn a_raw_secret_without_a_value_goes() {
     let file = exported(&head(), &adopted());
     let mut there = head();

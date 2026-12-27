@@ -1,6 +1,12 @@
+//! The `dashboard` WebSocket topic (ARCHITECTURE.md, WebSocket; D-171): the dashboard's summary
+//! (online, wired, Wi-Fi and weak-signal client counts, experience score and spread, the worst
+//! node and the top five busy clients) and the names events and alerts show. Subscribers share
+//! one projection per book generation and compare it with what they last sent, so a flush sends
+//! only the changed summary and names.
+
 use std::{collections::BTreeMap, sync::Arc};
 
-use uniwrt_clients::{Changes, Client};
+use uniwrt_clients::{Changes, Client, WEAK_SIGNAL_DBM};
 use uniwrt_core::{MacAddr, NodeId};
 use uniwrt_engine::Event;
 use uniwrt_model::client::ClientMedium;
@@ -13,8 +19,6 @@ use crate::Api;
 
 /// The busiest clients the summary carries.
 const TOP_CLIENTS: usize = 5;
-/// A signal this weak or worse counts as weak (the clients list's "weak signal").
-const WEAK_DBM: i16 = -75;
 
 /// The shared projection of the client book for the `dashboard` topic. Subscribers share one
 /// computed value per book generation and compare against what they last sent.
@@ -110,7 +114,7 @@ fn build(clients: &[Arc<Client>]) -> DashboardProjection {
             wifi += 1;
             if connection
                 .and_then(|connection| connection.signal_dbm)
-                .is_some_and(|signal| signal < WEAK_DBM)
+                .is_some_and(|signal| signal < WEAK_SIGNAL_DBM)
             {
                 weak += 1;
             }

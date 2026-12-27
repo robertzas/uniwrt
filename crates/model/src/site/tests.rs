@@ -378,10 +378,22 @@ fn raw_secrets_are_slots_that_replace_secret_renames() {
     assert!(super::check_secret(&path, "aGVsbG8=").is_ok());
     assert!(super::check_secret(&path, "a\nb").is_err());
     assert!(super::node::is_secret_option("preshared_key"));
+    assert!(super::node::is_secret_option("pre_shared_key"));
+    assert!(super::node::is_secret_option("Pre-Shared-Key"));
+    assert!(super::node::is_secret_option("shared_key"));
+    assert!(super::node::is_secret_option("community"));
+    assert!(super::node::is_secret_option("privkey"));
+    assert!(super::node::is_secret_option("auth_key"));
+    assert!(super::node::is_secret_option("authkey"));
+    assert!(super::node::is_secret_option("wpa_psk"));
+    assert!(super::node::is_secret_option("psk_key"));
+    assert!(super::node::is_secret_option("passwd"));
     assert!(super::node::is_secret_option("token"));
     assert!(super::node::is_secret_option("passphrase"));
     assert!(!super::node::is_secret_option("ssid"));
     assert!(!super::node::is_secret_option("public_key"));
+    assert!(!super::node::is_secret_option("PasswordAuth"));
+    assert!(!super::node::is_secret_option("RootPasswordAuth"));
 }
 
 #[test]
@@ -906,6 +918,100 @@ fn failover_and_lines_do_not_overlap_other_subnets() {
     assert!(
         paths.contains(&"wan/lines/2/proto/address".to_owned()),
         "{paths:?}"
+    );
+}
+
+#[test]
+fn a_site_without_lines_may_use_the_default_transit_space() {
+    let paths = error_paths(|c| {
+        c.wan.lines.clear();
+        c.wan.transit = "172.31.255.0/24".parse().unwrap();
+        let lan = c.networks[0].ipv4.as_mut().unwrap();
+        lan.address = "172.31.0.1/16".parse().unwrap();
+        lan.dhcp = None;
+    });
+    assert!(!paths.contains(&"wan/transit".to_owned()), "{paths:?}");
+    assert!(
+        !paths.contains(&"networks/lan/ipv4/address".to_owned()),
+        "{paths:?}"
+    );
+    // Once a line exists, the transit must stay clear of that network again.
+    let paths = error_paths(|c| {
+        c.wan.transit = "172.31.255.0/24".parse().unwrap();
+        let lan = c.networks[0].ipv4.as_mut().unwrap();
+        lan.address = "172.31.0.1/16".parse().unwrap();
+        lan.dhcp = None;
+    });
+    assert!(paths.contains(&"wan/transit".to_owned()), "{paths:?}");
+    assert!(
+        paths.contains(&"networks/lan/ipv4/address".to_owned()),
+        "{paths:?}"
+    );
+}
+
+#[test]
+fn failover_and_networks_stay_clear_of_the_adoption_port() {
+    let paths = error_paths(|c| {
+        c.wan.failover = Some(Failover {
+            link: BackupLink::Usb {
+                device: "usb0".to_owned(),
+            },
+            proto: static_proto("192.168.1.50/24", "192.168.1.1"),
+        });
+    });
+    assert!(
+        paths.contains(&"wan/failover/proto/address".to_owned()),
+        "{paths:?}"
+    );
+    let paths = error_paths(|c| {
+        let lan = c.networks[0].ipv4.as_mut().unwrap();
+        lan.address = "192.168.1.2/24".parse().unwrap();
+        lan.dhcp = None;
+    });
+    assert!(
+        paths.contains(&"networks/lan/ipv4/address".to_owned())
+            && paths.contains(&"adoption_port".to_owned()),
+        "{paths:?}"
+    );
+    // Without the adoption port the factory subnet is only a warning, not a conflict.
+    let paths = error_paths(|c| {
+        c.adoption_port = None;
+        c.wan.failover = Some(Failover {
+            link: BackupLink::Usb {
+                device: "usb0".to_owned(),
+            },
+            proto: static_proto("192.168.1.50/24", "192.168.1.1"),
+        });
+    });
+    assert!(
+        !paths.contains(&"wan/failover/proto/address".to_owned()),
+        "{paths:?}"
+    );
+}
+
+#[test]
+fn static_line_dns_is_not_warned_where_render_ignores_it() {
+    let mut config = upgrade(fixture(SCHEMA_VERSION)).unwrap();
+    config.wan.lines[0].proto = static_proto("192.0.2.10/24", "192.0.2.1");
+    let issues = validate(&config, &adopted());
+    assert!(
+        !issues
+            .iter()
+            .any(|issue| issue.path == "wan/lines/1/proto/dns"),
+        "{issues:?}"
+    );
+    // The WAN's static DNS still warns: its resolvers are rendered.
+    config.wan.proto = WanProto::Static {
+        address: "192.0.2.10/24".parse().unwrap(),
+        gateway: "192.0.2.1".parse().unwrap(),
+        dns: Vec::new(),
+    };
+    let issues = validate(&config, &adopted());
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.path == "wan/proto/dns" && issue.severity == Severity::Warning),
+        "{issues:?}"
     );
 }
 
