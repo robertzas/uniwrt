@@ -164,3 +164,39 @@ async fn a_wake_installs_etherwake_on_a_managed_gateway_once() {
     let res = demo.send(wake("02:00:00:00:00:fe")).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn a_block_that_cannot_be_saved_does_not_change_the_live_client() {
+    let demo = Demo::start().await;
+    let mac_text = gateway_client(&demo).await;
+    let mac: uniwrt_core::MacAddr = mac_text.parse().unwrap();
+    assert_eq!(demo.engine.client(mac).unwrap().client.blocked, None);
+    // Without the store the choice cannot be persisted; the live book must stay untouched.
+    demo.store.close().await;
+    let now = demo.api.now();
+    let user = uniwrt_model::user::User {
+        id: uniwrt_core::UserId::new(1),
+        username: "admin".to_owned(),
+        role: uniwrt_model::user::Role::Admin,
+        created_at: now,
+        updated_at: now,
+    };
+    let result = super::set_block(
+        demo.api.clone(),
+        crate::CurrentUser { user },
+        crate::Client {
+            ip: "127.0.0.1".parse().unwrap(),
+            secure: true,
+            host: None,
+        },
+        &mac_text,
+        true,
+    )
+    .await;
+    assert!(result.is_err(), "the store refuses the write");
+    assert_eq!(
+        demo.engine.client(mac).unwrap().client.blocked,
+        None,
+        "the failed block did not reach the live book"
+    );
+}

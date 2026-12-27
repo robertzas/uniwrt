@@ -24,6 +24,8 @@ const CLIENT_FAILURES: usize = 10;
 const USER_FREE_FAILURES: u32 = 5;
 const USER_FIRST_WAIT: Duration = Duration::from_mins(1);
 const USER_MAX_WAIT: Duration = Duration::from_mins(15);
+/// A username failure streak older than this starts afresh: its waits have long ended.
+const USER_STREAK_WINDOW: Duration = USER_MAX_WAIT;
 pub(crate) const MAX_TRACKED: usize = 10_000;
 /// The longest username key the limiter keeps: callers bound usernames too, and this keeps even
 /// a misfiled direct call from growing memory.
@@ -98,12 +100,25 @@ impl LoginLimiter {
         if state.users.len() >= MAX_TRACKED && !state.users.contains_key(&key) {
             evict(&mut state.users, |streak| Some(streak.last));
         }
-        let streak = state.users.entry(key).or_insert(Streak {
-            failures: 0,
-            last: now,
-        });
-        streak.failures = streak.failures.saturating_add(1);
-        streak.last = now;
+        match state.users.get_mut(&key) {
+            Some(streak) if now.saturating_duration_since(streak.last) < USER_STREAK_WINDOW => {
+                streak.failures = streak.failures.saturating_add(1);
+                streak.last = now;
+            }
+            Some(streak) => {
+                streak.failures = 1;
+                streak.last = now;
+            }
+            None => {
+                state.users.insert(
+                    key,
+                    Streak {
+                        failures: 1,
+                        last: now,
+                    },
+                );
+            }
+        }
     }
 
     /// A successful login ends the username's streak; the client's failures still count.
@@ -175,6 +190,35 @@ mod tests {
 
         limiter.succeeded("admin");
         assert_eq!(limiter.wait(ip("10.0.1.1"), "admin"), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_username_streak_resets_after_a_long_gap() {
+        let limiter = LoginLimiter::default();
+        let mut n = 0;
+        let mut fail = |limiter: &LoginLimiter| {
+            n += 1;
+            limiter.failed(ip(&format!("10.0.0.{n}")), "admin");
+        };
+        for _ in 0..5 {
+            fail(&limiter);
+        }
+        assert_eq!(
+            limiter.wait(ip("10.0.1.1"), "admin"),
+            Some(Duration::from_mins(1))
+        );
+        tokio::time::advance(super::USER_STREAK_WINDOW).await;
+        assert_eq!(limiter.wait(ip("10.0.1.1"), "admin"), None);
+        // After the window the next failure starts at one again, not at six.
+        fail(&limiter);
+        assert_eq!(limiter.wait(ip("10.0.1.1"), "admin"), None);
+        for _ in 0..4 {
+            fail(&limiter);
+        }
+        assert_eq!(
+            limiter.wait(ip("10.0.1.1"), "admin"),
+            Some(Duration::from_mins(1))
+        );
     }
 
     #[tokio::test(start_paused = true)]

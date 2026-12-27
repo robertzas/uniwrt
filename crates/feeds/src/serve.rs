@@ -77,15 +77,15 @@ impl Mirror {
             .iter()
             .find(|entry| entry.file == file)
             .ok_or(ServeError::NotFound)?;
-        if entry.size > inner.budget.load(std::sync::atomic::Ordering::Relaxed) {
+        if entry.size > inner.effective_budget() {
             return Err(ServeError::Unavailable(
                 "the package is larger than the feed mirror's cache budget".to_owned(),
             ));
         }
         let key = state::set_key(&planned.set);
         let new = inner.with_state(|state| state::remember_requested(state, key, &entry.name));
-        if new {
-            let _ = state::save(&inner.root, &inner.state()).await;
+        if new && let Err(err) = inner.save_state().await {
+            tracing::warn!(%err, "cannot save the feed mirror's state");
         }
         // Keep the fetched file from another request's eviction until this one has opened it.
         // The protection is refcounted, and retrying a NotFound once after fetching covers a

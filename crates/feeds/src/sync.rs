@@ -65,7 +65,8 @@ async fn run(
         .map(|set| state::set_key(&set.set))
         .collect();
     requested.retain(|key, _| planned_keys.contains(key));
-    inner.with_state(|state| state.requested.clone_from(&requested));
+    // Keep any names serving remembered meanwhile; only prune unplanned sets.
+    inner.with_state(|state| state.requested.retain(|key, _| planned_keys.contains(key)));
 
     for set in &plan.sets {
         let report = sync_set(
@@ -108,7 +109,7 @@ async fn run(
         state.feeds.retain(|path, _| planned.contains(path));
         state.synced = Some(SyncRecord { at, error });
     });
-    state::save(&inner.root, &inner.state()).await
+    inner.save_state().await
 }
 
 /// One feed set's part of a sync: its indexes (asked for again with `refresh`), then its
@@ -318,9 +319,13 @@ pub(crate) async fn fetch_package(inner: &Inner, feed: &Feed, entry: &Entry) -> 
     if dest.exists() {
         return Ok(());
     }
+    let max = entry.size.min(MAX_PACKAGE);
+    let _permit = inner.acquire_fetch().await;
+    let _reservation = inner
+        .reserve_download(max)
+        .map_err(|why| format!("{} {}: {why}", entry.name, entry.version))?;
     let temp = inner.partial();
     let url = feed.file_url(&entry.file);
-    let max = entry.size.min(MAX_PACKAGE);
     let result = async {
         match inner
             .source

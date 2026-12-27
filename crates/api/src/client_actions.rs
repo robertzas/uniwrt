@@ -18,6 +18,7 @@ use uniwrt_clients::Client as ClientView;
 use uniwrt_core::{MacAddr, NodeId};
 use uniwrt_engine::{Bans, BansError, Kicked, WakeError};
 use uniwrt_model::{
+    client::ClientRecord,
     node::{NodeMode, NodeRole},
     user::{AuditAction, AuditEntry, Role},
 };
@@ -263,11 +264,29 @@ async fn set_block(
     let mac = known(&api, mac)?;
     let by = Some(user.user.username.clone());
     let unknown = || ApiError::NotFound(format!("There is no client {mac}"));
-    let record = api
-        .fleet()
+    let view = api.fleet().client(mac).ok_or_else(unknown)?;
+    let own_alias = api.fleet().client_own_alias(mac).ok_or_else(unknown)?;
+    // Persist the choice before changing the live book and announcing it: a failed write must
+    // leave the client as it was.
+    let blocked_at = if blocked {
+        view.client.blocked.or_else(|| Some(api.now()))
+    } else {
+        None
+    };
+    api.store()
+        .save_choices(ClientRecord {
+            mac,
+            alias: own_alias,
+            hostname: view.client.hostname.clone(),
+            first_seen: view.client.first_seen,
+            last_seen: view.client.last_seen,
+            blocked: blocked_at,
+            wifi: view.client.wifi.clone(),
+        })
+        .await?;
+    api.fleet()
         .block_client(mac, blocked, by)
         .ok_or_else(unknown)?;
-    api.store().save_choices(record).await?;
     let detail = format!("{mac} {}", if blocked { "blocked" } else { "unblocked" });
     audit(&api, &user, &client, AuditAction::BlockClient, detail).await?;
     let view = api.fleet().client(mac).ok_or_else(unknown)?;

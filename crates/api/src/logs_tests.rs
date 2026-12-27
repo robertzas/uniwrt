@@ -2,9 +2,12 @@
 
 use axum::http::{Method, StatusCode};
 use serde_json::json;
-use uniwrt_core::{Clock as _, NodeId, SystemClock, Timestamp};
-use uniwrt_model::log::{LogEntry, LogVia, NewLog, Severity};
-use uniwrt_store::LogRepo as _;
+use uniwrt_core::{Clock as _, NodeId, SystemClock, Timestamp, UserId};
+use uniwrt_model::{
+    log::{LogEntry, LogFilter, LogVia, NewLog, Severity},
+    user::Role,
+};
+use uniwrt_store::{LogRepo as _, UserRepo as _};
 
 use crate::testing::{Demo, json, post, request};
 
@@ -227,6 +230,98 @@ async fn searches_are_saved_listed_and_deleted() {
 }
 
 #[tokio::test]
+async fn saved_searches_are_bounded_per_user_and_their_filters_are_bounded() {
+    let (demo, _) = Box::pin(seeded()).await;
+    let cookie = Some(demo.cookie.as_str());
+    let body = json!({"name": "first", "filter": {}});
+    let res = demo.send(post("/v1/logs/searches", &body, cookie)).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let first = json(res).await;
+    let admin = UserId::new(first["created_by"].as_i64().unwrap());
+
+    // Another user's saved searches do not count against this one.
+    let other = demo
+        .store
+        .create_user("other", Role::Viewer, "not-a-hash")
+        .await
+        .unwrap();
+    for i in 0..100 {
+        demo.store
+            .save_search(format!("other-{i}"), LogFilter::default(), Some(other.id))
+            .await
+            .unwrap();
+    }
+    let res = demo
+        .send(post(
+            "/v1/logs/searches",
+            &json!({"name": "second", "filter": {}}),
+            cookie,
+        ))
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    // Fill this user's quota; the next save is refused.
+    for i in 0..98 {
+        demo.store
+            .save_search(format!("mine-{i}"), LogFilter::default(), Some(admin))
+            .await
+            .unwrap();
+    }
+    let res = demo
+        .send(post(
+            "/v1/logs/searches",
+            &json!({"name": "over", "filter": {}}),
+            cookie,
+        ))
+        .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    // Deleting one makes room again.
+    let victim = demo
+        .store
+        .saved_searches()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|search| search.created_by == Some(admin) && search.name == "mine-0")
+        .unwrap();
+    let res = demo
+        .send(request(
+            Method::DELETE,
+            &format!("/v1/logs/searches/{}", victim.id),
+            None,
+            cookie,
+        ))
+        .await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = demo
+        .send(post(
+            "/v1/logs/searches",
+            &json!({"name": "over", "filter": {}}),
+            cookie,
+        ))
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    // Host and program names and the serialized filter are bounded.
+    let long = "x".repeat(129);
+    let too_big = vec!["\"".repeat(128); 32];
+    for filter in [
+        json!({ "hosts": [long] }),
+        json!({ "programs": [long] }),
+        json!({ "hosts": too_big }),
+    ] {
+        let res = demo
+            .send(post(
+                "/v1/logs/searches",
+                &json!({"name": "bad-filter", "filter": filter}),
+                cookie,
+            ))
+            .await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{filter}");
+    }
+}
+
+#[tokio::test]
 async fn malformed_queries_are_refused() {
     let demo = Demo::start_with(false).await;
     let long = "x".repeat(300);
@@ -239,6 +334,8 @@ async fn malformed_queries_are_refused() {
         "/v1/logs?limit=5000".to_owned(),
         "/v1/logs?before=nope".to_owned(),
         format!("/v1/logs?q={long}"),
+        format!("/v1/logs?hosts={long}"),
+        format!("/v1/logs?programs={long}"),
         format!("/v1/logs?nodes={many}"),
         "/v1/logs/histogram?from=10&to=10".to_owned(),
         "/v1/logs/histogram?from=-9000000000000000000&to=9000000000000000000".to_owned(),

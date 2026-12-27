@@ -24,7 +24,12 @@ pub const DEFAULT_BUDGET_BYTES: u64 = 3 << 30;
 /// Evicts the least recently used packages until the total package bytes are within the
 /// configured budget. `protect` is the file being served now, which is never evicted.
 pub(crate) async fn enforce(inner: &Arc<Inner>, protect: Option<&Path>) {
-    let budget = inner.budget.load(std::sync::atomic::Ordering::Relaxed);
+    let budget = inner.effective_budget();
+    // Fast path: the tracked kept total is authoritative after a sweep and updated on every
+    // fetch and eviction; within budget there is nothing to scan or clone.
+    if inner.kept_known.load(std::sync::atomic::Ordering::Acquire) && inner.kept_bytes() <= budget {
+        return;
+    }
     let mut feeds = Vec::new();
     for (path, planned) in inner.planned().iter() {
         let dir = state::feed_dir(&inner.root, path);
@@ -94,6 +99,7 @@ fn evict(
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 total = total.saturating_sub(candidate.size);
                 lock(&inner.access).remove(&candidate.path);
+                inner.remove_kept(&candidate.feed, candidate.size);
             }
             Err(err) => {
                 tracing::warn!(
@@ -151,13 +157,18 @@ fn scan(
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::HashMap,
         fs,
         path::{Path, PathBuf},
         sync::Arc,
     };
 
-    use super::{Candidate, evict};
-    use crate::{BoxFuture, Error, Fetched, Mirror, Source, Validators, mirror::lock};
+    use super::{Candidate, enforce, evict};
+    use crate::{
+        BoxFuture, Error, Feed, Fetched, Mirror, Plan, Source, Validators,
+        mirror::{Kept, lock},
+    };
+    use uniwrt_model::{facts::PackageManager, feeds::FeedSet};
 
     struct NoSource;
 
@@ -196,6 +207,8 @@ mod tests {
         let missing = dir.join("missing.ipk");
         inner.touch(&kept);
         inner.touch(&missing);
+        inner.add_kept("feed", 9);
+        inner.add_kept("feed", 9);
         let candidate = |path: PathBuf, tick: u64| Candidate {
             path,
             feed: "feed".to_owned(),
@@ -204,7 +217,7 @@ mod tests {
             mtime: None,
         };
         // The missing candidate is tried first: its NotFound removal still forgets its access
-        // tick, then the kept file is evicted to satisfy the budget.
+        // tick and its kept accounting, then the kept file is evicted to satisfy the budget.
         evict(
             inner,
             vec![candidate(missing.clone(), 1), candidate(kept.clone(), 2)],
@@ -216,5 +229,71 @@ mod tests {
         let access = lock(&inner.access);
         assert!(!access.contains_key(&kept));
         assert!(!access.contains_key(&missing));
+        assert_eq!(
+            inner.kept_bytes(),
+            0,
+            "both were removed from the kept totals"
+        );
+        assert!(lock(&inner.kept).is_empty());
+    }
+
+    #[tokio::test]
+    async fn enforce_uses_the_tracked_total_fast_path_and_clamps_to_free_space() {
+        let root = tempfile::tempdir().unwrap();
+        let mirror = Mirror::open(
+            root.path().join("feeds"),
+            Arc::new(NoSource),
+            Arc::new(uniwrt_core::SystemClock),
+        )
+        .await
+        .unwrap();
+        let inner = &mirror.inner;
+        let feed =
+            Feed::parse("https://downloads.openwrt.org/releases/24.10.8/packages/x86_64/base")
+                .unwrap();
+        let path = feed.mirror_path();
+        inner.set_plan(Plan {
+            sets: vec![crate::SetPlan {
+                set: FeedSet {
+                    release: "24.10.8".to_owned(),
+                    target: "x86/64".to_owned(),
+                    arch: "x86_64".to_owned(),
+                    manager: PackageManager::Opkg,
+                },
+                feeds: vec![feed],
+                wanted: std::collections::BTreeSet::default(),
+                offered: false,
+            }],
+            whole: false,
+            images: Vec::new(),
+        });
+        let dir = crate::state::feed_dir(&inner.root, &path);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("old.ipk");
+        fs::write(&file, b"0123456789").unwrap();
+        inner.set_kept(HashMap::from([(
+            path,
+            Kept {
+                files: 1,
+                bytes: 10,
+            },
+        )]));
+        let free = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX / 2));
+        let probe = Arc::clone(&free);
+        mirror.set_free_space(move |_| Some(probe.load(std::sync::atomic::Ordering::Relaxed)));
+        mirror.set_budget(100);
+        // Tracked total (10) is within budget: the fast path leaves the file alone.
+        enforce(inner, None).await;
+        assert!(file.exists());
+        // Free space drops below the reserve plus five bytes: the effective budget is 5, so
+        // the slow path evicts the ten-byte file.
+        free.store(
+            super::super::RESERVE_BYTES + 5,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        enforce(inner, None).await;
+        assert!(!file.exists());
+        assert_eq!(inner.kept_bytes(), 0);
+        assert!(lock(&inner.kept).is_empty());
     }
 }

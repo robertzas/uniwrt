@@ -26,6 +26,14 @@ use crate::{
     state::{self, PARTIAL, State},
 };
 
+/// Space kept free on the mirror's filesystem when it has a free-space provider.
+pub const RESERVE_BYTES: u64 = 16 << 20;
+/// How many downloads (pull-through and sync together) may run at once.
+const DEFAULT_FETCH_LIMIT: usize = 8;
+
+/// A free-space probe for the mirror's filesystem.
+pub(crate) type FreeSpace = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
+
 /// What to keep (D-147).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
@@ -84,20 +92,44 @@ pub(crate) struct Inner {
     /// One lock per feed (its index) and per package file being downloaded.
     pub locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub sync: tokio::sync::Mutex<()>,
+    /// Serializes writing `.state.json`, so a stale snapshot cannot overwrite a newer one.
+    pub state_save: tokio::sync::Mutex<()>,
     pub syncing: AtomicBool,
     pub reports: Mutex<BTreeMap<FeedSet, SetReport>>,
     pub kept: Mutex<HashMap<String, Kept>>,
+    /// Whether `kept` reflects a full sweep of the mirror's directory.
+    pub kept_known: AtomicBool,
     /// Why the last sync couldn't keep an image, by its URL.
     pub image_errors: Mutex<BTreeMap<String, String>>,
     pub partial: AtomicU64,
     /// Total bytes of packages kept; enforced by LRU eviction in [`crate::cache`].
     pub budget: AtomicU64,
+    /// Free space of the mirror's filesystem, when known.
+    pub free_space: Mutex<Option<FreeSpace>>,
+    /// Bytes reserved by downloads currently in progress.
+    pub inflight: AtomicU64,
+    /// The global limit on concurrent downloads.
+    pub fetches: Mutex<Arc<tokio::sync::Semaphore>>,
     /// When each served package was last used (a monotonic tick), for LRU eviction.
     pub access: Mutex<HashMap<PathBuf, u64>>,
     pub access_tick: AtomicU64,
     /// Files a request is fetching or has just opened, with how many requests hold each;
     /// eviction leaves them alone.
     pub active: Mutex<HashMap<PathBuf, usize>>,
+}
+
+/// A package download's hold on the free-space accounting.
+pub(crate) struct DownloadReservation<'a> {
+    inner: &'a Inner,
+    bytes: u64,
+}
+
+impl Drop for DownloadReservation<'_> {
+    fn drop(&mut self) {
+        self.inner
+            .inflight
+            .fetch_sub(self.bytes, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -121,6 +153,14 @@ impl Inner {
 
     pub(crate) fn state(&self) -> State {
         lock(&self.state).clone()
+    }
+
+    /// Writes the current state to `.state.json`, serialized behind the save lock so concurrent
+    /// saves cannot write stale snapshots or share a temporary file.
+    pub(crate) async fn save_state(&self) -> Result<(), Error> {
+        let _save = self.state_save.lock().await;
+        let state = self.state();
+        state::save(&self.root, &state).await
     }
 
     pub(crate) fn plan(&self) -> Arc<Plan> {
@@ -158,6 +198,89 @@ impl Inner {
 
     pub(crate) fn set_kept(&self, kept: HashMap<String, Kept>) {
         *lock(&self.kept) = kept;
+        self.kept_known
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The package bytes the mirror tracks as kept.
+    pub(crate) fn kept_bytes(&self) -> u64 {
+        lock(&self.kept).values().map(|kept| kept.bytes).sum()
+    }
+
+    pub(crate) fn set_free_space(
+        &self,
+        provider: impl Fn(&Path) -> Option<u64> + Send + Sync + 'static,
+    ) {
+        *lock(&self.free_space) = Some(Arc::new(provider));
+    }
+
+    /// The currently available bytes on the mirror's filesystem, when a provider is set.
+    pub(crate) fn free_space(&self) -> Option<u64> {
+        let provider = lock(&self.free_space).clone()?;
+        provider(&self.root)
+    }
+
+    /// The package budget in force: the configured one clamped to the free space beyond the
+    /// reserve, when free space is known.
+    pub(crate) fn effective_budget(&self) -> u64 {
+        let configured = self.budget.load(std::sync::atomic::Ordering::Relaxed);
+        match self.free_space() {
+            Some(free) => configured.min(free.saturating_sub(RESERVE_BYTES)),
+            None => configured,
+        }
+    }
+
+    pub(crate) fn set_fetch_limit(&self, limit: usize) {
+        *lock(&self.fetches) = Arc::new(tokio::sync::Semaphore::new(limit.max(1)));
+    }
+
+    /// One of the global download permits.
+    pub(crate) async fn acquire_fetch(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        let semaphore = lock(&self.fetches).clone();
+        semaphore.acquire_owned().await.ok()
+    }
+
+    /// Reserves `bytes` of free space for a download (the package budget aside, for images),
+    /// counting in-flight downloads so concurrent ones cannot all pass the same check.
+    pub(crate) fn reserve_space(&self, bytes: u64) -> Result<DownloadReservation<'_>, String> {
+        let free = self.free_space();
+        loop {
+            let reserved = self.inflight.load(std::sync::atomic::Ordering::Relaxed);
+            if let Some(free) = free {
+                let usable = free.saturating_sub(RESERVE_BYTES).saturating_sub(reserved);
+                if bytes > usable {
+                    return Err(format!(
+                        "the feed mirror has {usable} bytes usable for downloads and needs {bytes}"
+                    ));
+                }
+            }
+            let next = reserved.saturating_add(bytes);
+            if self
+                .inflight
+                .compare_exchange_weak(
+                    reserved,
+                    next,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                return Ok(DownloadReservation { inner: self, bytes });
+            }
+        }
+    }
+
+    /// Reserves `bytes` of free space and package budget for a download before it starts, so
+    /// concurrent downloads cannot all pass the same free-space check. The reservation is
+    /// released when dropped (including on cancellation).
+    pub(crate) fn reserve_download(&self, bytes: u64) -> Result<DownloadReservation<'_>, String> {
+        let budget = self.effective_budget();
+        if bytes > budget {
+            return Err(format!(
+                "the package is larger than the feed mirror's cache budget ({bytes}, {budget} bytes)"
+            ));
+        }
+        self.reserve_space(bytes)
     }
 
     pub(crate) fn add_kept(&self, mirror_path: &str, bytes: u64) {
@@ -280,12 +403,17 @@ impl Mirror {
                 indexes: Mutex::default(),
                 locks: Mutex::default(),
                 sync: tokio::sync::Mutex::new(()),
+                state_save: tokio::sync::Mutex::new(()),
                 syncing: AtomicBool::new(false),
                 reports: Mutex::default(),
                 kept: Mutex::default(),
+                kept_known: AtomicBool::new(false),
                 image_errors: Mutex::default(),
                 partial: AtomicU64::new(0),
                 budget: AtomicU64::new(crate::cache::DEFAULT_BUDGET_BYTES),
+                free_space: Mutex::default(),
+                inflight: AtomicU64::new(0),
+                fetches: Mutex::new(Arc::new(tokio::sync::Semaphore::new(DEFAULT_FETCH_LIMIT))),
                 access: Mutex::default(),
                 access_tick: AtomicU64::new(0),
                 active: Mutex::default(),
@@ -306,6 +434,17 @@ impl Mirror {
     /// Changes the package cache budget (at least one byte); enforced on the next fetch.
     pub fn set_budget(&self, bytes: u64) {
         self.inner.budget.store(bytes.max(1), Ordering::Relaxed);
+    }
+
+    /// Changes how many downloads may run at once (at least one); enforced on the next fetch.
+    pub fn set_fetch_limit(&self, limit: usize) {
+        self.inner.set_fetch_limit(limit);
+    }
+
+    /// Sets how the mirror reads the free space of its filesystem, so downloads can keep
+    /// [`RESERVE_BYTES`] free and the effective budget can be clamped to it.
+    pub fn set_free_space(&self, provider: impl Fn(&Path) -> Option<u64> + Send + Sync + 'static) {
+        self.inner.set_free_space(provider);
     }
 
     /// What the mirror holds of the plan last given.

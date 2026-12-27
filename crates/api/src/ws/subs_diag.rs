@@ -18,12 +18,15 @@ pub(super) struct DiagPending {
     /// dropped).
     next: u64,
     lines: VecDeque<DiagLine>,
-    dropped: u32,
+    /// The lines the engine dropped from the run's start (`DiagRun::dropped`).
+    engine_dropped: u32,
+    /// The lines this topic dropped from its pending buffer before they could be sent.
+    pending_dropped: u32,
     end: Option<DiagEnd>,
     /// Whether the client knows how it ended.
     ended: bool,
     dirty: bool,
-    _watch: Watch,
+    _watch: Option<Watch>,
 }
 
 impl DiagPending {
@@ -33,11 +36,12 @@ impl DiagPending {
             id: run.id,
             next: produced_by(run),
             lines: VecDeque::new(),
-            dropped: run.dropped,
+            engine_dropped: run.dropped,
+            pending_dropped: 0,
             end: None,
             ended: run.state != RunState::Running,
             dirty: false,
-            _watch: watch,
+            _watch: Some(watch),
         }
     }
 
@@ -45,6 +49,11 @@ impl DiagPending {
     pub(super) fn apply(&mut self, update: &DiagUpdate) {
         if update.id != self.id {
             return;
+        }
+        // A gap happens when the engine dropped lines before this one: the update's indices
+        // start later than our next expected line.
+        if update.first > self.next {
+            self.next = update.first;
         }
         let skip = self.next.saturating_sub(update.first);
         let fresh = update
@@ -54,13 +63,14 @@ impl DiagPending {
         for line in fresh {
             if self.lines.len() == MAX_LINES {
                 self.lines.pop_front();
+                self.pending_dropped = self.pending_dropped.saturating_add(1);
             }
             self.lines.push_back(line.clone());
             self.next += 1;
             self.dirty = true;
         }
-        if update.dropped != self.dropped {
-            self.dropped = update.dropped;
+        if update.dropped != self.engine_dropped {
+            self.engine_dropped = update.dropped;
             self.dirty = true;
         }
         if let Some(end) = &update.end
@@ -79,8 +89,112 @@ impl DiagPending {
         Some(ServerMessage::DiagDelta {
             topic: topic.to_owned(),
             lines: self.lines.drain(..).collect(),
-            dropped: self.dropped,
+            dropped: self.engine_dropped.saturating_add(self.pending_dropped),
             end: self.end.take(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use uniwrt_core::Timestamp;
+    use uniwrt_engine::DiagUpdate;
+    use uniwrt_model::diag::DiagLine;
+
+    use super::{DiagPending, MAX_LINES};
+    use crate::ws::message::ServerMessage;
+
+    fn line(text: &str) -> DiagLine {
+        DiagLine {
+            at: Timestamp::UNIX_EPOCH,
+            err: false,
+            text: text.to_owned(),
+        }
+    }
+
+    fn pending(next: u64) -> DiagPending {
+        DiagPending {
+            id: 7,
+            next,
+            lines: VecDeque::new(),
+            engine_dropped: 0,
+            pending_dropped: 0,
+            end: None,
+            ended: false,
+            dirty: false,
+            _watch: None,
+        }
+    }
+
+    #[test]
+    fn overflow_of_the_pending_buffer_is_reported_as_dropped() {
+        let mut pending = pending(0);
+        let lines: Vec<_> = (0..MAX_LINES + 5)
+            .map(|i| line(&format!("line {i}")))
+            .collect();
+        pending.apply(&DiagUpdate {
+            id: 7,
+            first: 0,
+            lines,
+            dropped: 0,
+            end: None,
+        });
+        let Some(ServerMessage::DiagDelta {
+            lines,
+            dropped,
+            end,
+            ..
+        }) = pending.flush("diag:7")
+        else {
+            panic!("expected a delta");
+        };
+        assert_eq!(lines.len(), MAX_LINES);
+        assert_eq!(lines[0].text, "line 5");
+        assert_eq!(dropped, 5);
+        assert_eq!(end, None);
+        assert_eq!(pending.next, (MAX_LINES + 5) as u64);
+    }
+
+    #[test]
+    fn a_gap_advances_next_to_the_update_s_end() {
+        let mut pending = pending(3);
+        let lines = vec![line("a"), line("b"), line("c")];
+        pending.apply(&DiagUpdate {
+            id: 7,
+            first: 10,
+            lines,
+            dropped: 10,
+            end: None,
+        });
+        let Some(ServerMessage::DiagDelta { lines, dropped, .. }) = pending.flush("diag:7") else {
+            panic!("expected a delta");
+        };
+        assert_eq!(lines.len(), 3);
+        assert_eq!(dropped, 10);
+        assert_eq!(pending.next, 13);
+        // An already-seen update is ignored, and an overlapping one only appends the rest.
+        pending.apply(&DiagUpdate {
+            id: 7,
+            first: 10,
+            lines: vec![line("a"), line("b"), line("c")],
+            dropped: 10,
+            end: None,
+        });
+        assert!(pending.flush("diag:7").is_none());
+        pending.apply(&DiagUpdate {
+            id: 7,
+            first: 12,
+            lines: vec![line("c"), line("d")],
+            dropped: 10,
+            end: None,
+        });
+        let Some(ServerMessage::DiagDelta { lines, .. }) = pending.flush("diag:7") else {
+            panic!("expected a delta");
+        };
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "d");
+        assert_eq!(pending.next, 14);
     }
 }

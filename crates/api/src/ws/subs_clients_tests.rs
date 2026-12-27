@@ -103,6 +103,86 @@ async fn the_clients_topics_merge_views_and_queue_samples_and_sessions() {
 }
 
 #[tokio::test]
+async fn a_readded_client_clears_removed_and_stale_views_are_ignored() {
+    let mut h = harness().await;
+    let first = collect(&h.fleet, 1_000);
+    let mac = first.clients[0].mac;
+    let current = h
+        .fleet
+        .book()
+        .clients()
+        .into_iter()
+        .find(|client| client.mac == mac)
+        .unwrap();
+    let topic = format!("client:{mac}");
+    h.set(&["clients", &topic]).await;
+
+    // Remove and re-add before a flush: the client's delta says present, not removed.
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            removed: vec![mac],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            clients: vec![Arc::clone(&current)],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    let deltas = h.flush();
+    let delta = deltas
+        .iter()
+        .find(|delta| delta["type"] == "client_delta")
+        .unwrap();
+    assert_eq!(delta["removed"], false, "{delta}");
+    assert_eq!(delta["client"]["mac"], mac.to_string());
+
+    // A view older than what the snapshot (or a previous delta) showed is stale.
+    let mut stale = (*current).clone();
+    stale.last_seen = Timestamp::from_unix_secs(900);
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            clients: vec![Arc::new(stale)],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    assert_eq!(h.flush(), Vec::<Value>::new());
+
+    // Forget, then re-add after a flush: still not marked removed with the re-added view.
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            removed: vec![mac],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    let deltas = h.flush();
+    assert!(
+        deltas
+            .iter()
+            .any(|delta| delta["type"] == "clients_delta" && delta["removed"][0] == mac.to_string())
+    );
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            clients: vec![Arc::clone(&current)],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    let deltas = h.flush();
+    let delta = deltas
+        .iter()
+        .find(|delta| delta["type"] == "client_delta")
+        .unwrap();
+    assert_eq!(delta["removed"], false, "{delta}");
+    assert_eq!(delta["client"]["mac"], mac.to_string());
+}
+
+#[tokio::test]
 async fn client_summaries_snapshot_and_only_changed_projections() {
     let mut h = harness().await;
     let first = collect(&h.fleet, 1_000);

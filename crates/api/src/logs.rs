@@ -45,6 +45,12 @@ const MAX_HISTOGRAM_SPAN: Duration = Duration::from_hours(3650 * 24);
 /// How far back the sources go: the default retention.
 const SOURCES_SPAN: Duration = Duration::from_hours(14 * 24);
 const MAX_NAME: usize = 64;
+/// The most saved searches one user may keep.
+const MAX_SAVED_SEARCHES: usize = 100;
+/// The longest host or program name in a filter.
+const MAX_LABEL: usize = 128;
+/// The largest serialized filter a saved search may carry.
+const MAX_FILTER_BYTES: usize = 8 * 1024;
 
 /// One page of entries, newest first.
 #[derive(Debug, Clone, Serialize, TS)]
@@ -241,6 +247,17 @@ pub(crate) async fn save_search(
         )));
     }
     check(&body.filter)?;
+    let saved = api.store().saved_searches().await?;
+    if saved
+        .iter()
+        .filter(|search| search.created_by == Some(user.user.id))
+        .count()
+        >= MAX_SAVED_SEARCHES
+    {
+        return Err(ApiError::Conflict(format!(
+            "At most {MAX_SAVED_SEARCHES} searches can be saved per user"
+        )));
+    }
     match api
         .store()
         .save_search(name.clone(), body.filter, Some(user.user.id))
@@ -322,6 +339,21 @@ fn check(filter: &LogFilter) -> ApiResult<()> {
     {
         return Err(ApiError::BadRequest(format!(
             "The text to find is at most {MAX_TEXT} bytes"
+        )));
+    }
+    for value in filter.hosts.iter().chain(&filter.programs) {
+        if value.is_empty() || value.len() > MAX_LABEL {
+            return Err(ApiError::BadRequest(format!(
+                "A host or program name is 1 to {MAX_LABEL} bytes"
+            )));
+        }
+    }
+    let size = serde_json::to_vec(filter)
+        .map_err(|err| ApiError::Internal(format!("cannot encode the filter: {err}")))?
+        .len();
+    if size > MAX_FILTER_BYTES {
+        return Err(ApiError::BadRequest(format!(
+            "A filter is at most {MAX_FILTER_BYTES} bytes encoded"
         )));
     }
     Ok(())
