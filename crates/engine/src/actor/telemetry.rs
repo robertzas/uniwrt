@@ -4,7 +4,7 @@
 //! disconnect from the same access point that follows (usteer kicks right after notifying)
 //! names it.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use tokio::{sync::broadcast::error::RecvError, time::Instant};
 use tracing::{debug, warn};
@@ -101,10 +101,19 @@ impl<L: NodeLink> NodeActor<L> {
             .collect();
         let mut parsed = Vec::with_capacity(collected.sets.len());
         let mut batman = false;
+        // Which parsed sets already equal the facts, bit by bit: unchanged sets neither clone
+        // into the new facts nor get compared again.
+        let mut same = 0u32;
         for (&set, raw) in &collected.sets {
             match SetFacts::parse(set, raw) {
                 Ok(parsed_set) => {
                     batman |= matches!(parsed_set, SetFacts::Batman(_));
+                    if before
+                        .as_deref()
+                        .is_some_and(|facts| same_as(&parsed_set, facts))
+                    {
+                        same |= set_bit(set);
+                    }
                     parsed.push((set, parsed_set));
                 }
                 Err(err) => errors.push(err),
@@ -120,26 +129,24 @@ impl<L: NodeLink> NodeActor<L> {
         self.health.last_update = Some(now);
         self.stale_from = Instant::now();
         let (next, changed) = if let Some(before) = &before {
-            if parsed
-                .iter()
-                .all(|(_, parsed_set)| same_as(parsed_set, before))
-            {
+            if parsed.iter().all(|(set, _)| same & set_bit(*set) != 0) {
                 (None, Vec::new())
             } else {
                 let mut next = (**before).clone();
-                for (_, parsed_set) in parsed {
-                    parsed_set.apply(&mut next);
+                for (set, parsed_set) in parsed {
+                    if same & set_bit(set) == 0 {
+                        parsed_set.apply(&mut next);
+                    }
                 }
                 next.collected_at = now;
-                let mut candidates: BTreeSet<Set> = collected.sets.keys().copied().collect();
-                // Applying batman marks its mesh devices, so Devices may change too.
-                if batman {
-                    candidates.insert(Set::Devices);
+                let mut changed = Vec::new();
+                for set in Set::ALL {
+                    let candidate = (collected.sets.contains_key(&set) && same & set_bit(set) == 0)
+                        || (set == Set::Devices && batman);
+                    if candidate && differs(set, before, &next) {
+                        changed.push(set);
+                    }
                 }
-                let changed: Vec<_> = candidates
-                    .into_iter()
-                    .filter(|&set| differs(set, before, &next))
-                    .collect();
                 (Some(next), changed)
             }
         } else {
@@ -300,6 +307,26 @@ impl<L: NodeLink> NodeActor<L> {
             dropped,
         });
     }
+}
+
+/// The bit of `set` in the mask of sets already equal to the facts.
+const fn set_bit(set: Set) -> u32 {
+    let index = match set {
+        Set::Batman => 0,
+        Set::Board => 1,
+        Set::Capabilities => 2,
+        Set::Config => 3,
+        Set::Devices => 4,
+        Set::Interfaces => 5,
+        Set::Leases => 6,
+        Set::Neighbors => 7,
+        Set::Phys => 8,
+        Set::Radios => 9,
+        Set::Services => 10,
+        Set::Stations => 11,
+        Set::System => 12,
+    };
+    1 << index
 }
 
 /// The parsed set leaves `facts` as it is.

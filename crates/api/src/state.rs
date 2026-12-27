@@ -184,6 +184,14 @@ struct Inner {
     config: watch::Sender<u64>,
     /// A node whose record changed outside a job ([`Api::node_changed`]: its role).
     nodes: tokio::sync::broadcast::Sender<NodeId>,
+    /// The dashboard projection shared by WS subscribers, keyed by the client-book event that
+    /// produced it.
+    dashboard: std::sync::Mutex<
+        Option<(
+            Arc<uniwrt_clients::Changes>,
+            Arc<crate::ws::subs_dashboard::DashboardProjection>,
+        )>,
+    >,
     /// The newest import preview, until accepted (`import.rs`).
     imports: std::sync::Mutex<Option<crate::import::Held>>,
     /// The newest site file import's preview, until accepted (`site/file.rs`).
@@ -219,6 +227,7 @@ impl Api {
                 closing: watch::Sender::new(false),
                 config: watch::Sender::new(0),
                 nodes: tokio::sync::broadcast::Sender::new(16),
+                dashboard: std::sync::Mutex::default(),
                 clock: config.clock,
                 build: config.build,
                 certificate: config.certificate,
@@ -329,6 +338,29 @@ impl Api {
     /// The nodes whose records change outside jobs, from now on.
     pub(crate) fn node_changes(&self) -> tokio::sync::broadcast::Receiver<NodeId> {
         self.inner.nodes.subscribe()
+    }
+
+    /// The dashboard projection for the client-book generation `changes`, computed once and
+    /// shared by every subscriber that sees the same event. The cache keeps `changes` alive so
+    /// its address cannot be reused while cached.
+    pub(crate) fn dashboard_projection(
+        &self,
+        changes: &Arc<uniwrt_clients::Changes>,
+        build: impl FnOnce() -> crate::ws::subs_dashboard::DashboardProjection,
+    ) -> Arc<crate::ws::subs_dashboard::DashboardProjection> {
+        let mut cache = self
+            .inner
+            .dashboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((key, projection)) = cache.as_ref()
+            && Arc::ptr_eq(key, changes)
+        {
+            return Arc::clone(projection);
+        }
+        let projection = Arc::new(build());
+        *cache = Some((Arc::clone(changes), Arc::clone(&projection)));
+        projection
     }
 
     /// Tells the WS hub's `config` topics that a revision was committed (the API's saves, and

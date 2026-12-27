@@ -104,15 +104,20 @@ describe("the RF page", () => {
     view.report.bands[1]?.channels.push(channel(165));
     await renderAt("/insights/rf", view);
     const spectrum = await region("Spectrum");
-    expect(within(spectrum).getByRole("img", { name: /Networks heard on 5 GHz/ })).toBeVisible();
-    const neighborHill = within(spectrum).getByRole("button", {
+    // The chart is decorative to assistive tech; the hidden network/DFS lists carry the controls.
+    expect(within(spectrum).queryByRole("img")).toBeNull();
+    const networksList = within(spectrum).getByRole("list", { name: "Networks heard" });
+    const neighborHill = within(networksList).getByRole("button", {
       name: "Neighbor-5G · 36 · -58 dBm",
     });
-    expect(neighborHill).toBeVisible();
     expect(neighborHill).toHaveAttribute("aria-pressed", "false");
     await userEvent.setup().click(neighborHill);
     expect(neighborHill).toHaveAttribute("aria-pressed", "true");
     await waitFor(() => expect(spectrum).toHaveTextContent(/Neighbor-5G · Channel 36/));
+    const dfs = within(spectrum).getByRole("list", { name: "DFS channels" });
+    expect(within(dfs).getByRole("listitem")).toHaveTextContent(
+      "DFS 52: Radar seen · Radar seen (2)",
+    );
 
     const radios = await region("Your radios");
     const cards = within(radios)

@@ -118,11 +118,11 @@ pub fn first_boot(
     ))
 }
 
-/// Where the one-liner leaves the script before checking it. Path D's script deletes this file
-/// itself as soon as it starts (a TOKEN is present), so the single-use token does not stay in
-/// /var/run; the hash check still covers exactly what is run. The rest of the hash/verify flow
-/// is unchanged.
-const ONE_LINER_FILE: &str = "/var/run/uniwrt.sh";
+/// The template `mktemp` fills for the one-liner's fetched script: a unique name in root-owned
+/// `/var/run`, made with umask 077 and removed by a trap on every exit path. Path D's script
+/// deletes itself as soon as it starts too, so the single-use token does not stay there; the
+/// hash check still covers exactly what is run.
+const ONE_LINER_FILE: &str = "/var/run/uniwrt.XXXXXX";
 
 /// The one-liner (Path D) that fetches `script` from `endpoint` with `token`: over HTTPS that
 /// OpenWrt can't check (D-102), so it runs the script only when its SHA-256 matches the one
@@ -138,8 +138,10 @@ pub fn one_liner(endpoint: &Endpoint, token: &str, script: &str) -> (String, Str
     };
     let url = endpoint.url();
     let command = format!(
-        "uclient-fetch {family} --no-check-certificate -qO {ONE_LINER_FILE} '{url}/b/{token}' \
-         && echo '{sha256}  {ONE_LINER_FILE}' | sha256sum -cs && sh {ONE_LINER_FILE}"
+        "(umask 077; f=$(mktemp {ONE_LINER_FILE}) || exit 1; \
+         trap 'rm -f \"$f\"' 0; trap 'exit 1' 1 2 15; \
+         uclient-fetch {family} --no-check-certificate -qO \"$f\" '{url}/b/{token}' \
+         && echo '{sha256}  '\"$f\" | sha256sum -cs && sh \"$f\")"
     );
     (command, sha256)
 }
@@ -218,7 +220,8 @@ mod tests {
         assert!(script.contains("chmod 700 /etc/uniwrt\n"));
         assert!(script.contains("chmod 600 /etc/uniwrt/ztp.conf\n"));
         assert!(script.contains("command -v setsid"));
-        assert!(script.contains("rm -f /var/run/uniwrt.sh"));
+        assert!(script.contains("rm -f \"$0\" /var/run/uniwrt.sh"));
+        assert!(script.contains("chmod 0644 /etc/config/*"));
         let path = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(path.path(), &script).unwrap();
         let status = std::process::Command::new("sh")
@@ -300,13 +303,27 @@ mod tests {
         assert_eq!(
             command,
             format!(
-                "uclient-fetch -4 --no-check-certificate -qO /var/run/uniwrt.sh \
-                 'https://10.0.0.5:8443/b/Xk3' && echo '{sha256}  /var/run/uniwrt.sh' \
-                 | sha256sum -cs && sh /var/run/uniwrt.sh"
+                "(umask 077; f=$(mktemp /var/run/uniwrt.XXXXXX) || exit 1; \
+                 trap 'rm -f \"$f\"' 0; trap 'exit 1' 1 2 15; \
+                 uclient-fetch -4 --no-check-certificate -qO \"$f\" \
+                 'https://10.0.0.5:8443/b/Xk3' && echo '{sha256}  '\"$f\" \
+                 | sha256sum -cs && sh \"$f\")"
             )
         );
         let (v6, _) = one_liner(&endpoint("fd00::5", 443), "Xk3", "");
-        assert!(v6.starts_with("uclient-fetch -6 "));
+        assert!(v6.starts_with("(umask 077; f=$(mktemp /var/run/uniwrt.XXXXXX)"));
+        assert!(v6.contains("uclient-fetch -6 "));
         assert!(v6.contains("'https://[fd00::5]:443/b/Xk3'"));
+        // The command is valid POSIX shell.
+        let path = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(path.path(), &command).unwrap();
+        assert!(
+            std::process::Command::new("sh")
+                .arg("-n")
+                .arg(path.path())
+                .status()
+                .unwrap()
+                .success()
+        );
     }
 }

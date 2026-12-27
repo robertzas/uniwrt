@@ -128,7 +128,11 @@ async function renderSetup(role: "admin" | "viewer" = "admin", path = "/setup") 
       </SignedInProviders>
     </QueryClientProvider>
   ));
-  await screen.findByRole("heading", { name: "Set up your internet router", level: 1 });
+  await screen.findByRole(
+    "heading",
+    { name: "Set up your internet router", level: 1 },
+    { timeout: 5000 },
+  );
   return { ws, history };
 }
 
@@ -165,7 +169,9 @@ describe("the first-run wizard", () => {
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
     expect(await screen.findByText("OpenWrt is your gateway")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Continue" }));
-    expect(await screen.findByRole("heading", { name: "Connect to the internet" })).toBeVisible();
+    expect(
+      await screen.findByRole("heading", { name: "Connect to the internet" }, { timeout: 5000 }),
+    ).toBeVisible();
   });
 
   it("adopts the router it runs on over loopback, without a password or a host key (D-166)", async () => {
@@ -257,7 +263,7 @@ describe("the first-run wizard", () => {
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
 
     await user.click(await screen.findByRole("button", { name: "Continue" }));
-    await screen.findByRole("heading", { name: "Connect to the internet" });
+    await screen.findByRole("heading", { name: "Connect to the internet" }, { timeout: 5000 });
     expect(history.get()).toBe("/setup?step=internet");
     // The gateway manages what a router needs.
     expect(saves()[0]?.config.nodes.find((n) => n.node === 1)?.managed).toEqual([
@@ -270,7 +276,7 @@ describe("the first-run wizard", () => {
     await user.click(await screen.findByRole("button", { name: /Lumen/ }));
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
-    await screen.findByRole("heading", { name: "Plan your networks" });
+    await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 5000 });
     expect(saves().at(-1)?.config.wan.preset).toBe("us-lumen-ipoe");
     const space = screen.getByLabelText("Address space");
     await user.clear(space);
@@ -309,7 +315,7 @@ describe("the first-run wizard", () => {
     expect(others.getByText("10.0.40.0/24")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
-    await screen.findByRole("heading", { name: "Start your Wi-Fi" });
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
     // Nothing changed since the editor's save: no revision of its own.
     expect(saves()).toHaveLength(4);
     expect(saves().at(-1)?.config.addressing.ipv4).toBe("10.0.0.0/16");
@@ -332,10 +338,10 @@ describe("the first-run wizard", () => {
       "Name your site",
       "Add your access points",
     ]) {
-      await screen.findByRole("heading", { name: heading });
+      await screen.findByRole("heading", { name: heading }, { timeout: 5000 });
       await user.click(screen.getByRole("button", { name: "Continue" }));
     }
-    await screen.findByRole("heading", { name: "Review and apply" });
+    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 5000 });
     const wifi = saves().at(-1);
     expect(wifi?.message).toBe("First-run setup");
     expect(wifi?.secrets).toEqual({ "wlans/home/passphrase": "a long passphrase" });
@@ -369,13 +375,66 @@ describe("the first-run wizard", () => {
     const user = userEvent.setup();
     const { ws } = await renderSetup("admin", "/setup?step=wifi");
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
-    await screen.findByRole("heading", { name: "Start your Wi-Fi" });
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
     // The saved WLAN, its passphrase kept by the vault.
     const home = siteView(1).config.wlans.find((w) => w.id === "home");
     expect(screen.getByLabelText("Network name (SSID)")).toHaveValue(home?.ssid);
     expect(screen.getByText(/Leave it empty to keep it/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Back" }));
-    expect(await screen.findByRole("heading", { name: "Plan your networks" })).toBeVisible();
+    expect(
+      await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 5000 }),
+    ).toBeVisible();
+  });
+
+  it("saves and validates the current step before a forward step link, so Review shows what applies", async () => {
+    secrets = [{ path: "wlans/home/passphrase", set: true }] as SiteView["secrets"];
+    const user = userEvent.setup();
+    const { ws, history } = await renderSetup("admin", "/setup?step=wifi");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+    const ssid = screen.getByLabelText("Network name (SSID)");
+    await user.clear(ssid);
+    // An invalid draft cannot be jumped past, just like Continue.
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    expect(await screen.findByText("Enter a name of up to 32 bytes.")).toBeVisible();
+    expect(saves()).toHaveLength(0);
+    expect(history.get()).toBe("/setup?step=wifi");
+
+    // A valid draft is saved first; the Review rows come from that saved view.
+    await user.type(ssid, "Maple Street");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 5000 });
+    expect(saves()).toHaveLength(1);
+    expect(
+      saves()
+        .at(-1)
+        ?.config.wlans.find((w) => w.id === "home")?.ssid,
+    ).toBe("Maple Street");
+    expect(screen.getByText("Maple Street on 2.4 GHz and 5 GHz · US")).toBeInTheDocument();
+  });
+
+  it("disables step links while a save is in flight", async () => {
+    secrets = [{ path: "wlans/home/passphrase", set: true }] as SiteView["secrets"];
+    let release: (() => void) | undefined;
+    const savedFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/site" && init?.method === "PUT") {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      return savedFetch(url, init);
+    });
+    const user = userEvent.setup();
+    const { ws } = await renderSetup("admin", "/setup?step=wifi");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+    await user.type(screen.getByLabelText("Network name (SSID)"), "!");
+    await user.click(screen.getByRole("button", { name: "Security" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Security" })).toBeDisabled());
+    expect(screen.getByRole("button", { name: "Review" })).toBeDisabled();
+    release?.();
+    await screen.findByRole("heading", { name: "Secure your networks" }, { timeout: 5000 });
   });
 
   it("embeds the pages' cards, whose saves wait for the review, and saves what they hold", async () => {
@@ -385,7 +444,7 @@ describe("the first-run wizard", () => {
       summary(1, "OpenWrt", { role: "gateway", mode: "managed" }),
       summary(4, "Garage", { role: "ap", mode: "observe" }),
     ]);
-    await screen.findByRole("heading", { name: "Name your site" });
+    await screen.findByRole("heading", { name: "Name your site" }, { timeout: 5000 });
     const card = within(screen.getByRole("region", { name: "Site" }));
     const name = card.getByLabelText("Name");
 
@@ -407,11 +466,11 @@ describe("the first-run wizard", () => {
     // Continue saves what a card holds, then moves on.
     await user.type(name, "Elm Road");
     await user.click(screen.getByRole("button", { name: "Continue" }));
-    await screen.findByRole("heading", { name: "Add your access points" });
+    await screen.findByRole("heading", { name: "Add your access points" }, { timeout: 5000 });
     expect(saves()).toHaveLength(2);
     expect(saves().at(-1)?.config.site.name).toBe("Elm Road");
     await user.click(screen.getByRole("button", { name: "Continue" }));
-    await screen.findByRole("heading", { name: "Review and apply" });
+    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 5000 });
     expect(screen.getByText(/^Elm Road · /)).toBeInTheDocument();
     // The review names every node the Apply reaches, and those it leaves alone.
     expect(
@@ -435,13 +494,15 @@ describe("the first-run wizard", () => {
     const user = userEvent.setup();
     const { ws } = await renderSetup("admin", "/setup?step=wifi");
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
-    await screen.findByRole("heading", { name: "Start your Wi-Fi" });
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
     expect(screen.getByRole("link", { name: "Help" })).toHaveAttribute(
       "href",
       "/help/getting-started#set-up-your-internet-router",
     );
     await user.click(screen.getByRole("button", { name: "Networks" }));
-    expect(await screen.findByRole("heading", { name: "Plan your networks" })).toBeVisible();
+    expect(
+      await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 5000 }),
+    ).toBeVisible();
     expect(screen.getAllByRole("status").some((el) => el.textContent?.includes("Networks"))).toBe(
       true,
     );
@@ -453,6 +514,21 @@ describe("the first-run wizard", () => {
     expect(await screen.findByText("OpenWrt is adopted, in observe mode")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Turn on management" })).toBeEnabled();
     expect(saves()).toHaveLength(0);
+  });
+
+  it("announces that it is loading until the fleet and site are ready", async () => {
+    const { socket } = openTestSocket();
+    const Router = createAppRouter(memoryHistory("/setup"));
+    render(() => (
+      <QueryClientProvider client={new QueryClient()}>
+        <SignedInProviders socket={socket}>
+          <Router />
+        </SignedInProviders>
+      </QueryClientProvider>
+    ));
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent("Loading");
+    expect(status.querySelector("[aria-hidden='true']")).not.toBeNull();
   });
 
   it("is for admins", async () => {

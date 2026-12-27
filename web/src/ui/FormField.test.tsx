@@ -17,7 +17,7 @@ describe("FormField and INPUT", () => {
       </FormField>
     ));
     const input = screen.getByLabelText("SSID");
-    expect(input).toHaveClass("border-edge");
+    expect(input).toHaveClass("border-edge-strong");
     expect(input).toHaveAttribute("aria-invalid", "true");
     const note = screen.getByRole("alert");
     expect(note).toHaveTextContent("Give it a name");

@@ -7,7 +7,7 @@ import { api, errorText } from "../../../lib/api";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
-import { Dialog } from "../../../ui/Dialog";
+import { confirmDiscard, Dialog } from "../../../ui/Dialog";
 import { Icon } from "../../../ui/Icon";
 import { Segmented } from "../../../ui/Segmented";
 import {
@@ -45,12 +45,15 @@ export function NotifierEditor(props: {
   onSaved: (notifier: NotifierView) => void;
 }) {
   // The dialog mounts per notifier, so its draft starts from the one it was opened for.
-  const [draft, setDraft] = createSignal<Draft>(untrack(() => draftOf(props.notifier, props.kind)));
+  const initial = untrack(() => draftOf(props.notifier, props.kind));
+  const [draft, setDraft] = createSignal<Draft>(initial);
   const [errors, setErrors] = createSignal<DraftErrors>({});
   const [failure, setFailure] = createSignal<string | undefined>();
   const [saving, setSaving] = createSignal(false);
   const [testing, setTesting] = createSignal(false);
   const [tested, setTested] = createSignal<Outcome | undefined>();
+  const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
+  const canClose = () => confirmDiscard({ busy: saving(), dirty: dirty(), message: t.discard });
   const change = (next: Partial<Draft>) => {
     setDraft((now) => ({ ...now, ...next }));
     setTested(undefined);
@@ -100,6 +103,7 @@ export function NotifierEditor(props: {
       onOpenChange={(open) => {
         if (!open) props.onClose();
       }}
+      confirmClose={canClose}
       title={props.notifier === undefined ? t.create : t.edit(props.notifier.name)}
       description={t.description}
       size="lg"
@@ -197,7 +201,14 @@ export function NotifierEditor(props: {
             >
               {testing() ? `${t.testing}…` : t.test}
             </Button>
-            <Button type="button" variant="ghost" onClick={() => props.onClose()}>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                if (canClose()) props.onClose();
+              }}
+              disabled={saving()}
+            >
               {t.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={saving()}>

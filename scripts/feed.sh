@@ -16,8 +16,9 @@
 #     FEED_APK_KEY, FEED_USIGN_KEY: the secret keys' files; FEED_KEYS: the public keys' directory
 #     (packaging/openwrt/keys), which the secret keys must match
 #   scripts/feed.sh verify FEED           checks a built feed: its keys, all three families and
-#                                         both formats, the apk index and usign signatures, and
-#                                         the ipk stanza hashes and sizes
+#                                         both formats, the apk index and usign signatures, each
+#                                         apk package against the signed index's hash, and the ipk
+#                                         stanza hashes and sizes
 set -euo pipefail
 caller=$PWD
 # package.sh's functions (pkg_version) and its pinned Alpine; it changes to the repository's root.
@@ -30,6 +31,16 @@ cd "$caller"
 OPENWRT=$(openwrt_image 24.10.8)
 REPO=robertzas/uniwrt
 FAMILIES=(aarch64 armv7 x86_64)
+
+# Temporary directories are cleaned at exit: a RETURN trap leaks across function returns, and
+# `exit` in die() skips it, leaving copied signing keys behind.
+cleanup_dirs=()
+cleanup() {
+  local dir
+  for dir in "${cleanup_dirs[@]}"; do rm -rf "$dir"; done
+  cleanup_dirs=()
+}
+trap cleanup EXIT
 
 die() {
   echo "feed.sh: $*" >&2
@@ -96,11 +107,10 @@ verify_attestation() {
 releases() {
   local out=$1 count=${2:-3} found=0 tag tmp f
   tmp=$(mktemp -d)
-  # shellcheck disable=SC2064 # expanded now, on purpose
-  trap "rm -rf '$tmp'" RETURN
+  cleanup_dirs+=("$tmp")
   while read -r tag; do
     mkdir -p "$tmp/$tag"
-    gh release download "$tag" --repo "$REPO" --dir "$tmp/$tag" \
+    gh release download "$tag" --repo "$REPO" --dir "$tmp/$tag" --clobber \
       --pattern 'uniwrt-*-openwrt-*' --pattern SHA256SUMS
     (cd "$tmp/$tag" && sha256sum --quiet --check --ignore-missing SHA256SUMS) ||
       die "$tag: a package doesn't match SHA256SUMS"
@@ -122,6 +132,7 @@ releases() {
     ((found < count)) || break
   done < <(gh api "repos/$REPO/releases?per_page=100" --jq '.[] | select((.draft or .prerelease) | not)
     | select(any(.assets[]; .name | contains("-openwrt-"))) | .tag_name')
+  rm -rf "$tmp"
   ((found > 0)) || die "no release has OpenWrt packages"
 }
 
@@ -166,8 +177,7 @@ build() {
   ((n > 0)) || die "no family's packages in $in"
   local key_dir
   key_dir=$(mktemp -d)
-  # shellcheck disable=SC2064 # expanded now, on purpose
-  trap "rm -rf '$key_dir'" RETURN
+  cleanup_dirs+=("$key_dir")
   (umask 077 && cp "$FEED_APK_KEY" "$key_dir/apk.pem" && cp "$FEED_USIGN_KEY" "$key_dir/usign.sec")
   cp "$keys/uniwrt.usign.pub" "$key_dir/"
   # apk's index: the packages are unsigned, so mkndx is told to take them as they are.
@@ -186,12 +196,14 @@ build() {
         usign -S -m Packages -s /k/usign.sec -x Packages.sig
         usign -V -q -m Packages -p /k/uniwrt.usign.pub
       done' || die "FEED_USIGN_KEY isn't the secret half of $keys/uniwrt.usign.pub"
+  rm -rf "$key_dir"
   echo "feed: $out (${families[*]})"
 }
 
 # FEED: checks a built feed before it is published. All three families and both formats must be
 # present; the keys must be the committed public keys; the apk index and the usign signatures
-# must verify with them; the ipk index must match its gzip and each package's SHA-256 and size.
+# must verify with them and each apk package must match the signed index's hash; the ipk index
+# must match its gzip and each package's SHA-256 and size.
 verify() {
   local feed=$1 keys=${FEED_KEYS:-$ROOT/packaging/openwrt/keys} family f fname size sum
   [[ -d $feed/apk && -d $feed/ipk && -d $feed/keys ]] || die "$feed isn't a feed"
@@ -231,11 +243,32 @@ verify() {
         apk --keys-dir /feed/keys verify "$dir/packages.adb" >/dev/null
         apk adbdump "$dir/packages.adb" | awk "
           /^  - name: / { name = \$3 }
-          /^    version: / { print name \"-\" \$2 \".apk\" }
-        " | sort >/tmp/listed
+          /^    version: / { version = \$2 }
+          /^    hashes: / { hash = \$2 }
+          /^    file-size: / { print name, version, hash, \$2 }
+        " >/tmp/packages
+        test -s /tmp/packages
+        awk "{ print \$1 \"-\" \$2 \".apk\" }" /tmp/packages | sort >/tmp/listed
         (cd "$dir" && ls ./*.apk | sed "s|^\./||" | sort) >/tmp/files
         cmp /tmp/listed /tmp/files
-      done' || die "$feed: the apk index or its package list is invalid"
+        # Each package must match its entry in the signed index: its hash is present, its file
+        # size matches, and installing it into a fresh root (with its scripts off) makes apk
+        # verify its content hashes against the index. The adbdump list alone only checks names.
+        echo "$dir/packages.adb" >/tmp/repos
+        n=0
+        while read -r name version hash size; do
+          test "${#hash}" -ge 32
+          file="$dir/$name-$version.apk"
+          test "$(stat -c %s "$file")" = "$size" ||
+            { echo "$file: size differs from the signed index" >&2; exit 1; }
+          n=$((n + 1))
+          root="/tmp/root-$n"
+          mkdir -p "$root"
+          apk --root "$root" --initdb --keys-dir /feed/keys \
+            --repositories-file /tmp/repos --no-network add --scripts=no "$name=$version" >/dev/null
+          rm -rf "$root"
+        done </tmp/packages
+      done' || die "$feed: the apk index or its packages are invalid"
   docker run --rm --network none -v "$(realpath "$feed"):/feed:ro" -e FAMILIES="${FAMILIES[*]}" \
     "$OPENWRT" /bin/sh -euc '
       for family in $FAMILIES; do

@@ -366,6 +366,18 @@ fn wifi_capabilities_are_learned_over_associations_and_kept() {
 }
 
 #[test]
+fn extreme_signal_and_noise_saturate_the_snr_sample() {
+    let mut world = World::new();
+    world.associate(1, phone(), secs(0));
+    let station = &mut world.nodes[0].stations[0];
+    station.signal_dbm = Some(i16::MIN);
+    world.nodes[0].radios[0].noise_dbm = Some(i16::MAX);
+    let changes = world.build(secs(10));
+    let (_, sample) = changes.samples[0];
+    assert_eq!(sample.snr_db, Some(i16::MIN));
+}
+
+#[test]
 fn samples_are_coarsened_under_a_cap_and_cleared_when_the_client_leaves() {
     let mut world = World::new();
     world.book = Book::new(BookConfig {

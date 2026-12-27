@@ -57,6 +57,34 @@ describe("the dashboard view", () => {
     expect(a?.names[0]?.name).toBe("Annas phone");
     expect(a?.summary?.clients.online).toBe(1);
     dispose();
+    expect(ws.sent.at(-1)).toEqual({ sub: ["fleet", "alerts", "config"] });
+    socket.close();
+  });
+
+  it("keeps the dashboard topic while a consumer lives and releases it on the last unmount", async () => {
+    const { socket, ws } = openTestSocket();
+    const live = createLive(socket);
+    let a: DashboardState | undefined;
+    let b: DashboardState | undefined;
+    const stopA = createRoot((dispose) => {
+      a = createDashboardView(live);
+      return dispose;
+    });
+    const stopB = createRoot((dispose) => {
+      b = createDashboardView(live);
+      return dispose;
+    });
+    expect(b).toBe(a);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ws.sent.at(-1)).toEqual({
+      sub: expect.arrayContaining(["fleet", "alerts", "config", "dashboard"]),
+    });
+    const count = ws.sent.length;
+    stopA();
+    expect(ws.sent).toHaveLength(count);
+    stopB();
+    expect(ws.sent.at(-1)).toEqual({ sub: ["fleet", "alerts", "config"] });
     socket.close();
   });
 });

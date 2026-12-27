@@ -481,6 +481,38 @@ async fn invalid_transactions_are_refused_before_anything_changes() {
     assert_eq!(run(&session, &["cat", "/etc/config/system"]).await, system);
 }
 
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+async fn an_oversized_put_is_refused_without_leaving_a_staged_package() {
+    let session = managed().await;
+    let id = TxnId::new("oversized").unwrap();
+    exec(&session, &txn::stage(&id, []).unwrap()).await.unwrap();
+    let big = "x".repeat(1024 * 1025);
+    let err = exec(&session, &txn::put(&id, "system", big).unwrap()).await;
+    assert_eq!(txn_code(err), code::TOO_LARGE);
+    let stage = format!("/var/run/uniwrt/txn/{id}/config/system");
+    assert!(
+        !shell_ok(&session, &format!("[ -e '{stage}' ]")).await,
+        "a refused put left a partial package"
+    );
+    assert!(
+        !shell_ok(
+            &session,
+            &format!("ls -A '/var/run/uniwrt/txn/{id}/config' | grep -q .")
+        )
+        .await,
+        "a refused put left a temporary file"
+    );
+    // A later valid put works and checks.
+    exec(
+        &session,
+        &txn::put(&id, "system", "config system\n").unwrap(),
+    )
+    .await
+    .unwrap();
+    exec(&session, &txn::check(&id)).await.unwrap();
+}
+
 /// Waits until transaction `id` rolled back, and says why.
 async fn wait_rolled_back(session: &Session, id: &TxnId, within: Duration) -> Reason {
     let start = Instant::now();

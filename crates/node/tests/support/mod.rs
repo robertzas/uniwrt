@@ -44,6 +44,8 @@ struct Shared {
     sessions: Mutex<Vec<server::Handle>>,
     logins: AtomicUsize,
     refuse: AtomicBool,
+    /// Refuse to answer exec requests, as a wedged node would.
+    stall_exec: AtomicBool,
     /// Shells whose channel the client closed.
     hangups: AtomicUsize,
 }
@@ -112,6 +114,11 @@ impl TestServer {
     /// While set, connections are closed before the handshake.
     pub fn refuse(&self, refuse: bool) {
         self.shared.refuse.store(refuse, Ordering::SeqCst);
+    }
+
+    /// While set, exec requests go unanswered (the channel opens, the command never starts).
+    pub fn stall_exec(&self, stall: bool) {
+        self.shared.stall_exec.store(stall, Ordering::SeqCst);
     }
 }
 
@@ -214,6 +221,9 @@ impl server::Handler for Connection {
         _: &[u8],
         session: &mut Session,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        if self.shared.stall_exec.load(Ordering::SeqCst) {
+            return ready(Ok(()));
+        }
         ready(session.channel_success(channel))
     }
 

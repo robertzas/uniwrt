@@ -59,6 +59,7 @@ pub(crate) const VIEWER_WRITES: &[(&str, &str)] = &[
 /// Reads only admins may make: secrets and what holds them (archives, bundles, captures,
 /// scripts with tokens), a node's shell, and what a viewer couldn't act on anyway.
 pub(crate) const ADMIN_READS: &[&str] = &[
+    "/v1/adopt/local",
     "/v1/apply/plan",
     "/v1/bootstrap/gateway",
     "/v1/controller/backups/{name}",

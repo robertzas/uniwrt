@@ -262,4 +262,147 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert_eq!(board.release.version, "24.10.4");
         assert_eq!(Board::parse("{}"), Some(Board::default()));
     }
+
+    /// Runs `lend.sh` with a stub PATH and a temporary state directory.
+    fn run_lend(
+        root: &std::path::Path,
+        calls: &std::path::Path,
+        args: &[&str],
+    ) -> std::process::Output {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bin = root.join("bin");
+        let state = root.join("state");
+        std::fs::create_dir_all(&bin).unwrap();
+        let stub = bin.join("stub");
+        std::fs::write(
+            &stub,
+            r#"#!/bin/sh
+name=${0##*/}
+printf '%s %s\n' "$name" "$*" >>"$CALLS"
+case $name in
+ubus) ;;
+readlink) echo /br-lan ;;
+date) echo 1 ;;
+esac
+exit 0
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for name in [
+            "ubus", "ifup", "ifdown", "ip", "logger", "setsid", "sleep", "readlink", "date",
+        ] {
+            let link = bin.join(name);
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&stub, &link).unwrap();
+        }
+        let script = LEND.replace(
+            "STATE=/var/run/uniwrt-lend",
+            &format!("STATE={}", state.display()),
+        );
+        let path = root.join("lend.sh");
+        std::fs::write(&path, script).unwrap();
+        std::process::Command::new("sh")
+            .arg(&path)
+            .args(args)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("CALLS", calls)
+            .output()
+            .unwrap()
+    }
+
+    fn uptime_s() -> u64 {
+        let text = std::fs::read_to_string("/proc/uptime").unwrap();
+        text.split_whitespace()
+            .next()
+            .unwrap()
+            .split('.')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_lend_uses_a_monotonic_deadline_and_atomic_state_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = root.path().join("calls");
+        let state = root.path().join("state");
+        let before = uptime_s();
+        let out = run_lend(root.path(), &calls, &["lend", "eth9", "lan", "60"]);
+        let after = uptime_s();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "lent");
+        let text = std::fs::read_to_string(state.join("eth9")).unwrap();
+        let fields: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(fields[0], "until");
+        assert_eq!(fields[2], "lan");
+        let deadline: u64 = fields[1].parse().unwrap();
+        assert!(
+            deadline >= before + 60 && deadline <= after + 60,
+            "deadline {deadline} not from /proc/uptime ({before}..{after})"
+        );
+        assert_eq!(
+            std::fs::read_dir(&state).unwrap().count(),
+            1,
+            "no temp files left"
+        );
+
+        // keep updates the state atomically.
+        let out = run_lend(root.path(), &calls, &["keep", "eth9"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(state.join("eth9")).unwrap(),
+            "kept 0 lan\n"
+        );
+        assert_eq!(std::fs::read_dir(&state).unwrap().count(), 1);
+
+        // end gives the port back and removes the state.
+        let out = run_lend(root.path(), &calls, &["end", "eth9"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ended");
+        assert!(!state.join("eth9").exists());
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(
+            log.contains("ubus call network.interface.lan remove_device"),
+            "{log}"
+        );
+        assert!(log.contains("ifup uw_adopt"), "{log}");
+    }
+
+    #[test]
+    fn the_watcher_honours_the_monotonic_deadline_not_the_wall_clock() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = root.path().join("calls");
+        let state = root.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        // The date stub returns 1; a wall-clock deadline would not consider this expired.
+        std::fs::write(state.join("eth9"), "until 0 lan\n").unwrap();
+        let out = run_lend(root.path(), &calls, &["watch", "eth9", "lan"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!state.join("eth9").exists(), "the port is given back");
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(
+            log.contains("ubus call network.interface.lan remove_device"),
+            "{log}"
+        );
+        assert!(log.contains("ifup uw_adopt"), "{log}");
+        assert!(!log.lines().any(|line| line.starts_with("date ")), "{log}");
+    }
 }

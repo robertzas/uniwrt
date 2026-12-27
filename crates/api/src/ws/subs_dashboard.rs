@@ -1,11 +1,6 @@
-//! The `dashboard` topic: the client counts, busiest clients and Wi-Fi experience the dashboard's
-//! cards need, computed over the whole client book server-side, plus the names the page labels
-//! events and alerts with. Only what changed is sent: the summary when it differs and the whole
-//! named-client list when any name changed.
-
 use std::{collections::BTreeMap, sync::Arc};
 
-use uniwrt_clients::Client;
+use uniwrt_clients::{Changes, Client};
 use uniwrt_core::{MacAddr, NodeId};
 use uniwrt_engine::Event;
 use uniwrt_model::client::ClientMedium;
@@ -21,58 +16,59 @@ const TOP_CLIENTS: usize = 5;
 /// A signal this weak or worse counts as weak (the clients list's "weak signal").
 const WEAK_DBM: i16 = -75;
 
+/// The shared projection of the client book for the `dashboard` topic. Subscribers share one
+/// computed value per book generation and compare against what they last sent.
+pub(crate) struct DashboardProjection {
+    pub(crate) summary: DashboardSummary,
+    pub(crate) names: BTreeMap<MacAddr, String>,
+}
+
 /// The `dashboard` topic's changes since the last flush.
 pub(super) struct DashboardPending {
-    /// What the client has: the summary and named clients last sent.
-    summary: DashboardSummary,
-    names: BTreeMap<MacAddr, String>,
-    changed: bool,
+    /// The projection the client has, so only what changed is sent.
+    sent: Arc<DashboardProjection>,
+    /// The newest book generation applied but not yet flushed.
+    changed: Option<Arc<Changes>>,
 }
 
 impl DashboardPending {
     pub(super) fn subscribe(api: &Api, topic: String) -> (Self, ServerMessage) {
-        let (summary, names) = build(&api.fleet().clients());
+        let projection = Arc::new(build(&api.fleet().clients()));
         let snapshot = ServerMessage::DashboardSnapshot {
             topic,
-            summary: summary.clone(),
-            names: name_list(&names),
+            summary: projection.summary.clone(),
+            names: name_list(&projection.names),
         };
         (
             Self {
-                summary,
-                names,
-                changed: false,
+                sent: projection,
+                changed: None,
             },
             snapshot,
         )
     }
 
     pub(super) fn apply(&mut self, event: &Event) {
-        if matches!(event, Event::Clients { .. }) {
-            self.changed = true;
+        if let Event::Clients { changes } = event {
+            self.changed = Some(Arc::clone(changes));
         }
     }
 
-    pub(super) fn flush(&mut self, api: &Api, topic: String) -> Option<ServerMessage> {
-        if !std::mem::take(&mut self.changed) {
-            return None;
-        }
-        let (summary, names) = build(&api.fleet().clients());
-        let summary_changed = summary != self.summary;
-        let names_changed = names != self.names;
+    pub(super) fn flush(&mut self, api: &Api, topic: &str) -> Option<ServerMessage> {
+        let changes = self.changed.take()?;
+        let projection = api.dashboard_projection(&changes, || build(&api.fleet().clients()));
+        let summary_changed = projection.summary != self.sent.summary;
+        let names_changed = projection.names != self.sent.names;
         if !summary_changed && !names_changed {
+            self.sent = projection;
             return None;
         }
-        let summary = summary_changed.then(|| {
-            self.summary = summary;
-            self.summary.clone()
-        });
-        let names = names_changed.then(|| {
-            self.names = names;
-            name_list(&self.names)
-        });
+        // Clone only the parts that actually go on the wire; the shared projection stays kept.
+        let summary = summary_changed.then(|| projection.summary.clone());
+        let names = names_changed.then(|| name_list(&projection.names));
+        self.sent = projection;
         Some(ServerMessage::DashboardDelta {
-            topic,
+            topic: topic.to_owned(),
             summary,
             names,
         })
@@ -90,7 +86,7 @@ fn name_list(names: &BTreeMap<MacAddr, String>) -> Vec<DashboardClientName> {
 }
 
 /// The summary and named clients of `clients`.
-fn build(clients: &[Arc<Client>]) -> (DashboardSummary, BTreeMap<MacAddr, String>) {
+fn build(clients: &[Arc<Client>]) -> DashboardProjection {
     let mut online = 0u32;
     let mut wifi = 0u32;
     let mut weak = 0u32;
@@ -99,7 +95,7 @@ fn build(clients: &[Arc<Client>]) -> (DashboardSummary, BTreeMap<MacAddr, String
     let mut spread = Spread::default();
     let mut nodes: BTreeMap<NodeId, (u64, u32)> = BTreeMap::new();
     let mut names = BTreeMap::new();
-    let mut busy: Vec<&Client> = Vec::new();
+    let mut busy: Vec<(u64, &Client)> = Vec::with_capacity(TOP_CLIENTS + 1);
     for client in clients {
         let client = client.as_ref();
         if let Some(name) = client.alias.as_ref().or(client.hostname.as_ref()) {
@@ -138,12 +134,22 @@ fn build(clients: &[Arc<Client>]) -> (DashboardSummary, BTreeMap<MacAddr, String
             entry.0 += u64::from(score);
             entry.1 += 1;
         }
-        if rate(client) > 0 {
-            busy.push(client);
+        let client_rate = rate(client);
+        if client_rate > 0 {
+            // Keep only the best five as we scan: no full sort of every busy client.
+            let at = busy
+                .iter()
+                .position(|&(other_rate, other)| {
+                    client_rate > other_rate
+                        || (client_rate == other_rate && client.mac < other.mac)
+                })
+                .unwrap_or(busy.len());
+            if at < TOP_CLIENTS {
+                busy.insert(at, (client_rate, client));
+                busy.truncate(TOP_CLIENTS);
+            }
         }
     }
-    busy.sort_by(|a, b| rate(b).cmp(&rate(a)).then_with(|| a.mac.cmp(&b.mac)));
-    busy.truncate(TOP_CLIENTS);
     let worst_node = nodes
         .into_iter()
         .map(|(node, (sum, count))| DashboardNodeScore {
@@ -159,7 +165,10 @@ fn build(clients: &[Arc<Client>]) -> (DashboardSummary, BTreeMap<MacAddr, String
             weak,
             wired: online.saturating_sub(wifi),
         },
-        top_clients: busy.into_iter().map(top_client).collect(),
+        top_clients: busy
+            .into_iter()
+            .map(|(_, client)| top_client(client))
+            .collect(),
         experience: DashboardExperience {
             score: (score_count > 0).then(|| rounded(score_sum, score_count)),
             spread: DashboardScoreSpread {
@@ -170,7 +179,7 @@ fn build(clients: &[Arc<Client>]) -> (DashboardSummary, BTreeMap<MacAddr, String
             worst_node,
         },
     };
-    (summary, names)
+    DashboardProjection { summary, names }
 }
 
 fn rate(client: &Client) -> u64 {
@@ -300,6 +309,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one test builds and checks all four client projections"
+    )]
     fn sums_clients_and_ranks_the_busiest() {
         let with_name = |hostname: &str, extra: Arc<Client>| {
             let mut client = (*extra).clone();
@@ -355,7 +368,8 @@ mod tests {
                 None,
             ),
         );
-        let (dashboard, names) = build(&[anna, laptop, wired, offline]);
+        let projection = build(&[anna, laptop, wired, offline]);
+        let (dashboard, names) = (projection.summary, projection.names);
         assert_eq!(
             dashboard.clients,
             DashboardClients {

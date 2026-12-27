@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/te
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ClientSummary } from "../../api/gen/ClientSummary";
 import type { Issue } from "../../api/gen/Issue";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import type { SiteConfig } from "../../api/gen/SiteConfig";
@@ -10,7 +11,6 @@ import type { SiteSave } from "../../api/gen/SiteSave";
 import type { Wlan } from "../../api/gen/Wlan";
 import { createAppRouter } from "../../app/routes";
 import { Shell } from "../../app/Shell";
-import { client } from "../../test/clients";
 import { summary } from "../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../test/providers";
 import { revisionMeta, siteConfig, siteView } from "../../test/site";
@@ -74,7 +74,9 @@ async function renderWifi(role: "admin" | "viewer" = "admin", path = "/wifi") {
   const history = memoryHistory(path);
   const Router = createAppRouter(history);
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket} role={role}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -84,14 +86,14 @@ async function renderWifi(role: "admin" | "viewer" = "admin", path = "/wifi") {
   ws.receive({ type: "config", topic: "config", head: revisionMeta(head), applied: [] });
   if (path === "/wifi") {
     await waitFor(() =>
-      expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["clients"]) }),
+      expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["client-summaries"]) }),
     );
     ws.receive({
-      type: "clients_snapshot",
-      topic: "clients",
+      type: "client_summaries_snapshot",
+      topic: "client-summaries",
       clients: [
-        client("02:00:00:00:00:01", { connection: connection("uniwrt-demo") }),
-        client("02:00:00:00:00:02", { connection: connection("Elsewhere") }),
+        summaryClient("02:00:00:00:00:01", "uniwrt-demo"),
+        summaryClient("02:00:00:00:00:02", "Elsewhere"),
       ],
     });
     await screen.findByRole("heading", { name: "Wi-Fi", level: 1 });
@@ -99,10 +101,15 @@ async function renderWifi(role: "admin" | "viewer" = "admin", path = "/wifi") {
   return { history, ws };
 }
 
-function connection(ssid: string) {
-  const base = client("02:00:00:00:00:09").connection;
-  if (!base) throw new Error("the fixture client has a connection");
-  return { ...base, ssid };
+function summaryClient(mac: string, ssid: string): ClientSummary {
+  return {
+    mac,
+    alias: null,
+    hostname: "Annas-iPhone",
+    ips: ["192.168.1.40"],
+    online: true,
+    connection: { node: 2, medium: "wifi", upstream_name: "ap-living", ssid },
+  };
 }
 
 const put = () =>
@@ -263,6 +270,24 @@ describe("Wi-Fi", () => {
     });
   });
 
+  it("guards Cancel and Escape on a dirty WLAN draft", async () => {
+    const user = userEvent.setup();
+    await renderWifi();
+    const row = await screen.findByRole("listitem", { name: "uniwrt-demo" });
+    await user.click(within(row).getByRole("button", { name: "Edit uniwrt-demo" }));
+    const editor = await screen.findByRole("dialog", { name: "WLAN uniwrt-demo" });
+    await user.type(within(editor).getByLabelText("Name (SSID)"), " edited");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(editor).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "WLAN uniwrt-demo" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    confirm.mockReturnValue(true);
+    await user.click(within(editor).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("sets the site's steering profile, with what each does and where it falls short", async () => {
     const user = userEvent.setup();
     config.wlans = config.wlans.map((wlan) => ({
@@ -410,5 +435,25 @@ describe("Settings › Site", () => {
     expect(await screen.findByLabelText("Country")).toBeDisabled();
     expect(screen.getByText("Only admins can change the site.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Wi-Fi site load error", () => {
+  it("shows one alert, not a duplicate footer error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url === "/api/v1/site"
+          ? Response.json(
+              { title: "Internal Server Error", detail: "site unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            )
+          : Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" }),
+      ),
+    );
+    await renderWifi();
+    expect(await screen.findByText("site unavailable")).toBeInTheDocument();
+    expect(screen.getByText("This page hit a problem")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
   });
 });

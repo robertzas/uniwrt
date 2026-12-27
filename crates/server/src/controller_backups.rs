@@ -21,10 +21,12 @@ use uniwrt_model::{
     controller_backup::{AT_MIN, BackupOutcome},
     events::{EventKind, NewEvent},
 };
-use uniwrt_store::{Error, SettingsRepo as _, Store, Vault, controller_backup::ControllerBackups};
+use uniwrt_store::{
+    Error, EventRepo as _, SettingsRepo as _, Store, Vault, controller_backup::ControllerBackups,
+};
 
 use crate::{
-    auto_update::site_offset,
+    auto_update::{due_night_in, site_posix},
     build_info,
     fleet_link::FleetLink,
     supervisor::{self, Supervised},
@@ -56,6 +58,8 @@ struct LookState {
     done: Option<i64>,
     /// Whether the stale condition was already raised.
     stale: bool,
+    /// Whether the backup condition is raised (seeded from the store at start).
+    condition_raised: bool,
 }
 
 impl NightlyBackups {
@@ -75,9 +79,11 @@ impl NightlyBackups {
             clock: Arc::clone(clock),
             note: Arc::new(move |event| engine.note(event)),
         });
-        let task = supervisor::spawn("nightly-backups", health, true, move |stopped| {
+        let task_health = health.clone();
+        let task = supervisor::spawn_observed("nightly-backups", health, true, move |stopped| {
             let ctx = Arc::clone(&ctx);
-            async move { run(ctx, stopped).await }
+            let health = task_health.clone();
+            async move { run(ctx, health, stopped).await }
         });
         Self(task)
     }
@@ -87,16 +93,20 @@ impl NightlyBackups {
     }
 }
 
-async fn run(ctx: Arc<Ctx>, mut stopped: watch::Receiver<bool>) {
-    let mut state = LookState::default();
+async fn run(ctx: Arc<Ctx>, health: HealthState, mut stopped: watch::Receiver<bool>) {
+    let mut state = LookState {
+        condition_raised: ctx.persisted_raised().await,
+        ..LookState::default()
+    };
     let mut look = tokio::time::interval(LOOK_EVERY);
     look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut pulse = supervisor::pulse();
     loop {
         tokio::select! {
-            _ = look.tick() => {}
+            _ = look.tick() => ctx.look(&mut state).await,
+            _ = pulse.tick() => health.beat("nightly-backups"),
             () = supervisor::wait_stopped(&mut stopped) => return,
         }
-        ctx.look(&mut state).await;
     }
 }
 
@@ -106,7 +116,7 @@ impl Ctx {
     /// staleness as events.
     async fn look(&self, state: &mut LookState) {
         let now = self.clock.now();
-        let offset = site_offset(&self.store, now).await;
+        let zone = site_posix(&self.store).await;
         let backups = match self.backups.list().await {
             Ok(backups) => backups,
             Err(err) => {
@@ -122,13 +132,17 @@ impl Ctx {
                 newest = %latest.unwrap_or(now),
                 "controller backups are stale: the newest backup is over 48 hours old"
             );
-            self.failed(now, EventKind::ControllerBackupStale);
+            self.failed(state, now, EventKind::ControllerBackupStale);
             state.stale = true;
-        } else if !is_stale {
+        } else if !is_stale && state.stale {
             state.stale = false;
+            self.ok(state, now);
         }
-        let Some((night, _due)) = needs_backup(now, offset, latest) else {
-            state.done = Some(due_night(now, offset).0);
+        let Some((night, _due)) = needs_backup(zone, now, latest) else {
+            state.done = Some(due_night(zone, now).0);
+            if !is_stale {
+                self.ok(state, now);
+            }
             return;
         };
         if state.done == Some(night) {
@@ -138,7 +152,7 @@ impl Ctx {
             state.done = Some(night);
             self.record_outcome(now, Some(why.clone())).await;
             warn!(%why, "controller backup: not enough room or cannot check it");
-            self.failed(now, EventKind::ControllerBackupFailed);
+            self.failed(state, now, EventKind::ControllerBackupFailed);
             return;
         }
         match self
@@ -157,7 +171,7 @@ impl Ctx {
                 if let Some(err) = taken.copy_error {
                     warn!(err, "controller backup: not copied to the extra directory");
                 }
-                self.ok(now);
+                self.ok(state, now);
             }
             Err(Error::Conflict { .. }) => info!("controller backup: waiting for the one running"),
             Err(Error::NotFound { .. }) => {
@@ -172,19 +186,35 @@ impl Ctx {
                     err = format!("{:#}", anyhow::Error::from(err)),
                     "controller backup failed"
                 );
-                self.failed(now, EventKind::ControllerBackupFailed);
+                self.failed(state, now, EventKind::ControllerBackupFailed);
             }
         }
     }
 
-    fn failed(&self, now: Timestamp, what: EventKind) {
+    fn failed(&self, state: &mut LookState, now: Timestamp, what: EventKind) {
         (self.note)(NewEvent::new(now, what).condition("controller-backup", true));
+        state.condition_raised = true;
     }
 
-    fn ok(&self, now: Timestamp) {
+    fn ok(&self, state: &mut LookState, now: Timestamp) {
+        if !state.condition_raised {
+            return;
+        }
         (self.note)(
             NewEvent::new(now, EventKind::ControllerBackupOk).condition("controller-backup", false),
         );
+        state.condition_raised = false;
+    }
+
+    /// Whether the backup condition is still raised in the stored events (for a restart).
+    async fn persisted_raised(&self) -> bool {
+        match self.store.raised_conditions().await {
+            Ok(conditions) => conditions.iter().any(|(key, _)| key == "controller-backup"),
+            Err(err) => {
+                warn!(%err, "cannot read whether the backup condition is raised");
+                false
+            }
+        }
     }
 
     async fn preflight(&self) -> Result<(), String> {
@@ -211,30 +241,15 @@ impl Ctx {
     }
 }
 
-/// The local day whose backup is the most recent due one, and the window's opening (in UTC).
-fn due_night(now: Timestamp, offset_s: i32) -> (i64, Timestamp) {
-    let local_s = now.as_unix_ms().div_euclid(1_000) + i64::from(offset_s);
-    let local_day = local_s.div_euclid(86_400);
-    let local_min = local_s.rem_euclid(86_400) / 60;
-    let (night, start_local_s) = if local_min >= i64::from(AT_MIN) {
-        (local_day, local_day * 86_400 + i64::from(AT_MIN) * 60)
-    } else {
-        (
-            local_day - 1,
-            (local_day - 1) * 86_400 + i64::from(AT_MIN) * 60,
-        )
-    };
-    let start_utc_ms = (start_local_s - i64::from(offset_s)) * 1_000;
-    (night, Timestamp::from_unix_ms(start_utc_ms))
+/// The local day whose backup is the most recent due one, and the window's opening (in UTC),
+/// evaluated with the zone's offset at the candidate night (DST-aware).
+fn due_night(zone: &str, now: Timestamp) -> (i64, Timestamp) {
+    due_night_in(zone, now, AT_MIN)
 }
 
 /// The night to back up now, or `None` when a backup at or after its window already exists.
-fn needs_backup(
-    now: Timestamp,
-    offset_s: i32,
-    latest: Option<Timestamp>,
-) -> Option<(i64, Timestamp)> {
-    let (night, due) = due_night(now, offset_s);
+fn needs_backup(zone: &str, now: Timestamp, latest: Option<Timestamp>) -> Option<(i64, Timestamp)> {
+    let (night, due) = due_night(zone, now);
     if latest.is_some_and(|at| at.as_unix_ms() >= due.as_unix_ms()) {
         None
     } else {
@@ -314,32 +329,46 @@ mod tests {
         let after = at("2026-11-15T08:00:00Z");
         let yesterday = at("2026-11-14T02:00:00Z");
         // Before today's window the most recent due night is yesterday's.
-        let (night_before, due_before) = due_night(before, 0);
+        let (night_before, due_before) = due_night("UTC0", before);
         assert_eq!(due_before, yesterday);
-        assert_eq!(night_before, due_night(yesterday, 0).0);
+        assert_eq!(night_before, due_night("UTC0", yesterday).0);
         // In and after today's window it is today's, until a backup at/after it exists.
-        assert_eq!(due_night(open, 0).1, due);
-        assert_eq!(due_night(after, 0).1, due);
-        assert!(needs_backup(after, 0, None).is_some());
-        assert!(needs_backup(after, 0, Some(at("2026-11-14T02:10:00Z"))).is_some());
+        assert_eq!(due_night("UTC0", open).1, due);
+        assert_eq!(due_night("UTC0", after).1, due);
+        assert!(needs_backup("UTC0", after, None).is_some());
+        assert!(needs_backup("UTC0", after, Some(at("2026-11-14T02:10:00Z"))).is_some());
         assert!(
             needs_backup(
+                "UTC0",
                 after,
-                0,
                 Some(yesterday.saturating_add(Duration::from_mins(10)))
             )
             .is_some()
         );
-        assert!(needs_backup(after, 0, Some(due)).is_none());
-        assert!(needs_backup(after, 0, Some(open)).is_none());
+        assert!(needs_backup("UTC0", after, Some(due)).is_none());
+        assert!(needs_backup("UTC0", after, Some(open)).is_none());
     }
 
     #[test]
-    fn due_night_follows_the_sites_offset() {
+    fn due_night_follows_the_sites_zone_and_dst() {
         // 01:05 UTC is 02:05 in a zone one hour east: today's local window is open.
         let now = at("2026-11-15T01:05:00Z");
-        let (_, due) = due_night(now, 3_600);
+        let (_, due) = due_night("CET-1CEST,M3.5.0,M10.5.0/3", now);
         assert_eq!(due, at("2026-11-15T01:00:00Z"));
+        // Fall back (Europe/Berlin 2026-10-25): 02:00 occurs twice; the night's due instant
+        // stays 00:00 UTC (02:00 CEST) after the repeated hour, so a backup taken at 00:05
+        // satisfies it and is not taken again at 01:05 UTC (02:05 CET).
+        let berlin = "CET-1CEST,M3.5.0,M10.5.0/3";
+        let first = at("2026-10-25T00:35:00Z");
+        let second = at("2026-10-25T01:35:00Z");
+        let due = at("2026-10-25T00:00:00Z");
+        assert_eq!(due_night(berlin, first), (due_night(berlin, first).0, due));
+        assert_eq!(due_night(berlin, second).1, due);
+        assert!(needs_backup(berlin, second, Some(at("2026-10-25T00:05:00Z"))).is_none());
+        // Spring forward (2026-03-29): the 02:00-03:00 wall hour does not exist; the window
+        // opens at the transition (01:00 UTC = 03:00 CEST) instead of vanishing.
+        let spring = at("2026-03-29T01:15:00Z");
+        assert_eq!(due_night(berlin, spring).1, at("2026-03-29T01:00:00Z"));
     }
 
     #[test]
@@ -448,6 +477,54 @@ mod tests {
         assert_eq!(kinds, ["controller_backup_stale", "controller_backup_ok"]);
         assert_eq!(events[0].condition.as_ref().map(|c| c.raised), Some(true));
         assert_eq!(events[1].condition.as_ref().map(|c| c.raised), Some(false));
+        store.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_healthy_backup_does_not_emit_ok_without_a_raised_condition() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(at("2026-11-15T08:00:00Z")));
+        let store = Store::open(dir.path().join("uniwrt.db"), Arc::clone(&clock))
+            .await
+            .unwrap();
+        let vault = vault_with_passphrase(&store, &dir).await;
+        let backups = ControllerBackups::new(dir.path().join("backups"), None).with_work_factor(4);
+        let noted = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ctx = noting_ctx(
+            &dir,
+            &store,
+            vault,
+            backups.clone(),
+            clock,
+            Arc::clone(&noted),
+        );
+        let mut state = LookState::default();
+        assert!(!ctx.persisted_raised().await);
+        ctx.look(&mut state).await;
+        assert_eq!(backups.list().await.unwrap().len(), 1);
+        assert!(noted.lock().unwrap().is_empty(), "no condition was raised");
+
+        // A condition raised before a restart is cleared by the next healthy backup look.
+        store
+            .record_events(vec![uniwrt_model::events::EventWrite::Insert(
+                NewEvent::new(
+                    at("2026-11-15T07:00:00Z"),
+                    EventKind::ControllerBackupFailed,
+                )
+                .condition("controller-backup", true),
+            )])
+            .await
+            .unwrap();
+        let mut restarted = LookState {
+            condition_raised: ctx.persisted_raised().await,
+            ..LookState::default()
+        };
+        assert!(restarted.condition_raised);
+        ctx.look(&mut restarted).await;
+        let events = noted.lock().unwrap().clone();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].what, EventKind::ControllerBackupOk);
+        assert_eq!(events[0].condition.as_ref().map(|c| c.raised), Some(false));
         store.close().await;
     }
 

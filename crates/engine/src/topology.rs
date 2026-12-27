@@ -105,9 +105,10 @@ impl TopologyState {
 
 /// Builds the topology after each change, a moment later; the changes of that moment share one
 /// build, and notifications from during the debounce are consumed by it rather than producing
-/// another build after it.
+/// another build after it. An initial build always follows: nodes are added (and identified)
+/// before this task starts, so their changes are already in the version it sees.
 pub(crate) async fn run(ctx: Arc<Context>) {
-    let mut seen = ctx.topology.version();
+    let mut seen = ctx.topology.version().wrapping_sub(1);
     loop {
         ctx.topology.wait_change(seen).await;
         tokio::time::sleep(ctx.config.topology_delay).await;
@@ -120,20 +121,22 @@ fn rebuild(ctx: &Context) {
     #[cfg(test)]
     ctx.topology.builds.fetch_add(1, Ordering::Relaxed);
     let views = ctx.live.all();
-    let identities = ctx.topology.identities().clone();
-    let members: Vec<Member<'_>> = views
-        .iter()
-        .filter_map(|(node, view)| {
-            let identity = identities.get(node)?;
-            Some(Member {
+    let mut members = Vec::with_capacity(views.len());
+    {
+        let identities = ctx.topology.identities();
+        for (node, view) in &views {
+            let Some(identity) = identities.get(node) else {
+                continue;
+            };
+            members.push(Member {
                 id: *node,
                 role: identity.role,
                 mac: identity.mac,
                 state: view.status.state,
                 facts: view.facts.as_deref(),
-            })
-        })
-        .collect();
+            });
+        }
+    }
     let previous = ctx.topology.current();
     let mut topology = uniwrt_topo::build(&members, Some(&previous));
     ctx.topology

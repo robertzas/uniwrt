@@ -58,9 +58,9 @@ impl AlertsPending {
         }
     }
 
-    pub(super) fn flush(&mut self, topic: String) -> Option<ServerMessage> {
+    pub(super) fn flush(&mut self, topic: &str) -> Option<ServerMessage> {
         (!self.changed.is_empty()).then(|| ServerMessage::AlertsDelta {
-            topic,
+            topic: topic.to_owned(),
             alerts: std::mem::take(&mut self.changed).into_values().collect(),
         })
     }

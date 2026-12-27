@@ -81,7 +81,7 @@ describe("the Metrics explorer", () => {
     await user.click(screen.getByRole("button", { name: "Memory" }));
     expect(screen.getByRole("button", { name: "Memory" })).toHaveAttribute("aria-pressed", "true");
 
-    await user.click(screen.getByRole("button", { name: "Last hour" }));
+    await user.click(screen.getByRole("button", { name: "1h" }));
     await waitFor(() => expect(history.get()).toContain("range=1h"));
   });
 

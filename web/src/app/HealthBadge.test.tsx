@@ -1,7 +1,22 @@
-import { render, screen } from "@solidjs/testing-library";
+import { render, screen, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { HealthBadge } from "./HealthBadge";
+
+function health(extra: Record<string, unknown> = {}) {
+  return {
+    status: "ok",
+    version: "1.2.3",
+    commit: "abc1234",
+    built_at: "2026-10-22",
+    ready: true,
+    degraded: false,
+    checks: [{ name: "store", ok: true }],
+    storage: { low: false },
+    ...extra,
+  };
+}
 
 function renderBadge(socket?: "connecting" | "open" | "reconnecting") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -14,20 +29,33 @@ function renderBadge(socket?: "connecting" | "open" | "reconnecting") {
 }
 
 describe("HealthBadge", () => {
-  it("shows the version when the controller answers", async () => {
-    const health = { status: "ok", version: "1.2.3", commit: "abc1234", built_at: "2026-10-22" };
+  it("shows the version, and opens a popover with build, storage and checks", async () => {
+    const user = userEvent.setup();
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => Response.json(health)),
+      vi.fn(async () => Response.json(health())),
     );
     renderBadge();
 
-    expect(await screen.findByText("Online")).toBeInTheDocument();
-    expect(screen.getByText("v1.2.3")).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveAttribute("title", "Commit abc1234, built 2026-10-22");
+    const trigger = await screen.findByRole("button", {
+      name: "Controller status: Online, v1.2.3",
+    });
+    expect(trigger).toHaveTextContent("Online");
+    expect(trigger).toHaveTextContent("v1.2.3");
+    await user.click(trigger);
+    const popover = await screen.findByRole("dialog");
+    expect(within(popover).getByText("Controller status")).toBeVisible();
+    expect(within(popover).getByText("abc1234")).toBeVisible();
+    expect(within(popover).getByText("2026-10-22")).toBeVisible();
+    expect(within(popover).getByText("Space is available.")).toBeVisible();
+    expect(
+      within(popover).getByText("Exact volume and database sizes are in the support bundle."),
+    ).toBeVisible();
+    expect(within(popover).getByText("All readiness checks pass.")).toBeVisible();
   });
 
-  it("reports an unreachable controller", async () => {
+  it("reports an unreachable controller and why in its popover", async () => {
+    const user = userEvent.setup();
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
@@ -36,65 +64,81 @@ describe("HealthBadge", () => {
     );
     renderBadge();
 
-    expect(await screen.findByText("Unreachable")).toBeInTheDocument();
-    expect(screen.queryByText(/^v\d/)).not.toBeInTheDocument();
+    const trigger = await screen.findByRole("button", {
+      name: "Controller status: Unreachable",
+    });
+    expect(trigger).toHaveTextContent("Unreachable");
+    expect(trigger).not.toHaveTextContent(/^v\d/);
+    await user.click(trigger);
+    const popover = await screen.findByRole("dialog");
+    expect(within(popover).getByText(/The controller is not answering/)).toBeVisible();
   });
 
   it("recovers when the controller answers again", async () => {
-    const health = { status: "ok", version: "1.2.3", commit: "abc1234", built_at: "2026-10-22" };
     const fetch = vi.fn(async (): Promise<Response> => {
       throw new TypeError("Failed to fetch");
     });
     vi.stubGlobal("fetch", fetch);
     const client = renderBadge();
-    expect(await screen.findByText("Unreachable")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "Controller status: Unreachable" }),
+    ).toBeInTheDocument();
 
-    fetch.mockImplementation(async () => Response.json(health));
+    fetch.mockImplementation(async () => Response.json(health()));
     await client.refetchQueries({ queryKey: ["health"] });
-    expect(await screen.findByText("Online")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "Controller status: Online, v1.2.3" }),
+    ).toBeInTheDocument();
     expect(screen.getByText("v1.2.3")).toBeInTheDocument();
   });
 
-  it("shows a degraded controller with its failing check names", async () => {
-    const health = {
-      status: "degraded",
-      version: "1.2.3",
-      commit: "abc1234",
-      built_at: "2026-10-22",
-      ready: false,
-      degraded: true,
-      checks: [
-        { name: "storage", ok: false },
-        { name: "store", ok: true },
-      ],
-      storage: { available_bytes: 1, total_bytes: 1024, db_bytes: 1, low: true },
-    };
+  it("shows a degraded controller with its failing checks listed", async () => {
+    const user = userEvent.setup();
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => Response.json(health)),
+      vi.fn(async () =>
+        Response.json(
+          health({
+            status: "degraded",
+            ready: false,
+            degraded: true,
+            checks: [
+              { name: "storage", ok: false },
+              { name: "store", ok: true },
+            ],
+            storage: { low: true },
+          }),
+        ),
+      ),
     );
     renderBadge();
 
-    expect(await screen.findByText("Degraded")).toBeInTheDocument();
-    expect(screen.getByText("v1.2.3")).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveAttribute(
-      "title",
-      "Controller checks failing: storage. See the event log or Settings → Support.",
-    );
+    const trigger = await screen.findByRole("button", {
+      name: "Controller status: Degraded, v1.2.3",
+    });
+    expect(trigger).toHaveTextContent("Degraded");
+    await user.click(trigger);
+    const popover = await screen.findByRole("dialog");
+    const failed = within(popover).getByRole("list", { name: "Failed checks" });
+    expect(within(failed).getByRole("listitem")).toHaveTextContent("storage");
+    expect(within(popover).queryByText("store")).toBeNull();
+    expect(within(popover).getByText("Low on space.")).toBeVisible();
   });
 
   it("distinguishes a reconnecting live socket from an unreachable controller", async () => {
-    const health = { status: "ok", version: "1.2.3", commit: "abc1234", built_at: "2026-10-22" };
+    const user = userEvent.setup();
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => Response.json(health)),
+      vi.fn(async () => Response.json(health())),
     );
     renderBadge("reconnecting");
-    expect(await screen.findByText("Reconnecting")).toBeInTheDocument();
-    expect(screen.queryByText("Online")).not.toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveAttribute(
-      "title",
-      "Live updates paused. Reconnecting…",
-    );
+    const trigger = await screen.findByRole("button", {
+      name: "Controller status: Reconnecting, v1.2.3",
+    });
+    expect(trigger).toHaveTextContent("Reconnecting");
+    expect(trigger).not.toHaveTextContent("Online");
+    await user.click(trigger);
+    const popover = await screen.findByRole("dialog");
+    expect(within(popover).getByText("Live updates paused. Reconnecting…")).toBeVisible();
   });
 });

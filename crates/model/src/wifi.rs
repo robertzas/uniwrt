@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The 2.4 GHz channels that don't overlap: 1/6/11, or 1/5/9/13 where 13 is allowed.
+pub const G2_SETS: [&[u16]; 2] = [&[1, 6, 11], &[1, 5, 9, 13]];
+
 /// A frequency band, serialized as UCI's `band` option values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -35,6 +38,55 @@ impl Band {
             Self::G5 => width <= ChannelWidth::Mhz160,
             Self::G6 | Self::G60 => true,
         }
+    }
+
+    /// Whether `channel` and `width` form one of this band's standard blocks (the layout the RF
+    /// planner and render follow: 2.4 GHz only 20 MHz on its non-overlapping channels, 5 GHz runs
+    /// from 36 and 149, 6 GHz from 1 with two 320 MHz layouts).
+    pub fn has_block(self, channel: u16, width: ChannelWidth) -> bool {
+        self.has_channel(channel)
+            && self.has_width(width)
+            && self
+                .channel_blocks(width)
+                .iter()
+                .any(|block| block.contains(&channel))
+    }
+
+    /// The band's standard blocks of 20 MHz channels at `width`, each in ascending order.
+    pub fn channel_blocks(self, width: ChannelWidth) -> Vec<Vec<u16>> {
+        let n = usize::from(width.mhz() / 20);
+        let runs: Vec<Vec<u16>> = match self {
+            Self::G2 => {
+                if n != 1 {
+                    return Vec::new();
+                }
+                let mut all: Vec<u16> = G2_SETS.iter().flat_map(|s| s.iter().copied()).collect();
+                all.sort_unstable();
+                all.dedup();
+                return all.into_iter().map(|channel| vec![channel]).collect();
+            }
+            // Two runs, each bonded from its first channel: 36–144 and 149–177.
+            Self::G5 => vec![
+                (36..=144).step_by(4).collect(),
+                (149..=177).step_by(4).collect(),
+            ],
+            Self::G6 => vec![(1..=233).step_by(4).collect()],
+            Self::G60 => return Vec::new(),
+        };
+        let mut out = Vec::new();
+        for run in &runs {
+            let mut push = |offset: usize| {
+                for chunk in run.get(offset..).unwrap_or_default().chunks_exact(n) {
+                    out.push(chunk.to_vec());
+                }
+            };
+            push(0);
+            // 320 MHz on 6 GHz comes in two layouts, the second shifted by 160 MHz.
+            if self == Self::G6 && width == ChannelWidth::Mhz320 {
+                push(n / 2);
+            }
+        }
+        out
     }
 
     /// The band a frequency lies in.

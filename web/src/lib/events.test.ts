@@ -141,7 +141,7 @@ describe("events in words", () => {
     );
     expect(describeEvent(unplaced, names)).toEqual({ title: "New device Pixel", detail: "Roku" });
     expect(describeEvent(event({ kind: "node_rebooted", up_s: null }), names)).toEqual({
-      title: "Attic AP rebooted",
+      title: "Attic AP restarted",
     });
   });
 

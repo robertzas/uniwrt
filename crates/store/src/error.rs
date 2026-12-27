@@ -97,6 +97,8 @@ pub enum Error {
     UnknownSeal { name: String, alg: String },
     #[error("cannot seal secret {name}")]
     Seal { name: String },
+    #[error("the log histogram would have {buckets} buckets; at most {max} are allowed")]
+    TooManyBuckets { buckets: u128, max: usize },
     #[error("{username} is the last admin")]
     LastAdmin { username: String },
     #[error("revision {base} is no longer the latest: {head} is")]

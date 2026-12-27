@@ -88,6 +88,8 @@ pub struct Book {
     entries: BTreeMap<MacAddr, Entry>,
     /// Each group's alias, as the views were last made with.
     aliases: BTreeMap<String, String>,
+    /// When the record whose alias won each group was last seen.
+    alias_seen: BTreeMap<String, Timestamp>,
     /// Clients online or with an open session: the ones a build must look for when absent.
     active: BTreeSet<MacAddr>,
     /// A group or alias changed since the aliases were computed.
@@ -100,6 +102,7 @@ impl Book {
             config,
             entries: BTreeMap::new(),
             aliases: BTreeMap::new(),
+            alias_seen: BTreeMap::new(),
             active: BTreeSet::new(),
             aliases_dirty: false,
         }
@@ -162,35 +165,51 @@ impl Book {
         let mut changes = Changes::default();
         let mut touched = BTreeSet::new();
         for (mac, seen) in &seen {
-            let entry = self.entries.entry(*mac).or_insert_with(|| {
-                let record = ClientRecord {
-                    mac: *mac,
-                    alias: None,
-                    hostname: None,
-                    first_seen: seen.at,
-                    last_seen: seen.at,
-                    blocked: None,
-                    wifi: ClientWifi::default(),
-                };
-                changes.records.push(record.clone());
-                Entry::new(record)
-            });
-            let old_group = entry.view.group.clone();
-            if seen.online {
-                entry.online(seen, &self.config, &mut changes);
+            let (entry, is_new) = match self.entries.entry(*mac) {
+                std::collections::btree_map::Entry::Occupied(entry) => (entry.into_mut(), false),
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    let record = ClientRecord {
+                        mac: *mac,
+                        alias: None,
+                        hostname: None,
+                        first_seen: seen.at,
+                        last_seen: seen.at,
+                        blocked: None,
+                        wifi: ClientWifi::default(),
+                    };
+                    changes.records.push(record.clone());
+                    (slot.insert(Entry::new(record)), true)
+                }
+            };
+            let old_last_seen = entry.record.last_seen;
+            let view_changed = if seen.online {
+                let mutated = entry.online(seen, &self.config, &mut changes);
                 self.active.insert(*mac);
+                mutated
             } else {
-                entry.offline(&mut changes);
+                let mutated = entry.offline(&mut changes);
                 if !entry.online && entry.session.is_none() {
                     self.active.remove(mac);
                 }
+                mutated
+            };
+            if view_changed || is_new {
+                touched.insert(*mac);
             }
             let group = entry.group();
-            if group != old_group || (entry.record.alias.is_some() && group.is_some()) {
+            if entry.view.group.as_deref() != group.as_deref() {
+                self.aliases_dirty = true;
+            } else if let (Some(group), Some(alias)) = (&group, &entry.record.alias)
+                && entry.record.last_seen != old_last_seen
+                && self.aliases.get(group) != Some(alias)
+                && self
+                    .alias_seen
+                    .get(group)
+                    .is_none_or(|&seen| entry.record.last_seen > seen)
+            {
                 // An aliased randomized member's newer sighting can become its group's name.
                 self.aliases_dirty = true;
             }
-            touched.insert(*mac);
         }
         let absent: Vec<MacAddr> = self
             .active
@@ -200,8 +219,7 @@ impl Book {
             .collect();
         for mac in absent {
             if let Some(entry) = self.entries.get_mut(&mac) {
-                if entry.online || entry.session.is_some() {
-                    entry.offline(&mut changes);
+                if entry.offline(&mut changes) {
                     touched.insert(mac);
                 }
                 if !entry.online && entry.session.is_none() {
@@ -325,7 +343,8 @@ impl Book {
         let regroup = if self.aliases_dirty {
             let mut best: BTreeMap<String, (Timestamp, String)> = BTreeMap::new();
             for entry in self.entries.values() {
-                if let (Some(group), Some(alias)) = (entry.group(), &entry.record.alias)
+                if let Some(alias) = &entry.record.alias
+                    && let Some(group) = entry.group()
                     && best
                         .get(&group)
                         .is_none_or(|(seen, _)| entry.record.last_seen > *seen)
@@ -333,12 +352,15 @@ impl Book {
                     best.insert(group, (entry.record.last_seen, alias.clone()));
                 }
             }
-            let aliases: BTreeMap<String, String> = best
-                .into_iter()
-                .map(|(group, (_, alias))| (group, alias))
-                .collect();
+            let mut aliases = BTreeMap::new();
+            let mut alias_seen = BTreeMap::new();
+            for (group, (seen, alias)) in best {
+                aliases.insert(group.clone(), alias);
+                alias_seen.insert(group, seen);
+            }
             let regroup = aliases != self.aliases;
             self.aliases = aliases;
+            self.alias_seen = alias_seen;
             self.aliases_dirty = false;
             regroup
         } else {

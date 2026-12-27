@@ -5,7 +5,7 @@
 import * as fs from "fs";
 import * as bus from "../bus.uc";
 import * as exec from "../exec.uc";
-import { read, budget_left, budget_timeout } from "../util.uc";
+import { read, budget_check, budget_timeout } from "../util.uc";
 
 const BATCTL = "/usr/sbin/batctl";
 const QUERIES = { mesh: "mj", hardifs: "hj", originators: "oj", neighbors: "nj", gateways: "gwj", global: "tgj",
@@ -15,9 +15,10 @@ const QUERIES = { mesh: "mj", hardifs: "hj", originators: "oj", neighbors: "nj",
 // the interface.
 function configured() {
 	let found = [];
-	if (!budget_left())
-		return found;
-	for (let iface in bus.get("network.interface", "dump")?.interface ?? [])
+	budget_check();
+	let dump = bus.get("network.interface", "dump");
+	budget_check();
+	for (let iface in dump?.interface ?? [])
 		if (iface.proto == "batadv")
 			push(found, iface.l3_device ?? iface.interface);
 	return found;
@@ -27,9 +28,9 @@ function configured() {
 // interfaces are its lower devices. Macvlan and team devices look alike; `mj` tells them apart.
 function unconfigured(known) {
 	let found = [];
-	if (!budget_left())
-		return found;
+	budget_check();
 	for (let name in fs.lsdir("/sys/class/net") ?? []) {
+		budget_check();
 		let dir = `/sys/class/net/${name}`;
 		if (index(known, name) < 0 && length(fs.glob(`${dir}/lower_*`) ?? []) &&
 		    index(read(`${dir}/uevent`) ?? "", "DEVTYPE=") < 0)
@@ -41,8 +42,9 @@ function unconfigured(known) {
 function query(dev, name) {
 	let timeout_ms = budget_timeout(3000);
 	if (!timeout_ms)
-		return null;
+		die("the collect budget ran out");
 	let r = exec.run({ argv: [BATCTL, "meshif", dev, name], timeout_ms: timeout_ms, max_output: 4194304 });
+	budget_check();
 	if (r.ok?.code != 0)
 		return null;
 	try {
@@ -55,21 +57,27 @@ function query(dev, name) {
 
 // A device whose `mj` query fails is not a mesh.
 function collect() {
+	budget_check();
 	let known = configured(), result = {};
 	if (!fs.access(BATCTL, "x")) {
 		if (length(known))
 			die("batctl is not installed");
 		return result;
 	}
-	for (let dev in [...known, ...unconfigured(known)]) {
+	let candidates = [...known, ...unconfigured(known)];
+	budget_check();
+	for (let dev in candidates) {
+		budget_check();
 		let mesh = { mesh: query(dev, QUERIES.mesh) };
 		if (mesh.mesh == null)
 			continue;
-		for (let key, name in QUERIES)
+		for (let key, name in QUERIES) {
 			if (key != "mesh")
 				mesh[key] = query(dev, name);
+		}
 		result[dev] = mesh;
 	}
+	budget_check();
 	return result;
 }
 

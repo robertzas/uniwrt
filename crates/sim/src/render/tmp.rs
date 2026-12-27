@@ -34,7 +34,7 @@ impl Tmp {
     ) -> Result<(), String> {
         let parent = path.rsplit_once('/').map_or("", |(dir, _)| dir);
         self.since(booted_ms);
-        if parent != "/tmp" && !self.dirs.contains(parent) {
+        if parent != "/tmp" && parent != "/var/run" && !self.dirs.contains(parent) {
             return Err(format!("{parent}: No such file or directory"));
         }
         self.files.insert(path.to_owned(), data);
@@ -52,10 +52,14 @@ impl Tmp {
     }
 }
 
-/// Whether `path` lies under `/tmp`, without climbing out of it.
+/// Whether `path` lies under `/tmp` or `/var/run` (both in RAM on OpenWrt), without climbing
+/// out of it.
 pub(crate) fn under_tmp(path: &str) -> bool {
-    path.strip_prefix("/tmp/")
-        .is_some_and(|rest| !rest.is_empty() && !rest.split('/').any(|p| p.is_empty() || p == ".."))
+    ["/tmp/", "/var/run/"].iter().any(|root| {
+        path.strip_prefix(root).is_some_and(|rest| {
+            !rest.is_empty() && !rest.split('/').any(|p| p.is_empty() || p == "..")
+        })
+    })
 }
 
 /// Answers the commands that tend `/tmp` and restart services; `None` for any other.
@@ -69,9 +73,20 @@ pub(crate) fn exec(
         ["mkdir", "-p", dirs @ ..] if !dirs.is_empty() && dirs.iter().all(|d| under_tmp(d)) => {
             tmp.since(booted_ms);
             for dir in dirs {
-                // `-p` makes the parents too.
-                let mut at = String::from("/tmp");
-                for part in dir.trim_start_matches("/tmp/").split('/') {
+                let root = ["/tmp", "/var/run"]
+                    .into_iter()
+                    .find(|root| {
+                        dir.strip_prefix(root)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                    })
+                    .unwrap_or("/tmp");
+                let mut at = String::from(root);
+                for part in dir
+                    .strip_prefix(root)
+                    .unwrap_or(dir)
+                    .trim_start_matches('/')
+                    .split('/')
+                {
                     at.push('/');
                     at.push_str(part);
                     tmp.dirs.insert(at.clone());

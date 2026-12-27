@@ -5,7 +5,7 @@ import { createEffect, createMemo, createSignal, For, Show, useContext } from "s
 import type { Network } from "../../api/gen/Network";
 import type { SiteView } from "../../api/gen/SiteView";
 import { api } from "../../lib/api";
-import { createClientsView } from "../../lib/clientList";
+import { createClientSummariesView } from "../../lib/clientSummaries";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
 import { SessionContext } from "../../lib/session";
@@ -15,7 +15,6 @@ import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { Icon } from "../../ui/Icon";
-import { RequestError } from "../../ui/JobOutcome";
 import { QueryError } from "../../ui/QueryError";
 import { DnsCard } from "./DnsCard";
 import { NetworkEditor } from "./NetworkEditor";
@@ -48,8 +47,10 @@ export function NetworksPage() {
   const next = useNextSteps();
   const navigate = useNavigate();
   const admin = () => session.user.role === "admin";
-  const clients = createClientsView(live);
+  const clients = createClientSummariesView(live);
   const site = useSite();
+  /** The site document once it has loaded; reading `site.data` before a failure would throw. */
+  const view = () => (site.isSuccess ? site.data : undefined);
   const gateway = () => live.fleet.nodes.find((node) => node.role === "gateway");
   // The gateway's leases and services, in one light slice (the full node detail is not polled).
   const gatewayFacts = useQuery(() => {
@@ -65,15 +66,15 @@ export function NetworksPage() {
   const leases = () => gatewayFacts.data?.leases ?? [];
   /** What the gateway's DDNS updaters and DoH proxies report. */
   const services = () => gatewayFacts.data?.services;
-  const networks = createMemo(() => sortNetworks(site.data?.config.networks ?? []));
+  const networks = createMemo(() => sortNetworks(view()?.config.networks ?? []));
   const [choosing, setChoosing] = createSignal(false);
   const [editing, setEditing] = createSignal<Editing>();
   const [params, setParams] = useSearchParams<{ new?: string }>();
   // The palette's "Add a network" opens the purpose picker, then the editor.
   createEffect(
-    () => (params.new === "1" && admin() && site.isSuccess ? site.data : undefined),
-    (view) => {
-      if (!view) return;
+    () => (params.new === "1" && admin() ? view() : undefined),
+    (data) => {
+      if (!data) return;
       setParams({ new: undefined }, { replace: true });
       setChoosing(true);
     },
@@ -81,7 +82,7 @@ export function NetworksPage() {
   /** The gateway, when it doesn't manage `network` and `dhcp`: applies leave its LAN alone. */
   const unmanaged = () => {
     const node = gateway();
-    const nodes = site.data?.config.nodes;
+    const nodes = view()?.config.nodes;
     if (!node || !nodes) return undefined;
     const managed = nodes.find((config) => config.node === node.id)?.managed ?? [];
     return managed.includes("network") && managed.includes("dhcp") ? undefined : node;
@@ -159,34 +160,31 @@ export function NetworksPage() {
                 <NetworkRow
                   network={network}
                   use={useOf(network, leases(), clients.clients)}
-                  warnings={warningsOf(site.data?.issues ?? [], network.id)}
+                  warnings={warningsOf(view()?.issues ?? [], network.id)}
                   admin={admin()}
-                  onEdit={() => site.data && setEditing({ network, isNew: false, view: site.data })}
+                  onEdit={() =>
+                    view() && setEditing({ network, isNew: false, view: view() as SiteView })
+                  }
                 />
               )}
             </For>
           </ul>
         </Show>
         <div class="px-4 pt-3 pb-4">
-          <RequestError text={site.error?.message} />
           <p class="text-fg-subtle text-xs">{admin() ? t.ports : t.adminOnly}</p>
         </div>
       </Card>
-      <Show when={site.data}>
-        {(view) => (
+      <Show when={view()}>
+        {(v) => (
           <>
-            <DnsCard view={view()} admin={admin()} />
-            <UpstreamCard view={view()} admin={admin()} services={services()} />
-            <BlockingCard view={view()} admin={admin()} clients={clients.clients} />
-            <Show
-              when={
-                view().config.services.blocking.enabled && view().config.services.blocking.stats
-              }
-            >
-              <DnsQueriesCard view={view()} admin={admin()} clients={clients.clients} />
+            <DnsCard view={v()} admin={admin()} />
+            <UpstreamCard view={v()} admin={admin()} services={services()} />
+            <BlockingCard view={v()} admin={admin()} clients={clients.clients} />
+            <Show when={v().config.services.blocking.enabled && v().config.services.blocking.stats}>
+              <DnsQueriesCard view={v()} admin={admin()} clients={clients.clients} />
             </Show>
-            <DdnsCard view={view()} admin={admin()} services={services()} />
-            <NtpCard view={view()} admin={admin()} />
+            <DdnsCard view={v()} admin={admin()} services={services()} />
+            <NtpCard view={v()} admin={admin()} />
           </>
         )}
       </Show>
@@ -195,7 +193,8 @@ export function NetworksPage() {
         onOpenChange={setChoosing}
         onChosen={(network) => {
           setChoosing(false);
-          if (site.data) setEditing({ network, isNew: true, view: site.data });
+          const current = view();
+          if (current) setEditing({ network, isNew: true, view: current });
         }}
       />
       <Show when={editing()}>

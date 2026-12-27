@@ -30,7 +30,7 @@ use rustls::{
 use serde::Serialize;
 use tokio::sync::watch;
 use tracing::{info, warn};
-use uniwrt_api::{Certificate, TlsInfo};
+use uniwrt_api::{Certificate, HealthState, TlsInfo};
 use uniwrt_core::Clock;
 use uniwrt_store::{Vault, VaultRepo as _};
 use zeroize::Zeroizing;
@@ -206,8 +206,9 @@ impl ClockWatch {
 impl Renewer {
     /// Wakes every [`CHECK_EVERY`] and checks the leaf on a wall-clock jump or once a day; runs
     /// until `stopped` turns true.
-    pub(crate) async fn run_until(self, mut stopped: watch::Receiver<bool>) {
+    pub(crate) async fn run_until(self, mut stopped: watch::Receiver<bool>, health: HealthState) {
         let mut watch = ClockWatch::new(self.clock.now());
+        let mut pulse = crate::supervisor::pulse();
         loop {
             tokio::select! {
                 () = tokio::time::sleep(CHECK_EVERY) => {
@@ -218,6 +219,7 @@ impl Renewer {
                         warn!("cannot renew the HTTPS certificate: {err:#}");
                     }
                 }
+                _ = pulse.tick() => health.beat("tls-renewer"),
                 () = crate::supervisor::wait_stopped(&mut stopped) => return,
             }
         }

@@ -114,3 +114,52 @@ async fn changes_during_the_debounce_share_one_build() {
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     assert_eq!(ctx.topology.builds() - before, 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_first_build_includes_stored_facts_and_offline_nodes_and_a_removal_rebuilds() {
+    let clock = Arc::new(ManualClock::new(Timestamp::from_unix_secs(1_800_000_000)));
+    let engine =
+        crate::Engine::<crate::testing::SharedLink>::new(crate::EngineConfig::default(), clock);
+    let (link, _script) = crate::testing::link();
+    let node = NodeId::new(1);
+    // The link is still connecting (the node is offline); its stored facts arrive with it.
+    engine
+        .add(node, crate::testing::identity(), link, Some(facts(GATEWAY)))
+        .await;
+    let ctx = Arc::clone(engine.context());
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(ctx.topology.builds(), 1);
+    let topology = engine.topology();
+    let built = topology
+        .nodes
+        .iter()
+        .find(|node| node.id == "node:1")
+        .expect("the node is in the initial build");
+    assert_eq!(built.state, Some(NodeState::Offline));
+    // Clients from the stored facts are part of the first build too.
+    let clients = engine.clients();
+    assert!(
+        !clients.is_empty(),
+        "clients from the stored facts must be in the initial build"
+    );
+    assert!(
+        topology
+            .nodes
+            .iter()
+            .any(|node| node.kind == uniwrt_topo::TopoKind::Client),
+        "{:?}",
+        topology.nodes
+    );
+
+    // Removing the last node builds an empty topology (removals are not dropped either).
+    assert!(engine.remove(node).await);
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(ctx.topology.builds(), 2);
+    let topology = engine.topology();
+    assert!(
+        topology.nodes.iter().all(|built| built.node != Some(node)),
+        "the removed node is gone: {:?}",
+        topology.nodes
+    );
+    assert!(topology.edges.is_empty(), "{:?}", topology.edges);
+}

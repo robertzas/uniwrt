@@ -108,7 +108,9 @@ pub(crate) fn node(
         source,
         ap_firewall,
     );
-    seal::seal(&mut raws, secrets, mint);
+    if let Err(issue) = seal::seal(&mut raws, secrets, mint) {
+        return failed(vec![issue]);
+    }
     node_config(site, source.node).raw = raws;
     let rendered = match seal::trial(site, secrets, source) {
         Ok(rendered) => rendered,

@@ -14,11 +14,12 @@ use uniwrt_model::{
     events::{EventKind, NewEvent},
     job::JobState,
     site::tz,
-    speed::{SpeedTests, autotune_due},
+    speed::{AUTOTUNE_EVERY_S, SpeedTests},
 };
 use uniwrt_store::{RevisionRepo as _, SpeedTestRepo as _, Store};
 
 use crate::{
+    auto_update::{UTC_ZONE, daily_window_in},
     fleet_link::FleetLink,
     supervisor::{self, Supervised},
 };
@@ -40,22 +41,27 @@ impl Autotune {
         clock: Arc<dyn Clock>,
         health: &HealthState,
     ) -> Self {
-        let task = supervisor::spawn("autotune", health, true, move |mut stopped| {
+        let task_health = health.clone();
+        let task = supervisor::spawn_observed("autotune", health, true, move |mut stopped| {
             let store = store.clone();
             let jobs = jobs.clone();
             let engine = engine.clone();
             let clock = Arc::clone(&clock);
+            let health = task_health.clone();
             async move {
                 let mut last_try: Option<Timestamp> = None;
                 let mut look = tokio::time::interval(LOOK_EVERY);
                 look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut pulse = supervisor::pulse();
                 loop {
                     tokio::select! {
-                        _ = look.tick() => {}
+                        _ = look.tick() => {
+                            if let Some(tried) = once(&store, &jobs, &engine, &*clock, last_try).await {
+                                last_try = Some(tried);
+                            }
+                        }
+                        _ = pulse.tick() => health.beat("autotune"),
                         () = supervisor::wait_stopped(&mut stopped) => return,
-                    }
-                    if let Some(tried) = once(&store, &jobs, &engine, &*clock, last_try).await {
-                        last_try = Some(tried);
                     }
                 }
             }
@@ -66,6 +72,25 @@ impl Autotune {
     pub(crate) async fn stop(self) {
         self.task.stop().await;
     }
+}
+
+/// Whether autotune's re-check is due at `now` in the zone of a POSIX TZ string: at night
+/// (03:00–06:00 local, evaluated with the zone's offset at the candidate window), and a week
+/// since the last test of the line and the last try.
+fn autotune_due_in(
+    zone: &str,
+    now: Timestamp,
+    last_test: Option<Timestamp>,
+    last_try: Option<Timestamp>,
+) -> bool {
+    let night = daily_window_in(zone, now, 3 * 60, 3 * 60).is_some();
+    // A day less than a week, so the night window comes round each week.
+    let waited = |at: Option<Timestamp>| {
+        at.is_none_or(|at| {
+            (now.as_unix_ms() - at.as_unix_ms()).div_euclid(1000) >= AUTOTUNE_EVERY_S - 86_400 / 2
+        })
+    };
+    night && waited(last_test) && waited(last_try)
 }
 
 /// Runs the test if it is due; when it tried, the time it did.
@@ -79,12 +104,10 @@ async fn once(
     let head = store.head_revision().await.ok()??;
     let sqm = head.config.wan.sqm.clone().filter(|sqm| sqm.autotune)?;
     let now = clock.now();
-    let offset = tz::posix(&head.config.site.timezone)
-        .and_then(|posix| tz::local(posix, now))
-        .map_or(0, |local| local.offset_s);
+    let zone = tz::posix(&head.config.site.timezone).unwrap_or(UTC_ZONE);
     let tests = store.speed_tests(50).await.ok()?;
     let last_test = tests.iter().find(|test| test.bypassed).map(|test| test.at);
-    if !autotune_due(now, offset, last_test, last_try) {
+    if !autotune_due_in(zone, now, last_test, last_try) {
         return None;
     }
     info!("autotune: measuring the line");

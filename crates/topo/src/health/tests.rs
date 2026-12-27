@@ -182,11 +182,9 @@ fn what_each_vertex_cant_lose() {
         .map(|edge| edge.id.as_str())
         .collect();
     assert_eq!(critical, ["ap1~sw~ethernet", "gw~sw~ethernet"]);
-    // The gateway's mesh link to ap2 comes up: a ring, so nothing hangs on one vertex.
+    // The gateway's mesh link to ap2 comes up: a ring, so nothing hangs on one vertex. A
+    // rebuild clears the stale critical flags of the previous build.
     link(&mut topology, "gw", "ap2", Medium::Mesh).up = true;
-    for edge in &mut topology.edges {
-        edge.critical = false;
-    }
     topology.assess();
     assert_eq!(depends(&topology, "ap2"), None);
     assert_eq!(depends(&topology, "ap3"), None);
@@ -213,6 +211,11 @@ fn parallel_links_back_each_other_up() {
     topology.assess();
     assert!(topology.edges[0].critical);
     assert_eq!(topology.nodes[0].depends_on, None);
+    // Bringing the mesh link back makes the parallel links redundant: the Ethernet edge is no
+    // longer marked critical from the earlier build.
+    topology.edges[1].up = true;
+    topology.assess();
+    assert!(topology.edges.iter().all(|edge| !edge.critical));
 }
 
 /// The site at `minute`, with ap1 ~ ap2 up or not, or gone.

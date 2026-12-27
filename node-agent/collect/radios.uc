@@ -8,7 +8,7 @@ import * as uci from "uci";
 import * as bus from "../bus.uc";
 import { NOT_FOUND } from "../proto.uc";
 import { phys, request, interfaces } from "../wifi.uc";
-import { pick, budget_left } from "../util.uc";
+import { pick, budget_check, budget_left } from "../util.uc";
 
 const RADIO = ["band", "channel", "htmode", "country", "txpower", "path", "phy"];
 const SAVED = ["channel", "htmode"];
@@ -37,15 +37,17 @@ function saved() {
 }
 
 function wireless() {
-	if (!budget_left())
-		return {};
+	budget_check();
 	let reply = bus.call("network.wireless", "status");
-	// Without wifi-scripts (25.12 images without Wi-Fi), netifd has no wireless object.
 	if (reply.code == NOT_FOUND)
 		return {};
-	if (reply.code)
+	if (reply.code) {
+		if (!budget_left())
+			die("the collect budget ran out");
 		die(`ubus network.wireless status: ${reply.msg}`);
+	}
 	let radios = {}, uci_saved = saved();
+	budget_check();
 	for (let name, radio in reply.ok ?? {})
 		radios[name] = {
 			up: radio.up,
@@ -88,12 +90,17 @@ function survey(phy, iface) {
 }
 
 function collect() {
+	budget_check();
 	let found = phys(), ifaces = [], surveys = {};
+	budget_check();
 	if (length(found)) {
 		let names = {};
 		for (let p in found)
 			names[p.index] = p.name;
-		for (let i in interfaces()) {
+		let list = interfaces();
+		budget_check();
+		for (let i in list) {
+			budget_check();
 			push(ifaces, pick(i, NL_IFACE));
 			let phy = names[i.wiphy];
 			if (phy && surveys[phy] == null && i.wiphy_freq) {
@@ -102,11 +109,16 @@ function collect() {
 				}
 				catch (e) {
 					// A phy whose interface went down meanwhile has no survey this time.
+					if (!budget_left())
+						die("the collect budget ran out");
 				}
+				budget_check();
 			}
 		}
 	}
-	return { wireless: wireless(), phys: found, interfaces: ifaces, surveys: surveys };
+	let radios = wireless();
+	budget_check();
+	return { wireless: radios, phys: found, interfaces: ifaces, surveys: surveys };
 }
 
 export { collect };

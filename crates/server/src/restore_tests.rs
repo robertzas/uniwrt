@@ -3,7 +3,7 @@ use std::{fs, sync::Arc};
 use uniwrt_core::SystemClock;
 use uniwrt_store::{
     MasterKey, Store, Vault, VaultRepo as _,
-    controller_backup::{ControllerBackups, Staging},
+    controller_backup::{ControllerBackups, HostKeySource, Staging},
 };
 use zeroize::Zeroizing;
 
@@ -109,7 +109,12 @@ async fn a_host_that_names_its_own_key_keeps_it_and_the_vault_is_resealed() {
     master_key::write(&key_path, &host).unwrap();
     let text = fs::read_to_string(&key_path).unwrap();
 
-    Staging::new(data.path()).stage(file, PASS).await.unwrap();
+    let staging = Staging::new_with_key(data.path(), HostKeySource::new(&key_path, true));
+    staging.stage(file, PASS).await.unwrap();
+    assert!(
+        !data.path().join("master.key").exists(),
+        "staging with --master-key-file created a stray default key"
+    );
     apply_staged(
         data.path(),
         &KeyFile {
@@ -125,4 +130,17 @@ async fn a_host_that_names_its_own_key_keeps_it_and_the_vault_is_resealed() {
         Some(&b"one"[..])
     );
     assert!(!data.path().join("restore/previous/master.key").exists());
+    assert!(!data.path().join("master.key").exists());
+}
+
+#[tokio::test]
+async fn the_cli_restore_key_source_matches_the_servers() {
+    let dir = std::path::Path::new("/srv/uniwrt");
+    let default = super::key_source(dir, None);
+    assert_eq!(default.path(), dir.join("master.key"));
+    assert!(!default.named());
+    let named_path = std::path::Path::new("/run/secrets/master.key");
+    let named = super::key_source(dir, Some(named_path));
+    assert_eq!(named.path(), named_path);
+    assert!(named.named());
 }

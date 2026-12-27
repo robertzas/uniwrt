@@ -239,6 +239,14 @@ fn safe_to_plug_in(device: &str, line: &str, net: u8, wan: &str) {
         exec(device, "ls -ld /etc/uniwrt | cut -c1-10").as_deref(),
         Some("drwx------")
     );
+    // The script's umask 077 does not leave /etc/config files unreadable by services.
+    for file in ["/etc/config/network", "/etc/config/dhcp"] {
+        assert_eq!(
+            exec(device, &format!("ls -l {file} | cut -c1-10")).as_deref(),
+            Some("-rw-r--r--"),
+            "{file}"
+        );
+    }
 
     // Only the controller's key gets in.
     let keys = exec(device, "cat /etc/dropbear/authorized_keys").unwrap();
@@ -391,6 +399,14 @@ fn a_one_liner_sets_up_a_live_device_and_its_hello_carries_the_token() {
         None
     );
     assert_eq!(
+        exec(
+            &device,
+            "ls /var/run/uniwrt.sh /var/run/uniwrt.?????? 2>/dev/null",
+        ),
+        None,
+        "a failed one-liner leaves no fetched script"
+    );
+    assert_eq!(
         exec(&device, "uci -q get network.lan.proto").as_deref(),
         Some("static")
     );
@@ -415,7 +431,10 @@ fn a_one_liner_sets_up_a_live_device_and_its_hello_carries_the_token() {
     assert!(fingerprint.starts_with("SHA256:"), "{fingerprint}");
     assert!(said.contains(&fingerprint), "{said}");
     assert_eq!(
-        exec(&device, "test -e /var/run/uniwrt.sh && echo left"),
+        exec(
+            &device,
+            "ls /var/run/uniwrt.sh /var/run/uniwrt.?????? 2>/dev/null",
+        ),
         None,
         "the fetched script is removed after Path D"
     );

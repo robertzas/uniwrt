@@ -7,12 +7,14 @@ import { NONE } from "../../lib/format";
 import { LiveContext } from "../../lib/live";
 import { SET_UP_WIFI, useNextSteps } from "../../lib/nextStep";
 import { createNow } from "../../lib/now";
+import { useSite } from "../../lib/site";
 import { Badge } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { Icon } from "../../ui/Icon";
 import { Stat } from "../../ui/Stat";
 import { Table } from "../../ui/Table";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { clientColumns } from "./columns";
 import { type ClientRow, groupClients } from "./store";
 import * as strings from "./strings";
@@ -48,6 +50,13 @@ export function ClientsPage() {
   const live = useContext(LiveContext);
   const next = useNextSteps();
   const view = createClientsView(live);
+  const empty = () => view.ready && view.clients.length === 0;
+  const site = useSite({ enabled: empty });
+  const emptyActions = () => {
+    const data = site.isSuccess ? site.data : undefined;
+    const noWlan = data !== undefined && data.config.wlans.length === 0;
+    return next.adoptFirst(noWlan ? SET_UP_WIFI : undefined);
+  };
   const now = createNow();
   const [query, setQuery] = createSignal("");
   const [filter, setFilter] = createSignal<Filter>("all");
@@ -79,9 +88,10 @@ export function ClientsPage() {
         fallback={
           <EmptyState
             icon={Users}
+            headingLevel={1}
             title={t.empty.title}
             description={t.empty.description}
-            actions={next.adoptFirst(SET_UP_WIFI)}
+            actions={emptyActions()}
           />
         }
       >
@@ -108,10 +118,13 @@ export function ClientsPage() {
                       value={query()}
                       onInput={(event) => setQuery(event.currentTarget.value)}
                       placeholder={t.searchPlaceholder}
-                      class="h-8 w-56 rounded-control border border-edge bg-canvas pr-3 pl-8 text-sm outline-none placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30"
+                      class={[
+                        "h-8 w-56 rounded-control border bg-canvas pr-3 pl-8 text-sm outline-none placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30",
+                        CONTROL_BORDER,
+                      ]}
                     />
                   </label>
-                  <fieldset class="flex rounded-control border border-edge p-0.5">
+                  <fieldset class={["flex rounded-control border p-0.5", CONTROL_BORDER]}>
                     <legend class="sr-only">{t.filter.label}</legend>
                     <For each={filters}>
                       {(option) => (

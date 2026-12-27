@@ -116,6 +116,8 @@ interface Session {
   /** Active alert ids from the latest snapshot, while a refresh is pending. */
   active: Set<number> | undefined;
   refreshing: boolean;
+  /** Live arrivals during a reconnect refresh, replayed after the page merges. */
+  pending: AlertRecord[] | undefined;
 }
 
 /** The alerts `query` finds, kept current by the `alerts` topic, while the caller lives. */
@@ -146,6 +148,10 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
       return;
     }
     if (admitted.length === 0) return;
+    if (s.pending !== undefined) {
+      s.pending.push(...admitted);
+      return;
+    }
     patch(s, (st) => ({ alerts: mergeAlerts(st.alerts, admitted).slice(0, MAX_ALERTS) }));
   };
 
@@ -153,14 +159,19 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
    * Reads the newest page again after a reconnect. A snapshot carries only the alerts still
    * firing, so alerts that resolved while the socket was away would otherwise stay firing here:
    * merging the new page replaces them with their resolved records, and any unresolved record the
-   * full active snapshot no longer names is dropped (the page did not cover it).
+   * full active snapshot no longer names is dropped (the page did not cover it). Live arrivals
+   * during the read are buffered and replayed afterwards, so the older page and the snapshot's
+   * active set never overwrite or drop them.
    */
   const refresh = async (s: Session) => {
     if (s.refreshing) return;
     s.refreshing = true;
+    s.pending = [];
     try {
       const page = await api.alerts.page(s.filter, null, PAGE, s.controller.signal);
-      if (session !== s) return;
+      if (session !== s || s.controller.signal.aborted) return;
+      const pending = s.pending ?? [];
+      s.pending = undefined;
       const active = s.active;
       patch(s, (now) => {
         const merged = mergeAlerts(now.alerts, page.alerts);
@@ -173,10 +184,16 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
           next: page.next,
         };
       });
+      if (pending.length > 0) arrive(s, pending);
     } catch {
       // Keep what is shown; the next reconnect or a manual retry reads again.
     } finally {
+      const pending = s.pending;
+      s.pending = undefined;
       s.refreshing = false;
+      if (session === s && !s.controller.signal.aborted && pending && pending.length > 0) {
+        arrive(s, pending);
+      }
     }
   };
 
@@ -191,16 +208,17 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
         snapshots: 0,
         active: undefined,
         refreshing: false,
+        pending: undefined,
       };
       session = s;
       const unsubscribe = live.socket.subscribe(TOPIC, (message: ServerMessage) => {
         if (message.type === "alerts_snapshot") {
           s.snapshots += 1;
           s.active = new Set(message.alerts.map((alert) => alert.id));
-          arrive(s, message.alerts);
           // The first snapshot answers the initial subscription; after a reconnect, read the
           // stored page again to reconcile alerts whose state changed while disconnected.
           if (s.snapshots > 1 && s.early === undefined) void refresh(s);
+          arrive(s, message.alerts);
         } else if (message.type === "alerts_delta") {
           arrive(s, message.alerts);
         }

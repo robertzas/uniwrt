@@ -17,6 +17,7 @@ export const dashboard = {
     show: "Show the Get started checklist",
     showKeywords: "onboarding checklist steps setup dashboard",
     hidden: "You hid the Get started checklist on this browser.",
+    loadFailed: "The checklist could not be read. Try again.",
     done: "done",
     todo: "to do",
     steps: {
@@ -47,13 +48,14 @@ export const dashboard = {
       },
       notify: {
         title: "Get notified",
-        description: "Get alerts by e-mail, a chat app or a webhook when something goes wrong.",
+        description: "Get alerts by email, a chat app or a webhook when something goes wrong.",
         action: "Add a notifier",
       },
     },
   },
   health: {
     label: "Network health",
+    loading: "Reading the clients…",
     internet: "Internet",
     state: { online: "Online", offline: "Offline", unknown: "Unknown" },
     noGateway: "No gateway adopted",
@@ -111,6 +113,7 @@ export const dashboard = {
   top: {
     title: "Top clients",
     description: "Moving the most traffic now",
+    loading: "Reading the busiest clients…",
     empty: "No client is moving traffic right now.",
     all: "All clients",
     rates: (down: string, up: string) => `Download ${down}, upload ${up}`,
@@ -121,6 +124,7 @@ export const dashboard = {
     score: (score: number) => `Experience score ${score} of 100`,
     spread: { ok: "Good", warn: "Fair", crit: "Poor" },
     worst: "Weakest access point",
+    loading: "Reading the Wi-Fi experience…",
     empty: "No Wi-Fi clients are online.",
   },
   events: {

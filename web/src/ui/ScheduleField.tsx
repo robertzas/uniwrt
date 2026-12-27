@@ -71,7 +71,7 @@ export function ScheduleField(props: {
                     value={span.from}
                     disabled={props.disabled}
                     onInput={(event) => set(index(), { from: event.currentTarget.value })}
-                    class={[INPUT, "h-8 w-28 border-edge"]}
+                    class={[INPUT, "h-8 w-28"]}
                   />
                   –
                   <input
@@ -80,7 +80,7 @@ export function ScheduleField(props: {
                     value={span.to}
                     disabled={props.disabled}
                     onInput={(event) => set(index(), { to: event.currentTarget.value })}
-                    class={[INPUT, "h-8 w-28 border-edge"]}
+                    class={[INPUT, "h-8 w-28"]}
                   />
                   <Show when={wraps(span)}>
                     {(text) => <span class="whitespace-nowrap">{text()}</span>}

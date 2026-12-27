@@ -96,41 +96,61 @@ impl EventRepo for Store {
 
     async fn prune_events(&self, prune: EventsPrune) -> Result<usize> {
         self.write(move |conn| {
-            let (Some(_), Some(last)) =
-                conn.query_row("SELECT min(id), max(id) FROM events", [], |row| {
-                    Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
-                })?
+            let Some(last) = conn.query_row("SELECT max(id) FROM events", [], |row| {
+                row.get::<_, Option<i64>>(0)
+            })?
             else {
                 return Ok(0);
             };
-            // Ids grow in recording order: the first one recent enough, walking up from the
-            // oldest (over the events to delete).
-            let in_time = conn
-                .query_row(
-                    "SELECT id FROM events WHERE last_at >= ?1 ORDER BY id LIMIT 1",
-                    [prune.before.as_unix_ms()],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?
-                .unwrap_or(last + 1);
+            // The latest raised event of each condition is kept: after a restart it resumes the
+            // alert, and its clear event would otherwise stick forever. Computed once per batch.
+            let protected: std::collections::HashSet<i64> = conn
+                .prepare_cached(
+                    "SELECT e.id FROM events e
+                     WHERE e.cond_key IS NOT NULL AND e.cond_raised = 1
+                       AND e.id = (SELECT max(e2.id) FROM events e2
+                                   WHERE e2.cond_key = e.cond_key)",
+                )?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
             let in_count = last
                 .saturating_sub(i64::try_from(prune.max_events).unwrap_or(i64::MAX))
                 .saturating_add(1);
+            // Ids grow in recording order. Inspect only enough of the oldest rows for this
+            // batch (plus the protected ones, which never delete), so a backlog is not rescanned.
+            let fetch =
+                PRUNE_BATCH.saturating_add(i64::try_from(protected.len()).unwrap_or(i64::MAX));
+            let rows: Vec<(i64, i64)> = conn
+                .prepare_cached("SELECT id, last_at FROM events ORDER BY id LIMIT ?1")?
+                .query_map([fetch], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            if rows.is_empty() {
+                return Ok(0);
+            }
+            let before = prune.before.as_unix_ms();
+            let in_time = rows
+                .iter()
+                .find(|(_, last_at)| *last_at >= before)
+                .map_or_else(
+                    || rows.last().map_or(0, |(id, _)| id.saturating_add(1)),
+                    |(id, _)| *id,
+                );
             let keep_from = in_time.max(in_count);
-            // Never delete the latest raised event of a condition: after a restart it is what
-            // resumes the alert, and its clear event would otherwise stick forever.
-            Ok(conn.execute(
-                "DELETE FROM events WHERE id IN (
-                    SELECT id FROM events
-                    WHERE id < ?1
-                      AND id NOT IN (
-                          SELECT e.id FROM events e
-                          WHERE e.cond_key IS NOT NULL AND e.cond_raised = 1
-                            AND e.id = (SELECT max(e2.id) FROM events e2
-                                        WHERE e2.cond_key = e.cond_key))
-                    ORDER BY id LIMIT ?2)",
-                params![keep_from, PRUNE_BATCH],
-            )?)
+            let batch = usize::try_from(PRUNE_BATCH).unwrap_or(usize::MAX);
+            let delete: Vec<i64> = rows
+                .iter()
+                .filter(|(id, _)| *id < keep_from && !protected.contains(id))
+                .map(|(id, _)| *id)
+                .take(batch)
+                .collect();
+            let mut deleted = 0;
+            for chunk in delete.chunks(500) {
+                let marks = vec!["?"; chunk.len()].join(", ");
+                deleted += conn
+                    .prepare_cached(&format!("DELETE FROM events WHERE id IN ({marks})"))?
+                    .execute(params_from_iter(chunk.iter()))?;
+            }
+            Ok(deleted)
         })
         .await
     }

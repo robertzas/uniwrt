@@ -54,17 +54,24 @@ export function followInstall(options: {
     if (!version) return;
     const controller = new AbortController();
     const started = now();
+    let busy = false;
+    let generation = 0;
     const stop = visibleInterval(() => {
+      if (busy || controller.signal.aborted) return;
+      busy = true;
+      const attempt = ++generation;
       void (async () => {
         try {
           const update = await options.fetch(controller.signal);
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || attempt !== generation) return;
           options.onUpdate(update);
           const outcome = installOutcome(version, update);
           if (outcome) options.onOutcome(outcome);
         } catch {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || attempt !== generation) return;
           if (now() - started > RESTART_LIMIT_MS) options.onOutcome({ kind: "lost", version });
+        } finally {
+          busy = false;
         }
       })();
     }, INSTALL_POLL_MS);

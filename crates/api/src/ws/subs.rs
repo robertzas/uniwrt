@@ -25,7 +25,7 @@ use uniwrt_topo::Topology;
 use super::{
     message::{FactsPatch, ServerMessage, TimedEvent, TimedRoam},
     subs_alerts::AlertsPending,
-    subs_clients::{ClientPending, ClientsPending},
+    subs_clients::{ClientPending, ClientSummariesPending, ClientsPending},
     subs_config,
     subs_dashboard::DashboardPending,
     subs_diag::DiagPending,
@@ -93,6 +93,7 @@ enum Pending {
         latest: Option<Arc<Topology>>,
     },
     Clients(ClientsPending),
+    ClientSummaries(ClientSummariesPending),
     Client(Box<ClientPending>),
     Dashboard(DashboardPending),
     Events(EventsPending),
@@ -362,6 +363,7 @@ pub(crate) fn job_ended(job: &Job) -> bool {
 }
 
 /// Subscribes to the topic named `name`: its state and snapshot.
+#[allow(clippy::too_many_lines)]
 async fn subscribe(api: &Api, name: &str) -> Result<(Sub, ServerMessage), BadTopic> {
     let topic = name.to_owned();
     Ok(match Topic::parse(name)? {
@@ -415,6 +417,10 @@ async fn subscribe(api: &Api, name: &str) -> Result<(Sub, ServerMessage), BadTop
         Topic::Clients => {
             let (pending, snapshot) = ClientsPending::subscribe(api, topic);
             (sub(Pending::Clients(pending), None), snapshot)
+        }
+        Topic::ClientSummaries => {
+            let (pending, snapshot) = ClientSummariesPending::subscribe(api, topic);
+            (sub(Pending::ClientSummaries(pending), None), snapshot)
         }
         Topic::Client(mac) => {
             let (pending, snapshot) = ClientPending::subscribe(api, topic, mac).await?;
@@ -553,6 +559,7 @@ impl Pending {
                 }
             }
             Self::Clients(pending) => pending.apply(event),
+            Self::ClientSummaries(pending) => pending.apply(event),
             Self::Client(pending) => pending.apply(api, event),
             Self::Dashboard(pending) => pending.apply(event),
             Self::Events(pending) => pending.apply(event),
@@ -567,7 +574,6 @@ impl Pending {
     }
 
     fn flush(&mut self, api: &Api, topic: &str) -> Option<ServerMessage> {
-        let topic = topic.to_owned();
         match self {
             Self::Fleet {
                 records,
@@ -587,8 +593,8 @@ impl Pending {
                     }
                 }
                 let removed: Vec<_> = std::mem::take(removed).into_iter().collect();
-                (!nodes.is_empty() || !removed.is_empty()).then_some(ServerMessage::FleetDelta {
-                    topic,
+                (!nodes.is_empty() || !removed.is_empty()).then(|| ServerMessage::FleetDelta {
+                    topic: topic.to_owned(),
                     nodes,
                     removed,
                 })
@@ -616,7 +622,7 @@ impl Pending {
                     .filter(|_| !sets.is_empty())
                     .map(|facts| Box::new(FactsPatch::new(facts, &sets)));
                 Some(ServerMessage::NodeDelta {
-                    topic,
+                    topic: topic.to_owned(),
                     status,
                     facts,
                     events: std::mem::take(events).into(),
@@ -627,12 +633,12 @@ impl Pending {
             Self::Logs {
                 entries, dropped, ..
             } => (!entries.is_empty() || *dropped > 0).then(|| ServerMessage::LogDelta {
-                topic,
+                topic: topic.to_owned(),
                 entries: std::mem::take(entries).into(),
                 dropped: std::mem::take(dropped),
             }),
             Self::Jobs { changed } => (!changed.is_empty()).then(|| ServerMessage::JobsDelta {
-                topic,
+                topic: topic.to_owned(),
                 jobs: std::mem::take(changed)
                     .into_values()
                     .map(|job| (*job).clone())
@@ -642,14 +648,21 @@ impl Pending {
                 let latest = latest.take()?;
                 let delta = sent.diff(&latest);
                 *sent = latest;
-                (!delta.is_empty()).then_some(ServerMessage::TopologyDelta { topic, delta })
+                (!delta.is_empty()).then(|| ServerMessage::TopologyDelta {
+                    topic: topic.to_owned(),
+                    delta,
+                })
             }
             Self::Clients(pending) => pending.flush(topic),
+            Self::ClientSummaries(pending) => pending.flush(topic),
             Self::Client(pending) => pending.flush(topic),
             Self::Dashboard(pending) => pending.flush(api, topic),
             Self::Events(pending) => pending.flush(topic),
             Self::Alerts(pending) => pending.flush(topic),
-            Self::Rf(latest) => latest.take().map(|view| ServerMessage::Rf { topic, view }),
+            Self::Rf(latest) => latest.take().map(|view| ServerMessage::Rf {
+                topic: topic.to_owned(),
+                view,
+            }),
             Self::Config => None,
             Self::Diag(pending) => pending.flush(topic),
         }

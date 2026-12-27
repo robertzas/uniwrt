@@ -241,6 +241,12 @@ fn dhcp(input: &Input<'_>, timeline: &[TimelineEntry], issues: &mut Vec<Issue>) 
         let TimelineEntry::Dhcp { at, step, .. } = entry else {
             continue;
         };
+        // An offer is the server's answer: it ends the wait for a reply, even when no ACK or
+        // request was logged (or when it came after the minute).
+        if *step == DhcpStep::Offer {
+            asked = None;
+            continue;
+        }
         if let Some(failure) = unanswered(&mut asked, *at, &mut failures) {
             last_failure = Some(failure);
         }

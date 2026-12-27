@@ -12,6 +12,7 @@ import { client, detail, NOW, session, steered } from "../../test/clients";
 import { summary } from "../../test/fixtures";
 import { metricsAnswer } from "../../test/metrics";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../test/providers";
+import { revisionMeta, siteConfig, siteView } from "../../test/site";
 import { kickToast } from "./ClientActions";
 
 const MAC = "f0:18:98:00:00:01";
@@ -32,10 +33,12 @@ function healthy(): Diagnosis {
 
 /** How `POST …/wake` answers: sent, or refused as the gateway in observe mode is. */
 let wakeRefused = false;
+let siteWlans = 1;
 
 function stubApi() {
   calls = [];
   wakeRefused = false;
+  siteWlans = 1;
   diagnosis = healthy();
   vi.stubGlobal(
     "fetch",
@@ -67,6 +70,11 @@ function stubApi() {
         return Response.json([
           session(NOW - 5 * 86_400_000, { end: NOW - 4 * 86_400_000, ended_by: "left" }),
         ]);
+      if (key === "GET /api/v1/site") {
+        const config = siteConfig();
+        config.wlans = config.wlans.slice(0, siteWlans);
+        return Response.json(siteView(1, config));
+      }
       if (key.startsWith("GET /api/v1/metrics?")) return Response.json(metricsAnswer(url));
       if (key.startsWith("GET /api/v1/events?"))
         return Response.json({
@@ -145,8 +153,42 @@ function clients(): Client[] {
   ];
 }
 
+async function renderEmptyClients(wlans: number) {
+  siteWlans = wlans;
+  const { socket, ws } = openTestSocket();
+  const Router = createAppRouter(memoryHistory("/clients"));
+  render(() => (
+    <QueryClientProvider client={new QueryClient()}>
+      <SignedInProviders socket={socket}>
+        <Router />
+      </SignedInProviders>
+    </QueryClientProvider>
+  ));
+  sendFleet(ws, [summary(1, "Gateway", { role: "gateway" })]);
+  ws.receive({ type: "config", topic: "config", head: revisionMeta(1), applied: [] });
+  await waitFor(() => expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["clients"]) }));
+  ws.receive({ type: "clients_snapshot", topic: "clients", clients: [] });
+  return screen.findByRole("heading", { level: 1, name: "No clients yet" });
+}
+
 describe("the clients page", () => {
   beforeEach(stubApi);
+
+  it("offers Set up Wi-Fi only when the site has no WLAN", async () => {
+    stubApi();
+    const heading = await renderEmptyClients(0);
+    expect(heading).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Set up Wi-Fi" })).toHaveAttribute(
+      "href",
+      "/wifi",
+    );
+  });
+
+  it("does not offer Set up Wi-Fi when the site already has a WLAN", async () => {
+    stubApi();
+    await renderEmptyClients(1);
+    expect(screen.queryByRole("link", { name: "Set up Wi-Fi" })).toBeNull();
+  });
 
   it("lists every client, groups a device's private addresses, and filters", async () => {
     const user = userEvent.setup();
@@ -246,7 +288,7 @@ describe("a client's page", () => {
     expect(screen.getByText("-58 dBm")).toBeVisible();
     expect(reads()).toHaveLength(0);
 
-    await user.click(screen.getByRole("button", { name: "Last 24 hours" }));
+    await user.click(screen.getByRole("button", { name: "24h" }));
     await waitFor(() => expect(reads()).toHaveLength(1));
     expect(reads()[0]?.get("entity")).toBe(`client:${MAC}`);
     expect(reads()[0]?.get("metrics")).toBe("signal,tx_rate,rx_rate");
@@ -262,7 +304,7 @@ describe("a client's page", () => {
     // 2 Mb/s down and 100 kb/s up over the 5 s between the two samples.
     expect(screen.getByText("1.3 MB")).toBeVisible();
     expect(screen.getByText("62.5 KB")).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Last 7 days" }));
+    await user.click(screen.getByRole("button", { name: "7d" }));
     await waitFor(() => expect(reads().at(-1)?.get("metrics")).toBe("down_bps,up_bps"));
   });
 

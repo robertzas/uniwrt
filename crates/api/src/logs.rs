@@ -40,6 +40,8 @@ const MAX_AROUND: usize = 200;
 const DEFAULT_BUCKETS: usize = 60;
 const MAX_BUCKETS: usize = 500;
 const DEFAULT_SPAN: Duration = Duration::from_hours(1);
+/// The longest span a histogram may ask for.
+const MAX_HISTOGRAM_SPAN: Duration = Duration::from_hours(14 * 24);
 /// How far back the sources go: the default retention.
 const SOURCES_SPAN: Duration = Duration::from_hours(14 * 24);
 const MAX_NAME: usize = 64;
@@ -151,15 +153,27 @@ pub(crate) async fn histogram(
             "`from` must come before `to`".to_owned(),
         ));
     }
+    let span = to.saturating_duration_since(from);
+    if span > MAX_HISTOGRAM_SPAN {
+        return Err(ApiError::BadRequest(format!(
+            "A histogram spans at most {} days",
+            MAX_HISTOGRAM_SPAN.as_secs() / 86_400
+        )));
+    }
     let buckets = query.buckets.unwrap_or(DEFAULT_BUCKETS);
     if !(1..=MAX_BUCKETS).contains(&buckets) {
         return Err(ApiError::BadRequest(format!(
             "`buckets` is from 1 to {MAX_BUCKETS}"
         )));
     }
-    let span = u64::try_from(to.saturating_duration_since(from).as_millis()).unwrap_or(u64::MAX);
-    // Whole seconds, so that buckets line up with the clock.
-    let step_ms = span.div_ceil(buckets as u64).div_ceil(1_000).max(1) * 1_000;
+    let span_ms = u64::try_from(span.as_millis()).unwrap_or(u64::MAX);
+    // Whole seconds, so that buckets line up with the clock. The span is bounded above, so
+    // neither the division nor the multiplication can overflow.
+    let step_ms = span_ms
+        .div_ceil(buckets as u64)
+        .div_ceil(1_000)
+        .max(1)
+        .saturating_mul(1_000);
     let buckets = api
         .store()
         .log_histogram(filter, from, to, Duration::from_millis(step_ms))

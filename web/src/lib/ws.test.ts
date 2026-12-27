@@ -4,7 +4,7 @@ import type { ServerMessage } from "../api/gen/ServerMessage";
 import { detail, facts } from "../test/fixtures";
 import { FakeWebSocket, stubWebSocket } from "../test/socket";
 import { createLive, createNodeView } from "./live";
-import { LiveSocket, SESSION_ENDED } from "./ws";
+import { LiveSocket, REPLAY_CAP, SESSION_ENDED } from "./ws";
 
 const tick = () => new Promise<void>((resolve) => queueMicrotask(resolve));
 
@@ -72,6 +72,59 @@ describe("LiveSocket", () => {
     expect(ws.sent).toEqual([{ sub: ["node:1"] }]);
     expect(second.map((m) => m.type)).toEqual(["node_snapshot", "node_delta"]);
     expect(first).toHaveLength(2);
+    socket.close();
+  });
+
+  it("caps the replay by payload size and resyncs a late handler instead of keeping huge frames", () => {
+    const socket = new LiveSocket({ url: "ws://test", schedule: (f) => f() });
+    const ws = FakeWebSocket.last;
+    ws.open();
+    socket.subscribe("logs", () => {});
+    const entries = Array.from({ length: 1000 }, (_, i) => ({
+      id: i + 1,
+      received: i,
+      node: 1,
+      host: null,
+      via: "agent",
+      pattern: null,
+      seq: i,
+      time: i,
+      facility: 3,
+      severity: "info",
+      program: "netifd",
+      pid: null,
+      message: "x".repeat(400),
+    }));
+    ws.receive({ type: "log_delta", topic: "logs", entries, dropped: 0 } as never);
+    const sentBefore = ws.sent.length;
+    const late: ServerMessage[] = [];
+    socket.subscribe("logs", (m) => late.push(m));
+    expect(late).toHaveLength(0);
+    // The joiner asked the hub for a fresh snapshot (a removal and re-add of the topic set).
+    expect(ws.sent.slice(sentBefore)).toEqual([{ sub: [] }, { sub: ["logs"] }]);
+
+    // A fresh snapshot resets the cache for handlers joining after it.
+    ws.receive({ type: "log_snapshot", topic: "logs", entries: [] });
+    const later: ServerMessage[] = [];
+    socket.subscribe("logs", (m) => later.push(m));
+    expect(later.map((m) => m.type)).toEqual(["log_snapshot"]);
+    expect(ws.sent).toHaveLength(sentBefore + 2);
+    socket.close();
+  });
+
+  it("caps the replay by message count too", () => {
+    const socket = new LiveSocket({ url: "ws://test", schedule: (f) => f() });
+    const ws = FakeWebSocket.last;
+    ws.open();
+    socket.subscribe("fleet", () => {});
+    for (let i = 0; i <= REPLAY_CAP; i++) {
+      ws.receive({ type: "fleet_delta", topic: "fleet", nodes: [], removed: [] });
+    }
+    const sentBefore = ws.sent.length;
+    const late: ServerMessage[] = [];
+    socket.subscribe("fleet", (m) => late.push(m));
+    expect(late).toHaveLength(0);
+    expect(ws.sent.slice(sentBefore)).toEqual([{ sub: [] }, { sub: ["fleet"] }]);
     socket.close();
   });
 

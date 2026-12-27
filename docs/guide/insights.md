@@ -10,7 +10,7 @@ Every user can read these pages. Viewers can't change alert rules, maintenance w
 
 **Logs** shows the system log of every device in one list, newest on top, and adds new entries as they arrive. Entries that uniwrt recognizes carry a short explanation of what they mean. The filters and the time range are part of the page's address, so you can bookmark or share a view. A device's page links here with that device already selected.
 
-The uniwrt agent on each device reads its log, so nothing needs to be set up on the device. Other hosts, such as a switch or a NAS, can send syslog to the controller on port 5514 (UDP or TCP). Their entries appear under **Other hosts**. To move or turn off this receiver, start the controller with `--syslog-listen ADDR:PORT` or `--syslog-listen off` (or set `UNIWRT_SYSLOG_LISTEN`). Logs are kept for 14 days, up to about 1 GiB.
+The uniwrt agent on each device reads its log, so nothing needs to be set up on the device. Other hosts, such as a switch or a NAS, can send syslog to the controller on port 5514 (UDP or TCP). Their entries appear under **Other hosts**. To move or turn off this receiver, start the controller with `--syslog-listen ADDR:PORT` or `--syslog-listen off` (or set `UNIWRT_SYSLOG_LISTEN`). By default, logs are kept for 14 days, up to about 1 GiB; an operator can change both (see [Install and first start › Settings reference](install.md#settings-reference)).
 
 ### To search the logs
 
@@ -73,7 +73,7 @@ To use one, click **Saved** and pick it from the list. The button then shows its
 
 **Events** lists what happened across the network, newest first, grouped by day (**Today**, **Yesterday**, then the date). Events cover devices going offline and coming back, reboots, internet outages, mesh links going down or weak, clients joining, leaving, roaming and being steered, channel changes and congestion, nightly channel plans, configuration changed on a device, and problems recognized in the logs. A problem that repeats within a few minutes is shown once, with a count such as **×3**. A condition that hasn't cleared yet, such as a device that is still offline, is marked **Ongoing**.
 
-Events are kept for 60 days. The filters are part of the page's address, and the device and client pages link here.
+By default, events are kept for 60 days (at most 200,000); an operator can change both (see [Install and first start › Settings reference](install.md#settings-reference)). The filters are part of the page's address, and the device and client pages link here.
 
 ### To filter events
 
@@ -192,7 +192,7 @@ A window lasts at most 30 days and must start within a year. To stop a window ea
 
 ![The Metrics page, charting the stored metrics](https://robertzas.github.io/uniwrt/guide/images/metrics.png)
 
-**Metrics** charts the stored history of any device, radio, interface, mesh link, client, WAN probe or the whole network. The list on the left, **Series**, groups everything that keeps history. Series appear a minute after a device first reports. History is kept as 15-second averages for two days, 1-minute averages for two weeks and hourly averages for about a year. Clients keep a shorter tier: 15-second averages for 12 hours, 1-minute averages for two days and hourly averages for 90 days; the 24 h, 7 d and 30 d client charts still have their data (7 d and 30 d at hourly points).
+**Metrics** charts the stored history of any device, radio, interface, mesh link, client, WAN probe or the whole network. The list on the left, **Series**, groups everything that keeps history. Series appear a minute after a device first reports. By default, history is kept as 15-second averages for two days, 1-minute averages for two weeks and hourly averages for about a year; an operator can change these (see [Install and first start › Settings reference](install.md#settings-reference)). Clients keep a shorter tier by default: 15-second averages for 12 hours, 1-minute averages for two days and hourly averages for 90 days; the 24 h, 7 d and 30 d client charts still have their data (7 d and 30 d at hourly points).
 
 ### To chart a metric
 

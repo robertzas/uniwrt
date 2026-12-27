@@ -56,6 +56,7 @@ fn the_hello_lists_every_op_the_link_answers() {
         "bss",
         "btm",
         "collect",
+        "exec",
         "leds",
         "log_follow",
         "mtu",
@@ -73,6 +74,8 @@ fn the_hello_lists_every_op_the_link_answers() {
     }
     ops.sort_unstable();
     assert_eq!(ops, super::OPS);
+    // The real agent's ops (`node-agent/ops.uc`) are exactly these, in the same sorted order.
+    assert!(ops.contains(&"exec"));
 }
 
 #[test]

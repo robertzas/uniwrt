@@ -12,7 +12,7 @@ use uniwrt_api::{HealthState, StorageHealth};
 use uniwrt_core::Clock;
 use uniwrt_engine::Engine;
 use uniwrt_model::events::{EventKind, NewEvent};
-use uniwrt_store::{SettingsRepo as _, Store};
+use uniwrt_store::{EventRepo as _, SettingsRepo as _, Store};
 
 use crate::{
     fleet_link::FleetLink,
@@ -93,7 +93,7 @@ impl StorageMonitor {
             health: health.clone(),
             clock: Arc::clone(clock),
         };
-        supervisor::spawn("storage-monitor", health, true, move |stopped| {
+        supervisor::spawn_observed("storage-monitor", health, true, move |stopped| {
             let ctx = template.clone();
             async move { ctx.run(stopped).await }
         })
@@ -104,12 +104,28 @@ impl Ctx {
     async fn run(self, mut stopped: watch::Receiver<bool>) {
         let mut tick = tokio::time::interval(SAMPLE_EVERY);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut last_low = None;
+        let mut pulse = supervisor::pulse();
+        // Seed from the persisted condition so a storage-low raised before a restart clears on
+        // the first healthy sample instead of sticking forever.
+        let mut last_low = Some(self.persisted_low().await);
         let mut last_store_ok = true;
         loop {
             tokio::select! {
                 _ = tick.tick() => self.check(&mut last_low, &mut last_store_ok).await,
+                _ = pulse.tick() => self.health.beat("storage-monitor"),
                 () = supervisor::wait_stopped(&mut stopped) => return,
+            }
+        }
+    }
+
+    /// Whether the stored events say the `storage` condition is still raised.
+    async fn persisted_low(&self) -> bool {
+        match self.store.raised_conditions().await {
+            Ok(conditions) => conditions.iter().any(|(key, _)| key == STORAGE_CONDITION),
+            Err(err) => {
+                warn!(%err, "cannot read the storage condition raised before the restart");
+                // Unknown: treat it as raised so a healthy sample clears anything left over.
+                true
             }
         }
     }
@@ -190,11 +206,12 @@ impl Ctx {
 mod tests {
     use std::sync::Arc;
 
-    use uniwrt_core::{Clock, SystemClock};
-    use uniwrt_engine::{Engine, EngineConfig};
-    use uniwrt_store::Store;
+    use uniwrt_core::{Clock, SystemClock, Timestamp};
+    use uniwrt_engine::{Engine, EngineConfig, Event};
+    use uniwrt_model::events::{EventKind, EventWrite, NewEvent};
+    use uniwrt_store::{EventRepo as _, Store};
 
-    use super::{Ctx, LOW_SPACE_BYTES, low_space};
+    use super::{Ctx, LOW_SPACE_BYTES, STORAGE_CONDITION, low_space};
     use crate::fleet_link::FleetLink;
 
     #[test]
@@ -239,6 +256,57 @@ mod tests {
         assert!(storage.db_bytes > 0);
         assert!(!storage.low);
         assert!(snapshot.checks.iter().all(|check| check.ok));
+        store.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_persisted_low_condition_is_seeded_and_cleared_on_a_healthy_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let store = Store::open(dir.path().join("uniwrt.db"), clock.clone())
+            .await
+            .unwrap();
+        let engine = Engine::<FleetLink>::new(EngineConfig::default(), clock.clone());
+        let health = uniwrt_api::HealthState::default();
+        let ctx = Ctx {
+            data_dir: dir.path().to_path_buf(),
+            db: store.path().to_path_buf(),
+            store: store.clone(),
+            engine: engine.clone(),
+            health: health.clone(),
+            clock,
+        };
+        assert!(!ctx.persisted_low().await);
+        let now = Timestamp::from_unix_secs(1_800_000_000);
+        store
+            .record_events(vec![EventWrite::Insert(
+                NewEvent::new(
+                    now,
+                    EventKind::StorageLow {
+                        available_bytes: 1,
+                        total_bytes: 100,
+                    },
+                )
+                .condition(STORAGE_CONDITION, true),
+            )])
+            .await
+            .unwrap();
+        assert!(ctx.persisted_low().await);
+        let mut bus = engine.subscribe();
+        let mut low = Some(ctx.persisted_low().await);
+        let mut store_ok = true;
+        ctx.check(&mut low, &mut store_ok).await;
+        assert_eq!(low, Some(false));
+        let mut cleared = false;
+        while let Ok(event) = bus.try_recv() {
+            if let Event::Noted { event } = event
+                && matches!(event.what, EventKind::StorageOk { .. })
+            {
+                assert_eq!(event.condition.as_ref().map(|c| c.raised), Some(false));
+                cleared = true;
+            }
+        }
+        assert!(cleared, "a healthy sample cleared the persisted condition");
         store.close().await;
     }
 }

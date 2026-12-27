@@ -16,9 +16,12 @@ import { edge, house } from "../../test/topology";
 let calls: string[] = [];
 /** What the Get started checklist reads. */
 let setup = { wlans: 0, passphrase: true, notifiers: 0 };
+/** Make the next backup-status read fail (for the checklist error state). */
+let backupsFailure = 0;
 
 function stubApi() {
   calls = [];
+  backupsFailure = 0;
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     const key = `${init?.method ?? "GET"} ${url}`;
     calls.push(key);
@@ -69,6 +72,13 @@ function stubApi() {
       });
     }
     if (key === "GET /api/v1/controller/backups") {
+      if (backupsFailure > 0) {
+        backupsFailure -= 1;
+        return Response.json(
+          { title: "Internal Server Error", detail: "backups unavailable" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        );
+      }
       return Response.json({ passphrase_set: setup.passphrase });
     }
     if (key === "GET /api/v1/notifiers") {
@@ -95,12 +105,16 @@ function stubApi() {
 const fleet = [summary(1, "Gateway", { role: "gateway" }), summary(2, "Living room")];
 
 /** Renders `/` with the fleet, and sends the topology and clients once subscribed. */
-async function renderDashboard(nodes: NodeSummary[] = fleet, role?: "viewer") {
+async function renderDashboard(
+  nodes: NodeSummary[] = fleet,
+  role?: "viewer",
+  queryClient = new QueryClient(),
+) {
   const { socket, ws } = openTestSocket();
   const history = memoryHistory("/");
   const Router = createAppRouter(history);
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <SignedInProviders socket={socket} role={role}>
         <Router />
       </SignedInProviders>
@@ -208,6 +222,39 @@ describe("the dashboard", () => {
       calls.filter((call) => call === "GET /api/v1/nodes/1/facts?sets=interfaces"),
     ).toHaveLength(1);
     expect(calls).not.toContain("GET /api/v1/nodes/1");
+  });
+
+  it("shows loading, not empty or zero states, before the dashboard summary arrives", async () => {
+    const { socket, ws } = openTestSocket();
+    const Router = createAppRouter(memoryHistory("/"));
+    render(() => (
+      <QueryClientProvider client={new QueryClient()}>
+        <SignedInProviders socket={socket}>
+          <Router />
+        </SignedInProviders>
+      </QueryClientProvider>
+    ));
+    sendFleet(ws, fleet);
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(1), applied: [] });
+    await waitFor(() =>
+      expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["dashboard"]) }),
+    );
+
+    const top = await screen.findByRole("region", { name: "Top clients" });
+    expect(within(top).getByRole("status")).toHaveTextContent("Reading the busiest clients…");
+    expect(top).not.toHaveTextContent("No client is moving traffic right now.");
+    const experience = screen.getByRole("region", { name: "Wi-Fi experience" });
+    expect(within(experience).getByRole("status")).toHaveTextContent(
+      "Reading the Wi-Fi experience…",
+    );
+    expect(experience).not.toHaveTextContent("No Wi-Fi clients are online.");
+    const health = screen.getByRole("region", { name: "Network health" });
+    const clients = within(health).getByRole("link", { name: /Clients online/ });
+    expect(clients).toHaveTextContent("Reading the clients…");
+    expect(clients).not.toHaveTextContent(/Clients online0/);
+    const wifi = within(health).getByRole("link", { name: /Wi-Fi experience/ });
+    expect(wifi).toHaveTextContent("Reading the clients…");
+    expect(wifi).not.toHaveTextContent("No Wi-Fi clients");
   });
 
   it("updates the client cards from dashboard deltas", async () => {
@@ -386,7 +433,9 @@ describe("the dashboard", () => {
     expect(setup).toHaveAttribute("href", "/setup");
     const adopt = screen.getByRole("link", { name: "Adopt an existing network" });
     expect(adopt).toHaveAttribute("href", "/devices?adopt=1");
-    expect(screen.getByText("Welcome to uniwrt")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Welcome to uniwrt" }),
+    ).toBeInTheDocument();
   });
 
   it("leads admins to the setup wizard while no apply has reached the gateway", async () => {
@@ -444,6 +493,20 @@ describe("the Get started checklist", () => {
     expect(step("Manage your devices: to do")).toHaveTextContent("0 of 2 managed");
     expect(step("Get notified: to do")).toBeInTheDocument();
     expect(within(card).getByRole("progressbar")).toHaveAttribute("aria-valuemax", "6");
+  });
+
+  it("shows a compact error and retry when the checklist cannot read its data", async () => {
+    backupsFailure = 1;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await renderDashboard(fleet, undefined, client);
+    const card = await screen.findByRole("region", { name: "Get started" });
+    expect(await within(card).findByRole("alert")).toHaveTextContent(
+      "The checklist could not be read",
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByRole("listitem", { name: "Adopt your access points: done" }),
+    ).toBeInTheDocument();
   });
 
   it("hides once dismissed, and stays hidden in this browser", async () => {

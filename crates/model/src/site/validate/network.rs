@@ -10,7 +10,7 @@ use uniwrt_core::Ipv4Net;
 use super::{Issues, names};
 use crate::site::{
     SiteConfig,
-    gateway::WanProto,
+    gateway::{BackupProto, WanProto},
     network::{Ipv4Config, Ipv6Clients, Ipv6Mode, Network, Purpose},
 };
 
@@ -44,11 +44,54 @@ pub(super) fn addressing(config: &SiteConfig, issues: &mut Issues) {
 /// prefix.
 pub(super) const RESERVED_IDS: [&str; 6] = ["loopback", "wan", "wan6", "wan_6", "wanb", "bat0"];
 
+/// Whether a network id is one render or the controller reserves: its own interface names, the
+/// `uw_` prefix and a backup line's `wanl<digits>` ([`ApLine`](super::lines::ApLine)).
+pub fn is_reserved_id(id: &str) -> bool {
+    RESERVED_IDS.contains(&id) || id.starts_with("uw_") || is_line_interface(id)
+}
+
 /// Whether a network id is a backup line's gateway interface (`wanl1`, `wanl2`, …; D-169).
 fn is_line_interface(id: &str) -> bool {
     id.strip_prefix("wanl").is_some_and(|digits| {
         !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
     })
+}
+
+/// The WAN's static subnet, if it has one.
+pub(super) fn wan_subnet(config: &SiteConfig) -> Option<Ipv4Net> {
+    match &config.wan.proto {
+        WanProto::Static { address, .. } => Some(address.trunc()),
+        _ => None,
+    }
+}
+
+/// The backup line's static subnet, if it has one.
+pub(super) fn failover_subnet(config: &SiteConfig) -> Option<Ipv4Net> {
+    match &config.wan.failover.as_ref()?.proto {
+        BackupProto::Static { address, .. } => Some(address.trunc()),
+        BackupProto::Dhcp => None,
+    }
+}
+
+/// Each backup line's static uplink subnet, by line id.
+pub(super) fn line_subnets(config: &SiteConfig) -> impl Iterator<Item = (u8, Ipv4Net)> + '_ {
+    config
+        .wan
+        .lines
+        .iter()
+        .filter_map(|line| match &line.proto {
+            BackupProto::Static { address, .. } => Some((line.id, address.trunc())),
+            BackupProto::Dhcp => None,
+        })
+}
+
+/// The VPN tunnel's subnet, if the server is configured.
+pub(super) fn tunnel_subnet(config: &SiteConfig) -> Option<Ipv4Net> {
+    config
+        .vpn
+        .wireguard
+        .as_ref()
+        .map(|wireguard| wireguard.address.trunc())
 }
 
 pub(super) fn networks(config: &SiteConfig, issues: &mut Issues) {
@@ -79,10 +122,7 @@ pub(super) fn networks(config: &SiteConfig, issues: &mut Issues) {
                 ),
             );
         }
-        if RESERVED_IDS.contains(&network.id.as_str())
-            || network.id.starts_with("uw_")
-            || is_line_interface(&network.id)
-        {
+        if is_reserved_id(&network.id) {
             issues.error(
                 &at,
                 format!(
@@ -135,6 +175,49 @@ pub(super) fn networks(config: &SiteConfig, issues: &mut Issues) {
     }
 }
 
+/// Checks a subnet against the site's other static subnets: the WAN, the backup line, the
+/// lines' static uplinks, the VPN tunnel and the transit.
+fn overlaps_other_subnets(config: &SiteConfig, subnet: Ipv4Net, path: &str, issues: &mut Issues) {
+    if let Some(other) = wan_subnet(config)
+        && overlap(subnet, other)
+    {
+        issues.error(path, format!("The subnet overlaps the WAN's {other}"));
+    }
+    if let Some(other) = failover_subnet(config)
+        && overlap(subnet, other)
+    {
+        issues.error(
+            path,
+            format!("The subnet overlaps the backup line's {other}"),
+        );
+    }
+    for (id, other) in line_subnets(config) {
+        if overlap(subnet, other) {
+            issues.error(
+                path,
+                format!("The subnet overlaps backup line {id}'s {other}"),
+            );
+        }
+    }
+    if let Some(other) = tunnel_subnet(config)
+        && overlap(subnet, other)
+    {
+        issues.error(
+            path,
+            format!("The subnet overlaps the VPN tunnel's {other}"),
+        );
+    }
+    if overlap(subnet, config.wan.transit) {
+        issues.error(
+            path,
+            format!(
+                "The subnet overlaps the backup lines' transit {}",
+                config.wan.transit
+            ),
+        );
+    }
+}
+
 fn ipv4_config(config: &SiteConfig, at: &str, ipv4: &Ipv4Config, issues: &mut Issues) {
     let path = format!("{at}/ipv4/address");
     let subnet = ipv4.address.trunc();
@@ -161,11 +244,7 @@ fn ipv4_config(config: &SiteConfig, at: &str, ipv4: &Ipv4Config, issues: &mut Is
             "The subnet overlaps CGNAT space (100.64.0.0/10) that ISPs use",
         );
     }
-    if let WanProto::Static { address, .. } = &config.wan.proto
-        && overlap(subnet, address.trunc())
-    {
-        issues.error(&path, "The subnet overlaps the WAN's");
-    }
+    overlaps_other_subnets(config, subnet, &path, issues);
     if overlap(subnet, FACTORY) {
         issues.warn(
             &path,

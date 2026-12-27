@@ -35,17 +35,33 @@ export function mergeEvents(
   if (unique.every((event) => compareEvents(event, first) <= 0)) {
     // A fold of the newest event may still be among them.
     const byId = new Map(unique.map((event) => [event.id, event]));
-    const replaced = current.map((event) => byId.get(event.id) ?? event);
-    if (replaced.every((event, i) => event === current[i])) {
-      return [...unique.sort(compareEvents), ...current];
+    const next = new Array<EventRecord>(current.length);
+    let changed = false;
+    for (let i = 0; i < current.length; i++) {
+      const event = current[i] as EventRecord;
+      const update = byId.get(event.id);
+      if (update) {
+        byId.delete(event.id);
+        next[i] = update;
+        if (update !== event) changed = true;
+      } else {
+        next[i] = event;
+      }
     }
-    const rest = unique.filter((event) => !current.some((known) => known.id === event.id));
-    return [...rest.sort(compareEvents), ...replaced];
+    if (byId.size === 0) return changed ? next : (current as EventRecord[]);
+    const fresh = [...byId.values()].sort(compareEvents);
+    return [...fresh, ...next];
   }
   const knownIds = new Set(current.map((event) => event.id));
   if (unique.every((event) => knownIds.has(event.id))) {
     const byId = new Map(unique.map((event) => [event.id, event]));
-    return current.map((event) => byId.get(event.id) ?? event);
+    let changed = false;
+    const next = current.map((event) => {
+      const update = byId.get(event.id) ?? event;
+      if (update !== event) changed = true;
+      return update;
+    });
+    return changed ? next : (current as EventRecord[]);
   }
   const byId = new Map(current.map((event) => [event.id, event]));
   for (const event of unique) byId.set(event.id, event);
@@ -83,6 +99,9 @@ interface Session {
   /** The newest event shown before a reconnect, to tell whether the new page overlaps it. */
   reconnectNewest: EventRecord | undefined;
   snapshots: number;
+  /** Live arrivals during a reconnect read, replayed after the page merges. */
+  pending: EventRecord[] | undefined;
+  refreshing: boolean;
 }
 
 /** The events `query` finds, live while its range is, for as long as the caller lives. */
@@ -116,6 +135,10 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
       return;
     }
     if (incoming.length === 0) return;
+    if (s.pending !== undefined) {
+      s.pending.push(...incoming);
+      return;
+    }
     patch(s, (st) => {
       const merged = mergeEvents(st.events, incoming);
       if (merged.length <= MAX_EVENTS) return { events: merged };
@@ -127,14 +150,22 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
 
   /** Reads the newest page: the first time, or again after a reconnect (which may miss some). */
   const read = async (s: Session, again: boolean) => {
+    if (again) {
+      if (s.refreshing) return;
+      s.refreshing = true;
+      s.pending = [];
+    }
     try {
       const page = await api.events.page(filterOf(s), null, PAGE, s.controller.signal);
-      if (session !== s) return;
+      if (session !== s || s.controller.signal.aborted) return;
       if (again) {
         // Like the logs tail: a reconnect can miss more than the snapshot carries. When the
         // oldest event on the new page is still newer than the newest shown before the
         // reconnect, there is a gap: replace what is shown rather than silently leaving the
-        // missing events out.
+        // missing events out. Live arrivals buffered during the read are replayed after it, so
+        // the older page never overwrites or drops them.
+        const pending = s.pending ?? [];
+        s.pending = undefined;
         const newest = s.reconnectNewest ?? current()?.events[0];
         s.reconnectNewest = undefined;
         const oldest = page.events.at(-1);
@@ -151,6 +182,7 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
         } else {
           arrive(s, page.events);
         }
+        if (pending.length > 0) arrive(s, pending);
         return;
       }
       const early = s.early ?? [];
@@ -163,6 +195,15 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
       arrive(s, early);
     } catch {
       if (!again) patch(s, () => ({ status: "failed" }));
+    } finally {
+      if (again) {
+        const pending = s.pending;
+        s.pending = undefined;
+        s.refreshing = false;
+        if (session === s && !s.controller.signal.aborted && pending && pending.length > 0) {
+          arrive(s, pending);
+        }
+      }
     }
   };
 
@@ -178,6 +219,8 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
         early: [],
         reconnectNewest: undefined,
         snapshots: 0,
+        pending: undefined,
+        refreshing: false,
       };
       session = s;
       const onMessage = (message: ServerMessage) => {

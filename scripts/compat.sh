@@ -13,6 +13,14 @@
 # release's output and logs (default: a temporary directory, removed unless a check fails).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+repo=robertzas/uniwrt
+
+# FILE TAG: checks the release asset's provenance attestation from this repository's CI on main.
+verify_attestation() {
+  gh attestation verify "$1" --repo "$repo" \
+    --signer-workflow "$repo/.github/workflows/ci.yml" --source-ref refs/heads/main >/dev/null ||
+    { echo "compat.sh: $2: ${1##*/} has no valid release provenance attestation" >&2; return 1; }
+}
 
 versions() {
   local previous major
@@ -40,6 +48,8 @@ check() {
     echo "compat.sh: $tag: uniwrt-$version-$target.tar.gz isn't in SHA256SUMS" >&2
     return 1
   fi
+  verify_attestation "$out/release/uniwrt-$version-$target.tar.gz" "$tag"
+  verify_attestation "$out/release/SHA256SUMS" "$tag"
   tar -xzf "$out/release/uniwrt-$version-$target.tar.gz" -C "$out/release"
   if git cat-file -e "$tag:scripts/compat/write.sh" 2>/dev/null; then
     mkdir -p "$out/scripts"

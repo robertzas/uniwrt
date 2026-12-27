@@ -8,11 +8,11 @@ use uniwrt_core::{Ipv4Net, Ipv6Net, NodeId};
 use super::{
     SCHEMA_VERSION, SecretRef, SiteConfig,
     diff::{ChangeOp, diff},
-    gateway::{DhcpClient, WanIpv6, WanProto},
+    gateway::{BackupLink, BackupProto, DhcpClient, Failover, WanIpv6, WanProto},
     migrate::{SchemaError, upgrade},
     network::Purpose,
     validate::{Severity, has_errors, validate},
-    wireless::{Channel, WlanSecurity},
+    wireless::{BandPolicy, Channel, WlanSecurity},
 };
 use crate::wifi::{Band, ChannelWidth};
 
@@ -281,6 +281,22 @@ fn secret_refs_name_configuration_secrets_only() {
     assert!(SecretRef::new("config/0123456789ABCDEF0123456789abcdef").is_none());
     assert!(SecretRef::new("config/0123").is_none());
     assert!(SecretRef::new("controller/ssh_key").is_none());
+    let ok: SecretRef =
+        serde_json::from_value(json!("config/0123456789abcdef0123456789abcdef")).unwrap();
+    assert_eq!(
+        ok,
+        SecretRef::numbered(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef)
+    );
+    for bad in ["config/0123", "controller/ssh_key", "config/ABCDEF"] {
+        assert!(
+            serde_json::from_value::<SecretRef>(json!(bad)).is_err(),
+            "{bad}"
+        );
+        assert!(SecretRef::try_from(bad).is_err(), "{bad}");
+    }
+    let mut value = serde_json::to_value(sample()).unwrap();
+    value["wlans"][0]["passphrase"] = json!("config/nothex");
+    assert!(serde_json::from_value::<SiteConfig>(value).is_err());
 }
 
 #[test]
@@ -707,6 +723,204 @@ fn wireless_rules() {
     let issues =
         issues_after(|c| c.wlans[1].nodes = super::wireless::NodeScope::Only(vec![NodeId::new(9)]));
     assert!(has(&issues, "wlans/things/nodes", Severity::Warning));
+}
+
+#[test]
+fn radio_channels_and_widths_must_form_a_legal_block() {
+    // Each alone fits the band, but 2.4 GHz has only its non-overlapping 20 MHz channels.
+    let issues = issues_after(|c| {
+        let policy = &mut c.radio.bands[0];
+        policy.channel = Channel::Fixed(6);
+        policy.width = ChannelWidth::Mhz40;
+    });
+    assert!(
+        has(&issues, "radio/bands/2.4 GHz/width", Severity::Error),
+        "{issues:?}"
+    );
+    // 5 GHz channel 32 is a valid number but starts no standard block.
+    let issues = issues_after(|c| {
+        let policy = &mut c.radio.bands[1];
+        policy.channel = Channel::Fixed(32);
+        policy.width = ChannelWidth::Mhz20;
+    });
+    assert!(
+        has(&issues, "radio/bands/5 GHz/width", Severity::Error),
+        "{issues:?}"
+    );
+    // 6 GHz 320 MHz has only its two layouts: 229 fits no block.
+    let issues = issues_after(|c| {
+        c.radio.bands.push(BandPolicy {
+            band: Band::G6,
+            channel: Channel::Fixed(229),
+            width: ChannelWidth::Mhz320,
+            tx_power: super::wireless::TxPower::Auto,
+        });
+    });
+    assert!(
+        has(&issues, "radio/bands/6 GHz/width", Severity::Error),
+        "{issues:?}"
+    );
+    // Legal combinations pass.
+    let issues = issues_after(|c| {
+        let two = &mut c.radio.bands[0];
+        two.channel = Channel::Fixed(11);
+        two.width = ChannelWidth::Mhz20;
+        let five = &mut c.radio.bands[1];
+        five.channel = Channel::Fixed(36);
+        five.width = ChannelWidth::Mhz80;
+    });
+    assert!(
+        !issues
+            .iter()
+            .any(|(path, severity)| path.starts_with("radio/bands") && *severity == Severity::Error),
+        "{issues:?}"
+    );
+    // The RF plan is checked the same way.
+    let issues = issues_after(|c| {
+        c.radio.plan.radios.push(super::wireless::PlannedRadio {
+            node: NodeId::new(1),
+            radio: "radio0".to_owned(),
+            band: Band::G2,
+            channel: 6,
+            width: ChannelWidth::Mhz40,
+            tx_power: super::wireless::TxPower::Auto,
+        });
+    });
+    assert!(
+        has(&issues, "radio/plan/radios/0/width", Severity::Error),
+        "{issues:?}"
+    );
+}
+
+fn error_paths(edit: impl FnOnce(&mut SiteConfig)) -> Vec<String> {
+    let mut config = upgrade(fixture(SCHEMA_VERSION)).unwrap();
+    edit(&mut config);
+    validate(&config, &adopted())
+        .into_iter()
+        .filter(|issue| issue.severity == Severity::Error)
+        .map(|issue| issue.path)
+        .collect()
+}
+
+fn static_proto(ip: &str, gateway: &str) -> BackupProto {
+    BackupProto::Static {
+        address: ip.parse().unwrap(),
+        gateway: gateway.parse().unwrap(),
+        dns: vec![],
+    }
+}
+
+fn backup_failover(ip: &str) -> Failover {
+    Failover {
+        link: BackupLink::Usb {
+            device: "usb0".to_owned(),
+        },
+        proto: static_proto(ip, "192.0.2.1"),
+    }
+}
+
+#[test]
+fn failover_and_lines_do_not_overlap_other_subnets() {
+    // The backup line's static subnet against a network.
+    let paths = error_paths(|c| {
+        c.wan.failover = Some(Failover {
+            link: BackupLink::Usb {
+                device: "usb0".to_owned(),
+            },
+            proto: static_proto("10.0.0.10/24", "10.0.0.1"),
+        });
+    });
+    assert!(
+        paths.contains(&"wan/failover/proto/address".to_owned()),
+        "{paths:?}"
+    );
+    assert!(
+        paths.contains(&"networks/lan/ipv4/address".to_owned()),
+        "{paths:?}"
+    );
+    // A line's static uplink against a network.
+    let paths = error_paths(|c| {
+        c.wan.lines[0].proto = static_proto("10.0.30.10/24", "10.0.30.1");
+    });
+    assert!(
+        paths.contains(&"wan/lines/1/proto/address".to_owned()),
+        "{paths:?}"
+    );
+    // Against the failover line and the tunnel.
+    let paths = error_paths(|c| {
+        c.wan.failover = Some(backup_failover("10.0.20.10/24"));
+        c.wan.lines[0].proto = static_proto("10.0.20.20/24", "10.0.20.1");
+    });
+    assert!(
+        paths.contains(&"wan/failover/proto/address".to_owned())
+            && paths.contains(&"wan/lines/1/proto/address".to_owned()),
+        "{paths:?}"
+    );
+    let paths = error_paths(|c| {
+        c.wan.lines[0].proto = static_proto("10.0.250.10/24", "10.0.250.1");
+    });
+    assert!(
+        paths.contains(&"vpn/wireguard/address".to_owned())
+            && paths.contains(&"wan/lines/1/proto/address".to_owned()),
+        "{paths:?}"
+    );
+    let paths = error_paths(|c| {
+        c.wan.failover = Some(Failover {
+            link: BackupLink::Usb {
+                device: "usb0".to_owned(),
+            },
+            proto: static_proto("10.0.250.10/24", "10.0.250.1"),
+        });
+    });
+    assert!(
+        paths.contains(&"vpn/wireguard/address".to_owned())
+            && paths.contains(&"wan/failover/proto/address".to_owned()),
+        "{paths:?}"
+    );
+    // Two lines' static uplinks against each other.
+    let paths = error_paths(|c| {
+        c.wan.lines[0].proto = static_proto("192.0.2.10/24", "192.0.2.1");
+        let mut second = c.wan.lines[0].clone();
+        second.id = 2;
+        second.node = NodeId::new(1);
+        second.vlan = 4092;
+        second.proto = static_proto("192.0.2.20/24", "192.0.2.1");
+        c.wan.lines.push(second);
+    });
+    assert!(
+        paths.contains(&"wan/lines/2/proto/address".to_owned()),
+        "{paths:?}"
+    );
+}
+
+#[test]
+fn transit_and_tunnel_are_pairwise_checked() {
+    // Against the transit, from both sides.
+    let paths = error_paths(|c| {
+        c.wan.failover = Some(Failover {
+            link: BackupLink::Usb {
+                device: "usb0".to_owned(),
+            },
+            proto: static_proto("172.31.255.10/24", "172.31.255.1"),
+        });
+    });
+    assert!(
+        paths.contains(&"wan/transit".to_owned())
+            && paths.contains(&"wan/failover/proto/address".to_owned()),
+        "{paths:?}"
+    );
+    let paths = error_paths(|c| {
+        c.wan.lines[0].proto = static_proto("172.31.255.10/24", "172.31.255.1");
+    });
+    assert!(paths.contains(&"wan/transit".to_owned()), "{paths:?}");
+    let paths = error_paths(|c| {
+        c.wan.transit = c.vpn.wireguard.as_ref().unwrap().address.trunc();
+    });
+    assert!(
+        paths.contains(&"vpn/wireguard/address".to_owned())
+            && paths.contains(&"wan/transit".to_owned()),
+        "{paths:?}"
+    );
 }
 
 #[test]

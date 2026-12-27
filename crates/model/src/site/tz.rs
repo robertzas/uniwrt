@@ -17,6 +17,41 @@ pub fn posix(zone: &str) -> Option<&'static str> {
         .map(|(_, tz)| tz)
 }
 
+/// The IANA zone with a POSIX TZ string, the reverse of [`posix`]: `GMT0` and `UTC0` map to
+/// `UTC`, common zones to their usual city, else the first table entry with that string.
+pub fn iana(posix_str: &str) -> Option<&'static str> {
+    if matches!(posix_str, "UTC0" | "GMT0") {
+        return Some("UTC");
+    }
+    for zone in [
+        "Europe/Berlin",
+        "Europe/London",
+        "Europe/Paris",
+        "Europe/Madrid",
+        "America/New_York",
+        "America/Chicago",
+        "America/Denver",
+        "America/Los_Angeles",
+        "America/Sao_Paulo",
+        "Asia/Tokyo",
+        "Asia/Shanghai",
+        "Asia/Kolkata",
+        "Asia/Singapore",
+        "Australia/Sydney",
+        "Pacific/Auckland",
+        "Africa/Johannesburg",
+    ] {
+        if posix(zone) == Some(posix_str) {
+            return Some(zone);
+        }
+    }
+    TABLE
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .find_map(|line| line.split_once('\t').filter(|(_, tz)| *tz == posix_str))
+        .map(|(zone, _)| zone)
+}
+
 /// The standard time's offset from UTC of a POSIX TZ string, in seconds east (`CET-1CEST,…`
 /// is 3600, `EST5EDT,…` is -18000); `None` when it doesn't parse. [`local`] knows daylight
 /// saving time too.
@@ -212,8 +247,8 @@ mod tests {
     use uniwrt_core::Timestamp;
 
     use super::{
-        Local, TABLE, Weekday, daily_window, days_from_civil, local, posix, standard_offset_s,
-        version,
+        Local, TABLE, Weekday, daily_window, days_from_civil, iana, local, posix,
+        standard_offset_s, version,
     };
 
     #[test]
@@ -373,6 +408,25 @@ mod tests {
         assert_eq!(posix("Mars/Olympus"), None);
         assert_eq!(posix(""), None);
         assert!(version().len() >= 5, "{}", version());
+    }
+
+    #[test]
+    fn a_posix_string_maps_back_to_an_iana_zone() {
+        assert_eq!(iana("CET-1CEST,M3.5.0,M10.5.0/3"), Some("Europe/Berlin"));
+        assert_eq!(iana("EST5EDT,M3.2.0,M11.1.0"), Some("America/New_York"));
+        assert_eq!(iana("MST7MDT,M3.2.0,M11.1.0"), Some("America/Denver"));
+        assert_eq!(iana("UTC0"), Some("UTC"));
+        assert_eq!(iana("GMT0"), Some("UTC"));
+        assert_eq!(iana("bad"), None);
+        for line in TABLE.lines().filter(|line| !line.starts_with('#')) {
+            let (zone, tz) = line.split_once('\t').unwrap();
+            let found = iana(tz).unwrap_or_else(|| panic!("{zone}: {tz}"));
+            if tz == "GMT0" {
+                assert_eq!(found, "UTC");
+            } else {
+                assert_eq!(posix(found), Some(tz), "{zone}: {tz} -> {found}");
+            }
+        }
     }
 
     #[test]

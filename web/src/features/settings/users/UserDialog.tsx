@@ -7,7 +7,7 @@ import { api, errorText } from "../../../lib/api";
 import { MIN_PASSWORD_CHARS, newPasswordError } from "../../../lib/session";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
-import { Dialog, DialogFooter } from "../../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../../ui/Dialog";
 import { focusFirstInvalid } from "../../../ui/FormField";
 import { RequestError } from "../../../ui/JobOutcome";
 import { RadioCards } from "../../../ui/RadioCards";
@@ -34,6 +34,11 @@ export function UserDialog(props: {
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal<string>();
   const [passwordError, setPasswordError] = createSignal<string>();
+  const initialRole = untrack(() => props.user?.role ?? "viewer");
+  const dirty = () =>
+    role() !== initialRole || password() !== "" || (props.user === undefined && username() !== "");
+  const canClose = () =>
+    confirmDiscard({ busy: pending(), dirty: dirty(), message: t.dialog.discard });
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
@@ -81,6 +86,7 @@ export function UserDialog(props: {
       onOpenChange={(open) => {
         if (!open) props.onClose();
       }}
+      confirmClose={canClose}
       title={props.user ? t.dialog.editTitle(props.user.username) : t.dialog.addTitle}
       description={props.user ? t.dialog.editDescription : t.dialog.addDescription}
     >
@@ -132,7 +138,14 @@ export function UserDialog(props: {
           />
         </Show>
         <DialogFooter class="pt-2">
-          <Button variant="ghost" type="button" onClick={() => props.onClose()}>
+          <Button
+            variant="ghost"
+            type="button"
+            onClick={() => {
+              if (canClose()) props.onClose();
+            }}
+            disabled={pending()}
+          >
             {t.dialog.cancel}
           </Button>
           <Button variant="primary" type="submit" disabled={pending()}>

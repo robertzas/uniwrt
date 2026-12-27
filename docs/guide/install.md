@@ -6,7 +6,7 @@ It runs on any Linux host with an x86_64, x86 (i686), arm32 (armv7) or arm64 CPU
 
 ## Run the container
 
-The image is `ghcr.io/robertzas/uniwrt`. It has tags for each release (`X.Y.Z` and `X.Y`), plus `latest`. It holds the program alone, with no shell or other tools. It runs as user and group 65532, needs no extra capabilities and works with a read-only root filesystem (`--read-only`). Everything it keeps goes into `/data`.
+The image is `ghcr.io/robertzas/uniwrt`. It has tags for each release (`X.Y.Z` and `X.Y`, and `X` from 1.0 for the compatibility promise), each release's short-commit tag (`sha-<7>`), and `latest`. It holds the program alone, with no shell or other tools. It runs as user and group 65532, needs no extra capabilities and works with a read-only root filesystem (`--read-only`). Everything it keeps goes into `/data`.
 
 ### With host networking (recommended)
 
@@ -132,7 +132,7 @@ The controller can also run on the gateway it manages, installed from uniwrt's s
 - an arm64, armv7 (with hardware floating point) or x86_64 CPU,
 - at least 256 MB of RAM, and about 100 MB free for the program and its data.
 
-The install refuses a gateway that falls short. To install anyway, run `touch /var/run/uniwrt/force` first.
+The install refuses a gateway that falls short. To install anyway, create the marker first as root: `mkdir -p /var/run/uniwrt && touch /var/run/uniwrt/force`.
 
 ### Add the feed and install
 
@@ -171,7 +171,7 @@ The key signs the feed's index, and the index holds each package's hash, so the 
 
 The controller starts as soon as it is installed and at every boot. Open `https://<gateway>:8443` and [create the admin account](#create-the-admin-account). Its log is in the system log: `logread -e uniwrt`.
 
-Its settings are in `/etc/config/uniwrt`: the data directory (`/opt/uniwrt`), the listen addresses of the [ports](#ports), the log level, self-upgrade and extra names for its certificate. After a change, run `uci commit uniwrt && /etc/init.d/uniwrt reload`. Your changes survive an upgrade of the package.
+Its settings are in `/etc/config/uniwrt`: the data directory (`/opt/uniwrt`), the listen addresses of the [ports](#ports), the log level, self-upgrade, extra names for its certificate, and UCI options for retention limits, the backup directory and the feed-mirror budget (see [Settings reference](#settings-reference)). After a change, run `uci commit uniwrt && /etc/init.d/uniwrt reload`. Your changes survive an upgrade of the package. The same retention/size overrides (and `UNIWRT_BACKUP_DIR`, `UNIWRT_FEEDS_BUDGET_BYTES` or `UNIWRT_MASTER_KEY_FILE`) can be put in an optional root-owned `/etc/default/uniwrt` (one `NAME=value` per line, kept by sysupgrade); the UCI options take precedence over that file, and after editing the file restart the service (`/etc/init.d/uniwrt restart`).
 
 - **Upgrade:** the controller updates itself from the **Updates** page, as anywhere else (see [Updates](updates.md)), or the package manager does: `apk upgrade uniwrt`, or `opkg update && opkg upgrade uniwrt`. The feed holds the last three releases. Whichever is newer runs: a package as new as the release the controller installed replaces it. To leave upgrades to the package manager, set `option self_upgrade 'off'`; a release the controller installed before keeps running until the package catches up.
 - **Room:** a self-update needs about 80 MB free in `/opt/uniwrt` (the download, the new binary and a copy of the database, plus 16 MB to spare). With less, the install stops before it changes anything and says how much is missing: free some room, or point `data_dir` at a USB disk (copy `/opt/uniwrt` there first, with the controller stopped).
@@ -268,7 +268,7 @@ If the file is missing on a start, a new key is created only while nothing is st
 Once an admin sets a backup passphrase, the controller backs itself up every night into `<data dir>/backups` and keeps the newest 7. Each file (`uniwrt-backup-….tar.gz.age`) is encrypted with the passphrase and holds the database and the master key, so it alone restores everything. Set the passphrase, take, download and restore backups under [Settings, Backups](settings.md#backups).
 
 - To copy each backup off the host (to a NAS mount, say), add another volume and set `UNIWRT_BACKUP_DIR`, for example `-v /mnt/nas/uniwrt:/backups -e UNIWRT_BACKUP_DIR=/backups`. The last 7 are kept there too.
-- To restore from the command line, run `uniwrt restore FILE` with the same data directory, then start the controller: the next start puts the backup in place. The passphrase comes from `UNIWRT_BACKUP_PASSPHRASE` or is asked for. With Docker, while the controller is stopped:
+- To restore from the command line, run `uniwrt restore FILE` with the same data directory and master-key setting (`--master-key-file` / `UNIWRT_MASTER_KEY_FILE` or `UNIWRT_MASTER_KEY` when the controller uses one; otherwise `<data dir>/master.key`), then start the controller: the next start puts the backup in place. The passphrase comes from `UNIWRT_BACKUP_PASSPHRASE` or is asked for. With Docker, while the controller is stopped:
 
 ```sh
 docker run --rm -i -v uniwrt-data:/data -v "$PWD":/in:ro \
@@ -320,7 +320,7 @@ Every flag of `uniwrt serve` has an environment variable. Lists are comma-separa
 | `--demo-clients` | `UNIWRT_DEMO_CLIENTS` | 30 | Clients in the demo (0 to 10,000; 12 with `--demo-factory`). |
 | `--demo-factory` | `UNIWRT_DEMO_FACTORY` | off | The demo as a brand-new network. |
 
-`UNIWRT_BACKUP_PASSPHRASE` gives `uniwrt restore` its passphrase. `TOKIO_WORKER_THREADS` overrides the number of worker threads (one per core, at most 4).
+`UNIWRT_FEEDS_BUDGET_BYTES` sets the package mirror's cache budget (3 GiB by default). When running the binary or container, `UNIWRT_DB_CHECK` chooses the startup database check (`quick` by default, `full`, or `off`). `UNIWRT_BACKUP_PASSPHRASE` gives `uniwrt restore` its passphrase. `TOKIO_WORKER_THREADS` overrides the number of worker threads (one per core, at most 4).
 
 On a small gateway (such as a 128 MB OpenWrt router), keep less history with, for example:
 
@@ -331,7 +331,24 @@ UNIWRT_METRICS_RAW_HOURS=24 UNIWRT_METRICS_MINUTE_DAYS=7 UNIWRT_METRICS_HOUR_DAY
 UNIWRT_CLIENT_RETENTION_DAYS=14 ./uniwrt serve --data-dir /opt/uniwrt
 ```
 
-The controller watches its data directory's free space every minute and raises a **storage running out** event and alert below 10 % or 100 MiB free.
+With Docker, pass the same values as `-e NAME=value`. On the OpenWrt gateway package, uncomment the matching options in `/etc/config/uniwrt` (`log_retention_days`, `log_max_bytes`, `event_retention_days`, `event_max_events`, `metrics_raw_hours`, `metrics_minute_days`, `metrics_hour_days`, `client_retention_days`, `backup_dir`, `feeds_budget_bytes`) and run `uci commit uniwrt && /etc/init.d/uniwrt reload`, or put `UNIWRT_*` variables in an optional `/etc/default/uniwrt` (one `NAME=value` per line; UCI options take precedence) and restart the service (`/etc/init.d/uniwrt restart`). For example, with `/etc/default/uniwrt`:
+
+```sh
+cat >/etc/default/uniwrt <<'EOF'
+UNIWRT_LOG_RETENTION_DAYS=3
+UNIWRT_LOG_MAX_BYTES=256MiB
+UNIWRT_EVENT_RETENTION_DAYS=14
+UNIWRT_EVENT_MAX_EVENTS=50000
+UNIWRT_METRICS_RAW_HOURS=24
+UNIWRT_METRICS_MINUTE_DAYS=7
+UNIWRT_METRICS_HOUR_DAYS=90
+UNIWRT_CLIENT_RETENTION_DAYS=14
+EOF
+chmod 600 /etc/default/uniwrt
+/etc/init.d/uniwrt restart
+```
+
+The controller watches its data directory's free space every minute and, when less than 100 MiB or less than 10 % of the filesystem is free, raises an event, **The controller is running out of disk space**, and the built-in **Controller storage nearly full** alert. It records **The controller has disk space again** when space returns.
 
 ### Commands
 
@@ -339,6 +356,7 @@ The controller watches its data directory's free space every minute and raises a
 - `uniwrt healthcheck` exits 0 when the controller answers its health check and reports itself ready (`ready` not false, `status` `ok`); degraded storage, a failing store probe or a dead background task makes it exit 1. The image's Docker health check runs it.
 - `uniwrt version` prints the version and build (`--json` for scripts).
 - `uniwrt restore FILE` stages a controller backup for the next start.
+- `uniwrt reset-admin [USERNAME]` gives the admin (the only one, or the one named) a random password, prints it once and ends their sessions. Run it on the controller's host beside a running controller (`docker exec uniwrt /uniwrt reset-admin`); it opens the database without a restart and does nothing if `--data-dir` (`UNIWRT_DATA_DIR`) doesn't hold one.
 
 ## Try the demo
 

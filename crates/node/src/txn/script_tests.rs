@@ -43,6 +43,24 @@ impl Root {
     }
 
     fn run_with_env(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+        self.command(args, env).output().unwrap()
+    }
+
+    fn run_input(&self, args: &[&str], input: &[u8]) -> Output {
+        use std::io::Write as _;
+        use std::process::Stdio;
+        let mut child = self
+            .command(args, &[])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    fn command(&self, args: &[&str], env: &[(&str, &str)]) -> Process {
         let root = self.dir.path();
         let text = SCRIPT
             .replace("/etc/uniwrt", &format!("{}/etc/uniwrt", root.display()))
@@ -102,7 +120,7 @@ impl Root {
         for (key, value) in env {
             command.env(key, value);
         }
-        command.output().unwrap()
+        command
     }
 
     fn path(&self, relative: &str) -> PathBuf {
@@ -224,6 +242,69 @@ fn a_bounce_that_cannot_write_its_journal_does_not_touch_the_ports() {
     let log = root.log();
     assert!(log.contains("ip link set uwa down"), "{log}");
     assert!(log.contains("ip link set uwa up"), "{log}");
+}
+
+#[test]
+fn an_oversized_put_leaves_no_partial_package() {
+    let root = Root::new();
+    root.write("var/run/uniwrt/txn/t1/config/keep", "x");
+    fs::remove_file(root.path("var/run/uniwrt/txn/t1/config/keep")).unwrap();
+    let big = vec![b'x'; 1024 * 1024 + 10];
+    let failed = root.run_input(&["put", "t1", "system"], &big);
+    assert_failed(&failed);
+    assert!(
+        String::from_utf8_lossy(&failed.stdout).contains("too_large"),
+        "{}",
+        String::from_utf8_lossy(&failed.stdout)
+    );
+    assert!(!root.path("var/run/uniwrt/txn/t1/config/system").exists());
+    assert_eq!(
+        fs::read_dir(root.path("var/run/uniwrt/txn/t1/config"))
+            .unwrap()
+            .count(),
+        0,
+        "no partial or temporary file stays"
+    );
+    let ok = root.run_input(&["put", "t1", "system"], b"config system\n");
+    assert!(
+        ok.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&ok.stdout),
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert_eq!(
+        root.read("var/run/uniwrt/txn/t1/config/system"),
+        "config system\n"
+    );
+}
+
+#[test]
+fn a_confirm_that_cannot_write_its_outcome_keeps_the_transaction_for_boot() {
+    let root = Root::new();
+    root.write("etc/uniwrt/journal/j5/state", "applied\n");
+    root.write("etc/uniwrt/journal/current", "j5\n");
+    // A directory where the outcome is written fails it, as full flash would.
+    fs::create_dir_all(root.path("etc/uniwrt/journal/last.tmp")).unwrap();
+    let failed = root.run(&["confirm", "j5"]);
+    assert_failed(&failed);
+    assert_eq!(root.read("etc/uniwrt/journal/j5/state"), "confirmed\n");
+    assert_eq!(root.read("etc/uniwrt/journal/current"), "j5\n");
+    assert!(!root.path("etc/uniwrt/journal/last").exists());
+
+    // At boot the confirmed transaction is finished once the flash works again.
+    fs::remove_dir_all(root.path("etc/uniwrt/journal/last.tmp")).unwrap();
+    let boot = root.run(&["boot"]);
+    assert!(
+        boot.status.success(),
+        "{}",
+        String::from_utf8_lossy(&boot.stderr)
+    );
+    assert!(!root.path("etc/uniwrt/journal/current").exists());
+    assert!(
+        root.read("etc/uniwrt/journal/last")
+            .contains("\"outcome\":\"confirmed\"")
+    );
+    assert!(!root.path("etc/uniwrt/journal/j5").exists());
 }
 
 #[test]

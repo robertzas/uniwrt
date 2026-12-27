@@ -2,7 +2,8 @@
 //! node's host key for the user to confirm, and `POST /api/v1/adopt` starts adopting the node
 //! with that key, answering 202 with the job, which `GET /api/v1/jobs/{id}` and the WS hub's
 //! `jobs` topic follow. `POST /api/v1/adopt/batch` adopts several with one password
-//! ([`batch`]). Adopting needs an admin ([`adopter`], D-146); probing is open to every role.
+//! ([`batch`]). Every adoption route is for admins: the roles layer refuses viewers the probe and
+//! batch routes, and the handlers check [`adopter`] (D-146).
 
 use axum::{
     Json,

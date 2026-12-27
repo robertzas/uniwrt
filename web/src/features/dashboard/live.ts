@@ -1,5 +1,5 @@
 /** The dashboard's live client summary (the `dashboard` topic) and the names it labels events with. */
-import { createStore } from "solid-js";
+import { createStore, onCleanup } from "solid-js";
 import type { DashboardClientName } from "../../api/gen/DashboardClientName";
 import type { DashboardSummary } from "../../api/gen/DashboardSummary";
 import type { ServerMessage } from "../../api/gen/ServerMessage";
@@ -29,22 +29,39 @@ export function applyDashboard(state: DashboardState, message: ServerMessage): b
   return true;
 }
 
-const shared = new WeakMap<Live, DashboardState>();
+interface SharedDashboard {
+  state: DashboardState;
+  consumers: number;
+  unsubscribe: () => void;
+}
 
-/** The dashboard summary, live, shared per session; subscribes to `dashboard` once. */
+const shared = new WeakMap<Live, SharedDashboard>();
+
+/**
+ * The dashboard summary, live, shared per session while any calling component lives; the
+ * `dashboard` topic is released when the last consumer unmounts.
+ */
 export function createDashboardView(live: Live): DashboardState {
-  let state = shared.get(live);
-  if (!state) {
+  let entry = shared.get(live);
+  if (!entry) {
     const [view, setView] = createStore<DashboardState>({ summary: null, names: [], ready: false });
-    live.socket.subscribe("dashboard", (message) => {
+    const unsubscribe = live.socket.subscribe("dashboard", (message) => {
       let applied = true;
       setView((draft) => {
         applied = applyDashboard(draft, message);
       });
       if (!applied) live.socket.resync("dashboard");
     });
-    state = view;
-    shared.set(live, state);
+    entry = { state: view, consumers: 0, unsubscribe };
+    shared.set(live, entry);
   }
-  return state;
+  const owned = entry;
+  owned.consumers += 1;
+  onCleanup(() => {
+    owned.consumers -= 1;
+    if (owned.consumers > 0) return;
+    owned.unsubscribe();
+    if (shared.get(live) === owned) shared.delete(live);
+  });
+  return owned.state;
 }

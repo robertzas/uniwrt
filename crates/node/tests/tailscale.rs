@@ -85,11 +85,14 @@ out.keyed = answer({ action: "login", prefs: prefs, auth_key: "tskey-auth-good1"
 out.running = answer({ action: "login", prefs: prefs });
 out.down = answer({ action: "down" });
 out.leaked = length(fs.glob(key + ".*") ?? []);
-// Stale keys (an old fixed name, or one whose owner process is gone) go; cleanup keeps live ones.
+// Stale keys (an old fixed name, one whose owner pid is gone, or one whose pid was reused by a
+// non-agent process such as this test) go; cleanup keeps live agents' keys.
 fs.writefile(key + ".999999999.1", "stale");
 fs.writefile(key + ".stale", "stale");
+fs.writefile(key + "." + fs.readlink("/proc/self") + ".1", "stale");
 cleanup();
 out.cleaned = fs.access(key + ".999999999.1") != true && fs.access(key + ".stale") != true;
+out.cleaned_reused_pid = fs.access(key + "." + fs.readlink("/proc/self") + ".1") != true;
 out.calls = split(trim(fs.readfile(dir + "/calls")), "\n");
 print(sprintf("%J\n", out));
 "#;
@@ -139,6 +142,7 @@ async fn the_op_drives_the_cli_with_the_prefs_and_keeps_the_key_out_of_argv() {
     assert_eq!(out["key_gone"], true);
     assert_eq!(out["leaked"], 0);
     assert_eq!(out["cleaned"], true);
+    assert_eq!(out["cleaned_reused_pid"], true);
     let url = json!("https://login.tailscale.com/a/test1");
     assert_eq!(
         out["login"],

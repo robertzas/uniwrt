@@ -229,7 +229,7 @@ async fn setup_checks_the_username_and_the_password() {
     let res = h
         .send(post("/v1/auth/setup", Some(json!({ "username": "admin" }))))
         .await;
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(json(h.send(get("/v1/auth")).await).await["setup"], "open");
 }
 

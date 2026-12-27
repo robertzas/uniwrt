@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import type { UseQueryResult } from "@tanstack/solid-query";
 import { RefreshCw, Search } from "lucide";
 import { Show } from "solid-js";
-import type { Client } from "../../../api/gen/Client";
+import type { ClientSummary } from "../../../api/gen/ClientSummary";
 import { errorText } from "../../../lib/api";
 import { clientName } from "../../../lib/clients";
 import { formatTime, NONE } from "../../../lib/format";
@@ -104,7 +104,7 @@ export function TableView<D>(props: {
 }
 
 /** A client's name linking to its page, or a dash. */
-export function ClientLink(props: { client: Client | undefined }) {
+export function ClientLink(props: { client: ClientSummary | undefined }) {
   return (
     <Show when={props.client} fallback={<span class="text-fg-subtle">{NONE}</span>}>
       {(client) => (

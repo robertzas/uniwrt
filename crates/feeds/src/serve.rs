@@ -90,12 +90,19 @@ impl Mirror {
         if new {
             let _ = state::save(&inner.root, &inner.state()).await;
         }
-        fetch_package(inner, &planned.feed, entry)
-            .await
-            .map_err(ServeError::Unavailable)?;
-        crate::cache::enforce(inner, Some(&dest)).await;
-        let served = open(&dest).await?;
+        // Keep the fetched file from another request's eviction until this one has opened it.
+        inner.protect(&dest);
+        let opened = async {
+            fetch_package(inner, &planned.feed, entry)
+                .await
+                .map_err(ServeError::Unavailable)?;
+            open(&dest).await
+        }
+        .await;
+        inner.unprotect(&dest);
+        let served = opened?;
         inner.touch(&dest);
+        crate::cache::enforce(inner, Some(&dest)).await;
         Ok(served)
     }
 }

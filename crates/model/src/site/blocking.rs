@@ -184,13 +184,14 @@ pub fn catalog_list(id: &str) -> Option<&'static CatalogList> {
 /// (`confdir '<dir>,*.conf'`). The controller pushes [`BLOCKLIST_FILE`] there, then
 /// [`BLOCKLIST_CONF`], which loads it: a `servers-file` that dnsmasq reads again on SIGHUP.
 /// Until the first push the directory holds nothing and dnsmasq starts unfiltered (a missing
-/// `servers-file` would keep it from starting).
-pub const CONF_DIR: &str = "/tmp/dnsmasq.uniwrt.d";
+/// `servers-file` would keep it from starting). It lives under the root-owned `/var/run/uniwrt`
+/// tree rather than directly in world-writable `/tmp` (the node's `/var/run` is in RAM too).
+pub const CONF_DIR: &str = "/var/run/uniwrt/dnsmasq.d";
 /// The compiled list in [`CONF_DIR`]: a header line, then `server=/<domain>/` (blocked) and
 /// `server=/<domain>/#` (allowed under a blocked parent) lines.
-pub const BLOCKLIST_FILE: &str = "/tmp/dnsmasq.uniwrt.d/blocklist.servers";
+pub const BLOCKLIST_FILE: &str = "/var/run/uniwrt/dnsmasq.d/blocklist.servers";
 /// The conf file in [`CONF_DIR`] that names [`BLOCKLIST_FILE`] as dnsmasq's `servers-file`.
-pub const BLOCKLIST_CONF: &str = "/tmp/dnsmasq.uniwrt.d/blocklist.conf";
+pub const BLOCKLIST_CONF: &str = "/var/run/uniwrt/dnsmasq.d/blocklist.conf";
 /// The port of the unfiltered dnsmasq instance the bypassed clients' DNS is redirected to.
 pub const UNFILTERED_PORT: u16 = 5354;
 /// The dnsmasq sections' names while a bypass is rendered: the main instance must be named

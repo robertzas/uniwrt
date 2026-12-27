@@ -3,7 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { createMemo } from "solid-js";
 import type { Names } from "../../lib/alerts";
 import { api, errorText } from "../../lib/api";
-import { createClientsView } from "../../lib/clientList";
+import { createClientSummariesView } from "../../lib/clientSummaries";
 import { clientName } from "../../lib/clients";
 import type { Live } from "../../lib/live";
 import * as strings from "../../lib/strings";
@@ -29,7 +29,7 @@ export const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minut
 
 /** Devices by their names and clients by theirs, live, while the calling component lives. */
 export function createNames(live: Live): Names {
-  const clients = createClientsView(live);
+  const clients = createClientSummariesView(live);
   const nodes = createMemo(() => new Map(live.fleet.nodes.map((n) => [n.id, n.name])));
   const macs = createMemo(() => new Map(clients.clients.map((c) => [c.mac, clientName(c)])));
   return { node: (id) => nodes().get(id), client: (mac) => macs().get(mac) };

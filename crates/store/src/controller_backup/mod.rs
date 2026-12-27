@@ -29,7 +29,9 @@ use uniwrt_model::controller_backup::{
     BackupManifest, BackupOutcome, ControllerBackup, KEEP, PASSPHRASE_SECRET,
 };
 
-pub use stage::{Staged, Staging, unpack};
+pub use stage::{
+    HostKeySource, Staged, Staging, UNPACK_ALLOWANCE, UNPACK_RATIO, unpack, unpacked_bound,
+};
 
 use crate::{
     Error, MasterKey, Result, SettingsRepo as _, Store, Vault, VaultRepo as _,

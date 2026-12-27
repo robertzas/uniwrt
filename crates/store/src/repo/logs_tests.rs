@@ -455,6 +455,42 @@ async fn the_histogram_uses_its_covering_index_at_scale() {
 }
 
 #[tokio::test]
+async fn the_histogram_handles_extreme_ranges_without_overflowing() {
+    let (_dir, store, _clock) = open().await;
+    store
+        .record_logs(vec![log(Some(GW), 1, Severity::Info, "p", "x")])
+        .await
+        .unwrap();
+    let min = Timestamp::from_unix_ms(i64::MIN);
+    let max = Timestamp::from_unix_ms(i64::MAX);
+    // A span of 1 ms buckets would need more buckets than allowed, not an overflow or OOM.
+    let err = store
+        .log_histogram(LogFilter::default(), min, max, Duration::from_secs(1))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::TooManyBuckets { .. }), "{err:?}");
+    // One enormous step covers the whole i64 range in one bucket, computed in i128.
+    let buckets = store
+        .log_histogram(
+            LogFilter::default(),
+            min,
+            max,
+            Duration::from_millis(u64::MAX),
+        )
+        .await
+        .unwrap();
+    assert_eq!(buckets.len(), 1);
+    assert_eq!(buckets[0].counts.iter().sum::<u32>(), 1);
+    assert_eq!(
+        store
+            .log_histogram(LogFilter::default(), at(6), at(0), Duration::from_secs(1))
+            .await
+            .unwrap(),
+        Vec::new()
+    );
+}
+
+#[tokio::test]
 async fn pruning_takes_at_most_one_batch() {
     let (_dir, store, _clock) = open().await;
     let batch = usize::try_from(super::PRUNE_BATCH).unwrap();

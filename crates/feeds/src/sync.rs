@@ -88,9 +88,11 @@ async fn run(
         .iter()
         .flat_map(|set| set.feeds.iter().map(Feed::mirror_path))
         .collect();
-    let kept = tokio::task::spawn_blocking(move || sweep(&root, &keep, &planned, started))
-        .await
-        .map_err(|err| Error::Storage(err.to_string()))?;
+    let (kept, removed) =
+        tokio::task::spawn_blocking(move || sweep(&root, &keep, &planned, started))
+            .await
+            .map_err(|err| Error::Storage(err.to_string()))?;
+    inner.forget_access(&removed);
     inner.set_kept(kept);
     crate::cache::enforce(inner, None).await;
     inner.set_reports(reports);
@@ -351,18 +353,19 @@ pub(crate) async fn fetch_package(inner: &Inner, feed: &Feed, entry: &Entry) -> 
 
 /// Deletes every file under `root` that isn't in `keep` (but the mirror's own and files
 /// written since `started`, which serving may just have fetched), then empty directories;
-/// returns what is kept of each planned feed.
+/// returns what is kept of each planned feed and the paths removed.
 fn sweep(
     root: &Path,
     keep: &HashSet<PathBuf>,
     planned: &[String],
     started: SystemTime,
-) -> HashMap<String, Kept> {
+) -> (HashMap<String, Kept>, Vec<PathBuf>) {
     let dirs: HashMap<PathBuf, String> = planned
         .iter()
         .map(|path| (state::feed_dir(root, path), path.clone()))
         .collect();
     let mut kept: HashMap<String, Kept> = HashMap::new();
+    let mut removed = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     let mut seen_dirs = Vec::new();
     while let Some(dir) = stack.pop() {
@@ -401,6 +404,8 @@ fn sweep(
             }
             if let Err(err) = std::fs::remove_file(&path) {
                 tracing::warn!("the feed mirror can't remove {}: {err}", path.display());
+            } else {
+                removed.push(path);
             }
         }
     }
@@ -409,5 +414,5 @@ fn sweep(
     for dir in seen_dirs {
         let _ = std::fs::remove_dir(&dir);
     }
-    kept
+    (kept, removed)
 }

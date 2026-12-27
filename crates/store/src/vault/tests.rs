@@ -7,8 +7,8 @@ use zeroize::Zeroizing;
 
 use super::{ALG, PLAIN, Vault};
 use crate::{
-    ApplyRepo as _, DriftRepo as _, Error, MasterKey, NodeRepo as _, RevisionRepo as _, Store,
-    VaultRepo as _, testing,
+    ApplyRepo as _, BackupRepo as _, DriftRepo as _, Error, MasterKey, NodeRepo as _,
+    RevisionRepo as _, Store, VaultRepo as _, testing,
 };
 
 /// The rows as stored: name, alg and value.
@@ -300,6 +300,174 @@ async fn a_wrong_master_key_is_refused_and_changes_nothing() {
         "{err:?}"
     );
     assert_eq!(rows(&store).await, before);
+}
+
+#[tokio::test]
+async fn legacy_plaintext_is_removed_from_wal_free_pages_and_snapshots() {
+    use std::sync::Arc;
+
+    use uniwrt_core::ManualClock;
+
+    const CONFIG_SECRET: &str = "legacy-configuration-secret-7f3a";
+    const VAULT_SECRET: &str = "legacy-vault-secret-91c2";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("uniwrt.db");
+    // A schema-0030 database with plaintext configuration and vault secrets.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let mut conn = conn;
+    crate::migrate::run_to(&mut conn, 30).unwrap();
+    conn.execute(
+        "INSERT INTO nodes (id, name, mac, board_name, host, port, role, mode, created_at, updated_at)
+         VALUES (1, 'gw', '02:00:00:00:00:01', 'x', '10.0.0.1', 22, 'gateway', 'observe', 0, 0)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO revisions (id, parent, kind, restored_from, author_id, author, message,
+                                created_at, schema, config, diff, changes)
+         VALUES (1, NULL, 'defaults', NULL, NULL, NULL, 'x', 0, 1, '{}', '[]', 0)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO node_config (node_id, package, sha256, text, revision_id, confirmed_at)
+         VALUES (1, 'wireless', 'sha', ?1, 1, 0)",
+        params![CONFIG_SECRET],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO vault (name, alg, value, created_at, updated_at)
+         VALUES ('legacy', ?1, ?2, 0, 0)",
+        params![PLAIN, VAULT_SECRET.as_bytes()],
+    )
+    .unwrap();
+    drop(conn);
+
+    // Opening migrates and takes the pre-0031 snapshot (still holding the plaintext).
+    let clock = Arc::new(ManualClock::new(testing::START));
+    let store = Store::open(&path, clock).await.unwrap();
+    let snaps = crate::migrate::snapshot_dir(&path);
+    let snapshots: Vec<_> = std::fs::read_dir(&snaps)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_ne!(snapshots.len(), 0);
+    assert!(snapshots.iter().any(|snapshot| {
+        std::fs::read(snapshot)
+            .unwrap()
+            .windows(CONFIG_SECRET.len())
+            .any(|w| w == CONFIG_SECRET.as_bytes())
+    }));
+
+    let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        vault.secret("legacy").await.unwrap().as_deref(),
+        Some(&VAULT_SECRET.as_bytes().to_vec())
+    );
+    // While the store is still open (before close checkpoints anything), neither the file, the
+    // WAL nor a kept snapshot may hold the legacy plaintext.
+    let snapshots_left: Vec<_> = std::fs::read_dir(&snaps).unwrap().collect();
+    assert!(snapshots_left.is_empty(), "{snapshots_left:?}");
+    for name in ["uniwrt.db", "uniwrt.db-wal", "uniwrt.db-shm"] {
+        let file = dir.path().join(name);
+        if let Ok(bytes) = std::fs::read(&file) {
+            for secret in [CONFIG_SECRET, VAULT_SECRET] {
+                assert!(
+                    !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
+                    "{name} still contains a legacy plaintext secret"
+                );
+            }
+        }
+    }
+    assert!(rows(&store).await.iter().all(|(_, alg, _)| alg == ALG));
+    store.close().await;
+}
+
+#[tokio::test]
+async fn a_pending_plaintext_cleanup_flag_is_finished_on_reopen() {
+    use std::sync::Arc;
+
+    use uniwrt_core::ManualClock;
+
+    const SECRET: &str = "legacy-snapshot-secret-5c1e";
+    let (dir, store, _) = testing::open().await;
+    let path = dir.path().join("test.db");
+    let snaps = crate::migrate::snapshot_dir(&path);
+    std::fs::create_dir_all(&snaps).unwrap();
+    let snapshot = snaps.join("test.db.v30.1.db");
+    std::fs::write(&snapshot, SECRET).unwrap();
+    // Simulate a crash after the reseal commit, before the vacuum and snapshot cleanup ran.
+    store
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at)
+                 VALUES ('store/plaintext_cleanup', 'true', 0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    store.close().await;
+
+    let reopened = Store::open(&path, Arc::new(ManualClock::new(testing::START)))
+        .await
+        .unwrap();
+    assert!(!snapshot.exists());
+    let flag: bool = reopened
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM settings WHERE key = 'store/plaintext_cleanup')",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert!(!flag);
+    reopened.close().await;
+}
+
+#[tokio::test]
+async fn a_node_backup_counts_as_a_sealed_secret() {
+    use uniwrt_model::{inventory::BackupReason, node::NewNode, node::NodeRole};
+
+    let (_dir, store, _) = testing::open().await;
+    let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+        .await
+        .unwrap();
+    assert!(!store.has_sealed_secrets().await.unwrap());
+    let node = store
+        .create_node(NewNode {
+            name: "ap".to_owned(),
+            mac: uniwrt_core::MacAddr::new([2, 0, 0, 0, 0, 0x33]),
+            board_name: "x".to_owned(),
+            host: "10.0.0.2".to_owned(),
+            port: 22,
+            role: NodeRole::Ap,
+        })
+        .await
+        .unwrap();
+    let backup = vault
+        .seal_backup(
+            BackupReason::Manual,
+            testing::START,
+            b"sealed tarball",
+            None,
+        )
+        .unwrap();
+    let crate::Kept::New(id) = store.keep_backup(node.id, backup).await.unwrap() else {
+        panic!("a new backup");
+    };
+    assert!(store.has_sealed_secrets().await.unwrap());
+    let new_key = MasterKey::generate().unwrap();
+    let vault = vault.rekey(&new_key).await.unwrap();
+    let (_, tarball) = vault.open_backup(id).await.unwrap().unwrap();
+    assert_eq!(tarball.as_slice(), b"sealed tarball");
+    Vault::open(&store, &new_key).await.unwrap();
+    store.close().await;
 }
 
 #[tokio::test]

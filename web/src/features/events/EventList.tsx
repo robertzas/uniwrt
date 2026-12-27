@@ -44,6 +44,7 @@ export function EventList(props: {
   const [scroller, setScroller] = createSignal<HTMLDivElement>();
   const [virtualItems, setVirtualItems] = createSignal<VirtualItem[]>([]);
   const [total, setTotal] = createSignal(0);
+  let scrollElement: HTMLDivElement | undefined;
   let keys: readonly string[] = untrack(() => items().map((item) => item.key));
   const sync = (instance: Virtualizer<HTMLDivElement, Element>) => {
     setVirtualItems(instance.getVirtualItems());
@@ -51,7 +52,7 @@ export function EventList(props: {
   };
   const virtualizer = new Virtualizer<HTMLDivElement, Element>({
     count: keys.length,
-    getScrollElement: () => scroller() ?? null,
+    getScrollElement: () => scrollElement ?? null,
     estimateSize: () => 52,
     getItemKey: (index) => keys[index] ?? index,
     overscan: 12,
@@ -61,11 +62,15 @@ export function EventList(props: {
     onChange: sync,
   });
   createEffect(scroller, (element) => {
+    scrollElement = element;
     if (!element) return;
     const cleanup = virtualizer._didMount();
     virtualizer._willUpdate();
     sync(virtualizer);
-    return cleanup;
+    return () => {
+      scrollElement = undefined;
+      cleanup?.();
+    };
   });
   createEffect(
     () => items().map((item) => item.key),
@@ -91,15 +96,16 @@ export function EventList(props: {
       >
         <For each={virtualItems()} keyed={(item) => item.key}>
           {(item) => {
-            const current = () => items()[item().index];
+            const current = createMemo(() => items()[item().index]);
             return (
-              <Show when={current()}>
+              <Show when={current()} keyed>
                 {(row) => (
                   <Show
-                    when={row().day}
+                    when={row.day}
+                    keyed
                     fallback={
-                      <Show when={row().event}>
-                        {(event) => props.row(event(), (el) => virtualizer.measureElement(el))}
+                      <Show when={row.event} keyed>
+                        {(event) => props.row(event, (el) => virtualizer.measureElement(el))}
                       </Show>
                     }
                   >
@@ -108,7 +114,7 @@ export function EventList(props: {
                         ref={(el) => virtualizer.measureElement(el)}
                         class="list-none border-edge/60 border-b bg-surface/95 px-4 py-1.5 font-medium text-fg-subtle text-xs uppercase tracking-wide"
                       >
-                        <h2>{label()}</h2>
+                        <h2>{label}</h2>
                       </li>
                     )}
                   </Show>

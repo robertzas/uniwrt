@@ -7,6 +7,8 @@ export const palette = {
   groups: {
     navigate: "Go to",
     devices: "Devices",
+    network: "Network",
+    controller: "Controller",
     clients: "Clients",
     appearance: "Appearance",
     account: "Account",
@@ -21,7 +23,6 @@ export const palette = {
   addNetwork: "Add a network",
   speedTest: "Run a speed test",
   support: "Download the support bundle",
-  applyChanges: "Apply pending changes",
   results: (count: number) => `${count} ${count === 1 ? "result" : "results"}`,
   hint: { move: "to move", run: "to run", close: "to close" },
 } as const;

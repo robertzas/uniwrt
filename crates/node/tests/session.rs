@@ -225,6 +225,49 @@ async fn stdin_round_trips_concurrently_with_output_and_limits_hold() {
 }
 
 #[tokio::test]
+async fn a_timed_out_command_closes_its_channel_and_kills_the_remote_process() {
+    let (server, key) = server_with_key(1).await;
+    let session = connect(&server, &key).await;
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("pid");
+    let command = format!("echo $$ >'{}'; exec sleep 30", pidfile.display());
+    let request = ExecRequest::new(["sh", "-c", &command]).timeout(Duration::from_millis(300));
+    let err = session.exec(&request).await.unwrap_err();
+    assert!(matches!(err, Error::Timeout { .. }), "{err:?}");
+    let pid = std::fs::read_to_string(&pidfile).unwrap();
+    let pid = pid.trim().to_owned();
+    assert!(pid.parse::<u32>().is_ok(), "pid: {pid:?}");
+    let start = std::time::Instant::now();
+    while std::path::Path::new(&format!("/proc/{pid}")).exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "process {pid} lingers"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The session survives.
+    let output = session.exec(&ExecRequest::new(["true"])).await.unwrap();
+    assert!(output.status.success());
+}
+
+#[tokio::test]
+async fn opening_a_channel_is_bounded_when_the_node_wedges() {
+    let (server, key) = server_with_key(1).await;
+    let session = connect(&server, &key).await;
+    server.stall_exec(true);
+    // Pause the clock after the handshake, so the 15 s bound passes at once.
+    tokio::time::pause();
+    let started = std::time::Instant::now();
+    let err = session.stream(&["sleep", "30"]).await.unwrap_err();
+    assert!(matches!(err, Error::Timeout { .. }), "{err:?}");
+    assert!(started.elapsed() < Duration::from_secs(1));
+    tokio::time::resume();
+    server.stall_exec(false);
+    let output = session.exec(&ExecRequest::new(["true"])).await.unwrap();
+    assert!(output.status.success());
+}
+
+#[tokio::test]
 async fn many_commands_share_one_connection() {
     let (server, key) = server_with_key(1).await;
     let session = connect(&server, &key).await;

@@ -137,7 +137,7 @@ fn plan_radio(
     managed: bool,
     radio: &RadioFacts,
 ) -> Option<PlanRadio> {
-    if radio.band == Band::G60 {
+    if radio.band == Band::G60 || !radio.up {
         return None;
     }
     let tweak = config.and_then(|c| c.radios.iter().find(|r| r.radio == radio.name));

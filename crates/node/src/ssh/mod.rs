@@ -84,6 +84,10 @@ impl fmt::Debug for Credential {
     }
 }
 
+/// How long a session takes to open a channel and start its command or shell, so a wedged
+/// node cannot hold up the agent's reconnect loop or a caller forever.
+const CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Connection settings (ARCHITECTURE.md, Node protocol).
 #[derive(Debug, Clone)]
 pub struct SshConfig {
@@ -227,7 +231,13 @@ impl Session {
             argv.first().map_or("", AsRef::as_ref),
             self.0.name
         );
-        channel::open(&self.0.handle, &self.0.name, command, what).await
+        let opened = channel::open(&self.0.handle, &self.0.name, command, what.clone());
+        tokio::time::timeout(CHANNEL_OPEN_TIMEOUT, opened)
+            .await
+            .map_err(|_| Error::Timeout {
+                what: format!("opening {what}"),
+                after: CHANNEL_OPEN_TIMEOUT,
+            })?
     }
 
     /// Starts root's login shell on a pseudo-terminal of `size` (`$TERM` is
@@ -235,7 +245,13 @@ impl Session {
     /// channel, which hangs the shell up.
     pub async fn terminal(&self, size: PtySize) -> Result<Terminal> {
         let what = format!("a terminal on {}", self.0.name);
-        channel::shell(&self.0.handle, &self.0.name, size, what).await
+        let opened = channel::shell(&self.0.handle, &self.0.name, size, what.clone());
+        tokio::time::timeout(CHANNEL_OPEN_TIMEOUT, opened)
+            .await
+            .map_err(|_| Error::Timeout {
+                what: format!("opening {what}"),
+                after: CHANNEL_OPEN_TIMEOUT,
+            })?
     }
 
     /// Writes `data` to the absolute `path` with permission bits `mode`. It goes to a temporary
@@ -292,13 +308,24 @@ impl fmt::Debug for Session {
 }
 
 /// Moves stdin into place with POSIX `sh`; the path, mode, expected length and SHA-256 are
-/// arguments, never syntax. Only a complete, verified temporary file is renamed over the
+/// arguments, never syntax. The temporary file is new (a noclobber open of a unique name beside
+/// the destination, not a symlink), and only a complete, verified one is renamed over the
 /// destination; a partial transfer (cancelled or timed-out exec sees EOF on stdin) fails the
 /// checks and leaves both the destination and no temporary file behind.
-const UPLOAD: &str = r#"tmp="$1.uniwrt-tmp"
+const UPLOAD: &str = r#"set -C
+umask 077
+tmp=
+n=0
+while [ "$n" -lt 100 ]; do
+  candidate="$1.uniwrt-tmp.$$.$n"
+  ( : >"$candidate" ) 2>/dev/null && { tmp=$candidate; break; }
+  n=$((n + 1))
+done
+[ -n "$tmp" ] || { echo "cannot create a temporary file" >&2; exit 1; }
+set +C
 trap 'rm -f "$tmp"' 0
 trap 'exit 1' 1 2 15
-umask 077
+[ ! -L "$tmp" ] || { echo "temporary file is a symlink" >&2; exit 1; }
 cat >"$tmp" || exit 1
 [ "$(wc -c <"$tmp" | tr -d ' ')" = "$3" ] || { echo "upload incomplete" >&2; exit 1; }
 [ "$(sha256sum <"$tmp" | cut -d' ' -f1)" = "$4" ] || { echo "upload checksum mismatch" >&2; exit 1; }
@@ -433,6 +460,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("file");
         fs::write(&dest, b"old").unwrap();
+        // A stale file at the old fixed temporary name is left alone.
+        let legacy = dir.path().join("file.uniwrt-tmp");
+        fs::write(&legacy, b"keep").unwrap();
         let data = b"hello";
         let sha = crate::bundle::sha256_hex(data);
         let run = |input: &[u8], len: &str, sha: &str| {
@@ -448,15 +478,53 @@ mod tests {
         };
         assert!(!run(b"he", "5", &sha).success());
         assert_eq!(fs::read(&dest).unwrap(), b"old");
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(fs::read(&legacy).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
         assert!(!run(data, "5", &"0".repeat(64)).success());
         assert_eq!(fs::read(&dest).unwrap(), b"old");
         assert!(run(data, "5", &sha).success());
         assert_eq!(fs::read(&dest).unwrap(), data);
+        assert_eq!(fs::read(&legacy).unwrap(), b"keep");
         assert_eq!(
             fs::metadata(&dest).unwrap().permissions().mode() & 0o7777,
             0o600
         );
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    /// A symlink at the destination is replaced, not followed, and the new file is a regular file.
+    #[test]
+    fn an_upload_replaces_a_symlink_at_the_destination() {
+        use std::{fs, os::unix::fs::symlink};
+
+        use super::UPLOAD;
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        fs::write(&victim, b"untouched").unwrap();
+        let dest = dir.path().join("file");
+        symlink(&victim, &dest).unwrap();
+        let data = b"hello";
+        let sha = crate::bundle::sha256_hex(data);
+        let status = std::process::Command::new("sh")
+            .args(["-c", UPLOAD, "sh"])
+            .arg(dest.to_str().unwrap())
+            .args(["644", "5", &sha])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write as _;
+                child.stdin.take().unwrap().write_all(data)?;
+                child.wait()
+            })
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+        assert!(
+            !fs::symlink_metadata(&dest)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&dest).unwrap(), data);
     }
 }

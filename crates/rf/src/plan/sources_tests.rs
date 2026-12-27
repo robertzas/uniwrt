@@ -107,9 +107,9 @@ fn a_managed_radio_is_pinned_by_its_override_then_its_band() {
 #[test]
 fn a_radio_the_controller_may_not_change_is_pinned_to_what_it_runs() {
     // Node 1 observed; node 2 managed, but the site doesn't manage its Wi-Fi.
-    let site = site(&[]);
+    let unmanaged = site(&[]);
     let nodes = vec![(facts(1), NodeMode::Observe), (facts(2), NodeMode::Managed)];
-    let gathered = run(&site, &nodes);
+    let gathered = run(&unmanaged, &nodes);
     for radio in &gathered.radios {
         assert!(radio.observed);
         assert_eq!(radio.pin, Some(36));
@@ -121,7 +121,16 @@ fn a_radio_the_controller_may_not_change_is_pinned_to_what_it_runs() {
     // Down, it neither transmits nor can be changed: left out.
     let mut down = facts(1);
     down.radios[0].up = false;
-    let gathered = run(&site, &[(down, NodeMode::Observe)]);
+    let gathered = run(&unmanaged, &[(down, NodeMode::Observe)]);
+    assert_eq!(gathered.radios, Vec::new());
+
+    // The same holds for a managed radio: it can't be planned while down.
+    let mut three = facts(1);
+    for radio in &mut three.radios {
+        radio.up = false;
+    }
+    let managed_site = site(&[ONE]);
+    let gathered = run(&managed_site, &[(three, NodeMode::Managed)]);
     assert_eq!(gathered.radios, Vec::new());
 }
 

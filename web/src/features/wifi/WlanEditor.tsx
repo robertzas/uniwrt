@@ -7,7 +7,7 @@ import { ApiError, errorText } from "../../lib/api";
 import { saveSite, sortNetworks } from "../../lib/site";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
 import { FormField, focusFirstInvalid, SELECT } from "../../ui/FormField";
 import { focusOnMount } from "../../ui/focus";
 import { RequestError } from "../../ui/JobOutcome";
@@ -122,6 +122,13 @@ export function WlanEditor(props: {
     }
   };
 
+  const canClose = () =>
+    confirmDiscard({
+      busy: busy(),
+      dirty: saved() === undefined && dirty(),
+      message: t.discard,
+    });
+
   const save = () => {
     const { wlan, secrets, errors: found } = wlanOf(draft(), current(), others());
     if (!wlan) {
@@ -134,8 +141,10 @@ export function WlanEditor(props: {
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && !busy() && props.onClose()}
-      confirmClose={() => saved() !== undefined || !dirty() || window.confirm(t.discard)}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      confirmClose={canClose}
       title={isNew ? t.titleNew : t.title(props.wlan?.ssid ?? "")}
       size="lg"
     >
@@ -145,7 +154,13 @@ export function WlanEditor(props: {
           <div class="flex flex-col gap-4 px-5 pb-5">
             <SavedRevision revision={saved() ?? 0} />
             <DialogFooter>
-              <Button onClick={() => props.onClose()}>{t.close}</Button>
+              <Button
+                onClick={() => {
+                  if (canClose()) props.onClose();
+                }}
+              >
+                {t.close}
+              </Button>
             </DialogFooter>
           </div>
         }
@@ -404,7 +419,13 @@ export function WlanEditor(props: {
               </Button>
             </Show>
             <span class="flex-1" />
-            <Button variant="ghost" onClick={() => props.onClose()} disabled={busy()}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (canClose()) props.onClose();
+              }}
+              disabled={busy()}
+            >
               {t.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={busy()}>

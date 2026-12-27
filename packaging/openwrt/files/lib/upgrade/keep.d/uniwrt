@@ -9,6 +9,7 @@
 /etc/rc.d/S99uniwrt
 /etc/rc.d/K10uniwrt
 /etc/config/uniwrt
+/etc/default/uniwrt
 /lib/upgrade/keep.d/uniwrt
 /etc/apk/keys/uniwrt.pem
 /etc/apk/repositories.d/customfeeds.list

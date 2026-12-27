@@ -1,8 +1,9 @@
 import { createRoot, createStore, flush } from "solid-js";
 import { describe, expect, it } from "vitest";
+import type { Job } from "../api/gen/Job";
 import { adoptJob } from "../test/fixtures";
 import { openTestSocket } from "../test/providers";
-import { createClientsView } from "./clientList";
+import { type ClientsState, createClientsView } from "./clientList";
 import { addJobs, adoptionOf, applyJobs, createJobsView, type JobsState, sshTarget } from "./jobs";
 import { createLive } from "./live";
 
@@ -62,14 +63,25 @@ describe("jobs", () => {
     expect(state.byId[2]).toBeDefined();
   });
 
-  it("shares one jobs store and one clients store for the whole live session", async () => {
+  it("shares stores per session and releases the topics when the last consumer unmounts", async () => {
     const { socket, ws } = openTestSocket();
     const live = createLive(socket);
-    const [a, addA] = createJobsView(live);
-    const [b] = createJobsView(live);
+    let a!: JobsState;
+    let addA!: (jobs: readonly Job[]) => void;
+    let b!: JobsState;
+    let clientsA!: ClientsState;
+    let clientsB!: ClientsState;
+    const stopA = createRoot((dispose) => {
+      [a, addA] = createJobsView(live);
+      clientsA = createClientsView(live);
+      return dispose;
+    });
+    const stopB = createRoot((dispose) => {
+      [b] = createJobsView(live);
+      clientsB = createClientsView(live);
+      return dispose;
+    });
     expect(b).toBe(a);
-    const clientsA = createClientsView(live);
-    const clientsB = createClientsView(live);
     expect(clientsB).toBe(clientsA);
     ws.receive({ type: "jobs_snapshot", topic: "jobs", jobs: [adoptJob(1, "10.0.0.2", 2)] });
     ws.receive({ type: "clients_snapshot", topic: "clients", clients: [] });
@@ -85,6 +97,11 @@ describe("jobs", () => {
       { sub: [] },
       { sub: expect.arrayContaining(["fleet", "alerts", "config", "jobs", "clients"]) },
     ]);
+    // Unmounting one consumer keeps the shared topics; unmounting the last releases both.
+    stopA();
+    expect(ws.sent).toHaveLength(2);
+    stopB();
+    expect(ws.sent.at(-1)).toEqual({ sub: ["fleet", "alerts", "config"] });
     socket.close();
   });
 

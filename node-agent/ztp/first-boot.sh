@@ -20,9 +20,10 @@ TOKEN=''
 # Path D left the fetched script in /var/run (it holds the single-use token). Remove it as soon
 # as this script is running: the shell reads the script through its open descriptor, so the
 # rest still runs, and nothing stale (or readable by another user) stays in /var/run. On an
-# image's first boot there is no TOKEN and nothing to remove.
+# image's first boot there is no TOKEN and nothing to remove. The legacy fixed name is removed
+# too, in case an older one-liner left it behind.
 if [ -n "$TOKEN" ]; then
-	rm -f /var/run/uniwrt.sh
+	rm -f "$0" /var/run/uniwrt.sh
 fi
 
 # The controller's key, the only way in until adoption.
@@ -110,6 +111,18 @@ bridge_wan() {
 			for section in $(uci -q show network | sed -n 's/^network\.\([^.=]*\)=switch_vlan$/\1/p'); do
 				[ "$section" != "$wan_vlan" ] || continue
 				[ "$(uci -q get "network.$section.device")" = "$wan_switch" ] || continue
+				v=$(uci -q get "network.$section.vid")
+				[ -n "$v" ] || v=$(uci -q get "network.$section.vlan")
+				# Only the LAN switch_vlan(s): those whose CPU VLAN device is one of the
+				# bridge's ports (`eth0.1` for VLAN 1). Never move the WAN port into other
+				# VLANs such as a guest or IPTV network.
+				is_lan=''
+				for bp in $(uci -q get "network.$bridge.ports"); do
+					case $bp in
+					*.*) [ "${bp##*.}" = "$v" ] && is_lan=1 ;;
+					esac
+				done
+				[ -n "$is_lan" ] || continue
 				ports=$(uci -q get "network.$section.ports")
 				tag=t
 				for q in $ports; do
@@ -129,6 +142,22 @@ bridge_wan() {
 			uci -q delete network.wan6
 			return 0
 		fi
+		# Not a swconfig WAN VLAN: a DSA or other 802.1q device. Bridge the port it sits on
+		# (the `ifname` of its `config device`, else the part before the dot), never the
+		# dotted VLAN device itself.
+		for section in $(uci -q show network | sed -n 's/^network\.\([^.=]*\)=device$/\1/p'); do
+			[ "$(uci -q get "network.$section.name")" = "$wan" ] || continue
+			t=$(uci -q get "network.$section.type")
+			p=$(uci -q get "network.$section.ifname")
+			if [ -n "$p" ] && [ "$t" != bridge ]; then
+				wan=$p
+				break
+			fi
+		done
+		case $wan in
+		*.*) wan=${wan%.*} ;;
+		esac
+		[ -n "$wan" ] || return 0
 		;;
 	esac
 	uci add_list "network.$bridge.ports=$wan"
@@ -151,7 +180,10 @@ mac=$(printf '%s' "$mac" | tr -d ':' | tr 'A-F' 'a-f')
 if [ ${#mac} -eq 12 ]; then
 	uci set "system.@system[0].hostname=uniwrt-${mac#????????}"
 fi
+# The uci batch above and the edits below run under umask 077; restore the usual mode on the
+# configuration files so daemons that drop privileges can read them.
 uci commit
+chmod 0644 /etc/config/* 2>/dev/null || true
 
 # The call home. Root's alone: the file carries the one-liner's token on Path D.
 mkdir -p /etc/uniwrt

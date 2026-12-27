@@ -30,6 +30,23 @@ call() { # <interface> <add_device|remove_device> <port>
 	ubus call "network.interface.$1" "$2" "{\"name\":\"$3\"}"
 }
 
+# The monotonic seconds of /proc/uptime (unaffected by wall-clock steps).
+uptime_s() {
+	read -r up _ </proc/uptime
+	echo "${up%.*}"
+}
+
+# Writes a state line atomically: a reader never sees a truncated file, and a failed write keeps
+# the previous state.
+put_state() { # <port> <line>
+	tmp="$STATE/$1.tmp.$$"
+	if (umask 077 && printf '%s\n' "$2" >"$tmp") && mv -f "$tmp" "$STATE/$1"; then
+		return 0
+	fi
+	rm -f "$tmp"
+	return 1
+}
+
 give_back() { # <port> <interface>
 	call "$2" remove_device "$1"
 	ifup "$SEGMENT"
@@ -42,7 +59,8 @@ watch() { # <port> <interface>
 	while [ -f "$STATE/$1" ]; do
 		sleep "$POLL"
 		read -r mode until _ <"$STATE/$1" 2>/dev/null || break
-		if [ "$mode" = until ] && [ "$(date +%s)" -ge "$until" ]; then
+		case $until in '' | *[!0-9]*) until=0 ;; esac
+		if [ "$mode" = until ] && [ "$(uptime_s)" -ge "$until" ]; then
 			give_back "$1" "$2"
 			return
 		fi
@@ -79,7 +97,10 @@ lend)
 		echo busy
 		exit 0
 	fi
-	echo "until $(($(date +%s) + seconds)) $interface" >"$STATE/$port"
+	put_state "$port" "until $(($(uptime_s) + seconds)) $interface" || {
+		echo "cannot write $STATE/$port" >&2
+		exit 1
+	}
 	ifdown "$SEGMENT"
 	call "$interface" add_device "$port"
 	# 24.10's netifd takes the port it adds for absent until the kernel reports it again, and
@@ -115,7 +136,10 @@ keep)
 		echo "$port is not lent" >&2
 		exit 1
 	}
-	echo "kept 0 $interface" >"$STATE/$port"
+	put_state "$port" "kept 0 $interface" || {
+		echo "cannot write $STATE/$port" >&2
+		exit 1
+	}
 	echo kept
 	;;
 end)

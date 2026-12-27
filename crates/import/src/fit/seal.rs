@@ -7,16 +7,33 @@ use uniwrt_model::site::{
     SecretRef, SiteConfig,
     node::{RawSection, RawValue},
 };
-use uniwrt_render::{RENDERABLE, Rendered, Secrets, Target};
+use uniwrt_render::{Issue, RENDERABLE, Rendered, Secrets, Target};
 
 use crate::{Source, node_config};
 
-/// Seals the raw options that hold secrets (D-073): the site keeps them as references.
+/// Seals the raw options that hold secrets (D-073): the site keeps them as references. A
+/// secret-named list can't be sealed as one reference without losing its list shape, so the
+/// node is refused instead of keeping the values in plain text.
 pub(super) fn seal(
     raws: &mut [RawSection],
     secrets: &mut BTreeMap<SecretRef, String>,
     mint: &mut dyn FnMut() -> SecretRef,
-) {
+) -> Result<(), Issue> {
+    for (index, raw) in raws.iter().enumerate() {
+        for (name, value) in &raw.options {
+            if uniwrt_model::site::node::is_secret_option(name)
+                && matches!(value, RawValue::List(_))
+            {
+                return Err(Issue::new(
+                    format!("node/raw/{index}/options/{name}"),
+                    format!(
+                        "A secret option can't be a list: {}'s {name} holds secrets",
+                        raw.package
+                    ),
+                ));
+            }
+        }
+    }
     for (name, value) in raws.iter_mut().flat_map(|raw| raw.options.iter_mut()) {
         if let RawValue::Option(text) = value
             && uniwrt_model::site::node::is_secret_option(name)
@@ -26,6 +43,7 @@ pub(super) fn seal(
             *value = RawValue::Secret { secret };
         }
     }
+    Ok(())
 }
 
 /// The trial's secrets: the values found, and a stand-in for the controller's 802.11r keys,

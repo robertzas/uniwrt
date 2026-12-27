@@ -16,7 +16,7 @@ import * as services from "./collect/services.uc";
 import * as stations from "./collect/stations.uc";
 import * as system from "./collect/system.uc";
 import { BAD_REQUEST, FAILED } from "./proto.uc";
-import { budget_start, budget_left } from "./util.uc";
+import { budget_start, budget_stop, budget_left } from "./util.uc";
 
 const SETS = {
 	batman: batman.collect,
@@ -35,9 +35,10 @@ const SETS = {
 };
 
 // Collects the named sets: { sets: { name: data }, errors: { name: { code, msg } } }. Sets that
-// fail report an error each; the others are still collected. One request (or tick) gets a
-// cooperative time budget: each set caps its commands to what is left, and sets that cannot
-// start within it report an error instead of holding the event loop up further (D-036).
+// fail report an error each; the others are still collected. One request (or tick) gets a time
+// budget: each set caps its commands to what is left, and a set that cannot finish within it
+// reports an error instead of holding the event loop up further or returning partial data
+// (D-036).
 const BUDGET_MS = 5000;
 
 function run(names) {
@@ -54,12 +55,18 @@ function run(names) {
 			continue;
 		}
 		try {
-			result.sets[name] = set();
+			let value = set();
+			// A set that crossed the deadline may have skipped work: report it rather than
+			// replacing facts with a partial or empty result.
+			if (!budget_left())
+				die("the collect budget ran out");
+			result.sets[name] = value;
 		}
 		catch (e) {
 			result.errors[name] = { code: FAILED, msg: e.message };
 		}
 	}
+	budget_stop();
 	return result;
 }
 

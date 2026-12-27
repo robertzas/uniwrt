@@ -24,8 +24,18 @@ export function ScanHistoryDialog(props: {
   const [more, setMore] = createSignal(false);
   const [expanded, setExpanded] = createSignal<number>();
   const [scan, setScan] = createSignal<Scan>();
+  const [detailLoading, setDetailLoading] = createSignal(false);
   const [detailFailed, setDetailFailed] = createSignal<string>();
   let controller: AbortController | undefined;
+  let detailController: AbortController | undefined;
+  let detailRequest = 0;
+
+  const cancelDetail = () => {
+    detailRequest += 1;
+    detailController?.abort();
+    detailController = undefined;
+    setDetailLoading(false);
+  };
 
   const load = (before?: number) => {
     controller?.abort();
@@ -54,27 +64,47 @@ export function ScanHistoryDialog(props: {
   createEffect(
     () => props.open,
     (open) => {
+      cancelDetail();
       if (!open) return;
       setScans([]);
       setExpanded(undefined);
       setScan(undefined);
       setDetailFailed(undefined);
       load();
-      onCleanup(() => controller?.abort());
+      onCleanup(() => {
+        controller?.abort();
+        detailController?.abort();
+      });
     },
   );
 
   const toggle = (summary: ScanSummary) => {
     if (expanded() === summary.id) {
+      cancelDetail();
       setExpanded(undefined);
+      setScan(undefined);
+      setDetailFailed(undefined);
       return;
     }
+    cancelDetail();
+    const token = detailRequest;
+    const own = new AbortController();
+    detailController = own;
     setExpanded(summary.id);
     setScan(undefined);
     setDetailFailed(undefined);
-    api.rf.scanById(summary.id).then(
-      (found) => setScan(found),
-      (err: unknown) => setDetailFailed(errorText(err) ?? t.historyDetailFailed),
+    setDetailLoading(true);
+    api.rf.scanById(summary.id, own.signal).then(
+      (found) => {
+        if (token !== detailRequest || own.signal.aborted) return;
+        setScan(found);
+        setDetailLoading(false);
+      },
+      (err: unknown) => {
+        if (token !== detailRequest || own.signal.aborted) return;
+        setDetailFailed(errorText(err) ?? t.historyDetailFailed);
+        setDetailLoading(false);
+      },
     );
   };
 
@@ -129,10 +159,10 @@ export function ScanHistoryDialog(props: {
                       <Show when={detailFailed()}>
                         {(text) => <p class="text-crit-text text-xs">{text()}</p>}
                       </Show>
-                      <Show
-                        when={scan()}
-                        fallback={<p class="text-fg-subtle text-xs">{t.historyLoading}</p>}
-                      >
+                      <Show when={detailLoading()}>
+                        <p class="text-fg-subtle text-xs">{t.historyLoading}</p>
+                      </Show>
+                      <Show when={scan()}>
                         {(found) => (
                           <ul class="flex flex-col gap-1 text-xs">
                             <For each={found().bsss}>

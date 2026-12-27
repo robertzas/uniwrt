@@ -349,3 +349,74 @@ async fn pruning_respects_the_shorter_client_tier() {
         .unwrap();
     assert_eq!(avgs(&node_points), [6.0]);
 }
+
+#[tokio::test]
+async fn many_metrics_are_read_in_one_call_in_requested_order() {
+    let (_dir, store, _clock) = open().await;
+    let node = Entity::Node(NODE);
+    store
+        .record_metrics(vec![
+            sample(&node, Metric::Cpu, 0, 1.0),
+            sample(&node, Metric::Cpu, 15, 3.0),
+            sample(&node, Metric::Memory, 0, 40.0),
+        ])
+        .await
+        .unwrap();
+    let many = store
+        .metric_points_many(
+            &node,
+            &[Metric::Memory, Metric::Cpu, Metric::RxBps],
+            Resolution::Raw,
+            START,
+            at(60),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        many.iter().map(|(metric, _)| *metric).collect::<Vec<_>>(),
+        [Metric::Memory, Metric::Cpu, Metric::RxBps]
+    );
+    assert_eq!(avgs(&many[0].1), [40.0]);
+    assert_eq!(avgs(&many[1].1), [1.0, 3.0]);
+    assert_eq!(many[2].1.len(), 0);
+    // Matches the single-metric reads exactly, including finer-resolution tails.
+    let cpu = store
+        .metric_points(&node, Metric::Cpu, Resolution::Raw, START, at(60))
+        .await
+        .unwrap();
+    assert_eq!(many[1].1, cpu);
+}
+
+#[tokio::test]
+async fn a_clock_step_back_rewinds_the_rollup_watermark_and_keeps_late_windows() {
+    let (_dir, store, _clock) = open().await;
+    let node = Entity::Node(NODE);
+    // Two windows and a rollup through 02:00: the first hour's minute and hour are written.
+    store
+        .record_metrics(vec![
+            sample(&node, Metric::Cpu, 0, 10.0),
+            sample(&node, Metric::Cpu, 3_660, 20.0),
+        ])
+        .await
+        .unwrap();
+    store.roll_up_metrics(at(7_200), START).await.unwrap();
+    let before = store
+        .metric_points(&node, Metric::Cpu, Resolution::Minute, at(3_600), at(4_320))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&before), [20.0]);
+
+    // The clock steps back an hour; the watermark must not stay in the future.
+    store.roll_up_metrics(at(3_600), START).await.unwrap();
+    // A window arrives in the rewound hour, after the old watermark had already passed it.
+    store
+        .record_metrics(vec![sample(&node, Metric::Cpu, 3_660, 99.0)])
+        .await
+        .unwrap();
+    store.roll_up_metrics(at(3_720), START).await.unwrap();
+    let after = store
+        .metric_points(&node, Metric::Cpu, Resolution::Minute, at(3_600), at(4_320))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&after), [99.0]);
+}

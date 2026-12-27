@@ -9,7 +9,7 @@ import { formatDuration } from "../../lib/format";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
-import { Dialog } from "../../ui/Dialog";
+import { confirmDiscard, Dialog } from "../../ui/Dialog";
 import { FormField, SELECT } from "../../ui/FormField";
 import { Icon } from "../../ui/Icon";
 import { Segmented } from "../../ui/Segmented";
@@ -42,10 +42,13 @@ export function RuleEditor(props: {
 }) {
   const id = createUniqueId();
   // The dialog mounts per rule, so its draft starts from the rule it was opened for.
-  const [draft, setDraft] = createSignal<Draft>(untrack(() => draftOf(props.rule)));
+  const initial = untrack(() => draftOf(props.rule));
+  const [draft, setDraft] = createSignal<Draft>(initial);
   const [errors, setErrors] = createSignal<DraftErrors>({});
   const [failure, setFailure] = createSignal<string | undefined>();
   const [saving, setSaving] = createSignal(false);
+  const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
+  const canClose = () => confirmDiscard({ busy: saving(), dirty: dirty(), message: t.discard });
   const change = (next: Partial<Draft>) => setDraft((now) => ({ ...now, ...next }));
 
   const save = (event: SubmitEvent) => {
@@ -74,6 +77,7 @@ export function RuleEditor(props: {
       onOpenChange={(open) => {
         if (!open) props.onClose();
       }}
+      confirmClose={canClose}
       title={props.rule === undefined ? t.create : t.edit(props.rule.name)}
       description={t.description}
       size="lg"
@@ -163,7 +167,14 @@ export function RuleEditor(props: {
               </p>
             )}
           </Show>
-          <Button type="button" variant="ghost" onClick={() => props.onClose()}>
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => {
+              if (canClose()) props.onClose();
+            }}
+            disabled={saving()}
+          >
             {t.cancel}
           </Button>
           <Button type="submit" variant="primary" disabled={saving()}>

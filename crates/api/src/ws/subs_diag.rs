@@ -72,12 +72,12 @@ impl DiagPending {
         }
     }
 
-    pub(super) fn flush(&mut self, topic: String) -> Option<ServerMessage> {
+    pub(super) fn flush(&mut self, topic: &str) -> Option<ServerMessage> {
         if !std::mem::take(&mut self.dirty) {
             return None;
         }
         Some(ServerMessage::DiagDelta {
-            topic,
+            topic: topic.to_owned(),
             lines: self.lines.drain(..).collect(),
             dropped: self.dropped,
             end: self.end.take(),

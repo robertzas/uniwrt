@@ -25,6 +25,19 @@ export interface DialogProps {
   confirmClose?: () => boolean;
 }
 
+/**
+ * Whether a dialog with a local draft may close: never while it is busy saving; otherwise ask
+ * before discarding edits.
+ */
+export function confirmDiscard(options: {
+  busy?: boolean;
+  dirty: boolean;
+  message: string;
+}): boolean {
+  if (options.busy) return false;
+  return !options.dirty || window.confirm(options.message);
+}
+
 const overlay =
   "fixed inset-0 z-40 bg-canvas/70 backdrop-blur-sm data-expanded:animate-fade-in data-closed:animate-fade-out";
 

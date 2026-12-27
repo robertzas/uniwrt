@@ -1,7 +1,11 @@
 //! What travels over `/api/v1/ws`: the client's [`ClientMessage`] and the server's
 //! [`ServerMessage`]s, tagged by `type` and naming the topic as the client spelled it.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -10,7 +14,7 @@ use uniwrt_core::{MacAddr, NodeId, Timestamp};
 use uniwrt_model::{
     alerts::AlertRecord,
     apply::AppliedRevision,
-    client::ClientSession,
+    client::{ClientMedium, ClientSession},
     diag::{DiagEnd, DiagLine, DiagRun},
     drift::DriftState,
     event::{NodeEvent, Roam},
@@ -140,6 +144,18 @@ pub enum ServerMessage {
     ClientsDelta {
         topic: String,
         clients: Vec<Arc<Client>>,
+        removed: Vec<MacAddr>,
+    },
+    /// Lightweight summaries of every client, when `client-summaries` is subscribed and
+    /// after a resync.
+    ClientSummariesSnapshot {
+        topic: String,
+        clients: Vec<ClientSummary>,
+    },
+    /// Summaries of clients whose projected fields changed, and clients forgotten.
+    ClientSummariesDelta {
+        topic: String,
+        clients: Vec<ClientSummary>,
         removed: Vec<MacAddr>,
     },
     /// One client, when `client:<mac>` is subscribed and after a resync.
@@ -290,6 +306,29 @@ pub struct DashboardClientName {
     pub name: String,
 }
 
+/// The lightweight projection of a client that pages like the client list and topology read
+/// without subscribing to every full client view.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct ClientSummary {
+    pub mac: MacAddr,
+    pub alias: Option<String>,
+    pub hostname: Option<String>,
+    pub ips: Vec<IpAddr>,
+    pub online: bool,
+    pub connection: Option<ClientSummaryConnection>,
+}
+
+/// Where a summarized client is connected (or was last connected).
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct ClientSummaryConnection {
+    pub node: Option<NodeId>,
+    pub medium: ClientMedium,
+    pub upstream_name: Option<String>,
+    pub ssid: Option<String>,
+}
+
 /// The parts of a node's facts that changed: replace each one present.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 pub struct FactsPatch {
@@ -335,6 +374,9 @@ pub struct FactsPatch {
     pub batman: Option<Vec<BatmanFacts>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub config: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub services: Option<ServiceFacts>,
 }
 
@@ -357,6 +399,7 @@ impl FactsPatch {
             neighbors: has(Set::Neighbors).then(|| facts.neighbors.clone()),
             fdb: has(Set::Neighbors).then(|| facts.fdb.clone()),
             batman: has(Set::Batman).then(|| facts.batman.clone()),
+            config: has(Set::Config).then(|| facts.config.clone()),
             services: has(Set::Services).then(|| facts.services.clone()),
         }
     }

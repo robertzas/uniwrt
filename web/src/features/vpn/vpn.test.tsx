@@ -152,7 +152,9 @@ async function renderVpn(role: "admin" | "viewer" = "admin", path = "/vpn") {
   const { socket, ws } = openTestSocket();
   const Router = createAppRouter(memoryHistory(path));
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket} role={role}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -295,5 +297,25 @@ describe("VPN", () => {
     await waitFor(() =>
       expect(screen.getByText(/WireGuard and Tailscale peers/)).toBeInTheDocument(),
     );
+  });
+});
+
+describe("VPN site load error", () => {
+  it("shows one alert, not a duplicate footer error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url === "/api/v1/site"
+          ? Response.json(
+              { title: "Internal Server Error", detail: "site unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            )
+          : Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" }),
+      ),
+    );
+    await renderVpn();
+    expect(await screen.findByText("site unavailable")).toBeInTheDocument();
+    expect(screen.getByText("This page hit a problem")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
   });
 });

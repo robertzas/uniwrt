@@ -147,10 +147,11 @@ idle() {
   return "$status"
 }
 
-# The nearest-rank p99 in ms of the `<status> <seconds>` lines of <file>.
+# The nearest-rank p99 in ms of the `<status> <seconds>` lines of <file>: rank ceil(0.99 * N),
+# in integer arithmetic (the smallest value such that at least 99 % of samples are at or below it).
 p99_ms() {
   awk '{ print $2 * 1000 }' "$1" | sort -n |
-    awk '{ v[NR] = $1 } END { i = int(NR * 0.99 + 0.999999); printf "%.1f", v[i] }'
+    awk '{ v[NR] = $1 } END { i = int((99 * NR + 99) / 100); printf "%.1f", v[i] }'
 }
 
 # All responses in <file> must be 2xx.
@@ -201,7 +202,7 @@ api_reads() {
       printf 'url = "https://%s/api/v1/%s"\noutput = "/dev/null"\n' "$https" "$path"
     done
   done >"$config"
-  curl -sSk -b "$jar" -K "$config" -w '%{http_code} %{time_total}\n' >"$1" ||
+  curl -sSk --compressed -b "$jar" -K "$config" -w '%{http_code} %{time_total}\n' >"$1" ||
     die "the API reads failed"
 }
 
@@ -236,7 +237,7 @@ api_writes() {
   for ((i = 0; i < API_WRITES; i++)); do
     printf 'url = "https://%s/api/v1/notifications/settings"\noutput = "/dev/null"\n' "$https"
   done >"$config"
-  curl -sSk -b "$jar" -X PUT -H 'x-uniwrt-csrf: 1' -H 'content-type: application/json' \
+  curl -sSk --compressed -b "$jar" -X PUT -H 'x-uniwrt-csrf: 1' -H 'content-type: application/json' \
     -d '{"link_url":"https://perf.invalid"}' -K "$config" -w '%{http_code} %{time_total}\n' >"$1" ||
     die "the API writes failed"
 }

@@ -20,7 +20,7 @@ use tracing::info;
 use uniwrt_core::SystemClock;
 use uniwrt_store::{
     Store, Vault,
-    controller_backup::{DATABASE, Staging},
+    controller_backup::{DATABASE, HostKeySource, Staging},
 };
 use zeroize::Zeroizing;
 
@@ -39,12 +39,15 @@ pub(crate) struct KeyFile<'a> {
 pub(crate) fn run(args: &RestoreArgs) -> anyhow::Result<()> {
     let passphrase = passphrase()?;
     let data_dir = std::path::absolute(&args.data_dir)?;
+    let key = key_source(&data_dir, args.master_key_file.as_deref());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("cannot start the async runtime")?;
     let manifest = runtime
-        .block_on(Staging::new(&data_dir).stage(args.file.clone(), passphrase.as_bytes()))
+        .block_on(
+            Staging::new_with_key(&data_dir, key).stage(args.file.clone(), passphrase.as_bytes()),
+        )
         .with_context(|| format!("cannot restore {}", args.file.display()))?;
     println!(
         "Staged the backup taken at {} by uniwrt {}: the next start of the controller with the data \
@@ -54,6 +57,14 @@ pub(crate) fn run(args: &RestoreArgs) -> anyhow::Result<()> {
         data_dir.display()
     );
     Ok(())
+}
+
+/// The host key source the controller uses: `--master-key-file` when named, else the default
+/// `<data dir>/master.key`; `UNIWRT_MASTER_KEY` takes precedence over both.
+fn key_source(data_dir: &Path, master_key_file: Option<&Path>) -> HostKeySource {
+    let path =
+        master_key_file.map_or_else(|| data_dir.join("master.key"), std::path::Path::to_path_buf);
+    HostKeySource::new(path, master_key_file.is_some())
 }
 
 /// The passphrase: from [`PASSPHRASE_ENV`], else a line on stdin (not echoed on a terminal).
@@ -98,7 +109,10 @@ fn quiet(stdin: &io::Stdin) -> Option<rustix::termios::Termios> {
 /// Puts a staged restore in place in `data_dir` (whose database is [`DATABASE`]), before the store
 /// opens; nothing when none is staged.
 pub(crate) async fn apply_staged(data_dir: &Path, key: &KeyFile<'_>) -> anyhow::Result<()> {
-    let staging = Staging::new(data_dir);
+    let staging = Staging::new_with_key(
+        data_dir,
+        HostKeySource::new(key.path.to_path_buf(), key.named),
+    );
     let Some(staged) = staging.ready().context("cannot read the staged restore")? else {
         return Ok(());
     };

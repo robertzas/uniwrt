@@ -105,7 +105,7 @@ async fn controllers_without_a_dial_cannot_import() {
             Some(&demo.cookie),
         ))
         .await;
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let res = demo
         .send(request(Method::POST, "/v1/import/preview", None, None))
         .await;

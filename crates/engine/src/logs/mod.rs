@@ -245,6 +245,11 @@ impl<L: NodeLink> Intake<L> {
             Event::Removed { node } => {
                 self.nodes.remove(&node);
                 self.peers.stale = true;
+                // A removed node's open TCP connection ids are stale now: prune them so a
+                // later node at the same address cannot inherit them.
+                self.connections.retain(|peer, _| {
+                    self.peers.addresses.get(peer).copied().flatten() != Some(node)
+                });
             }
             Event::Node { .. }
             | Event::Roam { .. }

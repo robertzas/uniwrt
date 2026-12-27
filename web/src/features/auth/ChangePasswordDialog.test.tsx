@@ -50,6 +50,60 @@ describe("Change your password", () => {
     ]);
   });
 
+  it("guards closing a dirty draft from Cancel and Escape, and blocks it while saving", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    render(() => <ChangePasswordDialog onClose={onClose} />);
+    const current = screen.getByLabelText("Current password");
+    await waitFor(() =>
+      expect(screen.getByRole("dialog")).toContainElement(document.activeElement as HTMLElement),
+    );
+    await user.type(current, "draft");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your changes to the password?");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(onClose).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("does not close while the change is being saved", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    let finish: (() => void) | undefined;
+    answer = () =>
+      ({
+        status: 204,
+      }) as Response;
+    const fetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = () => resolve(new Response(null, { status: 204 }));
+        }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    render(() => <ChangePasswordDialog onClose={onClose} />);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await user.type(screen.getByLabelText("Current password"), "the old password");
+    await user.type(screen.getByLabelText("New password"), "a brand new password");
+    await user.type(screen.getByLabelText("New password again"), "a brand new password");
+    await user.click(screen.getByRole("button", { name: "Change password" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Changing…" })).toBeDisabled());
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    finish?.();
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
   it("shows why the server refused", async () => {
     answer = () =>
       Response.json(

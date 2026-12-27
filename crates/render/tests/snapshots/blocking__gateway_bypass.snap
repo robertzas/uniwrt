@@ -28,7 +28,7 @@ config dnsmasq 'main'
 	list server '/2.openwrt.pool.ntp.org/9.9.9.9'
 	list server '/3.openwrt.pool.ntp.org/9.9.9.9'
 	list server '127.0.0.1#5053'
-	option confdir '/tmp/dnsmasq.uniwrt.d,*.conf'
+	option confdir '/var/run/uniwrt/dnsmasq.d,*.conf'
 	option logqueries '1'
 
 config dnsmasq 'unfiltered'

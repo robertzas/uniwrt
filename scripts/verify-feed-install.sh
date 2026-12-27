@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs uniwrt from a published signed feed on the pinned OpenWrt containers (TESTING.md,
-# Packages), checking that the feed's own keys are trusted and the service answers its health
-# check. Run by CI's post-release `verify` job after scripts/feed.sh verify.
+# Packages), checking that the feed's keys are the published keys (the committed ones unless
+# FEED_KEYS names another directory) and the service answers its health check. Run by CI's
+# post-release `verify` job after scripts/feed.sh verify, and by scripts/test-package.sh on PRs.
 # Usage: scripts/verify-feed-install.sh FEED [VERSION] [release…]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -20,6 +21,17 @@ releases=("$@")
 if ((${#releases[@]} == 0)); then releases=("${OPENWRT_RELEASES[@]}"); fi
 [[ -f $feed/keys/uniwrt.pem && -f $feed/keys/uniwrt.usign.pub ]] ||
   { echo "verify-feed-install.sh: $feed has no keys" >&2; exit 1; }
+# The feed's keys must be the published ones (the committed keys unless FEED_KEYS names another
+# directory, as the throwaway-key package tests do): never trust a feed's own keys for this check.
+keys=${FEED_KEYS:-packaging/openwrt/keys}
+[[ -d $keys ]] || { echo "verify-feed-install.sh: no public keys in $keys" >&2; exit 1; }
+keys=$(realpath "$keys")
+[[ -f $keys/uniwrt.pem && -f $keys/uniwrt.usign.pub ]] ||
+  { echo "verify-feed-install.sh: no public keys in $keys" >&2; exit 1; }
+cmp -s "$feed/keys/uniwrt.pem" "$keys/uniwrt.pem" ||
+  { echo "verify-feed-install.sh: $feed/keys/uniwrt.pem isn't the published key" >&2; exit 1; }
+cmp -s "$feed/keys/uniwrt.usign.pub" "$keys/uniwrt.usign.pub" ||
+  { echo "verify-feed-install.sh: $feed/keys/uniwrt.usign.pub isn't the published key" >&2; exit 1; }
 
 container=''
 cleanup() {

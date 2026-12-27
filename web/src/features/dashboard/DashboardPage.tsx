@@ -52,6 +52,7 @@ export function DashboardPage() {
       fallback={
         <EmptyState
           icon={LayoutDashboard}
+          headingLevel={1}
           title={t.welcome.title}
           description={t.welcome.description}
           actions={
@@ -88,6 +89,7 @@ export function DashboardPage() {
           nodes={live.fleet.nodes}
           graph={graph()}
           summary={dashboard.summary ?? undefined}
+          loading={!dashboard.ready}
         />
         <div class="grid gap-4 lg:grid-cols-5">
           <div class="grid min-w-0 lg:col-span-2">
@@ -102,8 +104,16 @@ export function DashboardPage() {
           </div>
         </div>
         <div class="grid gap-4 lg:grid-cols-3">
-          <TopClients clients={dashboard.summary?.top_clients ?? []} nodeName={nodeName} />
-          <ExperienceCard experience={dashboard.summary?.experience} nodeName={nodeName} />
+          <TopClients
+            clients={dashboard.summary?.top_clients ?? []}
+            nodeName={nodeName}
+            loading={!dashboard.ready}
+          />
+          <ExperienceCard
+            experience={dashboard.summary?.experience}
+            nodeName={nodeName}
+            loading={!dashboard.ready}
+          />
           <RecentEvents live={live} nodeName={nodeName} clientName={clientLabel} />
         </div>
         <RfCard live={live} nodeName={nodeName} />

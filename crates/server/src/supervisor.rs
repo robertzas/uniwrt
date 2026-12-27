@@ -10,7 +10,25 @@ use tracing::error;
 use uniwrt_api::HealthState;
 
 /// How often a running task proves it is still alive.
-const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
+#[cfg(not(test))]
+pub(crate) const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
+#[cfg(test)]
+pub(crate) const HEARTBEAT_EVERY: Duration = Duration::from_millis(10);
+/// How long a child-driven task may go without a heartbeat before it is treated as hung.
+#[cfg(not(test))]
+pub(crate) const HUNG_AFTER: Duration = Duration::from_mins(5);
+#[cfg(test)]
+pub(crate) const HUNG_AFTER: Duration = Duration::from_millis(80);
+/// How long a restarted task must survive before its failed state clears and its backoff resets.
+#[cfg(not(test))]
+const STABILITY: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const STABILITY: Duration = Duration::from_millis(150);
+/// How long stopping waits for a task to observe its stop signal before aborting it.
+#[cfg(not(test))]
+pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+pub(crate) const STOP_TIMEOUT: Duration = Duration::from_millis(100);
 /// The first restart delay, doubling up to [`RESTART_MAX`].
 const RESTART_MIN: Duration = Duration::from_millis(100);
 const RESTART_MAX: Duration = Duration::from_secs(60);
@@ -19,12 +37,23 @@ const RESTART_MAX: Duration = Duration::from_secs(60);
 pub(crate) struct Supervised {
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
+    health: HealthState,
+    name: &'static str,
 }
 
 impl Supervised {
-    pub(crate) async fn stop(self) {
+    pub(crate) async fn stop(mut self) {
         let _ = self.stop.send(true);
-        let _ = self.task.await;
+        // The parent already bounds its child's stop; this outer bound only covers a parent
+        // that is itself stuck.
+        if tokio::time::timeout(STOP_TIMEOUT + Duration::from_secs(1), &mut self.task)
+            .await
+            .is_err()
+        {
+            self.task.abort();
+            let _ = self.task.await;
+            self.health.task_stopped(self.name);
+        }
     }
 }
 
@@ -34,13 +63,64 @@ pub(crate) async fn wait_stopped(stopped: &mut watch::Receiver<bool>) {
     let _ = stopped.wait_for(|stop| *stop).await;
 }
 
-/// Spawns `make(stopped)` as a supervised task named `name`. The factory may run more than once:
-/// once per restart. `restart` is false for a task whose in-memory state makes a restart unsafe;
-/// its failure is then reported unhealthy in `/api/v1/health` and logged at error level.
+/// A heartbeat interval for a child-driven task's loop: while the loop is merely waiting for
+/// its next look, beat `HealthState::beat` so a hung child stops beating.
+pub(crate) fn pulse() -> tokio::time::Interval {
+    let mut interval = tokio::time::interval_at(
+        tokio::time::Instant::now() + HEARTBEAT_EVERY,
+        HEARTBEAT_EVERY,
+    );
+    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    interval
+}
+
+/// Spawns `make(stopped)` as a supervised task named `name`, with the parent beating for it.
+/// Used by tests and kept as the legacy behaviour for reference; production tasks use
+/// [`spawn_observed`] so a hung child fails readiness. The factory may run more than once:
+/// once per restart. `restart` is false for a task whose in-memory state makes a restart
+/// unsafe; its failure is then reported unhealthy in `/api/v1/health` and logged at error level.
+#[cfg(test)]
 pub(crate) fn spawn<F, Fut>(
     name: &'static str,
     health: &HealthState,
     restart: bool,
+    make: F,
+) -> Supervised
+where
+    F: FnMut(watch::Receiver<bool>) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    spawn_inner(name, health, restart, false, make)
+}
+
+/// Spawns a child-driven task: the child must call `HealthState::beat(name)` (for example from
+/// a `pulse()` branch in its loop) while healthy. If its last beat is older than
+/// [`HUNG_AFTER`], the supervisor aborts and restarts it (or marks it failed when `restart` is
+/// false), and a restarted task stays failed until it has survived [`STABILITY`].
+pub(crate) fn spawn_observed<F, Fut>(
+    name: &'static str,
+    health: &HealthState,
+    restart: bool,
+    make: F,
+) -> Supervised
+where
+    F: FnMut(watch::Receiver<bool>) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    spawn_inner(name, health, restart, true, make)
+}
+
+enum Exit {
+    Done(Result<(), tokio::task::JoinError>),
+    Hung,
+}
+
+#[allow(clippy::too_many_lines)]
+fn spawn_inner<F, Fut>(
+    name: &'static str,
+    health: &HealthState,
+    restart: bool,
+    observed: bool,
     mut make: F,
 ) -> Supervised
 where
@@ -49,15 +129,29 @@ where
 {
     let (stop, mut stopped) = watch::channel(false);
     let health = health.clone();
+    let task_health = health.clone();
     let task = tokio::spawn(async move {
         let mut restarts: u32 = 0;
         let mut delay = RESTART_MIN;
+        let mut first = true;
         loop {
             if *stopped.borrow() {
                 break;
             }
-            health.task_started(name);
+            // The initial start is considered alive at once; a restart stays failed until the
+            // child survives STABILITY.
+            let mut stable = first;
+            if first {
+                task_health.task_started(name);
+                first = false;
+            } else {
+                // Keep the failed state, but give the restart a fresh hung-detection clock.
+                task_health.beat(name);
+            }
             let mut child = tokio::spawn(make(stopped.clone()));
+            let stable_at = tokio::time::Instant::now() + STABILITY;
+            let stable_sleep = tokio::time::sleep_until(stable_at);
+            tokio::pin!(stable_sleep);
             let mut heartbeat = tokio::time::interval_at(
                 tokio::time::Instant::now() + HEARTBEAT_EVERY,
                 HEARTBEAT_EVERY,
@@ -65,34 +159,57 @@ where
             heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
             let outcome = loop {
                 tokio::select! {
-                    joined = &mut child => break Some(joined),
-                    _ = heartbeat.tick() => health.beat(name),
+                    joined = &mut child => break Exit::Done(joined),
+                    () = &mut stable_sleep, if !stable => {
+                        stable = true;
+                        task_health.task_started(name);
+                        restarts = 0;
+                        delay = RESTART_MIN;
+                    }
+                    _ = heartbeat.tick() => {
+                        if observed {
+                            if task_health
+                                .task_beat_age(name)
+                                .is_some_and(|age| age > HUNG_AFTER)
+                            {
+                                error!(task = name, "a background task stopped making progress");
+                                child.abort();
+                                let _ = child.await;
+                                break Exit::Hung;
+                            }
+                        } else {
+                            task_health.beat(name);
+                        }
+                    }
                     () = wait_stopped(&mut stopped) => {
-                        let _ = child.await;
-                        break None;
+                        // Give the child STOP_TIMEOUT to observe its stop signal, then abort.
+                        if tokio::time::timeout(STOP_TIMEOUT, &mut child).await.is_err() {
+                            error!(task = name, "a background task did not stop in time; aborting it");
+                            child.abort();
+                            let _ = child.await;
+                        }
+                        task_health.task_stopped(name);
+                        return;
                     }
                 }
             };
             match outcome {
-                None => {
-                    health.task_stopped(name);
-                    return;
-                }
-                Some(Ok(())) => {
+                Exit::Done(Ok(())) => {
                     if *stopped.borrow() {
-                        health.task_stopped(name);
+                        task_health.task_stopped(name);
                         return;
                     }
                     error!(task = name, "a background task stopped unexpectedly");
                 }
-                Some(Err(err)) if err.is_panic() => {
+                Exit::Done(Err(err)) if err.is_panic() => {
                     error!(task = name, panic = %err, "a background task panicked");
                 }
-                Some(Err(err)) => {
+                Exit::Done(Err(err)) => {
                     error!(task = name, error = %err, "a background task was cancelled unexpectedly");
                 }
+                Exit::Hung => {}
             }
-            health.task_failed(name);
+            task_health.task_failed(name);
             if !restart {
                 return;
             }
@@ -106,15 +223,20 @@ where
             tokio::select! {
                 () = tokio::time::sleep(delay) => {}
                 () = wait_stopped(&mut stopped) => {
-                    health.task_stopped(name);
+                    task_health.task_stopped(name);
                     return;
                 }
             }
             delay = (delay * 2).min(RESTART_MAX);
         }
-        health.task_stopped(name);
+        task_health.task_stopped(name);
     });
-    Supervised { stop, task }
+    Supervised {
+        stop,
+        task,
+        health,
+        name,
+    }
 }
 
 #[cfg(test)]
@@ -125,8 +247,16 @@ mod tests {
     };
     use std::time::Duration;
 
-    use super::{spawn, wait_stopped};
+    use super::{HUNG_AFTER, STABILITY, STOP_TIMEOUT, spawn, spawn_observed, wait_stopped};
     use uniwrt_api::HealthState;
+
+    fn ready(health: &HealthState, name: &str) -> bool {
+        health
+            .snapshot()
+            .checks
+            .iter()
+            .any(|check| check.name == name && check.ok)
+    }
 
     #[tokio::test]
     async fn a_panicking_task_is_logged_restarted_and_stops_cleanly() {
@@ -142,20 +272,13 @@ mod tests {
             }
         });
         tokio::time::timeout(Duration::from_secs(3), async {
-            while runs.load(Ordering::SeqCst) < 2 {
+            while runs.load(Ordering::SeqCst) < 2 || !ready(&health, "test-task") {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("the task restarted");
+        .expect("the task restarted and became stable");
         assert!(health.snapshot().ready);
-        assert!(
-            health
-                .snapshot()
-                .checks
-                .iter()
-                .any(|check| check.name == "test-task" && check.ok)
-        );
         task.stop().await;
         assert!(
             health
@@ -163,6 +286,148 @@ mod tests {
                 .checks
                 .iter()
                 .all(|check| check.name != "test-task")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hung_child_is_detected_restarted_and_keeps_the_failed_state_until_stable() {
+        let health = HealthState::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&runs);
+        let beat = health.clone();
+        let task = spawn_observed("hung-task", &health, true, move |mut stopped| {
+            let counter = Arc::clone(&counter);
+            let beat = beat.clone();
+            async move {
+                let run = counter.fetch_add(1, Ordering::SeqCst);
+                if run == 0 {
+                    // Hangs without ever beating: the parent must notice and abort it.
+                    std::future::pending::<()>().await;
+                }
+                // The restarted child beats like a healthy task.
+                let mut pulse = super::pulse();
+                loop {
+                    tokio::select! {
+                        _ = pulse.tick() => beat.beat("hung-task"),
+                        () = wait_stopped(&mut stopped) => return,
+                    }
+                }
+            }
+        });
+        // The initial start is healthy; once the child hangs past HUNG_AFTER it fails.
+        tokio::time::sleep(HUNG_AFTER + Duration::from_millis(20)).await;
+        assert!(runs.load(Ordering::SeqCst) >= 1);
+        // It is restarted, and stays failed until it survives STABILITY (or is ready shortly).
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while runs.load(Ordering::SeqCst) < 2 || !ready(&health, "hung-task") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a hung child was restarted and became ready");
+        assert!(health.snapshot().ready);
+        task.stop().await;
+        assert!(
+            health
+                .snapshot()
+                .checks
+                .iter()
+                .all(|check| check.name != "hung-task")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_restarted_child_stays_failed_until_it_survives_briefly() {
+        let health = HealthState::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&runs);
+        let task = spawn("flaky-task", &health, true, move |mut stopped| {
+            let counter = Arc::clone(&counter);
+            async move {
+                let run = counter.fetch_add(1, Ordering::SeqCst);
+                assert!(run >= 2, "boom");
+                wait_stopped(&mut stopped).await;
+            }
+        });
+        // Wait until the third run (the second restart) has started; it must still be failed.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while runs.load(Ordering::SeqCst) < 3 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("the task restarted");
+        assert!(
+            !ready(&health, "flaky-task"),
+            "restarted task is not healthy yet"
+        );
+        tokio::time::sleep(STABILITY + Duration::from_millis(50)).await;
+        assert!(ready(&health, "flaky-task"));
+        task.stop().await;
+    }
+
+    #[tokio::test]
+    async fn backoff_resets_after_a_task_survives_its_stability_window() {
+        let health = HealthState::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let times = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let counter = Arc::clone(&runs);
+        let seen = Arc::clone(&times);
+        let task = spawn("backoff-task", &health, true, move |mut stopped| {
+            let counter = Arc::clone(&counter);
+            let seen = Arc::clone(&seen);
+            seen.lock().unwrap().push(std::time::Instant::now());
+            async move {
+                let run = counter.fetch_add(1, Ordering::SeqCst);
+                assert!(run >= 2, "boom");
+                if run == 2 {
+                    // Outlive STABILITY, then crash: the next delay must be back to the minimum.
+                    tokio::time::sleep(STABILITY + Duration::from_millis(30)).await;
+                    panic!("boom after stable");
+                }
+                wait_stopped(&mut stopped).await;
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while runs.load(Ordering::SeqCst) < 4 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the task restarted after its stable run");
+        {
+            let seen = times.lock().unwrap();
+            let gap = |a: usize, b: usize| seen[b].duration_since(seen[a]);
+            // First restart at the minimum, second at double, third reset to the minimum
+            // after the stable run (plus the 180 ms it lived).
+            assert!(gap(0, 1) >= Duration::from_millis(80), "{:?}", gap(0, 1));
+            assert!(gap(1, 2) >= Duration::from_millis(160), "{:?}", gap(1, 2));
+            assert!(
+                gap(2, 3) < Duration::from_millis(450),
+                "backoff did not reset: {:?}",
+                gap(2, 3)
+            );
+        }
+        task.stop().await;
+    }
+
+    #[tokio::test]
+    async fn stopping_is_bounded_and_aborts_a_child_that_ignores_it() {
+        let health = HealthState::default();
+        let task = spawn_observed("stuck-task", &health, false, move |_stopped| async move {
+            std::future::pending::<()>().await;
+        });
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let started = tokio::time::Instant::now();
+        task.stop().await;
+        assert!(started.elapsed() >= STOP_TIMEOUT);
+        assert!(started.elapsed() < STOP_TIMEOUT + Duration::from_millis(500));
+        assert!(
+            health
+                .snapshot()
+                .checks
+                .iter()
+                .all(|check| check.name != "stuck-task")
         );
     }
 }

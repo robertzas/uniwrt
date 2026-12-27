@@ -16,6 +16,8 @@ const t = strings.dashboard.top;
 export function TopClients(props: {
   clients: readonly DashboardClient[];
   nodeName: (id: number) => string;
+  /** The dashboard summary has not arrived yet. */
+  loading?: boolean;
 }) {
   const top = () => props.clients;
   const rate = (client: DashboardClient) => ({
@@ -41,64 +43,73 @@ export function TopClients(props: {
         }
       />
       <Show
-        when={top().length > 0}
-        fallback={<p class="px-4 pb-4 text-fg-subtle text-sm">{t.empty}</p>}
+        when={!props.loading}
+        fallback={
+          <p role="status" class="px-4 pb-4 text-fg-subtle text-sm">
+            {t.loading}
+          </p>
+        }
       >
-        <ul class="flex flex-col px-2 pb-2">
-          <For each={top()}>
-            {(client) => {
-              const now = () => rate(client);
-              const share = (bps: number) => `${((100 * bps) / busiest()).toFixed(1)}%`;
-              return (
-                <li>
-                  <a
-                    href={`/clients/${client.mac}`}
-                    class="flex min-w-0 items-center gap-3 rounded-control px-2 py-1.5 hover:bg-raised"
-                  >
-                    <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-raised text-fg-muted">
-                      <Icon icon={kindIcons[client.kind]} class="size-4" />
-                    </span>
-                    <span class="flex min-w-0 flex-1 flex-col gap-1">
-                      <span class="flex min-w-0 items-baseline gap-2">
-                        <span class="truncate font-medium text-sm">{clientName(client)}</span>
-                        <Show when={client.connection}>
-                          {(connection) => (
-                            <span class="truncate text-fg-subtle text-xs">
-                              {upstreamName(connection(), props.nodeName)}
-                            </span>
-                          )}
-                        </Show>
+        <Show
+          when={top().length > 0}
+          fallback={<p class="px-4 pb-4 text-fg-subtle text-sm">{t.empty}</p>}
+        >
+          <ul class="flex flex-col px-2 pb-2">
+            <For each={top()}>
+              {(client) => {
+                const now = () => rate(client);
+                const share = (bps: number) => `${((100 * bps) / busiest()).toFixed(1)}%`;
+                return (
+                  <li>
+                    <a
+                      href={`/clients/${client.mac}`}
+                      class="flex min-w-0 items-center gap-3 rounded-control px-2 py-1.5 hover:bg-raised"
+                    >
+                      <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-raised text-fg-muted">
+                        <Icon icon={kindIcons[client.kind]} class="size-4" />
+                      </span>
+                      <span class="flex min-w-0 flex-1 flex-col gap-1">
+                        <span class="flex min-w-0 items-baseline gap-2">
+                          <span class="truncate font-medium text-sm">{clientName(client)}</span>
+                          <Show when={client.connection}>
+                            {(connection) => (
+                              <span class="truncate text-fg-subtle text-xs">
+                                {upstreamName(connection(), props.nodeName)}
+                              </span>
+                            )}
+                          </Show>
+                        </span>
+                        <span
+                          aria-hidden="true"
+                          class="flex h-1.5 overflow-hidden rounded-full bg-raised"
+                        >
+                          <span class="bg-ok" style={{ width: share(now().down) }} />
+                          <span class="bg-info" style={{ width: share(now().up) }} />
+                        </span>
+                      </span>
+                      <span class="sr-only">
+                        {t.rates(formatBitrate(now().down), formatBitrate(now().up))}
                       </span>
                       <span
                         aria-hidden="true"
-                        class="flex h-1.5 overflow-hidden rounded-full bg-raised"
+                        class="flex shrink-0 flex-col items-end text-xs tabular-nums"
                       >
-                        <span class="bg-ok" style={{ width: share(now().down) }} />
-                        <span class="bg-info" style={{ width: share(now().up) }} />
+                        <span class="inline-flex items-center gap-0.5">
+                          <Icon icon={ArrowDown} class="size-3 text-ok-text" />
+                          {formatBitrate(now().down)}
+                        </span>
+                        <span class="inline-flex items-center gap-0.5 text-fg-subtle">
+                          <Icon icon={ArrowUp} class="size-3 text-info-text" />
+                          {formatBitrate(now().up)}
+                        </span>
                       </span>
-                    </span>
-                    <span class="sr-only">
-                      {t.rates(formatBitrate(now().down), formatBitrate(now().up))}
-                    </span>
-                    <span
-                      aria-hidden="true"
-                      class="flex shrink-0 flex-col items-end text-xs tabular-nums"
-                    >
-                      <span class="inline-flex items-center gap-0.5">
-                        <Icon icon={ArrowDown} class="size-3 text-ok-text" />
-                        {formatBitrate(now().down)}
-                      </span>
-                      <span class="inline-flex items-center gap-0.5 text-fg-subtle">
-                        <Icon icon={ArrowUp} class="size-3 text-info-text" />
-                        {formatBitrate(now().up)}
-                      </span>
-                    </span>
-                  </a>
-                </li>
-              );
-            }}
-          </For>
-        </ul>
+                    </a>
+                  </li>
+                );
+              }}
+            </For>
+          </ul>
+        </Show>
       </Show>
     </Card>
   );

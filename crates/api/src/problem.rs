@@ -89,6 +89,10 @@ pub enum ApiError {
     InsufficientStorage(String),
     /// A document has errors (422): the detail sums them up, `issues` lists them by field.
     Invalid(String, Vec<Issue>),
+    /// A request body is not the media type the route accepts (415).
+    UnsupportedMediaType(String),
+    /// A request body is understood but cannot be processed (422).
+    UnprocessableEntity(String),
     /// A node the request needs could not be reached or failed (502); the detail says why.
     BadGateway(String),
     /// A part of the controller the request needs is not running (503).
@@ -118,6 +122,10 @@ impl IntoResponse for ApiError {
             Self::Invalid(detail, issues) => {
                 problem(StatusCode::UNPROCESSABLE_ENTITY, detail, Some(issues))
             }
+            Self::UnsupportedMediaType(detail) => {
+                response(StatusCode::UNSUPPORTED_MEDIA_TYPE, detail)
+            }
+            Self::UnprocessableEntity(detail) => response(StatusCode::UNPROCESSABLE_ENTITY, detail),
             Self::BadGateway(detail) => response(StatusCode::BAD_GATEWAY, detail),
             Self::Unavailable(detail) => response(StatusCode::SERVICE_UNAVAILABLE, detail),
             Self::TooManyRequests(wait) => {
@@ -154,6 +162,8 @@ impl std::fmt::Display for ApiError {
             | Self::PayloadTooLarge(detail)
             | Self::InsufficientStorage(detail)
             | Self::Invalid(detail, _)
+            | Self::UnsupportedMediaType(detail)
+            | Self::UnprocessableEntity(detail)
             | Self::BadGateway(detail)
             | Self::Unavailable(detail)
             | Self::Internal(detail) => f.write_str(detail),

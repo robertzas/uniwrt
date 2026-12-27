@@ -68,37 +68,93 @@ while read -r release; do
   ((found)) || fail "scripts name unpinned release $release"
 done < <(grep -rho 'openwrt_image [0-9][0-9.]*' scripts/*.sh | awk '{print $2}' | sort -u)
 
-# Tool versions: CI and `just setup` agree, and the installer scripts carry the same versions.
-ci_setup=$(sed -n 's/.*tool: cargo-nextest@\([0-9.]*\),cargo-deny@\([0-9.]*\).*/\1 \2/p' .github/workflows/ci.yml | head -n 1)
-read -r ci_nextest ci_deny <<<"$ci_setup"
+# Tool versions: every pin in CI (ci.yml and fuzz.yml) agrees with `just setup`, the installer
+# scripts and scripts/cross.sh. All occurrences are checked, not just the first.
+workflows=(.github/workflows/ci.yml .github/workflows/fuzz.yml)
 just_tools=$(grep -m1 'cargo install --locked' justfile)
 for tool in cargo-nextest cargo-deny cargo-insta zizmor cargo-fuzz; do
   just_ver=$(sed -n "s/.*${tool}@\([0-9.]*\).*/\1/p" <<<"$just_tools")
   [[ -n $just_ver ]] || fail "justfile setup doesn't pin $tool"
-  case $tool in
-  cargo-nextest) expect "CI vs justfile cargo-nextest" "$ci_nextest" "$just_ver" ;;
-  cargo-deny) expect "CI vs justfile cargo-deny" "$ci_deny" "$just_ver" ;;
-  zizmor)
-    ci=$(sed -n 's/.*zizmor@\([0-9.]*\).*/\1/p' .github/workflows/ci.yml | head -n 1)
-    expect "CI vs justfile zizmor" "$ci" "$just_ver"
-    ;;
-  cargo-fuzz)
-    ci=$(sed -n 's/.*cargo-fuzz@\([0-9.]*\).*/\1/p' .github/workflows/ci.yml | head -n 1)
-    expect "CI vs justfile cargo-fuzz" "$ci" "$just_ver"
-    ;;
-  esac
+  if [[ $tool == cargo-insta ]]; then continue; fi
+  found=0
+  for wf in "${workflows[@]}"; do
+    while read -r ver; do
+      [[ -n $ver ]] || continue
+      found=1
+      expect "$wf $tool" "$just_ver" "$ver"
+    done < <(grep -oE "${tool}@[0-9][0-9A-Za-z._-]*" "$wf" | cut -d@ -f2- || true)
+  done
+  ((found)) || fail "no $tool pin in the workflows"
 done
-ci_osv=$(sed -n 's/.*osv-scanner@\([0-9.]*\).*/\1/p' .github/workflows/ci.yml | head -n 1)
 script_osv=$(sed -n 's/^version=\([0-9.]*\)$/\1/p' scripts/osv-scanner.sh | head -n 1)
-expect "CI vs scripts/osv-scanner.sh" "$ci_osv" "$script_osv"
+[[ -n $script_osv ]] || fail "scripts/osv-scanner.sh doesn't pin a version"
+found=0
+for wf in "${workflows[@]}"; do
+  while read -r ver; do
+    [[ -n $ver ]] || continue
+    found=1
+    expect "$wf osv-scanner" "$script_osv" "$ver"
+  done < <(grep -oE 'osv-scanner@[0-9][0-9A-Za-z._-]*' "$wf" | cut -d@ -f2- || true)
+done
+((found)) || fail "no osv-scanner pin in the workflows"
+
+# cross.sh's container pins match CI too: cargo-zigbuild by the image tag, cargo-auditable by the
+# version it installs in the container.
+zigbuild_version=$(sed -n 's/^zigbuild_version=\([0-9.]*\)$/\1/p' scripts/cross.sh | head -n 1)
+cargo_auditable_version=$(sed -n 's/^cargo_auditable_version=\([0-9.]*\)$/\1/p' scripts/cross.sh | head -n 1)
+[[ -n $zigbuild_version ]] || fail "scripts/cross.sh doesn't pin zigbuild_version"
+[[ -n $cargo_auditable_version ]] || fail "scripts/cross.sh doesn't pin cargo_auditable_version"
+grep -qF "cargo-zigbuild:\${zigbuild_version}@sha256:" scripts/cross.sh ||
+  fail "scripts/cross.sh's image tag doesn't use cargo-zigbuild:\${zigbuild_version}@"
+for pair in "cargo-zigbuild $zigbuild_version" "cargo-auditable $cargo_auditable_version"; do
+  read -r tool expected_ver <<<"$pair"
+  found=0
+  for wf in "${workflows[@]}"; do
+    while read -r ver; do
+      [[ -n $ver ]] || continue
+      found=1
+      expect "$wf $tool vs scripts/cross.sh" "$expected_ver" "$ver"
+    done < <(grep -oE "${tool}@[0-9][0-9A-Za-z._-]*" "$wf" | cut -d@ -f2- || true)
+  done
+  ((found)) || fail "no $tool pin in the workflows"
+done
+
 ci_zig=$(sed -n 's/^  ZIG_VERSION: "\([0-9.]*\)"/\1/p' .github/workflows/ci.yml | head -n 1)
 script_zig=$(sed -n 's/^zig_version=\([0-9.]*\)$/\1/p' scripts/cross.sh | head -n 1)
 expect "CI vs scripts/cross.sh zig" "$ci_zig" "$script_zig"
+literal=$(grep -nE "^[[:space:]]+version:[[:space:]]*['\"]?[0-9]" .github/workflows/ci.yml || true)
+[[ -z $literal ]] || fail "ci.yml has a literal version pin (use env.ZIG_VERSION): $literal"
+# shellcheck disable=SC2016 # matching the workflow's expression literally
+grep -qF 'version: ${{ env.ZIG_VERSION }}' .github/workflows/ci.yml ||
+  fail "ci.yml's setup-zig doesn't use env.ZIG_VERSION"
+
+# BUN_VERSION is pinned once in ci.yml's env and every setup-bun step uses it.
+bun_ver=$(sed -n 's/^  BUN_VERSION: "\([0-9.]*\)"/\1/p' .github/workflows/ci.yml)
+[[ -n $bun_ver ]] || fail "ci.yml doesn't pin BUN_VERSION"
+[[ $(grep -c '^  BUN_VERSION:' .github/workflows/ci.yml) == 1 ]] ||
+  fail "ci.yml defines BUN_VERSION more than once"
+for wf in "${workflows[@]}"; do
+  while IFS= read -r line; do
+    line=${line#*bun-version:}
+    line=${line%%#*}
+    line=$(echo "$line" | tr -d ' ')
+    # shellcheck disable=SC2016 # matching the workflow's expression literally
+    [[ -z $line || $line == '${{env.BUN_VERSION}}' ]] ||
+      fail "$wf has a literal bun-version pin: $line"
+  done < <(grep -n 'bun-version:' "$wf" || true)
+  if grep -q 'oven-sh/setup-bun@' "$wf"; then
+    grep -q '^  BUN_VERSION:' "$wf" || fail "$wf uses setup-bun without env BUN_VERSION"
+  fi
+done
 for script in shellcheck.sh osv-scanner.sh syft.sh; do
   grep -q '^version=' "scripts/$script" || fail "scripts/$script doesn't pin a version"
 done
 grep -q 'scripts/shellcheck.sh' justfile || fail "justfile setup doesn't call scripts/shellcheck.sh"
 grep -q 'scripts/osv-scanner.sh' justfile || fail "justfile setup doesn't call scripts/osv-scanner.sh"
+for f in scripts/cc-mold node-agent/txn/uniwrt-hotplug packaging/openwrt/files/etc/init.d/uniwrt; do
+  grep -qF "$f" scripts/check.sh || fail "scripts/check.sh's shellcheck misses $f"
+  grep -qF "$f" .github/workflows/ci.yml || fail "ci.yml's shellcheck misses $f"
+done
 
 if ((fails)); then exit 1; fi
 echo "pins.test.sh: ok"

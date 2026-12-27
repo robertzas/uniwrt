@@ -8,7 +8,6 @@ import type { SiteConfig } from "../../api/gen/SiteConfig";
 import type { SiteSave } from "../../api/gen/SiteSave";
 import { createAppRouter } from "../../app/routes";
 import { Shell } from "../../app/Shell";
-import { client } from "../../test/clients";
 import { summary } from "../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../test/providers";
 import { revisionMeta, siteConfig, siteView } from "../../test/site";
@@ -96,7 +95,9 @@ async function renderSecurity(role: "admin" | "viewer" = "admin") {
   const { socket, ws } = openTestSocket();
   const Router = createAppRouter(memoryHistory("/security"));
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket} role={role}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -104,11 +105,22 @@ async function renderSecurity(role: "admin" | "viewer" = "admin") {
   ));
   sendFleet(ws, [summary(1, "gw", { role: "gateway" })]);
   ws.receive({ type: "config", topic: "config", head: revisionMeta(head), applied: [] });
-  await waitFor(() => expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["clients"]) }));
+  await waitFor(() =>
+    expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["client-summaries"]) }),
+  );
   ws.receive({
-    type: "clients_snapshot",
-    topic: "clients",
-    clients: [client("02:00:00:00:00:01", { ips: ["192.168.1.100"], hostname: "nas" })],
+    type: "client_summaries_snapshot",
+    topic: "client-summaries",
+    clients: [
+      {
+        mac: "02:00:00:00:00:01",
+        alias: null,
+        hostname: "nas",
+        ips: ["192.168.1.100"],
+        online: true,
+        connection: null,
+      },
+    ],
   });
   await screen.findByRole("heading", { name: "Security", level: 1 });
   return ws;
@@ -264,5 +276,25 @@ describe("Security", () => {
     expect(await within(card).findByText(/Saved as revision 3/)).toBeVisible();
     expect(put().message).toBe("UPnP networks");
     expect(put().config.firewall.upnp).toEqual({ enabled: true, networks: ["iot"] });
+  });
+});
+
+describe("Security site load error", () => {
+  it("shows one alert, not a duplicate footer error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url === "/api/v1/site"
+          ? Response.json(
+              { title: "Internal Server Error", detail: "site unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            )
+          : Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" }),
+      ),
+    );
+    await renderSecurity();
+    expect(await screen.findByText("site unavailable")).toBeInTheDocument();
+    expect(screen.getByText("This page hit a problem")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
   });
 });

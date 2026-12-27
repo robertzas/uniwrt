@@ -13,11 +13,11 @@ use uniwrt_api::HealthState;
 use uniwrt_core::{Clock, NodeId, Timestamp};
 use uniwrt_engine::Engine;
 use uniwrt_jobs::Jobs;
-use uniwrt_model::{inventory::BackupReason, site::tz, status::NodeState};
+use uniwrt_model::{inventory::BackupReason, status::NodeState};
 use uniwrt_store::{BackupRepo as _, NodeRepo as _, Store};
 
 use crate::{
-    auto_update::site_offset,
+    auto_update::{daily_window_in, site_posix},
     fleet::Fleet,
     fleet_link::FleetLink,
     supervisor::{self, Supervised},
@@ -55,9 +55,11 @@ impl ScheduledBackups {
             engine: fleet.engine.clone(),
             clock: Arc::clone(clock),
         });
-        let task = supervisor::spawn("scheduled-backups", health, true, move |stopped| {
+        let task_health = health.clone();
+        let task = supervisor::spawn_observed("scheduled-backups", health, true, move |stopped| {
             let ctx = Arc::clone(&ctx);
-            async move { run(ctx, stopped).await }
+            let health = task_health.clone();
+            async move { run(ctx, health, stopped).await }
         });
         Self(task)
     }
@@ -67,16 +69,17 @@ impl ScheduledBackups {
     }
 }
 
-async fn run(ctx: Arc<Ctx>, mut stopped: watch::Receiver<bool>) {
+async fn run(ctx: Arc<Ctx>, health: HealthState, mut stopped: watch::Receiver<bool>) {
     let mut done = None;
     let mut look = tokio::time::interval(LOOK_EVERY);
     look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut pulse = supervisor::pulse();
     loop {
         tokio::select! {
-            _ = look.tick() => {}
+            _ = look.tick() => ctx.look(&mut done).await,
+            _ = pulse.tick() => health.beat("scheduled-backups"),
             () = supervisor::wait_stopped(&mut stopped) => return,
         }
-        ctx.look(&mut done).await;
     }
 }
 
@@ -84,8 +87,8 @@ impl Ctx {
     /// One look: in the window of a night not yet `done`, starts the backup of the nodes due.
     async fn look(&self, done: &mut Option<i64>) {
         let now = self.clock.now();
-        let offset = site_offset(&self.store, now).await;
-        let Some(night) = tz::daily_window(now, offset, AT_MIN, WINDOW_MIN) else {
+        let zone = site_posix(&self.store).await;
+        let Some(night) = daily_window_in(zone, now, AT_MIN, WINDOW_MIN) else {
             return;
         };
         if *done == Some(night) {

@@ -10,7 +10,11 @@
 //!   previous topics unchanged. Every other message names the topic as the client spelled it.
 //!   A connection that falls behind the bus gets every snapshot again. The `dashboard` topic's
 //!   summary is computed server-side over the whole client book, so the dashboard does not
-//!   subscribe to the full `clients` topic.
+//!   subscribe to the full `clients` topic. `client-summaries` projects each client to its
+//!   lightweight [`ClientSummary`] (`mac`, `alias`, `hostname`, `ips`, `online` and the
+//!   connection's `node`, `medium`, `upstream_name` and `ssid`), with
+//!   `client_summaries_snapshot`/`client_summaries_delta`
+//!   messages; the full `clients` topic stays unchanged.
 //! - **Interest:** while a `node:<id>` topic is held, the node's telemetry is fast
 //!   (`Fleet::focus`); a `logs` topic follows its log; a `diag:<id>` topic keeps its run from
 //!   being stopped as unwatched (D-141).
@@ -26,7 +30,7 @@ mod subs;
 mod subs_alerts;
 mod subs_clients;
 mod subs_config;
-mod subs_dashboard;
+pub(crate) mod subs_dashboard;
 mod subs_diag;
 mod subs_events;
 #[cfg(test)]
@@ -42,9 +46,10 @@ use axum::{
 };
 
 pub use message::{
-    ClientMessage, DashboardClient, DashboardClientConnection, DashboardClientName,
-    DashboardClients, DashboardExperience, DashboardNodeScore, DashboardScoreSpread,
-    DashboardSummary, FactsPatch, ServerMessage, TimedEvent, TimedRoam,
+    ClientMessage, ClientSummary, ClientSummaryConnection, DashboardClient,
+    DashboardClientConnection, DashboardClientName, DashboardClients, DashboardExperience,
+    DashboardNodeScore, DashboardScoreSpread, DashboardSummary, FactsPatch, ServerMessage,
+    TimedEvent, TimedRoam,
 };
 
 use crate::{Api, ApiError, Client, CurrentUser, auth::session, security};

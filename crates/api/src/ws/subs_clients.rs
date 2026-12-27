@@ -13,7 +13,11 @@ use uniwrt_core::{MacAddr, NodeId, Timestamp};
 use uniwrt_engine::{Event, Interest};
 use uniwrt_model::client::ClientSession;
 
-use super::{message::ServerMessage, subs::push_capped, topic::BadTopic};
+use super::{
+    message::{ClientSummary, ClientSummaryConnection, ServerMessage},
+    subs::push_capped,
+    topic::BadTopic,
+};
 use crate::{Api, clients};
 
 /// The `clients` topic's changes since the last flush.
@@ -46,14 +50,95 @@ impl ClientsPending {
         }
     }
 
-    pub(super) fn flush(&mut self, topic: String) -> Option<ServerMessage> {
+    pub(super) fn flush(&mut self, topic: &str) -> Option<ServerMessage> {
         (!self.changed.is_empty() || !self.removed.is_empty()).then(|| {
             ServerMessage::ClientsDelta {
-                topic,
+                topic: topic.to_owned(),
                 clients: std::mem::take(&mut self.changed).into_values().collect(),
                 removed: std::mem::take(&mut self.removed).into_iter().collect(),
             }
         })
+    }
+}
+
+/// The `client-summaries` topic's changes since the last flush.
+pub(super) struct ClientSummariesPending {
+    /// The summaries the client has, so unchanged projections are not sent again.
+    sent: BTreeMap<MacAddr, ClientSummary>,
+    changed: BTreeMap<MacAddr, ClientSummary>,
+    removed: BTreeSet<MacAddr>,
+}
+
+impl ClientSummariesPending {
+    pub(super) fn subscribe(api: &Api, topic: String) -> (Self, ServerMessage) {
+        let clients: Vec<ClientSummary> = api
+            .fleet()
+            .clients()
+            .iter()
+            .map(|client| summarize(client))
+            .collect();
+        let sent = clients
+            .iter()
+            .map(|summary| (summary.mac, summary.clone()))
+            .collect();
+        let snapshot = ServerMessage::ClientSummariesSnapshot { topic, clients };
+        (
+            Self {
+                sent,
+                changed: BTreeMap::new(),
+                removed: BTreeSet::new(),
+            },
+            snapshot,
+        )
+    }
+
+    pub(super) fn apply(&mut self, event: &Event) {
+        let Event::Clients { changes } = event else {
+            return;
+        };
+        for client in &changes.clients {
+            let summary = summarize(client);
+            if self.sent.get(&summary.mac) != Some(&summary) {
+                self.removed.remove(&summary.mac);
+                self.sent.insert(summary.mac, summary.clone());
+                self.changed.insert(summary.mac, summary);
+            }
+        }
+        for mac in &changes.removed {
+            self.sent.remove(mac);
+            self.changed.remove(mac);
+            self.removed.insert(*mac);
+        }
+    }
+
+    pub(super) fn flush(&mut self, topic: &str) -> Option<ServerMessage> {
+        (!self.changed.is_empty() || !self.removed.is_empty()).then(|| {
+            ServerMessage::ClientSummariesDelta {
+                topic: topic.to_owned(),
+                clients: std::mem::take(&mut self.changed).into_values().collect(),
+                removed: std::mem::take(&mut self.removed).into_iter().collect(),
+            }
+        })
+    }
+}
+
+/// The lightweight projection of `client` sent on the `client-summaries` topic.
+fn summarize(client: &Client) -> ClientSummary {
+    ClientSummary {
+        mac: client.mac,
+        alias: client.alias.clone(),
+        hostname: client.hostname.clone(),
+        ips: client.ips.clone(),
+        online: client.online,
+        connection: client
+            .connection
+            .as_ref()
+            .map(|connection| ClientSummaryConnection {
+                node: connection.node,
+                medium: connection.medium,
+                upstream_name: connection.upstream_name.clone(),
+                ssid: connection.ssid.clone(),
+            }),
     }
 }
 
@@ -119,10 +204,12 @@ impl ClientPending {
         }
         if changes.removed.contains(&mac) {
             self.removed = true;
+            // A forgotten client is at no node: release fast telemetry.
+            self.focus = None;
         }
     }
 
-    pub(super) fn flush(&mut self, topic: String) -> Option<ServerMessage> {
+    pub(super) fn flush(&mut self, topic: &str) -> Option<ServerMessage> {
         if self.client.is_none()
             && self.samples.is_empty()
             && self.sessions.is_empty()
@@ -131,7 +218,7 @@ impl ClientPending {
             return None;
         }
         Some(ServerMessage::ClientDelta {
-            topic,
+            topic: topic.to_owned(),
             client: self.client.take(),
             samples: std::mem::take(&mut self.samples).into(),
             sessions: std::mem::take(&mut self.sessions).into_values().collect(),

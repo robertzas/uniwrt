@@ -21,7 +21,7 @@
 //!   `replace`), `PUT v1/nodes/{id}/role` (admins: the node's role, D-100), `POST v1/nodes/{id}/wpad` (admins: the full wpad on a managed node, a
 //!   job, D-089), node backups (`GET v1/nodes/{id}/backups`, admins: `POST` it (a job), `GET
 //!   …/backups/{backup}/archive`, `POST …/backups/{backup}/restore` (a job); see `backups`, D-126), the apply (admins: `GET v1/apply/plan` ([`ApplyPlan`](uniwrt_model::apply::ApplyPlan)), `POST v1/apply`
-//!   ([`ApplyBody`], a job), `GET v1/apply/applied`; see `apply`), the import (admins: `POST
+//!   ([`ApplyBody`], a job); see `apply`), the import (admins: `POST
 //!   v1/import/preview` ([`ImportPreview`](uniwrt_model::import::ImportPreview)), `POST
 //!   v1/import/accept` ([`ImportAccept`]); see `import`), drift (`GET v1/drift`
 //!   ([`DriftState`](uniwrt_model::drift::DriftState)), admins: `POST
@@ -105,7 +105,8 @@
 //!   ([`TailscaleLogin`]) and `POST …/logout`; D-140), and `v1/ws`
 //!   (the hub: GET, or CONNECT over HTTP/2; topics `fleet`, `node:<id>`,
 //!   `logs[?node=<id>|host=<name>&min=<severity>]`, `events[?node=<id>&min=<level>]`, `alerts`,
-//!   `jobs`, `topology`, `clients`, `client:<mac>`, `dashboard`, `rf`, see `ws`). Handlers that
+//!   `jobs`, `topology`, `clients`, `client-summaries`, `client:<mac>`, `dashboard`, `rf`, see
+//!   `ws`). Handlers that
 //!   need a user take [`CurrentUser`].
 //! - **Auth** (features/security.md; D-040): setup creates the admin only within 10 minutes of a
 //!   start without users. Passwords are Argon2id (19 MiB, 2 passes) on the blocking pool, two at
@@ -253,7 +254,9 @@ pub use firmware::{PlanBody, UpgradeBody};
 pub use firmware_install::UpgradeInstallBody;
 pub use firmware_rollouts::{CanaryBody, RolloutBody, RolloutNodeBody};
 pub use firmware_sources::{SourcesBody, TokenChange};
-pub use health::{BuildInfo, HealthCheck, HealthSnapshot, HealthState, StorageHealth};
+pub use health::{
+    BuildInfo, HealthCheck, HealthSnapshot, HealthState, StorageHealth, StorageStatus,
+};
 pub use import::{DriftTarget, ImportAccept, ImportRequest};
 pub use ipam::ReservationSuggestion;
 pub use logs::{
@@ -288,9 +291,10 @@ pub use vpn::{
 pub use wan::WanTestBody;
 pub use wan_monitor::WanMonitorView;
 pub use ws::{
-    ClientMessage, DashboardClient, DashboardClientConnection, DashboardClientName,
-    DashboardClients, DashboardExperience, DashboardNodeScore, DashboardScoreSpread,
-    DashboardSummary, FactsPatch, ServerMessage, TimedEvent, TimedRoam,
+    ClientMessage, ClientSummary, ClientSummaryConnection, DashboardClient,
+    DashboardClientConnection, DashboardClientName, DashboardClients, DashboardExperience,
+    DashboardNodeScore, DashboardScoreSpread, DashboardSummary, FactsPatch, ServerMessage,
+    TimedEvent, TimedRoam,
 };
 pub use ztp::{
     HelloAnswer, ZtpAdoptBody, ZtpApprovalBody,
@@ -513,7 +517,6 @@ fn config_routes() -> Router<Api> {
         .route("/v1/revisions/{id}/restore", post(site::revisions::restore))
         .route("/v1/apply", post(apply::start))
         .route("/v1/apply/plan", get(apply::plan))
-        .route("/v1/apply/applied", get(apply::applied))
         .route("/v1/import/preview", post(import::preview))
         .route("/v1/drift", get(drift::get))
         .route(

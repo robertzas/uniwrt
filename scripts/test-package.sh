@@ -59,6 +59,18 @@ scripts/package.sh 0.0.0-dev.1 "$pkgs/evil-bin" "$pkgs/evil" x86_64 >/dev/null
 cp "$pkgs/evil/x86_64/uniwrt-0.0.0_git1.apk" "$pkgs/tampered/apk/x86_64/"
 cp "$pkgs/evil/x86_64/uniwrt_0.0.0_git1_all.ipk" "$pkgs/tampered/ipk/x86_64/"
 
+# The feed verifier accepts the signed feeds and refuses the tampered one (its apk package no
+# longer matches the signed index's hash); verify-feed-install installs from a feed with the
+# published key check on both OpenWrt releases.
+scripts/feed.sh verify "$pkgs/feed1" >/dev/null
+scripts/feed.sh verify "$pkgs/feed2" >/dev/null
+if scripts/feed.sh verify "$pkgs/tampered" >/dev/null 2>&1; then
+  echo "FAIL: feed.sh verify accepted the tampered feed" >&2
+  exit 1
+fi
+echo "== verify-feed-install.sh on the signed feed"
+scripts/verify-feed-install.sh "$pkgs/feed2"
+
 fail() {
   echo "FAIL ($image): $*" >&2
   on 'logread -e uniwrt | tail -n 30' >&2 || true

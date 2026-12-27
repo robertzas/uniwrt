@@ -15,8 +15,9 @@ expect() {
   fi
 }
 
+# Temporary directories are cleaned at exit; chain feed.sh's cleanup with our own trap.
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "$tmp"; cleanup' EXIT
 
 # Release assets, named after their family, back by package.sh's names. All three families and
 # both formats are required.
@@ -104,6 +105,28 @@ cp packaging/openwrt/keys/uniwrt.pem packaging/openwrt/keys/uniwrt.usign.pub "$t
 if (verify "$tmp/badfeed" 2>/dev/null); then expect "an incomplete feed" refused accepted; fi
 err=$( (verify "$tmp/badfeed") 2>&1 || true)
 expect "an incomplete feed's message" "feed.sh: $tmp/badfeed lacks the aarch64 apk index" "$err"
+
+# A feed whose apk key isn't the published key is refused before Docker too.
+mkdir -p "$tmp/keyfeed/keys" "$tmp/keyfeed/apk" "$tmp/keyfeed/ipk"
+printf 'not the published key\n' >"$tmp/keyfeed/keys/uniwrt.pem"
+cp packaging/openwrt/keys/uniwrt.usign.pub "$tmp/keyfeed/keys/uniwrt.usign.pub"
+err=$( (verify "$tmp/keyfeed") 2>&1 || true)
+expect "a feed with another key" "feed.sh: $tmp/keyfeed/keys/uniwrt.pem isn't the published key" "$err"
+
+# verify-feed-install.sh refuses feed-provided keys that aren't the committed ones before Docker.
+mkdir -p "$tmp/wrongkeys/keys"
+printf 'not the published key\n' >"$tmp/wrongkeys/keys/uniwrt.pem"
+cp packaging/openwrt/keys/uniwrt.usign.pub "$tmp/wrongkeys/keys/uniwrt.usign.pub"
+err=$( (scripts/verify-feed-install.sh "$tmp/wrongkeys") 2>&1 || true)
+expect "verify-feed-install's key check" \
+  "verify-feed-install.sh: $tmp/wrongkeys/keys/uniwrt.pem isn't the published key" "$err"
+
+# FEED_KEYS explicitly names another key directory (what the package tests use).
+mkdir -p "$tmp/customkeys"
+cp "$tmp/wrongkeys/keys/"* "$tmp/customkeys/"
+err=$( (FEED_KEYS=$tmp/customkeys scripts/verify-feed-install.sh "$tmp/wrongkeys" 24.99.99) 2>&1 || true)
+[[ $err == *"no pinned OpenWrt image for 24.99.99"* ]] ||
+  expect "verify-feed-install's FEED_KEYS override" "no pinned image error" "$err"
 
 if ((fails)); then exit 1; fi
 echo "feed.test.sh: ok"

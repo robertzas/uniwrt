@@ -24,15 +24,21 @@ const WRAP = 'ulimit -f "$1" && o=$2 && shift 2 && ' +
 	'else echo "$$ p" >"$o.pid" && exec "$@" </dev/null >"$o.out" 2>"$o.err"; fi';
 const QUIET = 'exec "$@" </dev/null >/dev/null 2>&1';
 
-// $1 seconds; $2... the command. A watchdog kills the command after the timeout; a final
-// 0x1e marks output that ended before the watchdog fired (`read_pipe`).
-const PIPE_WRAP = 's=$1; shift; g=; ' +
+// $1 seconds; $2 a marker file; $3... the command. A watchdog kills the command after the
+// timeout; it creates the marker first, so the parent can tell a timeout from a command that
+// finished at the same moment without trusting the watchdog's (possibly zombie) pid. A final
+// 0x1e marks output that ended before the watchdog fired (`read_pipe`). Killing the watchdog
+// also kills its sleep child, so no timer process outlives the command.
+const PIPE_WRAP = 's=$1; f=$2; shift 2; g=; ' +
 	'if command -v setsid >/dev/null 2>&1; then setsid "$@" 2>/dev/null & c=$!; g=1; ' +
 	'else "$@" 2>/dev/null & c=$!; fi; ' +
-	'(sleep "$s"; if [ -n "$g" ]; then kill -9 -"$c" 2>/dev/null; fi; ' +
+	'( sp=; trap \'[ -z "$sp" ] || kill "$sp" 2>/dev/null; exit 0\' 1 2 15; ' +
+	'sleep "$s" & sp=$!; wait "$sp"; : >"$f"; ' +
+	'if [ -n "$g" ]; then kill -9 -"$c" 2>/dev/null; fi; ' +
 	'kill -9 "$c" 2>/dev/null; exit 0) >/dev/null 2>&1 & w=$!; ' +
-	'wait "$c"; r=$?; if ! kill -0 "$w" 2>/dev/null; then exit 124; fi; ' +
-	'kill "$w" 2>/dev/null; printf "\\036"; exit "$r"';
+	'wait "$c"; r=$?; ' +
+	'if [ -e "$f" ]; then kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; exit 124; fi; ' +
+	'kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; rm -f "$f"; printf "\\036"; exit "$r"';
 
 const SIGKILL = 9;
 const SIGXFSZ = 25;
@@ -159,12 +165,18 @@ function shell_word(arg) {
 function read_pipe(argv, seconds, max_bytes) {
 	if (seconds < 1)
 		return null;
-	let line = "/bin/sh -c " + shell_word(PIPE_WRAP) + " sh " + sprintf("%d", int(seconds));
+	// A unique marker file tells whether the watchdog fired; it is never read as output.
+	let flag = sprintf("%s/%s.p%d", RUN, self_id(), ++seq);
+	fs.unlink(flag);
+	let line = "/bin/sh -c " + shell_word(PIPE_WRAP) + " sh " + sprintf("%d", int(seconds)) +
+		" " + shell_word(flag);
 	for (let arg in argv)
 		line += " " + shell_word(arg);
 	let p = fs.popen(line + " 2>/dev/null", "r");
-	if (!p)
+	if (!p) {
+		fs.unlink(flag);
 		return null;
+	}
 	let text = "";
 	let chunk = p.read(PIPE_CHUNK);
 	while (chunk != null && length(chunk)) {
@@ -176,7 +188,9 @@ function read_pipe(argv, seconds, max_bytes) {
 		chunk = p.read(PIPE_CHUNK);
 	}
 	p.close();
-	if (text == null)
+	let timed_out = fs.access(flag) == true;
+	fs.unlink(flag);
+	if (text == null || timed_out)
 		return null;
 	if (!length(text) || substr(text, length(text) - 1) != READ_MARK)
 		return null;

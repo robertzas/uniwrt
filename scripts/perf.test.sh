@@ -70,6 +70,13 @@ out=$(bash -c 'source "$1"; db_bytes "$2"' _ "$here/perf.sh" "$tmp/data")
 [[ $out == 1500 ]] || fail "db_bytes: $out"
 out=$(bash -c 'source "$1"; p99_ms "$2"' _ "$here/perf.sh" <(printf '200 0.001\n200 0.002\n200 0.050\n'))
 [[ $out == 50.0 ]] || fail "p99_ms: $out"
+# Nearest rank ceil(0.99 N) in integer arithmetic: N=100 is the 99th sample, N=101 the 100th.
+out=$(bash -c 'source "$1"; p99_ms "$2"' _ "$here/perf.sh" <(seq 1 100 | awk '{ print 200, $1 / 1000 }'))
+[[ $out == 99.0 ]] || fail "p99_ms for N=100 should be 99.0: $out"
+out=$(bash -c 'source "$1"; p99_ms "$2"' _ "$here/perf.sh" <(seq 1 101 | awk '{ print 200, $1 / 1000 }'))
+[[ $out == 100.0 ]] || fail "p99_ms for N=101 should be 100.0: $out"
+out=$(bash -c 'source "$1"; p99_ms "$2"' _ "$here/perf.sh" <(printf '200 0.007\n'))
+[[ $out == 7.0 ]] || fail "p99_ms for N=1: $out"
 out=$(bash -c 'source "$1"; cpu_percent 5 100 250000000' _ "$here/perf.sh")
 [[ $out == 20.0 ]] || fail "cpu_percent: $out"
 

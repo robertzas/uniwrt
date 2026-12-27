@@ -42,7 +42,7 @@ for s in "$hello" "$guard"; do
 done
 rm -f "$hello" "$guard" /usr/sbin/uniwrt-hello /lib/upgrade/keep.d/uniwrt \
 	/etc/hotplug.d/iface/90-uniwrt
-rm -rf /etc/uniwrt /var/run/uniwrt /var/run/uniwrt.sh /var/run/uniwrt-lend /tmp/uniwrt /tmp/uniwrt.sh
+rm -rf /etc/uniwrt /var/run/uniwrt /var/run/uniwrt.* /var/run/uniwrt-lend /tmp/uniwrt /tmp/uniwrt.sh
 f=/etc/dropbear/authorized_keys
 if [ -f "$f" ]; then
 	grep -vxF "$1" "$f" >"$f.uniwrt"

@@ -331,6 +331,10 @@ pub(crate) struct RestoreArgs {
         default_value = "./data"
     )]
     pub(crate) data_dir: PathBuf,
+    /// The vault's master key file (default: `master.key` in the data directory).
+    /// `UNIWRT_MASTER_KEY` may hold the key itself (64 hexadecimal digits).
+    #[arg(long, env = "UNIWRT_MASTER_KEY_FILE", value_name = "FILE")]
+    pub(crate) master_key_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -510,10 +514,20 @@ mod tests {
         assert!(matches!(cli.command, Some(Command::Healthcheck(args)) if args.timeout == 5));
         let cli = Cli::try_parse_from(["uniwrt", "version", "--json"]).unwrap();
         assert!(matches!(cli.command, Some(Command::Version(args)) if args.json));
-        let cli = Cli::try_parse_from(["uniwrt", "restore", "b.tar.gz.age", "--data-dir", "/srv"])
-            .unwrap();
+        let cli = Cli::try_parse_from([
+            "uniwrt",
+            "restore",
+            "b.tar.gz.age",
+            "--data-dir",
+            "/srv",
+            "--master-key-file",
+            "/run/secrets/master.key",
+        ])
+        .unwrap();
         assert!(matches!(cli.command, Some(Command::Restore(args))
-            if args.file.to_str() == Some("b.tar.gz.age") && args.data_dir.to_str() == Some("/srv")));
+            if args.file.to_str() == Some("b.tar.gz.age")
+                && args.data_dir.to_str() == Some("/srv")
+                && args.master_key_file.as_deref().and_then(|p| p.to_str()) == Some("/run/secrets/master.key")));
         let cli = Cli::try_parse_from(["uniwrt", "--backup-dir", "/mnt/nas"]).unwrap();
         assert_eq!(
             cli.serve.backup_dir.as_deref().and_then(|p| p.to_str()),

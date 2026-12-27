@@ -91,15 +91,23 @@ fn snapshot_prefix(db: &Path) -> String {
     )
 }
 
-fn is_snapshot(path: &Path, prefix: &str) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
+/// A snapshot's place in time: the schema it was taken before, when, and which retry that
+/// millisecond.
+type Snapshot = (u64, u128, u32);
+
+fn parse_snapshot(path: &Path, prefix: &str) -> Option<Snapshot> {
+    let name = path.file_name()?.to_str()?;
+    let rest = name.strip_prefix(prefix)?;
+    let rest = rest
+        .strip_suffix(".db")
+        .or_else(|| rest.strip_suffix(".DB"))?;
+    let (from, rest) = rest.split_once('.')?;
+    let from: u64 = from.parse().ok()?;
+    let (now, attempt) = match rest.split_once('-') {
+        Some((now, attempt)) => (now.parse::<u128>().ok()?, attempt.parse::<u32>().ok()?),
+        None => (rest.parse::<u128>().ok()?, 0),
     };
-    name.starts_with(prefix)
-        && path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
-        && path.is_file()
+    Some((from, now, attempt))
 }
 
 /// The newest pre-migration snapshot of `db`, if one was kept.
@@ -110,9 +118,48 @@ pub(crate) fn latest_snapshot(db: &Path) -> Option<PathBuf> {
         .ok()?
         .filter_map(|entry| {
             let path = entry.ok()?.path();
-            is_snapshot(&path, &prefix).then_some(path)
+            let key = parse_snapshot(&path, &prefix)?;
+            path.is_file().then_some((key, path))
         })
-        .max_by(|a, b| a.file_name().cmp(&b.file_name()))
+        .max_by_key(|(key, _)| *key)
+        .map(|(_, path)| path)
+}
+
+/// Deletes pre-migration snapshots that may hold legacy plaintext (schemas before 0031), or all
+/// of them when `all` is set (after legacy rows were resealed under the vault's key).
+pub(crate) fn remove_plaintext_snapshots(db: &Path, all: bool) -> io::Result<usize> {
+    let dir = snapshot_dir(db);
+    let prefix = format!("{}.v", snapshot_prefix(db));
+    let mut removed = 0;
+    for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Some((from, _, _)) = parse_snapshot(&path, &prefix) else {
+            continue;
+        };
+        if (all || from < 31) && path.is_file() {
+            match fs::remove_file(&path) {
+                Ok(()) => removed += 1,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    Ok(removed)
+}
+
+/// Whether any pre-migration snapshot was taken before schema 0031 (which sealed the
+/// configuration snapshots and may therefore hold legacy plaintext).
+pub(crate) fn has_plaintext_snapshots(db: &Path) -> bool {
+    let dir = snapshot_dir(db);
+    let prefix = format!("{}.v", snapshot_prefix(db));
+    fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let path = entry.path();
+            parse_snapshot(&path, &prefix).is_some_and(|(from, _, _)| from < 31) && path.is_file()
+        })
 }
 
 /// The snapshot directory to name in errors about a database.
@@ -178,18 +225,19 @@ fn snapshot_before_migration(conn: &Connection, db: &Path, from: usize) -> Resul
 fn prune_snapshots(db: &Path) {
     let prefix = format!("{}.v", snapshot_prefix(db));
     let dir = snapshot_dir(db);
-    let mut snapshots: Vec<PathBuf> = fs::read_dir(&dir)
+    let mut snapshots: Vec<(Snapshot, PathBuf)> = fs::read_dir(&dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
-            is_snapshot(&path, &prefix).then_some(path)
+            let key = parse_snapshot(&path, &prefix)?;
+            path.is_file().then_some((key, path))
         })
         .collect();
-    snapshots.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    snapshots.sort_by_key(|(key, _)| *key);
     let remove = snapshots.len().saturating_sub(SNAPSHOTS_KEPT);
-    for path in snapshots.into_iter().take(remove) {
+    for (_, path) in snapshots.into_iter().take(remove) {
         if let Err(err) = fs::remove_file(&path) {
             tracing::warn!(%err, path = %path.display(), "cannot delete an old pre-migration snapshot");
         }
@@ -332,5 +380,37 @@ mod tests {
         assert!(left.contains(&"uniwrt.db.v30.2.db".to_owned()));
         assert!(left.contains(&"uniwrt.db.v30.3.db".to_owned()));
         assert!(left.contains(&"uniwrt.db.v30.4.db".to_owned()));
+    }
+
+    #[test]
+    fn snapshot_ordering_is_numeric_and_counts_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("uniwrt.db");
+        let snaps = super::snapshot_dir(&db);
+        std::fs::create_dir_all(&snaps).unwrap();
+        for name in [
+            "uniwrt.db.v9.999.db",
+            "uniwrt.db.v30.99.db",
+            "uniwrt.db.v33.100.db",
+            "uniwrt.db.v33.100-2.db",
+            "uniwrt.db.v33.100-10.db",
+        ] {
+            std::fs::write(snaps.join(name), "x").unwrap();
+        }
+        assert_eq!(
+            super::latest_snapshot(&db).unwrap().file_name().unwrap(),
+            "uniwrt.db.v33.100-10.db"
+        );
+        // Only pre-0031 snapshots are legacy plaintext; the newer ones survive.
+        assert_eq!(super::remove_plaintext_snapshots(&db, false).unwrap(), 2);
+        assert!(!snaps.join("uniwrt.db.v9.999.db").exists());
+        assert!(!snaps.join("uniwrt.db.v30.99.db").exists());
+        assert!(snaps.join("uniwrt.db.v33.100.db").exists());
+        super::prune_snapshots(&db);
+        let left: Vec<_> = std::fs::read_dir(&snaps)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(left.len(), 3, "{left:?}");
     }
 }

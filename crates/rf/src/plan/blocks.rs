@@ -14,7 +14,7 @@ use crate::span::Span;
 pub(crate) const WEATHER_MHZ: std::ops::RangeInclusive<u32> = 5590..=5660;
 
 /// The 2.4 GHz channels that don't overlap: 1/6/11, or 1/5/9/13 where 13 is allowed.
-pub(crate) const G2_SETS: [&[u16]; 2] = [&[1, 6, 11], &[1, 5, 9, 13]];
+pub(crate) const G2_SETS: [&[u16]; 2] = uniwrt_model::wifi::G2_SETS;
 
 /// One block of 20 MHz channels of a width, in frequency order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,48 +33,10 @@ impl Block {
 
 /// The band's standard blocks of `width`; 2.4 GHz has its non-overlapping 20 MHz channels only.
 pub(crate) fn blocks(band: Band, width: ChannelWidth) -> Vec<Block> {
-    let n = usize::from(width.mhz() / 20);
-    let runs: Vec<Vec<u16>> = match band {
-        Band::G2 => {
-            return if n == 1 {
-                let mut all: Vec<u16> = G2_SETS.iter().flat_map(|s| s.iter().copied()).collect();
-                all.sort_unstable();
-                all.dedup();
-                all.into_iter()
-                    .map(|c| Block {
-                        width,
-                        channels: vec![c],
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-        }
-        // Two runs, each bonded from its first channel: 36–144 and 149–177.
-        Band::G5 => vec![
-            (36..=144).step_by(4).collect(),
-            (149..=177).step_by(4).collect(),
-        ],
-        Band::G6 => vec![(1..=233).step_by(4).collect()],
-        Band::G60 => return Vec::new(),
-    };
-    let mut out = Vec::new();
-    for run in &runs {
-        let mut push = |offset: usize| {
-            for chunk in run.get(offset..).unwrap_or_default().chunks_exact(n) {
-                out.push(Block {
-                    width,
-                    channels: chunk.to_vec(),
-                });
-            }
-        };
-        push(0);
-        // 320 MHz on 6 GHz comes in two layouts, the second shifted by 160 MHz.
-        if band == Band::G6 && width == ChannelWidth::Mhz320 {
-            push(n / 2);
-        }
-    }
-    out
+    band.channel_blocks(width)
+        .into_iter()
+        .map(|channels| Block { width, channels })
+        .collect()
 }
 
 /// Whether every channel of `block` is one the radio may start a network on, the policy allows

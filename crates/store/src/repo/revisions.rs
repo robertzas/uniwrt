@@ -149,39 +149,81 @@ impl RevisionRepo for Store {
     async fn prune_revisions(&self, keep: usize) -> Result<usize> {
         let keep = i64::try_from(keep).unwrap_or(i64::MAX);
         self.write(move |conn| {
-            let Some(cutoff) = conn
+            let cutoff = conn
                 .query_row(
                     "SELECT id FROM revisions ORDER BY id DESC LIMIT 1 OFFSET ?1",
                     [keep],
                     |row| row.get::<_, i64>(0),
                 )
-                .optional()?
-            else {
-                return Ok(0);
-            };
-            // Revisions a node still holds must stay (their foreign keys name them).
-            let pinned = "SELECT revision_id FROM node_applied
-                          UNION SELECT revision_id FROM node_config";
-            conn.prepare_cached(&format!(
-                "UPDATE revisions SET parent = NULL
-                 WHERE parent IN (SELECT id FROM revisions WHERE id <= ?1
-                                  AND id NOT IN ({pinned}))"
-            ))?
-            .execute([cutoff])?;
-            conn.prepare_cached(&format!(
-                "UPDATE revisions SET restored_from = NULL
-                 WHERE restored_from IN (SELECT id FROM revisions WHERE id <= ?1
-                                         AND id NOT IN ({pinned}))"
-            ))?
-            .execute([cutoff])?;
-            Ok(conn
-                .prepare_cached(&format!(
-                    "DELETE FROM revisions WHERE id <= ?1 AND id NOT IN ({pinned})"
+                .optional()?;
+            let mut deleted = 0;
+            if let Some(cutoff) = cutoff {
+                // Revisions a node still holds must stay (their foreign keys name them).
+                let pinned = "SELECT revision_id FROM node_applied
+                              UNION SELECT revision_id FROM node_config";
+                // Jobs outlive the 500-revision history: forget the revision a pruned job named
+                // instead of keeping a dangling id.
+                conn.prepare_cached(&format!(
+                    "UPDATE jobs SET revision_id = NULL
+                     WHERE revision_id IN (SELECT id FROM revisions WHERE id <= ?1
+                                           AND id NOT IN ({pinned}))"
                 ))?
-                .execute([cutoff])?)
+                .execute([cutoff])?;
+                conn.prepare_cached(&format!(
+                    "UPDATE revisions SET parent = NULL
+                     WHERE parent IN (SELECT id FROM revisions WHERE id <= ?1
+                                      AND id NOT IN ({pinned}))"
+                ))?
+                .execute([cutoff])?;
+                conn.prepare_cached(&format!(
+                    "UPDATE revisions SET restored_from = NULL
+                     WHERE restored_from IN (SELECT id FROM revisions WHERE id <= ?1
+                                             AND id NOT IN ({pinned}))"
+                ))?
+                .execute([cutoff])?;
+                deleted = conn
+                    .prepare_cached(&format!(
+                        "DELETE FROM revisions WHERE id <= ?1 AND id NOT IN ({pinned})"
+                    ))?
+                    .execute([cutoff])?;
+            }
+            // Also clear references left dangling by an older uniwrt, and garbage-collect any
+            // configuration secrets no retained revision refers to (even when nothing was
+            // deleted this run).
+            conn.prepare_cached(
+                "UPDATE jobs SET revision_id = NULL
+                 WHERE revision_id IS NOT NULL
+                   AND revision_id NOT IN (SELECT id FROM revisions)",
+            )?
+            .execute([])?;
+            garbage_collect_secrets(conn)?;
+            Ok(deleted)
         })
         .await
     }
+}
+
+/// Deletes `config/<id>` vault entries that no remaining revision refers to.
+fn garbage_collect_secrets(conn: &Connection) -> Result<()> {
+    let mut referenced = BTreeSet::new();
+    let retained: Vec<(i64, String)> = conn
+        .prepare_cached("SELECT id, config FROM revisions")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, json) in retained {
+        referenced.extend(refs(&document(id, &json)?));
+    }
+    let secrets: Vec<String> = conn
+        .prepare_cached("SELECT name FROM vault WHERE name LIKE 'config/%'")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut delete_secret = conn.prepare_cached("DELETE FROM vault WHERE name = ?1")?;
+    for name in secrets {
+        if !referenced.contains(&name) {
+            delete_secret.execute([name])?;
+        }
+    }
+    Ok(())
 }
 
 fn full<P: rusqlite::Params>(

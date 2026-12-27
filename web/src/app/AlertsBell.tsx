@@ -19,18 +19,11 @@ import { SessionContext } from "../lib/session";
 import * as strings from "../lib/strings";
 import { Icon } from "../ui/Icon";
 import { showToast } from "../ui/Toast";
+import { STATUS_BADGE } from "../ui/tokens";
 
 const t = strings.alerts;
 /** The alerts the popover lists; the rest are on the alerts page. */
 export const SHOWN = 8;
-
-/** The count's badge, by the worst level among the alerts wanting attention. */
-const BADGES = {
-  crit: "bg-crit text-canvas",
-  warn: "bg-warn text-canvas",
-  info: "bg-info text-canvas",
-  neutral: "bg-fg-subtle text-canvas",
-} as const;
 
 const TILES = {
   crit: "bg-crit/10 text-crit-text",
@@ -93,7 +86,7 @@ export function AlertsBell() {
             aria-hidden="true"
             class={[
               "absolute -top-0.5 -right-0.5 h-4 min-w-4 rounded-full px-1 text-center font-semibold text-[10px] leading-4 tabular-nums ring-2 ring-canvas",
-              BADGES[tone()],
+              STATUS_BADGE[tone()],
             ]}
           >
             {pending().length > 99 ? "99+" : pending().length}

@@ -31,7 +31,9 @@ export const SESSION_ENDED = 4401;
 /** The most topics the hub keeps on one connection (`crates/api/src/ws/subs.rs`). */
 export const MAX_TOPICS = 32;
 /** The most messages replayed to a handler joining an already subscribed topic. */
-const REPLAY_CAP = 512;
+export const REPLAY_CAP = 512;
+/** The most replay payload kept per topic: 512 log deltas of 1,000 entries would be huge. */
+export const REPLAY_BYTES = 256 * 1024;
 const NORMAL = 1000;
 const MAX_BACKOFF_MS = 30_000;
 
@@ -62,11 +64,18 @@ function isSnapshot(message: ServerMessage): boolean {
   return message.type.endsWith("_snapshot") || message.type === "rf" || message.type === "config";
 }
 
+interface Replayed {
+  message: ServerMessage;
+  /** Its JSON payload length, to bound the replay's memory. */
+  bytes: number;
+}
+
 interface TopicEntry {
   handlers: Set<MessageHandler>;
   /** The snapshot last seen for the topic and the messages since, replayed to late handlers. */
-  replay: ServerMessage[];
-  /** More arrived than `REPLAY_CAP`: a joining handler needs a fresh snapshot. */
+  replay: Replayed[];
+  replayBytes: number;
+  /** More arrived than the replay caps, or a frame was too big: a joining handler needs a snapshot. */
   overflow: boolean;
 }
 
@@ -92,7 +101,7 @@ export class LiveSocket {
   readonly #schedule: (flush: () => void) => void;
   readonly #topics = new Map<string, TopicEntry>();
   #ws: WebSocket | undefined;
-  #queue: ServerMessage[] = [];
+  #queue: Replayed[] = [];
   #flushing = false;
   #subPending = false;
   #attempt = 0;
@@ -122,7 +131,7 @@ export class LiveSocket {
         queueMicrotask(() => this.#reportError(error));
         return () => {};
       }
-      entry = { handlers: new Set(), replay: [], overflow: false };
+      entry = { handlers: new Set(), replay: [], replayBytes: 0, overflow: false };
       this.#topics.set(topic, entry);
       entry.handlers.add(handler);
       // Additions are batched within a tick (one topic set when a page mounts); removals below
@@ -131,9 +140,9 @@ export class LiveSocket {
       return () => this.#unsubscribe(topic, handler);
     }
     entry.handlers.add(handler);
-    if (entry.replay.length > 0) {
-      if (entry.overflow) this.resync(topic);
-      else for (const message of [...entry.replay]) handler(message);
+    if (entry.overflow) this.resync(topic);
+    else if (entry.replay.length > 0) {
+      for (const { message } of [...entry.replay]) handler(message);
     }
     return () => this.#unsubscribe(topic, handler);
   }
@@ -143,6 +152,7 @@ export class LiveSocket {
     const entry = this.#topics.get(topic);
     if (!entry || this.#ws?.readyState !== WebSocket.OPEN) return;
     entry.replay = [];
+    entry.replayBytes = 0;
     entry.overflow = false;
     this.#send({ sub: [...this.#topics.keys()].filter((t) => t !== topic) });
     this.#send({ sub: [...this.#topics.keys()] });
@@ -178,7 +188,10 @@ export class LiveSocket {
     };
     ws.onmessage = (event) => {
       if (typeof event.data !== "string") return;
-      this.#queue.push(JSON.parse(event.data) as ServerMessage);
+      this.#queue.push({
+        message: JSON.parse(event.data) as ServerMessage,
+        bytes: event.data.length,
+      });
       if (!this.#flushing) {
         this.#flushing = true;
         this.#schedule(() => this.#flush());
@@ -204,7 +217,7 @@ export class LiveSocket {
     this.#flushing = false;
     const messages = this.#queue;
     this.#queue = [];
-    for (const message of messages) {
+    for (const { message, bytes } of messages) {
       if (message.type === "error") {
         this.#reportError({ topic: message.topic, message: message.message });
         if (message.topic === null) continue;
@@ -213,12 +226,25 @@ export class LiveSocket {
       const entry = this.#topics.get(message.topic);
       if (!entry) continue;
       if (message.type !== "error") {
-        if (entry.replay.length === 0 || isSnapshot(message)) {
-          entry.replay = [message];
-          entry.overflow = false;
-        } else if (entry.replay.length < REPLAY_CAP) {
-          entry.replay.push(message);
+        if (isSnapshot(message) || (entry.replay.length === 0 && !entry.overflow)) {
+          if (bytes > REPLAY_BYTES) {
+            entry.replay = [];
+            entry.replayBytes = 0;
+            entry.overflow = true;
+          } else {
+            entry.replay = [{ message, bytes }];
+            entry.replayBytes = bytes;
+            entry.overflow = false;
+          }
+        } else if (entry.overflow) {
+          // Already too large to replay: the next handler asks for a fresh snapshot instead.
+        } else if (entry.replay.length < REPLAY_CAP && entry.replayBytes + bytes <= REPLAY_BYTES) {
+          entry.replay.push({ message, bytes });
+          entry.replayBytes += bytes;
         } else {
+          // Release the cached payload now: a joining handler will resync instead.
+          entry.replay = [];
+          entry.replayBytes = 0;
           entry.overflow = true;
         }
       }

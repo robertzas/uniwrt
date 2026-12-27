@@ -249,6 +249,20 @@ pub(super) fn radio(config: &SiteConfig, issues: &mut Issues) {
                 format!("{} channels are not that wide", band_name(policy.band)),
             );
         }
+        if let Channel::Fixed(channel) = policy.channel
+            && channel_fits(policy.band, channel)
+            && width_fits(policy.band, policy.width)
+            && !policy.band.has_block(channel, policy.width)
+        {
+            issues.error(
+                format!("{at}/width"),
+                format!(
+                    "Channel {channel} is not part of a {} MHz block on {}",
+                    policy.width.mhz(),
+                    band_name(policy.band)
+                ),
+            );
+        }
         tx_power(policy.tx_power, &format!("{at}/tx_power"), issues);
     }
     plan(config, issues);
@@ -288,6 +302,15 @@ fn planned_channel(band: Band, channel: u16, width: ChannelWidth, at: &str, issu
         issues.error(
             format!("{at}/width"),
             format!("{} channels are not that wide", band_name(band)),
+        );
+    } else if !band.has_block(channel, width) {
+        issues.error(
+            format!("{at}/width"),
+            format!(
+                "Channel {channel} is not part of a {} MHz block on {}",
+                width.mhz(),
+                band_name(band)
+            ),
         );
     }
 }

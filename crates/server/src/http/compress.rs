@@ -41,7 +41,8 @@ pub(crate) async fn gzip_json(request: Request, next: Next) -> Response {
     }
     let (mut parts, body) = response.into_parts();
     let Ok(bytes) = to_bytes(body, usize::try_from(MAX_BYTES).unwrap_or(usize::MAX)).await else {
-        return Response::from_parts(parts, Body::empty());
+        // The body failed mid-read: a clean problem replaces the stale headers and empty body.
+        return failed();
     };
     let compressed = tokio::task::spawn_blocking(move || {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
@@ -50,7 +51,7 @@ pub(crate) async fn gzip_json(request: Request, next: Next) -> Response {
     })
     .await;
     let Ok(Ok(bytes)) = compressed else {
-        return Response::from_parts(parts, Body::empty());
+        return failed();
     };
     parts.headers.remove(header::CONTENT_LENGTH);
     parts
@@ -74,6 +75,14 @@ pub(crate) async fn gzip_json(request: Request, next: Next) -> Response {
         parts.headers.insert(header::CONTENT_LENGTH, length);
     }
     Response::from_parts(parts, Body::from(bytes))
+}
+
+/// A clean server error, without the compressed attempt's stale length or encoding headers.
+fn failed() -> Response {
+    uniwrt_api::problem::response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "The controller failed to compress the response; its log has the details".to_owned(),
+    )
 }
 
 /// Whether `response` is a complete JSON response (API data or a problem) worth considering.
@@ -112,7 +121,7 @@ mod tests {
     use flate2::read::GzDecoder;
     use tower::ServiceExt as _;
 
-    use super::gzip_json;
+    use super::{failed, gzip_json};
 
     fn app() -> Router {
         Router::new()
@@ -171,5 +180,18 @@ mod tests {
         // Non-JSON responses keep their bytes.
         let res = send("/binary", Some("gzip")).await;
         assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+    }
+
+    #[tokio::test]
+    async fn a_compression_failure_is_a_clean_problem_without_stale_headers() {
+        let res = failed();
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            res.headers()[header::CONTENT_TYPE],
+            "application/problem+json"
+        );
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+        assert!(!res.headers().contains_key(header::CONTENT_LENGTH));
     }
 }

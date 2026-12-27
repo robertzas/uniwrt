@@ -1,14 +1,19 @@
 /** A labelled form control and the native inputs' classes, shared by the forms. */
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, createUniqueId, Show } from "solid-js";
+import { CONTROL_BORDER } from "./tokens";
 
 /** A native select in the toolbar's style. */
-export const SELECT =
-  "h-9 w-full cursor-pointer rounded-control border border-edge bg-canvas pr-7 pl-2.5 text-fg text-sm focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60 aria-invalid:border-crit";
+export const SELECT = [
+  "h-9 w-full cursor-pointer rounded-control border bg-canvas pr-7 pl-2.5 text-fg text-sm focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60 aria-invalid:border-crit",
+  CONTROL_BORDER,
+].join(" ");
 
 /** A text or number input in the forms' style. */
-export const INPUT =
-  "h-9 w-full rounded-control border border-edge bg-canvas px-2.5 text-fg text-sm outline-none transition-[border-color,box-shadow] placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30 disabled:opacity-60 aria-invalid:border-crit";
+export const INPUT = [
+  "h-9 w-full rounded-control border bg-canvas px-2.5 text-fg text-sm outline-none transition-[border-color,box-shadow] placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30 disabled:opacity-60 aria-invalid:border-crit",
+  CONTROL_BORDER,
+].join(" ");
 
 /** Focus the first field marked invalid, after Solid has applied the errors to the controls. */
 export function focusFirstInvalid(form: HTMLFormElement | null | undefined) {

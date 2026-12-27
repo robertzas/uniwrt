@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use rusqlite::params;
+use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::{ALG, MasterKey, Sealer, Vault, backup::seal_name, config_aad};
 use crate::{Error, Result};
@@ -11,6 +11,8 @@ use crate::{Error, Result};
 impl Vault {
     /// Reseals every secret and node backup under `key` in one transaction, and returns the vault
     /// that uses it. Fails, changing nothing, if a value does not open under the current key.
+    /// Rows are read and rewritten one at a time, so large backups and configs are not all held
+    /// in memory at once.
     pub async fn rekey(self, key: &MasterKey) -> Result<Self> {
         let new = Arc::new(Sealer::new(key));
         let old = Arc::clone(&self.sealer);
@@ -18,79 +20,10 @@ impl Vault {
             .write({
                 let new = Arc::clone(&new);
                 move |conn| {
-                    let secrets = conn
-                        .prepare("SELECT name, alg, value FROM vault")?
-                        .query_map([], |row| {
-                            Ok((
-                                row.get::<_, String>(0)?,
-                                row.get::<_, String>(1)?,
-                                row.get::<_, Vec<u8>>(2)?,
-                            ))
-                        })?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    for (name, alg, value) in secrets {
-                        let value = reseal(&old, &new, &name, &alg, &value)?;
-                        conn.prepare_cached("UPDATE vault SET value = ?2 WHERE name = ?1")?
-                            .execute(params![name, value])?;
-                    }
-                    let backups = conn
-                        .prepare("SELECT id, sha256, alg, value FROM node_backups")?
-                        .query_map([], |row| {
-                            Ok((
-                                row.get::<_, i64>(0)?,
-                                row.get::<_, String>(1)?,
-                                row.get::<_, String>(2)?,
-                                row.get::<_, Vec<u8>>(3)?,
-                            ))
-                        })?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    for (id, sha256, alg, value) in backups {
-                        let value = reseal(&old, &new, &seal_name(&sha256), &alg, &value)?;
-                        conn.prepare_cached("UPDATE node_backups SET value = ?2 WHERE id = ?1")?
-                            .execute(params![id, value])?;
-                    }
-                    let configs = conn
-                        .prepare("SELECT node_id, package, alg, value FROM node_config")?
-                        .query_map([], |row| {
-                            Ok((
-                                row.get::<_, i64>(0)?,
-                                row.get::<_, String>(1)?,
-                                row.get::<_, String>(2)?,
-                                row.get::<_, Vec<u8>>(3)?,
-                            ))
-                        })?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    for (node, package, alg, value) in configs {
-                        let name = config_aad("node_config", node, &package);
-                        let value = reseal(&old, &new, &name, &alg, &value)?;
-                        conn.prepare_cached(
-                            "UPDATE node_config SET value = ?3 WHERE node_id = ?1 AND package = ?2",
-                        )?
-                        .execute(params![node, package, value])?;
-                    }
-                    let drifts = conn
-                        .prepare(
-                            "SELECT node_id, package, alg, value FROM config_drift
-                             WHERE value IS NOT NULL",
-                        )?
-                        .query_map([], |row| {
-                            Ok((
-                                row.get::<_, i64>(0)?,
-                                row.get::<_, String>(1)?,
-                                row.get::<_, Option<String>>(2)?,
-                                row.get::<_, Vec<u8>>(3)?,
-                            ))
-                        })?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    for (node, package, alg, value) in drifts {
-                        let name = config_aad("config_drift", node, &package);
-                        let alg = alg.unwrap_or_else(|| super::PLAIN.to_owned());
-                        let value = reseal(&old, &new, &name, &alg, &value)?;
-                        conn.prepare_cached(
-                            "UPDATE config_drift SET value = ?3 WHERE node_id = ?1 AND package = ?2",
-                        )?
-                        .execute(params![node, package, value])?;
-                    }
+                    reseal_vault_rows(conn, &old, &new)?;
+                    reseal_backups(conn, &old, &new)?;
+                    reseal_configs(conn, &old, &new)?;
+                    reseal_drifts(conn, &old, &new)?;
                     Ok(())
                 }
             })
@@ -102,6 +35,123 @@ impl Vault {
             key: Arc::new(key.duplicate()),
         })
     }
+}
+
+fn reseal_vault_rows(conn: &Connection, old: &Sealer, new: &Sealer) -> Result<()> {
+    let mut last = 0i64;
+    loop {
+        let row = conn
+            .prepare_cached(
+                "SELECT rowid, name, alg, value FROM vault
+                 WHERE rowid > ?1 ORDER BY rowid LIMIT 1",
+            )?
+            .query_row([last], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                ))
+            })
+            .optional()?;
+        let Some((rowid, name, alg, value)) = row else {
+            break;
+        };
+        let value = reseal(old, new, &name, &alg, &value)?;
+        conn.prepare_cached("UPDATE vault SET value = ?2 WHERE rowid = ?1")?
+            .execute(params![rowid, value])?;
+        last = rowid;
+    }
+    Ok(())
+}
+
+fn reseal_backups(conn: &Connection, old: &Sealer, new: &Sealer) -> Result<()> {
+    let mut last = 0i64;
+    loop {
+        let row = conn
+            .prepare_cached(
+                "SELECT id, sha256, alg, value FROM node_backups
+                 WHERE id > ?1 ORDER BY id LIMIT 1",
+            )?
+            .query_row([last], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                ))
+            })
+            .optional()?;
+        let Some((id, sha256, alg, value)) = row else {
+            break;
+        };
+        let value = reseal(old, new, &seal_name(&sha256), &alg, &value)?;
+        conn.prepare_cached("UPDATE node_backups SET value = ?2 WHERE id = ?1")?
+            .execute(params![id, value])?;
+        last = id;
+    }
+    Ok(())
+}
+
+fn reseal_configs(conn: &Connection, old: &Sealer, new: &Sealer) -> Result<()> {
+    let mut last = 0i64;
+    loop {
+        let row = conn
+            .prepare_cached(
+                "SELECT rowid, node_id, package, alg, value FROM node_config
+                 WHERE rowid > ?1 ORDER BY rowid LIMIT 1",
+            )?
+            .query_row([last], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Vec<u8>>(4)?,
+                ))
+            })
+            .optional()?;
+        let Some((rowid, node, package, alg, value)) = row else {
+            break;
+        };
+        let name = config_aad("node_config", node, &package);
+        let value = reseal(old, new, &name, &alg, &value)?;
+        conn.prepare_cached("UPDATE node_config SET value = ?2 WHERE rowid = ?1")?
+            .execute(params![rowid, value])?;
+        last = rowid;
+    }
+    Ok(())
+}
+
+fn reseal_drifts(conn: &Connection, old: &Sealer, new: &Sealer) -> Result<()> {
+    let mut last = 0i64;
+    loop {
+        let row = conn
+            .prepare_cached(
+                "SELECT rowid, node_id, package, alg, value FROM config_drift
+                 WHERE value IS NOT NULL AND rowid > ?1 ORDER BY rowid LIMIT 1",
+            )?
+            .query_row([last], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Vec<u8>>(4)?,
+                ))
+            })
+            .optional()?;
+        let Some((rowid, node, package, alg, value)) = row else {
+            break;
+        };
+        let name = config_aad("config_drift", node, &package);
+        let alg = alg.unwrap_or_else(|| super::PLAIN.to_owned());
+        let value = reseal(old, new, &name, &alg, &value)?;
+        conn.prepare_cached("UPDATE config_drift SET value = ?2 WHERE rowid = ?1")?
+            .execute(params![rowid, value])?;
+        last = rowid;
+    }
+    Ok(())
 }
 
 fn reseal(old: &Sealer, new: &Sealer, name: &str, alg: &str, value: &[u8]) -> Result<Vec<u8>> {

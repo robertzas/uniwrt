@@ -195,6 +195,67 @@ async fn secrets_are_committed_with_their_revision() {
 }
 
 #[tokio::test]
+async fn pruning_revisions_garbage_collects_unreferenced_secrets_and_redacts_jobs() {
+    use uniwrt_model::job::{JobKind, NewJob};
+
+    use crate::JobRepo as _;
+
+    let (_dir, store, _clock) = open().await;
+    let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+        .await
+        .unwrap();
+    let base = SiteConfig::defaults(None);
+    let old_sealed = vault.seal_config_secret(b"old passphrase").unwrap();
+    let old = old_sealed.reference().clone();
+    let mut with_old = base.clone();
+    with_old.wlans.push(wlan(&old));
+    let first = store
+        .commit_revision(edit(None, with_old, "old wifi"), vec![old_sealed])
+        .await
+        .unwrap();
+    let second = store
+        .commit_revision(edit(Some(first.id), base.clone(), "remove wifi"), vec![])
+        .await
+        .unwrap();
+    let new_sealed = vault.seal_config_secret(b"new passphrase").unwrap();
+    let new = new_sealed.reference().clone();
+    let mut with_new = base;
+    with_new.wlans.push(wlan(&new));
+    let third = store
+        .commit_revision(
+            edit(Some(second.id), with_new, "new wifi"),
+            vec![new_sealed],
+        )
+        .await
+        .unwrap();
+    let job = |revision| NewJob {
+        node: None,
+        kind: JobKind::Apply,
+        target: "site".to_owned(),
+        revision: Some(revision),
+        created_by: None,
+        steps: Vec::new(),
+        nodes: Vec::new(),
+    };
+    let old_job = store.create_job(job(first.id)).await.unwrap();
+    let kept_job = store.create_job(job(third.id)).await.unwrap();
+
+    assert_eq!(store.prune_revisions(1).await.unwrap(), 2);
+    assert!(store.revision(first.id).await.unwrap().is_none());
+    assert!(store.revision(second.id).await.unwrap().is_none());
+    assert!(store.revision(third.id).await.unwrap().is_some());
+    // The old secret was referenced only by pruned revisions and is gone; the kept one stays.
+    assert!(vault.secret(old.name()).await.unwrap().is_none());
+    assert!(vault.secret(new.name()).await.unwrap().is_some());
+    // Jobs survive but no longer point at a revision that is gone.
+    assert_eq!(store.job(old_job.id).await.unwrap().unwrap().revision, None);
+    assert_eq!(
+        store.job(kept_job.id).await.unwrap().unwrap().revision,
+        Some(third.id)
+    );
+}
+
+#[tokio::test]
 async fn pruning_revisions_keeps_what_a_node_holds_and_the_latest_chain() {
     use uniwrt_core::{JobId, MacAddr};
     use uniwrt_model::{

@@ -3,7 +3,7 @@ import { keepPreviousData, useQuery } from "@tanstack/solid-query";
 import { ListFilter, ScrollText } from "lucide";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Blocking } from "../../../api/gen/Blocking";
-import type { Client } from "../../../api/gen/Client";
+import type { ClientSummary } from "../../../api/gen/ClientSummary";
 import type { DnsClientStats } from "../../../api/gen/DnsClientStats";
 import type { DnsRange } from "../../../api/gen/DnsRange";
 import type { DnsStats } from "../../../api/gen/DnsStats";
@@ -40,7 +40,7 @@ const RANGES: readonly DnsRange[] = ["24h", "7d", "30d"];
 export function DnsQueriesCard(props: {
   view: SiteView;
   admin: boolean;
-  clients: readonly Client[];
+  clients: readonly ClientSummary[];
 }) {
   const [range, setRange] = createSignal<DnsRange>("24h");
   const stats = useQuery(() => ({

@@ -42,6 +42,9 @@ describe("in-app help", () => {
     await user.click(button);
     const panel = await screen.findByRole("complementary", { name: "Help" });
     expect(button).toHaveAttribute("aria-expanded", "true");
+    const chapter = await within(panel).findByRole("heading", { level: 1, name: "Updates" });
+    expect(chapter).toBeInTheDocument();
+    expect(within(panel).getAllByRole("heading")[0]).toBe(chapter);
     expect(await within(panel).findByRole("heading", { name: "Controller" })).toBeInTheDocument();
     expect(within(panel).getByText("Updates", { selector: "p" })).toBeInTheDocument();
     expect(within(panel).queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
@@ -54,6 +57,12 @@ describe("in-app help", () => {
     await user.click(link);
     await within(panel).findByRole("button", { name: "Back" });
     expect(within(panel).queryByText("Updates", { selector: "p" })).toBeNull();
+    // Focus moves into the new chapter and its title is announced.
+    await waitFor(() => {
+      expect(panel).toContainElement(document.activeElement as HTMLElement);
+      expect(document.activeElement?.tagName).toMatch(/^H[1-6]$/);
+      expect(within(panel).getByRole("status")).not.toBeEmptyDOMElement();
+    });
     await user.click(within(panel).getByRole("button", { name: "Back" }));
     expect(await within(panel).findByRole("heading", { name: "Controller" })).toBeInTheDocument();
 
@@ -62,6 +71,50 @@ describe("in-app help", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("complementary", { name: "Help" })).toBeNull());
     expect(button).toHaveFocus();
+  });
+
+  it("closes with Escape from anywhere while open, not only from the panel", async () => {
+    const user = userEvent.setup();
+    renderAt("/updates");
+    const button = await screen.findByRole("button", { name: "Help" }, { timeout: 2000 });
+    await user.click(button);
+    await screen.findByRole("complementary", { name: "Help" });
+    screen.getByRole("main").focus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Help" })).toBeNull());
+  });
+
+  it("is a modal sheet on phones: dialog semantics, inert page and a focus trap", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query) =>
+        ({
+          matches: query === "(max-width: 1023px)",
+          media: query,
+          onchange: null,
+          addEventListener() {},
+          removeEventListener() {},
+          addListener() {},
+          removeListener() {},
+          dispatchEvent: () => false,
+        }) as MediaQueryList,
+    );
+    renderAt("/updates");
+    await user.click(await screen.findByRole("button", { name: "Help" }, { timeout: 2000 }));
+    const panel = await screen.findByRole("dialog", { name: "Help" });
+    expect(panel).toHaveAttribute("aria-modal", "true");
+    expect(screen.getByRole("main").closest("[inert]")).not.toBeNull();
+    await within(panel).findByRole("heading", { name: "Controller" });
+    expect(panel).toContainElement(document.activeElement as HTMLElement);
+
+    // Tab stays within the modal sheet.
+    const close = within(panel).getByRole("button", { name: "Close help" });
+    close.focus();
+    await user.tab();
+    expect(panel).toContainElement(document.activeElement as HTMLElement);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Help" })).toBeNull());
+    expect(document.querySelector("[inert]")).toBeNull();
   });
 
   it("toggles with ?, but not while typing", async () => {

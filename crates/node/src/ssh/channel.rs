@@ -2,7 +2,7 @@
 //! connection's flow control, the other drains every message the node sends, so a slow consumer
 //! never stalls the connection (russh waits for a channel's buffer to have room).
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use russh::{
     Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf,
@@ -140,10 +140,21 @@ async fn drain(
     channel: Arc<ChannelWriteHalf<Msg>>,
 ) {
     let mut exited = false;
+    let consumer = sink.closed();
+    tokio::pin!(consumer);
     loop {
-        let message = match first.take() {
-            Some(message) => Some(message),
-            None => read.wait().await,
+        let message = if let Some(message) = first.take() {
+            Some(message)
+        } else {
+            tokio::select! {
+                message = read.wait() => message,
+                () = &mut consumer => {
+                    // The consumer is gone (a timed-out command, a dropped stream): close the
+                    // channel now rather than leaking this task on a silent remote command.
+                    let _ = channel.close().await;
+                    return;
+                }
+            }
         };
         let Some(message) = message else {
             // The connection is gone: what is in flight fails fast.
@@ -169,7 +180,8 @@ async fn drain(
         if !wanted {
             // Nobody reads any more: close the channel, and discard what is still on its way.
             let _ = channel.close().await;
-            while read.wait().await.is_some() {}
+            let discard = async { while read.wait().await.is_some() {} };
+            let _ = tokio::time::timeout(Duration::from_secs(1), discard).await;
             return;
         }
     }

@@ -77,7 +77,10 @@ fn on_the_main_dnsmasq_reads_the_controller_s_conf_files() {
         panic!("one dnsmasq")
     };
     assert_eq!(main.name, None);
-    assert_eq!(main.option("confdir"), Some("/tmp/dnsmasq.uniwrt.d,*.conf"));
+    assert_eq!(
+        main.option("confdir"),
+        Some("/var/run/uniwrt/dnsmasq.d,*.conf")
+    );
     assert!(
         dhcp.sections_of("dhcp")
             .all(|s| s.option("instance").is_none())

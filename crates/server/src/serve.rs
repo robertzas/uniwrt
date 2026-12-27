@@ -182,6 +182,10 @@ async fn serve(args: ServeArgs) -> anyhow::Result<bool> {
 }
 
 /// Runs the secured controller until it stops and its services have shut down.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the serving wiring and shutdown order read best in one place"
+)]
 async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
     let Serving {
         args,
@@ -202,6 +206,18 @@ async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
         renewer,
     } = secure(args, key_file, store, clock).await?;
     let controller_backups = backup_dirs(args, state_dir);
+    let backup_key = if args.demo {
+        state_dir.join(MASTER_KEY)
+    } else {
+        key_file.to_path_buf()
+    };
+    let backup_api = backup_api(
+        &controller_backups,
+        state_dir,
+        restart,
+        &backup_key,
+        args.master_key_file.is_some() && !args.demo,
+    );
     let http = bind(args.http_listen).await?;
     let https = bind(args.https_listen).await?;
     log_start(&http, &https, state_dir, &controller_key)?;
@@ -234,15 +250,7 @@ async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
         &fleet,
         clock,
         &tls,
-        (
-            &jobs,
-            state_dir,
-            &github,
-            &updater,
-            backup_api(&controller_backups, state_dir, restart),
-            asu,
-            health,
-        ),
+        (&jobs, state_dir, &github, &updater, backup_api, asu, health),
     )
     .await?;
     let storage_monitor = StorageMonitor::start(data_dir, store, &fleet.engine, health, clock);
@@ -260,9 +268,11 @@ async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
             health,
         ),
     );
-    let renewal = supervisor::spawn("tls-renewer", health, true, move |stopped| {
+    let renewal_health = health.clone();
+    let renewal = supervisor::spawn_observed("tls-renewer", health, true, move |stopped| {
         let renewer = renewer.clone();
-        async move { renewer.run_until(stopped).await }
+        let health = renewal_health.clone();
+        async move { renewer.run_until(stopped, health).await }
     });
     let served = listen(args, api.clone(), &tls, (http, https), stop).await;
     tokio::join!(
@@ -335,11 +345,16 @@ fn backup_api(
     backups: &ControllerBackups,
     state_dir: &Path,
     restart: &Restart,
+    key_file: &Path,
+    key_named: bool,
 ) -> uniwrt_api::controller_backups::BackupConfig {
     let restart = restart.clone();
     uniwrt_api::controller_backups::BackupConfig {
         backups: backups.clone(),
-        staging: uniwrt_store::controller_backup::Staging::new(state_dir),
+        staging: uniwrt_store::controller_backup::Staging::new_with_key(
+            state_dir,
+            uniwrt_store::controller_backup::HostKeySource::new(key_file, key_named),
+        ),
         restart: Arc::new(move || restart.ask_because("restarting to restore a backup")),
         free_bytes: Some(Arc::new(|path| {
             crate::controller_backups::free_bytes(path).ok()

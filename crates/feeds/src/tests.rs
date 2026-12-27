@@ -251,6 +251,7 @@ async fn a_sync_keeps_what_is_wanted_with_its_dependencies_and_serves_it() {
     let h = harness().await;
     h.upstream.publish(FEED, None);
     h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    let old_a = h.root.join(PATH).join("a_1_x86_64.ipk");
     assert_eq!(
         kept(&h.root),
         BTreeSet::from(
@@ -272,6 +273,10 @@ async fn a_sync_keeps_what_is_wanted_with_its_dependencies_and_serves_it() {
         body(&h.mirror, "a_1_x86_64.ipk").await.unwrap(),
         b"package a"
     );
+    assert!(
+        crate::mirror::lock(&h.mirror.inner.access).contains_key(&old_a),
+        "serving records the access tick"
+    );
     let sig = body(&h.mirror, "Packages.sig").await.unwrap();
     assert_eq!(sig.len(), 32);
 
@@ -292,6 +297,11 @@ async fn a_sync_keeps_what_is_wanted_with_its_dependencies_and_serves_it() {
         None,
     );
     h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    assert!(!old_a.exists(), "the sweep removed the old package");
+    assert!(
+        !crate::mirror::lock(&h.mirror.inner.access).contains_key(&old_a),
+        "the sweep pruned its access tick"
+    );
     assert_eq!(
         kept(&h.root),
         BTreeSet::from(
@@ -456,6 +466,11 @@ async fn the_cache_budget_evicts_the_least_recently_used_package() {
     assert!(!files.contains("b_1_x86_64.ipk"), "{files:?}");
     assert!(files.contains("a_1_x86_64.ipk"));
     assert!(files.contains("c_1_x86_64.ipk"));
+    let evicted = h.root.join(PATH).join("b_1_x86_64.ipk");
+    assert!(
+        !crate::mirror::lock(&h.mirror.inner.access).contains_key(&evicted),
+        "eviction prunes the access map"
+    );
     let status = h.mirror.status();
     assert_eq!((status.sets[0].kept, status.bytes), (2, 18));
 
@@ -466,4 +481,56 @@ async fn the_cache_budget_evicts_the_least_recently_used_package() {
         Err(ServeError::Unavailable(why)) if why.contains("budget")
     ));
     assert!(kept(&h.root).contains("a_1_x86_64.ipk"));
+}
+
+#[tokio::test]
+async fn concurrent_serves_open_fetched_files_before_another_evicts_them() {
+    let h = harness().await;
+    // 12-byte packages; the budget holds only one, so every fetch evicts an older one.
+    let packages: Vec<(String, String, String, Vec<u8>)> = (0..16)
+        .map(|i| {
+            let name = format!("p{i}");
+            let body = format!("package {i:04}").into_bytes();
+            (name.clone(), "1".to_owned(), "libc".to_owned(), body)
+        })
+        .collect();
+    let refs: Vec<(&str, &str, &str, &[u8])> = packages
+        .iter()
+        .map(|(n, v, d, b)| (n.as_str(), v.as_str(), d.as_str(), b.as_slice()))
+        .collect();
+    h.upstream.publish(&refs, None);
+    h.mirror.sync(plan(&[]), true).await.unwrap();
+    h.mirror.set_budget(20);
+    for i in (0..16).step_by(2) {
+        let first = format!("p{i}_1_x86_64.ipk");
+        let second = format!("p{}_1_x86_64.ipk", i + 1);
+        let (a, b) = tokio::join!(body(&h.mirror, &first), body(&h.mirror, &second));
+        assert_eq!(a.unwrap(), packages[i].3, "{first}");
+        assert_eq!(b.unwrap(), packages[i + 1].3, "{second}");
+    }
+}
+
+#[tokio::test]
+async fn active_files_are_protected_from_eviction() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.set_budget(1_000);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    let dir = h.root.join(PATH);
+    let a = dir.join("a_1_x86_64.ipk");
+    let b = dir.join("b_1_x86_64.ipk");
+    // a is newer by tick, so b would be evicted first if neither were protected.
+    body(&h.mirror, "b_1_x86_64.ipk").await.unwrap();
+    body(&h.mirror, "a_1_x86_64.ipk").await.unwrap();
+    h.mirror.set_budget(9);
+    h.mirror.inner.protect(&a);
+    crate::cache::enforce(&h.mirror.inner, Some(&b)).await;
+    assert!(a.exists() && b.exists(), "both protected files survive");
+    h.mirror.inner.unprotect(&a);
+    crate::cache::enforce(&h.mirror.inner, Some(&a)).await;
+    assert!(
+        a.exists() && !b.exists(),
+        "the unprotected LRU file is evicted"
+    );
+    assert!(!crate::mirror::lock(&h.mirror.inner.access).contains_key(&b));
 }

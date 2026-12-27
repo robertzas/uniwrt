@@ -347,7 +347,12 @@ async fn connection(
             _ = stopped.changed() => return,
         }
     }
-    let _ = shared.tx.try_send(Received::Closed { peer, connection });
+    // Closing the connection is not a message that may be dropped by a full queue: waiting
+    // for room is fine here (the connection is done reading), and the engine must learn that
+    // the sender stopped or it keeps waiting for it.
+    if let Err(err) = shared.tx.send(Received::Closed { peer, connection }).await {
+        debug!(%peer, %err, "cannot report a closed syslog connection");
+    }
 }
 
 /// A token bucket per sender.
@@ -564,6 +569,38 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(next(&mut rx).await, Received::Message { .. }));
+        receiver.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_still_delivers_the_connection_close() {
+        let config = ReceiverConfig {
+            queue: 1,
+            ..config()
+        };
+        let (receiver, mut rx) = Receiver::bind(
+            &config,
+            Arc::new(ManualClock::new(Timestamp::from_unix_ms(0))),
+        )
+        .await
+        .unwrap();
+        let mut stream = TcpStream::connect(receiver.tcp_addr().unwrap())
+            .await
+            .unwrap();
+        // One message fills the queue; the next is dropped and the sender then closes.
+        stream.write_all(b"<13>a: one\n<13>a: two\n").await.unwrap();
+        drop(stream);
+        let Received::Message { message, .. } = next(&mut rx).await else {
+            panic!("the first message");
+        };
+        assert_eq!(message.entry.message, "one");
+        let closed = tokio::time::timeout(Duration::from_secs(5), next(&mut rx))
+            .await
+            .expect("the close arrives once the queue has room");
+        assert!(
+            matches!(closed, Received::Closed { .. }),
+            "a close after the message: {closed:?}"
+        );
         receiver.stop().await;
     }
 

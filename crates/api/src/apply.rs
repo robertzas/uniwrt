@@ -6,7 +6,8 @@
 //! - `POST /api/v1/apply` with `{"revision":<id>}` ([`ApplyBody`]), the revision the admin
 //!   reviewed, which must still be the latest (409 otherwise): starts the apply job and answers
 //!   202 with it, which `GET /api/v1/jobs/{id}` and the WS hub's `jobs` topic follow. Audited.
-//! - `GET /api/v1/apply/applied`: the revision each node holds ([`AppliedRevision`]s).
+//! - The `config` WS topic carries the revision each node holds ([`AppliedRevision`](uniwrt_model::apply::AppliedRevision)s); the
+//!   former `GET /api/v1/apply/applied` route had no consumer and is gone.
 
 use axum::{
     Json,
@@ -17,11 +18,7 @@ use axum::{
 use serde::Deserialize;
 use ts_rs::TS;
 use uniwrt_core::RevisionId;
-use uniwrt_model::{
-    apply::{AppliedRevision, ApplyPlan},
-    user::AuditAction,
-};
-use uniwrt_store::ApplyRepo as _;
+use uniwrt_model::{apply::ApplyPlan, user::AuditAction};
 
 use crate::{
     Api, ApiError, ApiResult, Client, CurrentUser,
@@ -75,13 +72,6 @@ pub(crate) async fn start(
         Json(job),
     )
         .into_response())
-}
-
-pub(crate) async fn applied(
-    State(api): State<Api>,
-    _user: CurrentUser,
-) -> ApiResult<Json<Vec<AppliedRevision>>> {
-    Ok(Json(api.store().applied_revisions().await?))
 }
 
 fn apply_error(err: uniwrt_jobs::Error) -> ApiError {
@@ -168,17 +158,6 @@ mod tests {
         );
         let audit = demo.store.audit_log(10).await.unwrap();
         assert!(audit.iter().any(|entry| entry.action == AuditAction::Apply));
-
-        let res = demo
-            .send(request(
-                Method::GET,
-                "/v1/apply/applied",
-                None,
-                Some(&demo.cookie),
-            ))
-            .await;
-        assert_eq!(res.status(), StatusCode::OK);
-        assert!(json(res).await.is_array());
     }
 
     #[tokio::test]
@@ -201,7 +180,7 @@ mod tests {
                 Some(&demo.cookie),
             ))
             .await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let res = demo
             .send(request(
                 Method::POST,

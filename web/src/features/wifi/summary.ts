@@ -1,4 +1,4 @@
-import type { Client } from "../../api/gen/Client";
+import type { ClientSummary } from "../../api/gen/ClientSummary";
 import type { Issue } from "../../api/gen/Issue";
 import type { Network } from "../../api/gen/Network";
 import type { Wlan } from "../../api/gen/Wlan";
@@ -7,7 +7,7 @@ import * as strings from "./strings";
 const t = strings.wifi;
 
 /** The clients online on a WLAN, by its SSID. */
-export function clientsOn(wlan: Wlan, clients: readonly Client[]): number {
+export function clientsOn(wlan: Wlan, clients: readonly ClientSummary[]): number {
   return clients.filter((client) => client.online && client.connection?.ssid === wlan.ssid).length;
 }
 

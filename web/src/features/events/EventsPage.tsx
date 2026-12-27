@@ -3,7 +3,7 @@ import { BellRing, Clock, RotateCw } from "lucide";
 import { createEffect, createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
 import type { EventRecord } from "../../api/gen/EventRecord";
 import { api } from "../../lib/api";
-import { createClientsView } from "../../lib/clientList";
+import { createClientSummariesView } from "../../lib/clientSummaries";
 import { clientName } from "../../lib/clients";
 import { describeEvent, type Names } from "../../lib/events";
 import { LiveContext } from "../../lib/live";
@@ -98,7 +98,7 @@ export function EventsPage() {
   );
   const filter = () => query().filter;
   const feed = createEventFeed(live, query);
-  const clients = createClientsView(live);
+  const clients = createClientSummariesView(live);
   const patterns = createPatterns();
   const [expanded, setExpanded] = createSignal<ReadonlySet<number>>(new Set());
 

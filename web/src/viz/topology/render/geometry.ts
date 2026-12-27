@@ -106,7 +106,9 @@ const LINK_SLOP = 5;
 
 /**
  * What is at a screen point: the topmost vertex (the last drawn), else the nearest link within
- * reach, else nothing.
+ * reach, else nothing. Works in world coordinates (one conversion of the pointer) and rejects
+ * links by their bounding box before measuring, so pointer moves over a large graph allocate
+ * nothing per vertex or link.
  */
 export function hitTest(
   scene: Scene,
@@ -114,22 +116,42 @@ export function hitTest(
   camera: Camera,
   at: Point,
 ): { kind: "vertex" | "link"; id: string } | undefined {
+  const k = camera.k > 0 ? camera.k : 1;
+  const wx = (at.x - camera.x) / k;
+  const wy = (at.y - camera.y) / k;
+  const vertexSlop = VERTEX_SLOP / k;
+  const minRadius = 6 / k;
   for (let i = scene.vertices.length - 1; i >= 0; i--) {
     const vertex = scene.vertices[i];
     const position = vertex && positions.get(vertex.id);
     if (!vertex || !position) continue;
-    const screen = toScreen(camera, position);
-    const reach = Math.max(vertex.radius * camera.k, 6) + VERTEX_SLOP;
-    if (Math.hypot(at.x - screen.x, at.y - screen.y) <= reach)
-      return { kind: "vertex", id: vertex.id };
+    const dx = wx - position.x;
+    const dy = wy - position.y;
+    const reach = Math.max(vertex.radius, minRadius) + vertexSlop;
+    if (dx * dx + dy * dy <= reach * reach) return { kind: "vertex", id: vertex.id };
   }
+  const linkSlop = LINK_SLOP / k;
   let best: { id: string; distance: number } | undefined;
   for (const link of scene.links) {
+    if (!link.edge) continue;
     const a = positions.get(link.source);
     const b = positions.get(link.target);
-    if (!a || !b || !link.edge) continue;
-    const distance = segmentDistance(at, toScreen(camera, a), toScreen(camera, b));
-    if (distance <= LINK_SLOP && (!best || distance < best.distance))
+    if (!a || !b) continue;
+    if (
+      wx < Math.min(a.x, b.x) - linkSlop ||
+      wx > Math.max(a.x, b.x) + linkSlop ||
+      wy < Math.min(a.y, b.y) - linkSlop ||
+      wy > Math.max(a.y, b.y) + linkSlop
+    ) {
+      continue;
+    }
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const length = dx * dx + dy * dy;
+    const t =
+      length === 0 ? 0 : Math.max(0, Math.min(1, ((wx - a.x) * dx + (wy - a.y) * dy) / length));
+    const distance = Math.hypot(wx - (a.x + t * dx), wy - (a.y + t * dy));
+    if (distance <= linkSlop && (!best || distance < best.distance))
       best = { id: link.id, distance };
   }
   return best && { kind: "link", id: best.id };

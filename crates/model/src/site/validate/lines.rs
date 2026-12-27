@@ -9,23 +9,23 @@ use uniwrt_core::NodeId;
 use super::{
     Issues,
     gateway::{device_name, static_ipv4},
-    network::{CGNAT, FACTORY, overlap},
+    network::{CGNAT, FACTORY, failover_subnet, line_subnets, overlap, tunnel_subnet, wan_subnet},
 };
 use crate::{
     site::{
         SiteConfig,
         gateway::{BackupProto, WanProto},
-        lines::{MAX_LINE_ID, MAX_LINES, Uplink},
+        lines::{ApLine, MAX_LINE_ID, MAX_LINES, Uplink},
     },
     wifi::Band,
 };
 
 pub(super) fn lines(config: &SiteConfig, adopted: &BTreeSet<NodeId>, issues: &mut Issues) {
     let wan = &config.wan;
+    transit(config, issues);
     if wan.lines.is_empty() {
         return;
     }
-    transit(config, issues);
     if wan.lines.len() > MAX_LINES {
         issues.error(
             "wan/lines",
@@ -39,7 +39,7 @@ pub(super) fn lines(config: &SiteConfig, adopted: &BTreeSet<NodeId>, issues: &mu
         );
     }
     let (mut ids, mut nodes, mut vlans) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    for line in &wan.lines {
+    for (index, line) in wan.lines.iter().enumerate() {
         let at = format!("wan/lines/{}", line.id);
         if !(1..=MAX_LINE_ID).contains(&line.id) {
             issues.error(&at, format!("A line's id is 1 to {MAX_LINE_ID}"));
@@ -71,13 +71,73 @@ pub(super) fn lines(config: &SiteConfig, adopted: &BTreeSet<NodeId>, issues: &mu
         }
         vlan(config, line.vlan, &at, &mut vlans, issues);
         uplink(&line.uplink, &at, issues);
-        if let BackupProto::Static {
-            address,
-            gateway,
-            dns,
-        } = &line.proto
+        line_static(config, line, index, &at, issues);
+    }
+}
+
+/// A line's static uplink subnet, its address and DNS, checked against the site's other static
+/// subnets and the earlier lines.
+fn line_static(config: &SiteConfig, line: &ApLine, index: usize, at: &str, issues: &mut Issues) {
+    let BackupProto::Static {
+        address,
+        gateway,
+        dns,
+    } = &line.proto
+    else {
+        return;
+    };
+    static_ipv4(&format!("{at}/proto"), *address, *gateway, dns, issues);
+    let path = format!("{at}/proto/address");
+    let subnet = address.trunc();
+    for network in &config.networks {
+        if let Some(ipv4) = &network.ipv4
+            && overlap(ipv4.address.trunc(), subnet)
         {
-            static_ipv4(&format!("{at}/proto"), *address, *gateway, dns, issues);
+            issues.error(
+                &path,
+                format!("The line's {} overlaps network {}'s", subnet, network.id),
+            );
+        }
+    }
+    if let Some(other) = wan_subnet(config)
+        && overlap(subnet, other)
+    {
+        issues.error(
+            &path,
+            format!("The line's {subnet} overlaps the WAN's {other}"),
+        );
+    }
+    if let Some(other) = failover_subnet(config)
+        && overlap(subnet, other)
+    {
+        issues.error(
+            &path,
+            format!("The line's {subnet} overlaps the backup line's {other}"),
+        );
+    }
+    if let Some(other) = tunnel_subnet(config)
+        && overlap(subnet, other)
+    {
+        issues.error(
+            &path,
+            format!("The line's {subnet} overlaps the VPN tunnel's {other}"),
+        );
+    }
+    for (id, other) in config
+        .wan
+        .lines
+        .iter()
+        .take(index)
+        .filter_map(|line| match &line.proto {
+            BackupProto::Static { address, .. } => Some((line.id, address.trunc())),
+            BackupProto::Dhcp => None,
+        })
+    {
+        if overlap(subnet, other) {
+            issues.error(
+                &path,
+                format!("The line's {subnet} overlaps line {id}'s {other}"),
+            );
         }
     }
 }
@@ -103,10 +163,13 @@ fn transit(config: &SiteConfig, issues: &mut Issues) {
             format!("The transit overlaps network {}'s", network.id),
         );
     }
-    if let Some(wireguard) = &config.vpn.wireguard
-        && overlap(wireguard.address.trunc(), transit)
+    if let Some(other) = tunnel_subnet(config)
+        && overlap(transit, other)
     {
-        issues.error(path, "The transit overlaps the VPN's tunnel");
+        issues.error(
+            path,
+            format!("The transit overlaps the VPN tunnel's {other}"),
+        );
     }
     if overlap(transit, CGNAT) || overlap(transit, FACTORY) {
         issues.error(
@@ -114,10 +177,23 @@ fn transit(config: &SiteConfig, issues: &mut Issues) {
             "The transit stays clear of CGNAT space and 192.168.1.0/24",
         );
     }
-    if let WanProto::Static { address, .. } = &config.wan.proto
-        && overlap(transit, address.trunc())
+    if let Some(other) = wan_subnet(config)
+        && overlap(transit, other)
     {
-        issues.error(path, "The transit overlaps the WAN's");
+        issues.error(path, format!("The transit overlaps the WAN's {other}"));
+    }
+    if let Some(other) = failover_subnet(config)
+        && overlap(transit, other)
+    {
+        issues.error(
+            path,
+            format!("The transit overlaps the backup line's {other}"),
+        );
+    }
+    for (id, other) in line_subnets(config) {
+        if overlap(transit, other) {
+            issues.error(path, format!("The transit overlaps line {id}'s {other}"));
+        }
     }
 }
 

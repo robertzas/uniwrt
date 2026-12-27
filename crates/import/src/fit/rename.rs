@@ -24,6 +24,14 @@ pub(super) fn interfaces(
         for section in &mut content.sections {
             match (package, section.kind.as_str()) {
                 (ManagedPackage::Network, "interface") => rename(&mut section.name),
+                (ManagedPackage::Network, "route") => {
+                    replace_items(section, "interface", |i| map.get(i).cloned());
+                }
+                (ManagedPackage::Network, "rule") => {
+                    for option in ["in", "out"] {
+                        replace_items(section, option, |i| map.get(i).cloned());
+                    }
+                }
                 (ManagedPackage::Dhcp, "dhcp") => {
                     rename(&mut section.name);
                     replace_items(section, "interface", |i| map.get(i).cloned());
@@ -147,4 +155,53 @@ fn read_first(section: &Section, option: &str) -> Option<String> {
     crate::read::items(section, option)
         .first()
         .map(|s| (*s).to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use uniwrt_model::site::node::ManagedPackage;
+    use uniwrt_uci::{Package, Section, Value};
+
+    use super::interfaces;
+
+    #[test]
+    fn routes_and_rules_follow_renamed_interfaces() {
+        let mut packages = BTreeMap::from([(
+            ManagedPackage::Network,
+            Package {
+                name: "network".to_owned(),
+                sections: vec![
+                    Section::named("interface", "old"),
+                    Section::anonymous("route")
+                        .with("interface", "old")
+                        .with("target", "10.0.0.0/8"),
+                    Section::anonymous("rule")
+                        .with("in", "old")
+                        .with("out", "@old")
+                        .with("lookup", "main"),
+                    Section::anonymous("rule").with("in", ["old", "other"]),
+                ],
+            },
+        )]);
+        interfaces(
+            &mut packages,
+            &BTreeMap::from([("old".to_owned(), "newid".to_owned())]),
+        );
+        let network = &packages[&ManagedPackage::Network];
+        assert_eq!(
+            network.section("newid").unwrap().name.as_deref(),
+            Some("newid")
+        );
+        let route = &network.sections[1];
+        assert_eq!(route.option("interface"), Some("newid"));
+        let rule = &network.sections[2];
+        assert_eq!(rule.option("in"), Some("newid"));
+        assert_eq!(rule.option("out"), Some("@old"));
+        assert_eq!(
+            network.sections[3].get("in"),
+            Some(&Value::List(vec!["newid".to_owned(), "other".to_owned()]))
+        );
+    }
 }

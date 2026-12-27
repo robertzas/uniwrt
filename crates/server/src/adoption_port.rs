@@ -46,11 +46,13 @@ impl PortWatch {
         let store_for_make = store;
         let jobs_for_make = jobs;
         let engine_for_make = engine.clone();
-        let task = supervisor::spawn("adoption-port", health, true, move |stopped| {
+        let health_for_task = health.clone();
+        let task = supervisor::spawn_observed("adoption-port", health, true, move |stopped| {
             let store = store_for_make.clone();
             let jobs = jobs_for_make.clone();
             let engine = engine_for_make.clone();
-            async move { run(store, jobs, engine, stopped).await }
+            let health = health_for_task.clone();
+            async move { run(store, jobs, engine, stopped, health).await }
         });
         Self(task)
     }
@@ -65,12 +67,15 @@ async fn run(
     jobs: Jobs,
     engine: Engine<FleetLink>,
     mut stopped: watch::Receiver<bool>,
+    health: HealthState,
 ) {
     let mut events = engine.subscribe();
     let mut plan: Option<Plan> = None;
+    let mut pulse = supervisor::pulse();
     loop {
         let due = plan.map(|plan| plan.at);
         tokio::select! {
+            _ = pulse.tick() => health.beat("adoption-port"),
             event = events.recv() => match event {
                 Ok(event) => {
                     if let Some(gateway) = trigger(&store, &event).await {

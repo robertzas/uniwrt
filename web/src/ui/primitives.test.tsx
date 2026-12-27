@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Badge } from "./Badge";
 import { Button } from "./Button";
 import { Dialog, DialogFooter } from "./Dialog";
+import { Segmented } from "./Segmented";
 import { Sparkline } from "./Sparkline";
 import { Stat } from "./Stat";
 import { Tab, TabList, TabPanel, Tabs } from "./Tabs";
@@ -142,6 +143,32 @@ describe("Dialog", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     spy.mockRestore();
+  });
+});
+
+describe("Segmented", () => {
+  it("names each option by its visible label and describes it separately", async () => {
+    const user = userEvent.setup();
+    const [value, setValue] = createSignal<"24h" | "7d">("24h");
+    const onChange = vi.fn((next: "24h" | "7d") => setValue(next));
+    render(() => (
+      <Segmented
+        label="Range"
+        value={value()}
+        onChange={onChange}
+        options={[
+          { value: "24h", label: "24h", description: "Last 24 hours" },
+          { value: "7d", label: "7d", description: "Last 7 days" },
+        ]}
+      />
+    ));
+    const day = screen.getByRole("button", { name: "24h" });
+    expect(day).toHaveAccessibleDescription("Last 24 hours");
+    expect(day).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "7d" }));
+    expect(onChange).toHaveBeenCalledWith("7d");
+    expect(screen.getByRole("button", { name: "7d" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("group", { name: "Range" })).toBeInTheDocument();
   });
 });
 

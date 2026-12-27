@@ -7,7 +7,7 @@ use serde_json::Value;
 use uniwrt_core::NodeId;
 
 use super::{
-    SiteConfig,
+    SecretRef, SiteConfig,
     migrate::upgrade,
     node::{RawSection, RawValue},
     validate::{Severity, validate},
@@ -55,6 +55,45 @@ fn any_package_may_be_patched_without_a_warning() {
     let mut luci = RawSection::new("luci", "core", Some("main".to_owned()));
     luci.options.insert("lang".to_owned(), one("en"));
     assert_eq!(errors_with(vec![luci]), Vec::<String>::new());
+}
+
+#[test]
+fn secret_named_options_must_be_sealed() {
+    let mut plain = RawSection::new("network", "interface", None);
+    plain.options.insert("token".to_owned(), one("tok-123"));
+    plain.options.insert(
+        "passphrase".to_owned(),
+        RawValue::List(vec!["one".to_owned(), "two".to_owned()]),
+    );
+    assert_eq!(
+        errors_with(vec![plain]),
+        [
+            "nodes/1/raw/0/options/passphrase",
+            "nodes/1/raw/0/options/token"
+        ]
+    );
+
+    let secret = SecretRef::numbered(0xabc);
+    let mut sealed = RawSection::new("network", "interface", None);
+    sealed.options.insert(
+        "token".to_owned(),
+        RawValue::Secret {
+            secret: secret.clone(),
+        },
+    );
+    sealed
+        .options
+        .insert("passphrase".to_owned(), RawValue::Secret { secret });
+    assert_eq!(errors_with(vec![sealed.clone()]), Vec::<String>::new());
+    // The sealed section saves and imports back unchanged; an invalid reference doesn't read.
+    let json = serde_json::to_value(&sealed).unwrap();
+    assert_eq!(
+        serde_json::from_value::<RawSection>(json.clone()).unwrap(),
+        sealed
+    );
+    let mut bad = json;
+    bad["options"]["token"]["secret"] = serde_json::json!("config/short");
+    assert!(serde_json::from_value::<RawSection>(bad).is_err());
 }
 
 #[test]

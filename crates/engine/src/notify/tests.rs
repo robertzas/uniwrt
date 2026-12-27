@@ -20,9 +20,11 @@ use uniwrt_model::{
     notify::{NotifierConfig, NotifierFilter, NotifierSpec, WebhookFormat, WebhookSpec},
 };
 use uniwrt_notify::{Secrets, Sender};
-use uniwrt_store::{AlertRepo as _, MasterKey, NotifierRepo as _, Store, Vault, VaultRepo as _};
+use uniwrt_store::{
+    AlertRepo as _, MasterKey, NotifierRepo as _, SettingsRepo as _, Store, Vault, VaultRepo as _,
+};
 
-use super::{Notifications, NotifyConfig};
+use super::{Notifications, NotifyConfig, PENDING_KEY};
 use crate::{Engine, EngineConfig, Event};
 
 const START: Timestamp = Timestamp::from_unix_secs(1_800_000_000);
@@ -251,7 +253,7 @@ async fn notifies_through_a_webhook() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_retry_does_not_block_other_alerts() {
+async fn a_pending_retry_keeps_later_alerts_in_order() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(ManualClock::new(START));
     let store = Store::open(dir.path().join("test.db"), clock.clone())
@@ -275,7 +277,7 @@ async fn a_retry_does_not_block_other_alerts() {
     let settings = NotifyConfig {
         tick_every: Duration::from_secs(60),
         gather: Duration::from_millis(20),
-        retries: vec![Duration::from_secs(30)],
+        retries: vec![Duration::from_millis(150)],
         queue: 8,
     };
     let sender = Sender::new("uniwrt/test").unwrap();
@@ -286,12 +288,129 @@ async fn a_retry_does_not_block_other_alerts() {
             alerts: alerts.into(),
         });
     };
-    // The warning's first try fails and waits 30 s for its retry.
+    // The warning's first try fails and waits for its retry.
     publish(vec![alert(1, EventLevel::Warning)]);
     assert_eq!(next(&mut bodies).await["alerts"][0]["id"], 1);
-    // A critical alert must not wait behind that retry.
+    // A critical alert must not overtake that pending retry: it waits its turn.
     publish(vec![alert(2, EventLevel::Critical)]);
-    let arrived = next(&mut bodies).await;
-    assert_eq!(arrived["alerts"][0]["id"], 2);
+    let retried = next(&mut bodies).await;
+    assert_eq!(retried["event"], "opened");
+    assert_eq!(retried["alerts"][0]["id"], 1);
+    let later = next(&mut bodies).await;
+    assert_eq!(later["alerts"][0]["id"], 2);
+    notifications.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reloading_a_changed_notifier_migrates_pending_deliveries() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(START));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+        .await
+        .unwrap();
+    let (addr, mut bodies) = webhook(&["503 Service Unavailable"]).await;
+    let notifier = store
+        .create_notifier(config(WebhookFormat::Generic))
+        .await
+        .unwrap();
+    let mut secrets = Secrets::default();
+    secrets.url = Some(format!("http://{addr}/hook"));
+    vault
+        .put_secret(&Secrets::vault_name(notifier.id), secrets.to_json())
+        .await
+        .unwrap();
+    let engine = Engine::<crate::testing::SharedLink>::new(EngineConfig::default(), clock);
+    let notifications = Notifications::start(
+        &engine,
+        store.clone(),
+        vault.clone(),
+        Sender::new("uniwrt/test").unwrap(),
+        NotifyConfig {
+            tick_every: Duration::from_secs(60),
+            gather: Duration::from_millis(20),
+            // Long enough that only migrating the pending retry can deliver it in this test.
+            retries: vec![Duration::from_mins(10)],
+            queue: 8,
+        },
+    )
+    .await;
+    let publish = |alerts: Vec<AlertRecord>| {
+        engine.context().publish(Event::Alerts {
+            alerts: alerts.into(),
+        });
+    };
+    publish(vec![alert(1, EventLevel::Warning)]);
+    assert_eq!(next(&mut bodies).await["alerts"][0]["id"], 1);
+    let changed = NotifierConfig {
+        name: "Renamed hook".to_owned(),
+        ..config(WebhookFormat::Generic)
+    };
+    store.update_notifier(notifier.id, changed).await.unwrap();
+    notifications.handle().reload().await.unwrap();
+    let delivered_again = next(&mut bodies).await;
+    assert_eq!(delivered_again["alerts"][0]["id"], 1);
+    delivered(&store, notifier.id).await;
+    notifications.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_persists_pending_deliveries_and_the_next_start_restores_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(START));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+        .await
+        .unwrap();
+    let (addr, mut bodies) = webhook(&["503 Service Unavailable", "503 Service Unavailable"]).await;
+    let notifier = store
+        .create_notifier(config(WebhookFormat::Generic))
+        .await
+        .unwrap();
+    let mut secrets = Secrets::default();
+    secrets.url = Some(format!("http://{addr}/hook"));
+    vault
+        .put_secret(&Secrets::vault_name(notifier.id), secrets.to_json())
+        .await
+        .unwrap();
+    let engine = Engine::<crate::testing::SharedLink>::new(EngineConfig::default(), clock);
+    let settings = NotifyConfig {
+        tick_every: Duration::from_secs(60),
+        gather: Duration::from_millis(20),
+        retries: vec![Duration::from_mins(10)],
+        queue: 8,
+    };
+    let notifications = Notifications::start(
+        &engine,
+        store.clone(),
+        vault.clone(),
+        Sender::new("uniwrt/test").unwrap(),
+        settings.clone(),
+    )
+    .await;
+    engine.context().publish(Event::Alerts {
+        alerts: vec![alert(1, EventLevel::Warning)].into(),
+    });
+    assert_eq!(next(&mut bodies).await["alerts"][0]["id"], 1);
+    // The stop's immediate retry also fails (the second 503), so it must be saved.
+    notifications.stop().await;
+    let pending = store.setting(PENDING_KEY).await.unwrap().unwrap();
+    assert_eq!(pending.as_array().map(Vec::len), Some(1), "{pending}");
+
+    let notifications = Notifications::start(
+        &engine,
+        store.clone(),
+        vault,
+        Sender::new("uniwrt/test").unwrap(),
+        settings,
+    )
+    .await;
+    let restored = next(&mut bodies).await;
+    assert_eq!(restored["alerts"][0]["id"], 1);
+    delivered(&store, notifier.id).await;
     notifications.stop().await;
 }

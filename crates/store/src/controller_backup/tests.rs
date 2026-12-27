@@ -5,7 +5,8 @@ use uniwrt_model::controller_backup::{BackupManifest, KEEP, RestoreState};
 use zeroize::Zeroizing;
 
 use super::{
-    ControllerBackups, DATABASE, MASTER_KEY, Staging, stage::unpack_within, unpack, write_backup,
+    ControllerBackups, DATABASE, HostKeySource, MASTER_KEY, Staging, stage::unpack_within, unpack,
+    unpacked_bound, write_backup,
 };
 use crate::{Error, MasterKey, Store, Vault, VaultRepo as _, testing};
 
@@ -268,4 +269,184 @@ async fn a_database_that_unpacks_far_past_the_backup_s_size_is_refused() {
     drop(store);
     // The same file within the real allowance unpacks.
     unpack(fs::File::open(&bomb).unwrap(), PASS, out.path()).unwrap();
+
+    // A larger bomb is refused by the default bound the API preflights too.
+    let snapshot = dir.path().join("big-zeros.db");
+    fs::File::create(&snapshot)
+        .unwrap()
+        .set_len(32 << 20)
+        .unwrap();
+    let big = dir.path().join("big-bomb");
+    write_backup(&big, &snapshot, &manifest, &key.to_text(), PASS, 4).unwrap();
+    let size = fs::metadata(&big).unwrap().len();
+    assert!(
+        unpacked_bound(size) < 32 << 20,
+        "bound {}",
+        unpacked_bound(size)
+    );
+    let out = tempfile::tempdir().unwrap();
+    assert!(
+        matches!(
+            unpack(fs::File::open(&big).unwrap(), PASS, out.path()),
+            Err(Error::NotBackup(ref why)) if why.contains("far more")
+        ),
+        "the bound refuses an oversized unpack"
+    );
+}
+
+#[tokio::test]
+async fn staging_uses_the_configured_host_key_source_and_migrates_legacy_plaintext() {
+    let (dir, store, _) = testing::open().await;
+    let (key, _vault) = vault_with_a_secret(&store).await;
+    let backups = ControllerBackups::new(dir.path().join("backups"), None).with_work_factor(4);
+    let taken = backups.take(&store, &key, PASS, "1").await.unwrap();
+    let file = backups.file(&taken.backup.name).unwrap();
+
+    let data = tempfile::tempdir().unwrap();
+    let secrets = tempfile::tempdir().unwrap();
+    let key_path = secrets.path().join("master.key");
+    // Stage with a named key file: no default key file may be created beside the data.
+    let host = MasterKey::generate().unwrap();
+    fs::write(&key_path, format!("{}\n", host.to_text().as_str())).unwrap();
+    let source = HostKeySource::new(&key_path, true);
+    let staging = Staging::new_with_key(data.path(), source.clone());
+    staging.stage(file.clone(), PASS).await.unwrap();
+    assert!(
+        !data.path().join(MASTER_KEY).exists(),
+        "staging created a default master.key"
+    );
+    let ready = data.path().join("restore/ready");
+    let sealed = ready.join("master.key.sealed");
+    assert!(sealed.is_file());
+    assert!(
+        !fs::read(&sealed)
+            .unwrap()
+            .windows(64)
+            .any(|w| w == key.to_text().as_bytes())
+    );
+    let staged = staging.ready().unwrap().unwrap();
+    assert_eq!(staged.key.to_text(), key.to_text());
+
+    // A staged plaintext key from an older uniwrt migrates under the same named source.
+    fs::remove_file(&sealed).unwrap();
+    fs::write(
+        ready.join(MASTER_KEY),
+        format!("{}\n", key.to_text().as_str()),
+    )
+    .unwrap();
+    let migrated = staging.ready().unwrap().unwrap();
+    assert_eq!(migrated.key.to_text(), key.to_text());
+    assert!(!ready.join(MASTER_KEY).exists());
+    assert!(sealed.is_file());
+    assert!(!data.path().join(MASTER_KEY).exists());
+
+    // Another host key cannot open the staged key.
+    let other_path = secrets.path().join("other.key");
+    fs::write(
+        &other_path,
+        format!("{}\n", MasterKey::generate().unwrap().to_text().as_str()),
+    )
+    .unwrap();
+    let wrong = Staging::new_with_key(data.path(), HostKeySource::new(&other_path, true));
+    assert!(matches!(wrong.ready(), Err(Error::StagedKey(_))));
+
+    // A missing named key is an error, not a reason to create the default key.
+    let missing_dir = tempfile::tempdir().unwrap();
+    let missing = Staging::new_with_key(
+        missing_dir.path(),
+        HostKeySource::new(secrets.path().join("absent.key"), true),
+    );
+    assert!(matches!(
+        missing.stage(file.clone(), PASS).await,
+        Err(Error::StagedKey(_))
+    ));
+    assert!(!missing_dir.path().join(MASTER_KEY).exists());
+    assert!(!secrets.path().join("absent.key").exists());
+
+    // If a staging failure leaves a default key it created, it is removed again.
+    let failing = tempfile::tempdir().unwrap();
+    fs::create_dir_all(failing.path().join("restore")).unwrap();
+    fs::write(failing.path().join("restore/ready"), "blocker").unwrap();
+    let default = Staging::new(failing.path());
+    assert!(default.stage(file, PASS).await.is_err());
+    assert!(!failing.path().join(MASTER_KEY).exists());
+
+    // `UNIWRT_MASTER_KEY` takes precedence over the key file, and leaves no file behind.
+    let env_dir = tempfile::tempdir().unwrap();
+    let env_path = env_dir.path().join("unused.key");
+    let source = HostKeySource::new(&env_path, true);
+    let (key, created) = source
+        .load_with(Ok(host.to_text().to_string()), true)
+        .unwrap();
+    assert_eq!(key.to_text(), host.to_text());
+    assert_eq!(created, None);
+    assert!(!env_path.exists());
+    assert!(matches!(
+        source.load_with(Ok("not a key".to_owned()), false),
+        Err(Error::StagedKey(_))
+    ));
+}
+
+#[tokio::test]
+async fn staging_migrates_a_legacy_backup_without_keeping_plaintext_snapshots() {
+    const SECRET: &str = "legacy-staged-plaintext-secret-42";
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("old.db");
+    let mut conn = rusqlite::Connection::open(&db).unwrap();
+    crate::migrate::run_to(&mut conn, 30).unwrap();
+    conn.execute(
+        "INSERT INTO nodes (id, name, mac, board_name, host, port, role, mode, created_at, updated_at)
+         VALUES (1, 'gw', '02:00:00:00:00:01', 'x', '10.0.0.1', 22, 'gateway', 'observe', 0, 0)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO revisions (id, parent, kind, restored_from, author_id, author, message,
+                                created_at, schema, config, diff, changes)
+         VALUES (1, NULL, 'defaults', NULL, NULL, NULL, 'x', 0, 1, '{}', '[]', 0)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO node_config (node_id, package, sha256, text, revision_id, confirmed_at)
+         VALUES (1, 'wireless', 'sha', ?1, 1, 0)",
+        [SECRET],
+    )
+    .unwrap();
+    drop(conn);
+    let key = MasterKey::generate().unwrap();
+    let manifest = BackupManifest {
+        format: BackupManifest::FORMAT,
+        version: "1".into(),
+        schema: 30,
+        taken_at: testing::START,
+    };
+    let backup = dir.path().join("backup");
+    let key_text = key.to_text();
+    write_backup(&backup, &db, &manifest, key_text.as_str(), PASS, 4).unwrap();
+
+    let data = tempfile::tempdir().unwrap();
+    let staging = Staging::new(data.path());
+    staging.stage(backup, PASS).await.unwrap();
+    let ready = data.path().join("restore/ready");
+    assert!(!ready.join("migration-snapshots").exists());
+    let mut stack = vec![ready];
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            stack.extend(
+                fs::read_dir(&path)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        } else {
+            let bytes = fs::read(&path).unwrap();
+            assert!(
+                !bytes
+                    .windows(SECRET.len())
+                    .any(|window| window == SECRET.as_bytes()),
+                "{} kept the legacy plaintext secret",
+                path.display()
+            );
+        }
+    }
 }

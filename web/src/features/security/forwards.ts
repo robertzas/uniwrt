@@ -1,4 +1,4 @@
-import type { Client } from "../../api/gen/Client";
+import type { ClientSummary } from "../../api/gen/ClientSummary";
 import type { ForwardProto } from "../../api/gen/ForwardProto";
 import type { Network } from "../../api/gen/Network";
 import type { PortForward } from "../../api/gen/PortForward";
@@ -16,7 +16,7 @@ const DMZ = "DMZ";
 const NAME_MAX = 48;
 
 /** The clients' IPv4 addresses with their names, for the forms and the lists. */
-export function hostChoices(clients: readonly Client[]): HostChoice[] {
+export function hostChoices(clients: readonly ClientSummary[]): HostChoice[] {
   return clients.flatMap((client) =>
     client.ips
       .filter((ip) => ipv4(ip) !== undefined)

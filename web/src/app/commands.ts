@@ -108,7 +108,7 @@ export function appCommands(context: CommandContext): Command[] {
           },
           {
             id: "wifi:add",
-            group: p.groups.devices,
+            group: p.groups.network,
             label: p.addWlan,
             icon: Wifi,
             keywords: "new ssid wifi wireless network add",
@@ -116,7 +116,7 @@ export function appCommands(context: CommandContext): Command[] {
           },
           {
             id: "networks:add",
-            group: p.groups.devices,
+            group: p.groups.network,
             label: p.addNetwork,
             icon: Plus,
             keywords: "new vlan subnet lan add",
@@ -124,7 +124,7 @@ export function appCommands(context: CommandContext): Command[] {
           },
           {
             id: "internet:speed",
-            group: p.groups.devices,
+            group: p.groups.network,
             label: p.speedTest,
             icon: Gauge,
             keywords: "speedtest bufferbloat measure line internet",
@@ -132,7 +132,7 @@ export function appCommands(context: CommandContext): Command[] {
           },
           {
             id: "controller:backup",
-            group: p.groups.devices,
+            group: p.groups.controller,
             label: p.backUp,
             icon: DatabaseBackup,
             keywords: "backup back up now controller save",
@@ -142,7 +142,7 @@ export function appCommands(context: CommandContext): Command[] {
           },
           {
             id: "support:bundle",
-            group: p.groups.devices,
+            group: p.groups.controller,
             label: p.support,
             icon: HardDriveDownload,
             keywords: "support bundle diagnostics download bug report",
@@ -168,18 +168,10 @@ export function appCommands(context: CommandContext): Command[] {
       ? [
           {
             id: "changes:review",
-            group: p.groups.devices,
+            group: p.groups.controller,
             label: strings.changes.command,
             icon: Upload,
-            keywords: "pending apply review diff revision rollback discard",
-            run: () => navigate("/changes"),
-          },
-          {
-            id: "changes:apply",
-            group: p.groups.devices,
-            label: p.applyChanges,
-            icon: Upload,
-            keywords: "pending changes apply review run",
+            keywords: "pending changes apply review diff revision rollback discard run",
             run: () => navigate("/changes"),
           },
         ]

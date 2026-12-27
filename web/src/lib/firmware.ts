@@ -194,19 +194,22 @@ export function createCatalog() {
   const [error, setError] = createSignal<string>();
   const [loading, setLoading] = createSignal(false);
   let controller: AbortController | undefined;
+  let generation = 0;
   const reload = () => {
     controller?.abort();
     const current = new AbortController();
     controller = current;
+    const attempt = ++generation;
     setLoading(true);
     setError(undefined);
     api.firmware
       .catalog(current.signal)
       .then((found) => {
+        if (current.signal.aborted || attempt !== generation) return;
         setCatalog(found);
       })
       .catch((err) => {
-        if (!current.signal.aborted) setError(errorText(err));
+        if (!current.signal.aborted && attempt === generation) setError(errorText(err));
       })
       .finally(() => {
         if (controller === current) setLoading(false);
@@ -242,13 +245,24 @@ export function followBuild(options: {
     (hash) => {
       if (!hash) return;
       const controller = new AbortController();
+      let busy = false;
+      let generation = 0;
       const stop = visibleInterval(() => {
+        if (busy || controller.signal.aborted) return;
+        busy = true;
+        const attempt = ++generation;
         void (async () => {
           try {
-            options.onBuild(await options.fetch(hash, controller.signal));
+            const fresh = await options.fetch(hash, controller.signal);
+            if (controller.signal.aborted || attempt !== generation) return;
+            options.onBuild(fresh);
             options.onError(undefined);
           } catch (err) {
-            if (!controller.signal.aborted) options.onError(errorText(err));
+            if (!controller.signal.aborted && attempt === generation) {
+              options.onError(errorText(err));
+            }
+          } finally {
+            busy = false;
           }
         })();
       }, FOLLOW_MS);

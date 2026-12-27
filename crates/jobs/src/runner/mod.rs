@@ -7,9 +7,13 @@ mod reads;
 mod site;
 
 use std::{
+    any::Any,
     collections::{BTreeMap, BTreeSet},
+    panic::{self, AssertUnwindSafe},
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    task::{Context as TaskContext, Poll},
     time::Duration,
 };
 
@@ -17,7 +21,7 @@ use tokio::{
     sync::{Semaphore, broadcast},
     task::AbortHandle,
 };
-use tracing::{Instrument as _, info, info_span, warn};
+use tracing::{Instrument as _, error, info, info_span, warn};
 use uniwrt_core::{Clock, JobId, NodeId};
 use uniwrt_model::{
     facts::NodeFacts,
@@ -293,7 +297,7 @@ impl Jobs {
     /// Records a new job and runs it in its own task, holding `keys` (its targets) meanwhile.
     pub(crate) async fn spawn<F, Fut>(&self, keys: Vec<String>, new: NewJob, run: F) -> Result<Job>
     where
-        F: FnOnce(Arc<Shared>, Progress) -> Fut,
+        F: FnOnce(Arc<Shared>, Progress) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         let job = self.shared.create(&keys, new).await?;
@@ -304,20 +308,53 @@ impl Jobs {
     /// Runs the recorded `job` in its own task, holding `keys` (its targets) meanwhile.
     fn run_job<F, Fut>(&self, keys: Vec<String>, job: &Job, run: F)
     where
-        F: FnOnce(Arc<Shared>, Progress) -> Fut,
+        F: FnOnce(Arc<Shared>, Progress) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         self.shared.running().targets.extend(keys.iter().cloned());
         let progress = Progress::new(job.clone(), Arc::clone(&self.shared));
-        let work = run(Arc::clone(&self.shared), progress);
         let span = info_span!("job", job_id = %job.id);
+        let job_id = job.id;
+        let snapshot = job.clone();
+        let shared = Arc::clone(&self.shared);
         // Locked while spawning, so that the task finds itself registered when it finishes.
         let release = Release(Arc::clone(&self.shared), job.id);
         let mut running = self.shared.running();
         let task = tokio::spawn(
             async move {
                 let _release = release;
-                work.await;
+                // A panic must not leave the job Running and its targets held: catch it around
+                // the whole work future (including building it), then fail the stored job and
+                // announce it like any other failure.
+                let work_shared = Arc::clone(&shared);
+                let panicked = CatchUnwind(Box::pin(async move {
+                    let work = run(work_shared, progress);
+                    work.await;
+                }))
+                .await;
+                if let Err(panic) = panicked {
+                    let message = panic_message(panic.as_ref()).to_owned();
+                    error!(job_id = %job_id, panic = %message, "a job's task panicked");
+                    let job = match shared.store.job(job_id).await {
+                        Ok(Some(job)) => job,
+                        Ok(None) => snapshot,
+                        Err(err) => {
+                            warn!(
+                                job_id = %job_id,
+                                %err,
+                                "cannot read the panicked job; failing its last known state"
+                            );
+                            snapshot
+                        }
+                    };
+                    let error = JobError {
+                        code: JobErrorCode::Internal,
+                        message: format!("The controller failed: a job task panicked ({message})"),
+                    };
+                    Progress::new(job, Arc::clone(&shared))
+                        .finish(Some(error))
+                        .await;
+                }
             }
             .instrument(span),
         );
@@ -376,6 +413,30 @@ impl Drop for Release {
     fn drop(&mut self) {
         self.0.finished(self.1);
     }
+}
+
+/// A future that ends with its panic, if it panics.
+struct CatchUnwind<F>(Pin<Box<F>>);
+
+impl<F: Future> Future for CatchUnwind<F> {
+    type Output = Result<F::Output, Box<dyn Any + Send>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let inner = self.0.as_mut();
+        match panic::catch_unwind(AssertUnwindSafe(|| inner.poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Err(panic) => Poll::Ready(Err(panic)),
+        }
+    }
+}
+
+fn panic_message(panic: &(dyn Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("(no message)")
 }
 
 fn interrupted() -> JobError {

@@ -28,6 +28,9 @@ use crate::{Error, Result, Secret, Store, VaultRepo};
 
 /// How the M1.2 stub stored a value: unencrypted.
 pub(crate) const PLAIN: &str = "plain";
+/// Marks a database whose legacy rows are resealed but whose file, WAL and snapshots may still
+/// hold plaintext until the cleanup finishes; cleared only after the vacuum and truncation.
+const PLAINTEXT_CLEANUP: &str = "store/plaintext_cleanup";
 
 /// The vault: secrets sealed under the master key. Clones share it.
 #[derive(Clone)]
@@ -45,7 +48,14 @@ impl Vault {
         let (resealed, config_resealed) = store
             .write({
                 let sealer = Arc::clone(&sealer);
-                move |conn| open_and_reseal(conn, &sealer)
+                move |conn| {
+                    let previous: bool =
+                        conn.pragma_query_value(None, "secure_delete", |row| row.get(0))?;
+                    conn.pragma_update(None, "secure_delete", true)?;
+                    let result = open_and_reseal(conn, &sealer);
+                    let _ = conn.pragma_update(None, "secure_delete", previous);
+                    result
+                }
             })
             .await?;
         if resealed > 0 {
@@ -57,10 +67,9 @@ impl Vault {
                 "sealed the configuration snapshots stored unencrypted before"
             );
         }
-        if resealed > 0 || config_resealed > 0 {
-            // Rebuild the file so the legacy plaintext no longer lingers in free pages or WAL.
-            store.vacuum().await?;
-        }
+        // Rebuilds the file and truncates the WAL so legacy plaintext no longer lingers in free
+        // pages, WAL frames or pre-migration snapshots; retried on the next start after a crash.
+        finish_plaintext_cleanup(store, true).await?;
         store.attach_sealer(Arc::clone(&sealer));
         Ok(Self {
             store: store.clone(),
@@ -88,7 +97,49 @@ fn open_and_reseal(conn: &rusqlite::Connection, sealer: &Sealer) -> Result<(usiz
             total: total + total_config,
         });
     }
+    if resealed > 0 || config_resealed > 0 {
+        conn.prepare_cached(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, 'true', 0)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        )?
+        .execute([PLAINTEXT_CLEANUP])?;
+    }
     Ok((resealed, config_resealed))
+}
+
+/// Finishes the cleanup a reseal may have left pending (or that an older uniwrt skipped):
+/// truncates the WAL and vacuums the file so no plaintext sits in free pages or WAL frames,
+/// removes snapshots that may hold legacy plaintext, and only then clears the pending flag.
+/// `check_snapshots` is false for stores opened before the vault (only the persisted flag runs).
+pub(crate) async fn finish_plaintext_cleanup(store: &Store, check_snapshots: bool) -> Result<()> {
+    let pending: bool = store
+        .read(|conn| {
+            Ok(conn
+                .prepare_cached("SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?1)")?
+                .query_row([PLAINTEXT_CLEANUP], |row| row.get(0))?)
+        })
+        .await?;
+    let legacy = check_snapshots && crate::migrate::has_plaintext_snapshots(store.path());
+    if !pending && !legacy {
+        return Ok(());
+    }
+    store.vacuum().await?;
+    crate::migrate::remove_plaintext_snapshots(store.path(), pending).map_err(|source| {
+        Error::Io {
+            what: "the migration snapshots".to_owned(),
+            source,
+        }
+    })?;
+    if pending {
+        store
+            .write(|conn| {
+                conn.prepare_cached("DELETE FROM settings WHERE key = ?1")?
+                    .execute([PLAINTEXT_CLEANUP])?;
+                Ok(())
+            })
+            .await?;
+    }
+    Ok(())
 }
 
 /// Seals the vault's legacy plain rows; returns (resealed, unreadable, total).
@@ -209,7 +260,8 @@ impl Store {
                 .prepare_cached(
                     "SELECT EXISTS (SELECT 1 FROM vault WHERE alg <> ?1)
                      OR EXISTS (SELECT 1 FROM node_config WHERE alg <> ?1)
-                     OR EXISTS (SELECT 1 FROM config_drift WHERE alg IS NOT NULL AND alg <> ?1)",
+                     OR EXISTS (SELECT 1 FROM config_drift WHERE alg IS NOT NULL AND alg <> ?1)
+                     OR EXISTS (SELECT 1 FROM node_backups WHERE alg <> ?1)",
                 )?
                 .query_row([PLAIN], |row| row.get(0))?)
         })

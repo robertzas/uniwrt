@@ -28,7 +28,7 @@ pub(crate) fn open_writer(path: &Path) -> Result<Connection> {
     let mut conn = Connection::open_with_flags(path, flags).map_err(open_error)?;
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
     conn.busy_timeout(BUSY_TIMEOUT).map_err(open_error)?;
-    quick_check(&conn, path)?;
+    integrity_check(&conn, path)?;
     let mode: String = conn
         .pragma_update_and_check(None, "journal_mode", "wal", |row| row.get(0))
         .map_err(open_error)?;
@@ -48,44 +48,64 @@ pub(crate) fn open_writer(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-/// `PRAGMA quick_check` on startup, so a damaged database fails with restore guidance instead of
-/// surfacing later as a puzzling write error.
-fn quick_check(conn: &Connection, path: &Path) -> Result<()> {
+/// `PRAGMA quick_check` (or `integrity_check` when `UNIWRT_DB_CHECK=full`) on startup, so a
+/// damaged database fails with restore guidance instead of surfacing later as a puzzling write
+/// error. `UNIWRT_DB_CHECK=off` skips it for a large database whose startup check costs too much.
+fn integrity_check(conn: &Connection, path: &Path) -> Result<()> {
+    let pragma = match std::env::var("UNIWRT_DB_CHECK").as_deref() {
+        Ok("off" | "none" | "0") => return Ok(()),
+        Ok("full") => "PRAGMA integrity_check",
+        Ok("quick" | "") | Err(_) => "PRAGMA quick_check",
+        Ok(other) => {
+            tracing::warn!(value = other, "unknown UNIWRT_DB_CHECK; using quick_check");
+            "PRAGMA quick_check"
+        }
+    };
     let corrupt = |detail: String| Error::Corrupt {
         path: path.to_owned(),
         detail,
         snapshot: Some(migrate::snapshot_location(path)),
     };
-    let mut statement = conn
-        .prepare("PRAGMA quick_check")
-        .map_err(|err| match err {
-            rusqlite::Error::SqliteFailure(_, _) => corrupt(err.to_string()),
-            other => Error::Open {
-                path: path.to_owned(),
-                source: other,
-            },
-        })?;
+    let failed = |err: rusqlite::Error| check_failure(path, err);
+    let mut statement = conn.prepare(pragma).map_err(failed)?;
     let rows = statement
         .query_map([], |row| row.get::<_, String>(0))
-        .map_err(|err| match err {
-            rusqlite::Error::SqliteFailure(_, _) => corrupt(err.to_string()),
-            other => Error::Open {
-                path: path.to_owned(),
-                source: other,
-            },
-        })?;
+        .map_err(failed)?;
     let mut problems = Vec::new();
     for row in rows {
         match row {
             Ok(text) if text == "ok" => {}
             Ok(text) => problems.push(text),
-            Err(err) => return Err(corrupt(err.to_string())),
+            Err(err) => return Err(failed(err)),
         }
     }
     if problems.is_empty() {
         Ok(())
     } else {
         Err(corrupt(problems.join("; ")))
+    }
+}
+
+/// Only a genuine corrupt/not-a-database answer is corruption; a busy, permission or other
+/// SQLite failure keeps its own error instead of sending the operator to restore a snapshot.
+fn check_failure(path: &Path, err: rusqlite::Error) -> Error {
+    match &err {
+        rusqlite::Error::SqliteFailure(code, _)
+            if matches!(
+                code.code,
+                rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+            ) =>
+        {
+            Error::Corrupt {
+                path: path.to_owned(),
+                detail: err.to_string(),
+                snapshot: Some(migrate::snapshot_location(path)),
+            }
+        }
+        _ => Error::Open {
+            path: path.to_owned(),
+            source: err,
+        },
     }
 }
 
@@ -122,7 +142,7 @@ mod tests {
 
     use rusqlite::Connection;
 
-    use super::open_writer;
+    use super::{check_failure, open_writer};
     use crate::{Error, migrate};
 
     #[test]
@@ -164,6 +184,29 @@ mod tests {
         assert!(matches!(err, Error::Corrupt { .. }), "{err:?}");
         assert!(message.contains("integrity check"), "{message}");
         assert!(message.contains("migration-snapshots"), "{message}");
+    }
+
+    #[test]
+    fn only_corruption_is_classified_as_corrupt() {
+        let path = std::path::Path::new("/tmp/x.db");
+        let corrupt = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+            None,
+        );
+        let notadb = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+            None,
+        );
+        let busy = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            None,
+        );
+        assert!(matches!(
+            check_failure(path, corrupt),
+            Error::Corrupt { .. }
+        ));
+        assert!(matches!(check_failure(path, notadb), Error::Corrupt { .. }));
+        assert!(matches!(check_failure(path, busy), Error::Open { .. }));
     }
 
     #[test]

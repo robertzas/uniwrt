@@ -3,7 +3,7 @@
  * each radio's scanning, the settings) while the calling component lives, and how its numbers
  * read. Shared by the RF page and the dashboard.
  */
-import { createSignal } from "solid-js";
+import { createSignal, onCleanup } from "solid-js";
 import type { Band } from "../api/gen/Band";
 import type { BandReport } from "../api/gen/BandReport";
 import type { RfView } from "../api/gen/RfView";
@@ -16,21 +16,38 @@ export type Tone = "ok" | "warn" | "crit" | "neutral";
 
 export const TOPIC = "rf";
 
-/** The view over `live`'s socket while the calling component lives; undefined until it comes. */
+interface SharedRf {
+  view: () => RfView | undefined;
+  consumers: number;
+  unsubscribe: () => void;
+}
+
+const rfViews = new WeakMap<Live, SharedRf>();
+
+/**
+ * The view over `live`'s socket while any calling component lives; undefined until it comes.
+ * The topic is released when the last consumer unmounts.
+ */
 export function createRfView(live: Live): () => RfView | undefined {
   let shared = rfViews.get(live);
   if (!shared) {
     const [view, setView] = createSignal<RfView>();
-    live.socket.subscribe(TOPIC, (message) => {
+    const unsubscribe = live.socket.subscribe(TOPIC, (message) => {
       if (message.type === "rf") setView(() => message.view);
     });
-    shared = view;
+    shared = { view, consumers: 0, unsubscribe };
     rfViews.set(live, shared);
   }
-  return shared;
+  const owned = shared;
+  owned.consumers += 1;
+  onCleanup(() => {
+    owned.consumers -= 1;
+    if (owned.consumers > 0) return;
+    owned.unsubscribe();
+    if (rfViews.get(live) === owned) rfViews.delete(live);
+  });
+  return owned.view;
 }
-
-const rfViews = new WeakMap<Live, () => RfView | undefined>();
 
 /** The bands the site uses, in band order. */
 export const BANDS: readonly Band[] = ["2g", "5g", "6g"];

@@ -179,9 +179,67 @@ impl Progress {
 
 #[cfg(test)]
 mod tests {
-    use uniwrt_model::job::{JobKind, NewJob, StepName};
+    use std::time::Duration;
+
+    use uniwrt_core::NodeId;
+    use uniwrt_model::job::{JobErrorCode, JobKind, JobState, NewJob, StepName, StepState};
+    use uniwrt_store::JobRepo as _;
 
     use crate::testing::setup;
+
+    #[tokio::test]
+    async fn a_panicking_job_is_marked_failed_announced_and_releases_its_target() {
+        let setup = setup(false).await;
+        let new = NewJob {
+            kind: JobKind::Manage,
+            target: "test".to_owned(),
+            node: Some(NodeId::new(1)),
+            revision: None,
+            created_by: None,
+            steps: vec![StepName::Connect],
+            nodes: Vec::new(),
+        };
+        let mut updates = setup.jobs.subscribe();
+        let job = setup
+            .jobs
+            .spawn(vec!["test".to_owned()], new, |_, mut progress| async move {
+                progress.start(StepName::Connect).await;
+                panic!("the handler panicked");
+            })
+            .await
+            .unwrap();
+        let failed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let update = updates.recv().await.unwrap();
+                if update.id == job.id && update.state == JobState::Failed {
+                    return update;
+                }
+            }
+        })
+        .await
+        .expect("the panicked job is failed");
+        let error = failed.error.as_ref().unwrap();
+        assert_eq!(error.code, JobErrorCode::Internal);
+        assert!(error.message.contains("panicked"), "{}", error.message);
+        let step = failed
+            .steps
+            .iter()
+            .find(|step| step.name == StepName::Connect)
+            .unwrap();
+        assert_eq!(step.state, StepState::Failed);
+        assert!(step.finished_at.is_some());
+        assert_eq!(
+            setup.store.job(job.id).await.unwrap().as_ref(),
+            Some(&*failed)
+        );
+        for _ in 0..500 {
+            if !setup.jobs.shared.busy("test") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!setup.jobs.shared.busy("test"));
+    }
 
     #[tokio::test]
     async fn finishing_with_a_failing_save_still_announces_and_releases_the_target() {

@@ -1,4 +1,4 @@
-import { type Accessor, createSignal } from "solid-js";
+import { type Accessor, createSignal, onCleanup } from "solid-js";
 import type { ServerMessage } from "../../api/gen/ServerMessage";
 import type { TopoEdge } from "../../api/gen/TopoEdge";
 import type { Topology } from "../../api/gen/Topology";
@@ -39,19 +39,36 @@ export function applyTopology(graph: Graph, message: ServerMessage): boolean {
   return true;
 }
 
-/** The live topology, shared: `graph()` is undefined until the first snapshot, then a new view per change. */
+interface SharedGraph {
+  view: Accessor<Graph | undefined>;
+  consumers: number;
+  unsubscribe: () => void;
+}
+
+const graphs = new WeakMap<Live, SharedGraph>();
+
+/**
+ * The live topology, shared while any calling component lives: `graph()` is undefined until the
+ * first snapshot, then a new view per change. The topic is released on the last unmount.
+ */
 export function createLiveGraph(live: Live): Accessor<Graph | undefined> {
   let current = graphs.get(live);
   if (!current) {
     const graph: Graph = { at: 0, nodes: new Map(), edges: new Map() };
     const [view, setView] = createSignal<Graph | undefined>(undefined, { equals: false });
-    live.socket.subscribe("topology", (message) => {
+    const unsubscribe = live.socket.subscribe("topology", (message) => {
       if (applyTopology(graph, message)) setView({ ...graph });
     });
-    current = view;
+    current = { view, consumers: 0, unsubscribe };
     graphs.set(live, current);
   }
-  return current;
+  const owned = current;
+  owned.consumers += 1;
+  onCleanup(() => {
+    owned.consumers -= 1;
+    if (owned.consumers > 0) return;
+    owned.unsubscribe();
+    if (graphs.get(live) === owned) graphs.delete(live);
+  });
+  return owned.view;
 }
-
-const graphs = new WeakMap<Live, Accessor<Graph | undefined>>();

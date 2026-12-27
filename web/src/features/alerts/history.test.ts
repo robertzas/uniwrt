@@ -96,6 +96,55 @@ describe("alert history reconciliation", () => {
     socket.close();
   });
 
+  it("keeps live deltas arrived during the reconnect read over the older page and active set", async () => {
+    let release!: (response: Response) => void;
+    const second = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1)
+        return Response.json({ alerts: [alertRecord(1), alertRecord(2)], next: null });
+      return second;
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { history, ws, dispose, socket } = openHistory();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    ws.receive({
+      type: "alerts_snapshot",
+      topic: "alerts",
+      alerts: [alertRecord(1), alertRecord(2)],
+    });
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(2));
+
+    // Reconnect: alert 1 resolved while away, alert 2 is still firing. The refresh page is held
+    // while a live delta resolves alert 2 and opens alert 3.
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [alertRecord(2)] });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    ws.receive({
+      type: "alerts_delta",
+      topic: "alerts",
+      alerts: [alertRecord(2, { resolved_at: NOW - 1_000, resolution: "cleared" }), alertRecord(3)],
+    });
+    release(
+      Response.json({
+        alerts: [
+          alertRecord(1, { resolved_at: NOW - 10_000, resolution: "cleared" }),
+          alertRecord(2),
+        ],
+        next: null,
+      }),
+    );
+    await vi.waitFor(() => expect(history.alerts().length).toBe(3));
+    const byId = new Map(history.alerts().map((alert) => [alert.id, alert]));
+    expect(byId.get(1)?.resolved_at).toBe(NOW - 10_000);
+    expect(byId.get(2)?.resolved_at).toBe(NOW - 1_000);
+    expect(byId.get(3)?.resolved_at).toBeNull();
+    dispose();
+    socket.close();
+  });
+
   it("does not keep an unresolved alert the reconnect snapshot and page stopped naming", async () => {
     let calls = 0;
     const fetch = vi.fn(async () => {

@@ -285,7 +285,7 @@ Click the bin next to the user, then **Delete**. They are signed out everywhere 
 
 The **Support** tab makes a support bundle: one file to attach to a bug report. It holds:
 
-- the versions, the site's latest revision (without secrets) and the devices with their status
+- the versions, the site's latest revision (without secrets), the devices with their status, and the controller's readiness checks and storage statistics
 - the last 24 hours of events and logs, the internet monitor's data and the controller's own log
 - each device's details and, for those online, its configuration and a snapshot of its status, addresses, routes, neighbors and logs
 

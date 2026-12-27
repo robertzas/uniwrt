@@ -155,6 +155,23 @@ describe("commands", () => {
     }
   });
 
+  it("has one review/apply command, in sensible admin groups", () => {
+    const navigate = vi.fn();
+    const admin = appCommands({ navigate, admin: true });
+    const byId = new Map(admin.map((command) => [command.id, command]));
+    expect(byId.has("changes:review")).toBe(true);
+    expect(byId.has("changes:apply")).toBe(false);
+    const matches = filterCommands(admin, "apply pending changes");
+    expect(matches.map((command) => command.id)).toEqual(["changes:review"]);
+    expect(matches[0]?.group).toBe("Controller");
+    expect(byId.get("devices:adopt")?.group).toBe("Devices");
+    expect(byId.get("wifi:add")?.group).toBe("Network");
+    expect(byId.get("networks:add")?.group).toBe("Network");
+    expect(byId.get("internet:speed")?.group).toBe("Network");
+    expect(byId.get("controller:backup")?.group).toBe("Controller");
+    expect(byId.get("support:bundle")?.group).toBe("Controller");
+  });
+
   it("backs up the controller and downloads the support bundle from the palette", async () => {
     const fetch = vi.fn(
       async () =>

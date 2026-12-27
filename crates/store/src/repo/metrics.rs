@@ -33,6 +33,40 @@ const CLIENT_SERIES: &str =
 const OTHER_SERIES: &str =
     "series IN (SELECT id FROM metric_series WHERE substr(entity, 1, 7) <> 'client:')";
 
+impl Store {
+    /// Reads several metrics of one entity in a single store read: the same points as calling
+    /// [`MetricsRepo::metric_points`] for each, returned in the order of `metrics`.
+    pub async fn metric_points_many(
+        &self,
+        entity: &Entity,
+        metrics: &[Metric],
+        resolution: Resolution,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<Vec<(Metric, Vec<Point>)>> {
+        let entity = entity.to_string();
+        let metrics = metrics.to_vec();
+        self.read(move |conn| {
+            let mut out = Vec::with_capacity(metrics.len());
+            for metric in metrics {
+                let series = conn
+                    .prepare_cached(
+                        "SELECT id FROM metric_series WHERE entity = ?1 AND metric = ?2",
+                    )?
+                    .query_row(params![entity, metric.name()], |row| row.get::<_, i64>(0))
+                    .optional()?;
+                let points = match series {
+                    Some(series) => series_points(conn, series, resolution, from, to)?,
+                    None => Vec::new(),
+                };
+                out.push((metric, points));
+            }
+            Ok(out)
+        })
+        .await
+    }
+}
+
 impl MetricsRepo for Store {
     async fn record_metrics(&self, samples: Vec<Sample>) -> Result<()> {
         if samples.is_empty() {
@@ -58,21 +92,7 @@ impl MetricsRepo for Store {
             else {
                 return Ok(Vec::new());
             };
-            let mut points = Vec::new();
-            let mut from = from.as_unix_ms();
-            let to = to.as_unix_ms();
-            let mut next = Some(resolution);
-            // The resolution asked for, then its tail from finer ones, which rollups have not
-            // reached yet.
-            while let Some(resolution) = next {
-                let found = points_at(conn, series, resolution, from, to)?;
-                if let Some(last) = found.last() {
-                    from = from.max(last.at.as_unix_ms() + step_ms(resolution));
-                }
-                points.extend(found);
-                next = resolution.finer();
-            }
-            Ok(points)
+            series_points(conn, series, resolution, from, to)
         })
         .await
     }
@@ -111,14 +131,27 @@ impl MetricsRepo for Store {
         self.write(move |conn| {
             let (until, earliest) = (until.as_unix_ms(), earliest.as_unix_ms());
             let minutes_due = floor(until, MINUTE);
-            let minutes_from = done_until(conn, "minute")?.unwrap_or(floor(earliest, MINUTE));
+            let stored_minutes = done_until(conn, "minute")?;
+            // A clock that stepped back must rewind the watermark to what is now due: rollups
+            // are idempotent, so redoing those windows is harmless, while keeping a future
+            // watermark would skip every window written until the clock catches up.
+            let minutes_from = stored_minutes
+                .unwrap_or(floor(earliest, MINUTE))
+                .min(minutes_due);
+            if stored_minutes.is_some_and(|done| done > minutes_due) {
+                set_done_until(conn, "minute", minutes_due)?;
+            }
             let minutes_to = minutes_due.min(minutes_from + MINUTES_PER_CALL * MINUTE);
             if minutes_to > minutes_from {
                 roll_up(conn, Resolution::Minute, minutes_from, minutes_to)?;
             }
             let minutes_done = minutes_to.max(minutes_from);
             let hours_due = floor(minutes_done, HOUR);
-            let hours_from = done_until(conn, "hour")?.unwrap_or(floor(earliest, HOUR));
+            let stored_hours = done_until(conn, "hour")?;
+            let hours_from = stored_hours.unwrap_or(floor(earliest, HOUR)).min(hours_due);
+            if stored_hours.is_some_and(|done| done > hours_due) {
+                set_done_until(conn, "hour", hours_due)?;
+            }
             let hours_to = hours_due.min(hours_from + HOURS_PER_CALL * HOUR);
             if hours_to > hours_from {
                 roll_up(conn, Resolution::Hour, hours_from, hours_to)?;
@@ -150,6 +183,30 @@ impl MetricsRepo for Store {
         })
         .await
     }
+}
+
+/// A series' points over a range: the resolution asked for, then its tail from finer ones,
+/// which rollups have not reached yet.
+fn series_points(
+    conn: &Connection,
+    series: i64,
+    resolution: Resolution,
+    from: Timestamp,
+    to: Timestamp,
+) -> Result<Vec<Point>> {
+    let mut points = Vec::new();
+    let mut from = from.as_unix_ms();
+    let to = to.as_unix_ms();
+    let mut next = Some(resolution);
+    while let Some(resolution) = next {
+        let found = points_at(conn, series, resolution, from, to)?;
+        if let Some(last) = found.last() {
+            from = from.max(last.at.as_unix_ms() + step_ms(resolution));
+        }
+        points.extend(found);
+        next = resolution.finer();
+    }
+    Ok(points)
 }
 
 /// Records `samples` with one series lookup per entity and chunked multi-row upserts. Duplicate
@@ -348,6 +405,15 @@ fn done_until(conn: &Connection, resolution: &str) -> Result<Option<i64>> {
         .prepare_cached("SELECT done_until FROM metric_rollups WHERE resolution = ?1")?
         .query_row([resolution], |row| row.get(0))
         .optional()?)
+}
+
+fn set_done_until(conn: &Connection, resolution: &str, done: i64) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO metric_rollups (resolution, done_until) VALUES (?1, ?2)
+         ON CONFLICT (resolution) DO UPDATE SET done_until = excluded.done_until",
+    )?
+    .execute(params![resolution, done])?;
+    Ok(())
 }
 
 fn floor(ms: i64, size: i64) -> i64 {

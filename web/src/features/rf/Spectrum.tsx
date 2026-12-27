@@ -59,6 +59,7 @@ export function Spectrum(props: {
     return placed;
   });
   const selectedNetwork = () => props.band.networks.find((n) => n.bss.bssid === props.selected);
+  const dfsChannels = createMemo(() => props.band.channels.filter((c) => c.dfs));
   // The channels numbered on the axis: the site's own first, then any that keep their
   // neighbors' numbers clear (radios can list channels only 5 MHz apart).
   const ticks = createMemo(() => {
@@ -85,8 +86,7 @@ export function Spectrum(props: {
         <svg
           viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
           class="h-auto w-full min-w-[40rem] select-none"
-          role="img"
-          aria-label={t.label(strings.bands[props.band.band])}
+          aria-hidden="true"
           onMouseLeave={() => props.onSelect(undefined)}
         >
           <For each={GRID_DBM}>
@@ -113,29 +113,16 @@ export function Spectrum(props: {
           </For>
           <For each={drawn()}>
             {(n) => (
-              // biome-ignore lint/a11y/useSemanticElements: an SVG shape cannot be a button
+              // biome-ignore lint/a11y/noStaticElementInteractions: the chart is decorative to AT; the hidden network list carries the buttons, and mouse clicks pick a network.
               <path
                 d={hill(n, s())}
                 class={[
                   SHAPE[n.kind],
-                  "cursor-pointer outline-none transition-[stroke-width] focus-visible:stroke-[3]",
+                  "cursor-pointer transition-[stroke-width]",
                   props.selected === n.bss.bssid ? "stroke-[2.5]" : "stroke-1",
                 ]}
-                role="button"
-                tabindex="0"
-                aria-pressed={props.selected === n.bss.bssid ? "true" : "false"}
-                aria-label={`${networkName(n, props.nodeName)} · ${n.bss.channel} · ${formatDbm(n.bss.signal_dbm)}`}
                 onMouseEnter={() => props.onSelect(n.bss.bssid)}
-                onFocus={() => props.onSelect(n.bss.bssid)}
                 onClick={() => props.onSelect(n.bss.bssid)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    props.onSelect(n.bss.bssid);
-                  } else if (event.key === "Escape") {
-                    props.onSelect(undefined);
-                  }
-                }}
               />
             )}
           </For>
@@ -216,6 +203,43 @@ export function Spectrum(props: {
           </For>
         </svg>
       </div>
+      <fieldset class="sr-only" aria-label={t.label(strings.bands[props.band.band])}>
+        <ul aria-label={t.networksList}>
+          <For each={drawn()}>
+            {(n) => (
+              <li>
+                <button
+                  type="button"
+                  aria-pressed={props.selected === n.bss.bssid ? "true" : "false"}
+                  onFocus={() => props.onSelect(n.bss.bssid)}
+                  onClick={() => props.onSelect(n.bss.bssid)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") props.onSelect(undefined);
+                  }}
+                >
+                  {`${networkName(n, props.nodeName)} · ${n.bss.channel} · ${formatDbm(n.bss.signal_dbm)}`}
+                </button>
+              </li>
+            )}
+          </For>
+        </ul>
+        <Show when={dfsChannels().length > 0}>
+          <ul aria-label={t.dfsList}>
+            <For each={dfsChannels()}>
+              {(c) => (
+                <li>
+                  {[
+                    t.dfsChannel(c.channel, strings.rf.channels.dfsState[c.dfs_state ?? "usable"]),
+                    c.radar_hits > 0 ? `${t.radar} (${c.radar_hits})` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+      </fieldset>
       <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
         <ul class="flex flex-wrap items-center gap-x-4 gap-y-1 text-fg-muted">
           <For each={["own", "lookalike", "foreign"] as const}>

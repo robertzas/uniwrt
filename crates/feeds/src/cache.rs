@@ -33,7 +33,7 @@ pub(crate) async fn enforce(inner: &Arc<Inner>, protect: Option<&Path>) {
     if feeds.is_empty() {
         return;
     }
-    let mut protected = HashSet::new();
+    let mut protected = lock(&inner.active).clone();
     for image in &inner.plan().images {
         if let Some(path) = crate::images::place(&inner.root, &image.url) {
             protected.insert(path);
@@ -55,7 +55,9 @@ pub(crate) async fn enforce(inner: &Arc<Inner>, protect: Option<&Path>) {
         if total <= budget {
             break;
         }
-        if protect.is_some_and(|protect| protect == candidate.path) {
+        if protect.is_some_and(|protect| protect == candidate.path)
+            || lock(&inner.active).contains(&candidate.path)
+        {
             continue;
         }
         match tokio::fs::remove_file(&candidate.path).await {
@@ -66,6 +68,7 @@ pub(crate) async fn enforce(inner: &Arc<Inner>, protect: Option<&Path>) {
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 total = total.saturating_sub(candidate.size);
+                lock(&inner.access).remove(&candidate.path);
             }
             Err(err) => {
                 tracing::warn!(

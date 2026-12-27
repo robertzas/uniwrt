@@ -35,7 +35,7 @@ use uniwrt_model::{
 };
 use uniwrt_store::{
     AuditRepo as _, SettingsRepo as _, VaultRepo as _,
-    controller_backup::{ControllerBackups, Staging},
+    controller_backup::{ControllerBackups, Staging, unpacked_bound},
 };
 use zeroize::Zeroizing;
 
@@ -51,8 +51,6 @@ pub const MAX_UPLOAD_BYTES: u64 = 8 << 30;
 
 /// Left free after a controller backup or a restore preflight.
 const RESERVE_BYTES: u64 = 16 << 20;
-/// A backup unpacks to roughly a few times its compressed size; used to preflight a restore.
-const RESTORE_EXPANSION_FACTOR: u64 = 3;
 
 /// Free bytes on the filesystem holding a path, if the server can tell (`None` skips the
 /// preflight).
@@ -480,9 +478,7 @@ pub(crate) async fn unlock(
     let RestoreState::Uploaded { size_bytes } = staging.state().await else {
         return Err(ApiError::Conflict("Upload a backup first".to_owned()));
     };
-    let need = size_bytes
-        .saturating_mul(RESTORE_EXPANSION_FACTOR)
-        .saturating_add(RESERVE_BYTES);
+    let need = unpacked_bound(size_bytes);
     let upload_path = staging.upload_path()?;
     preflight(
         backups.config.free_bytes.as_ref(),

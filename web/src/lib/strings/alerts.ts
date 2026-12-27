@@ -157,7 +157,7 @@ export const alerts = {
     node_online: "Device back online",
     node_degraded: "Device degraded",
     node_recovered: "Device recovered",
-    node_rebooted: "Device rebooted",
+    node_rebooted: "Device restarted",
     scheduled_reboot_missed: "Scheduled restart missed",
     led_schedule_failed: "LED schedule not followed",
     led_schedule_ok: "LED schedule followed again",
@@ -278,6 +278,7 @@ export const alerts = {
     save: "Save rule",
     saving: "Saving",
     cancel: "Cancel",
+    discard: "Discard this rule's changes?",
     errors: {
       name: "Give the rule a name (at most 80 characters).",
       number: "Enter a number.",

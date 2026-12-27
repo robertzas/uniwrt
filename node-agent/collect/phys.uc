@@ -4,7 +4,7 @@
 // state, keeping only what crates/node/src/facts/phys.rs reads.
 
 import { phys, request } from "../wifi.uc";
-import { pick } from "../util.uc";
+import { pick, budget_check } from "../util.uc";
 
 const FREQ = ["freq", "max_tx_power", "disabled", "no_ir", "radar", "dfs_state"];
 const IFTYPE_DATA = ["iftypes", "he_cap_phy", "he_cap_mcs_set", "eht_cap_phy"];
@@ -24,12 +24,17 @@ function band(raw) {
 }
 
 function collect() {
+	budget_check();
 	let wiphys = [];
 	if (!length(phys()))
 		return { wiphys: wiphys };
-	for (let w in request("NL80211_CMD_GET_WIPHY", "NLM_F_DUMP", { split_wiphy_dump: true }))
+	let found = request("NL80211_CMD_GET_WIPHY", "NLM_F_DUMP", { split_wiphy_dump: true });
+	budget_check();
+	for (let w in found) {
 		if (w?.wiphy_name)
 			push(wiphys, { wiphy: w.wiphy, name: w.wiphy_name, bands: map(w.wiphy_bands ?? [], band) });
+	}
+	budget_check();
 	return { wiphys: wiphys };
 }
 

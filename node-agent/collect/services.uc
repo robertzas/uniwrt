@@ -14,11 +14,13 @@ import * as fs from "fs";
 import * as uci from "uci";
 import * as bus from "../bus.uc";
 import * as exec from "../exec.uc";
-import { read, budget_left, budget_seconds } from "../util.uc";
+import { read, budget_check, budget_left, budget_seconds } from "../util.uc";
 
 const RUNDIR = "/var/run/ddns";
-const BLOCKLIST = "/tmp/dnsmasq.uniwrt.d/blocklist.servers";
-const BLOCKLIST_CONF = "/tmp/dnsmasq.uniwrt.d/blocklist.conf";
+// The controller's blocklist directory under the root-owned /var/run/uniwrt tree
+// (uniwrt_model::site::blocking::CONF_DIR).
+const BLOCKLIST = "/var/run/uniwrt/dnsmasq.d/blocklist.servers";
+const BLOCKLIST_CONF = "/var/run/uniwrt/dnsmasq.d/blocklist.conf";
 const WG = "/usr/bin/wg";
 // netifd names the tunnel's device after its interface (render's `interface vpn`). The command is
 // a constant and is read through a pipe rather than `exec`, whose output files would hold the
@@ -35,10 +37,14 @@ const TS_MAX = 4194304;
 
 // The running instances of an init script's service, or null where procd has none.
 function instances(name) {
-	if (!budget_left())
-		return null;
+	budget_check();
 	let r = bus.call("service", "list", { name: name });
-	let service = r.code ? null : r.ok?.[name];
+	if (r.code) {
+		if (!budget_left())
+			die("the collect budget ran out");
+		return null;
+	}
+	let service = r.ok?.[name];
 	if (service == null)
 		return null;
 	let n = 0;
@@ -57,8 +63,10 @@ function wireguard() {
 		return null;
 	let seconds = budget_seconds(2);
 	if (!seconds)
-		return null;
+		die("the collect budget ran out");
 	let text = exec.read_pipe([WG, "show", "vpn", "dump"], seconds, WG_MAX);
+	if (!budget_left())
+		die("the collect budget ran out");
 	if (text == null)
 		return null;
 	let tunnel = null;
@@ -82,8 +90,10 @@ function wireguard() {
 function tailscale_prefs() {
 	let seconds = budget_seconds(1);
 	if (!seconds)
-		return null;
+		die("the collect budget ran out");
 	let text = exec.read_pipe([TAILSCALE, "debug", "prefs"], seconds, TS_MAX);
+	if (!budget_left())
+		die("the collect budget ran out");
 	if (text == null)
 		return null;
 	let s = null;
@@ -113,8 +123,10 @@ function tailscale() {
 		return { state: null };
 	let seconds = budget_seconds(2);
 	if (!seconds)
-		return { state: null };
+		die("the collect budget ran out");
 	let text = exec.read_pipe([TAILSCALE, "status", "--json"], seconds, TS_MAX);
+	if (!budget_left())
+		die("the collect budget ran out");
 	if (text == null)
 		return { state: null };
 	let s = null;
@@ -161,10 +173,14 @@ function tailscale() {
 // dropbear's instances as procd runs them: whether each runs and its command line (no secrets:
 // options and file paths). Null where procd has no dropbear service.
 function ssh() {
-	if (!budget_left())
-		return null;
+	budget_check();
 	let r = bus.call("service", "list", { name: "dropbear" });
-	let service = r.code ? null : r.ok?.dropbear;
+	if (r.code) {
+		if (!budget_left())
+			die("the collect budget ran out");
+		return null;
+	}
+	let service = r.ok?.dropbear;
 	if (service == null)
 		return null;
 	let list = [];
@@ -174,10 +190,12 @@ function ssh() {
 }
 
 function collect() {
+	budget_check();
 	let cursor = uci.cursor();
 	let rundir = cursor.get("ddns", "global", "ddns_rundir") ?? RUNDIR;
 	let ddns = [];
 	cursor.foreach("ddns", "service", (s) => {
+		budget_check();
 		let base = `${rundir}/${s[".name"]}`;
 		let pid = int(read(`${base}.pid`) ?? "0");
 		push(ddns, {
@@ -189,17 +207,26 @@ function collect() {
 	});
 	let uptime = split(read("/proc/uptime") ?? "", " ")[0];
 	let head = fs.readfile(BLOCKLIST, 128);
+	budget_check();
+	let doh = instances("https-dns-proxy");
+	let dot = instances("stubby");
+	let wireguard_facts = wireguard();
+	budget_check();
+	let tailscale_facts = tailscale();
+	budget_check();
+	let ssh_facts = ssh();
+	budget_check();
 	return {
 		now: time(),
 		uptime: uptime ? int(uptime) : null,
 		ddns: ddns,
-		doh: instances("https-dns-proxy"),
-		dot: instances("stubby"),
+		doh: doh,
+		dot: dot,
 		blocklist: head == null ? null : split(head, "\n")[0],
 		blocklist_conf: fs.access(BLOCKLIST_CONF) == true,
-		wireguard: wireguard(),
-		tailscale: tailscale(),
-		ssh: ssh(),
+		wireguard: wireguard_facts,
+		tailscale: tailscale_facts,
+		ssh: ssh_facts,
 	};
 }
 

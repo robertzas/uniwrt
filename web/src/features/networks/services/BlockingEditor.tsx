@@ -1,7 +1,7 @@
 import { Plus, Trash2, X } from "lucide";
 import { createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { BlocklistsView } from "../../../api/gen/BlocklistsView";
-import type { Client } from "../../../api/gen/Client";
+import type { ClientSummary } from "../../../api/gen/ClientSummary";
 import type { ListCategory } from "../../../api/gen/ListCategory";
 import type { SiteView } from "../../../api/gen/SiteView";
 import { ApiError, errorText } from "../../../lib/api";
@@ -43,7 +43,7 @@ const CATEGORIES: readonly ListCategory[] = ["ads", "malware"];
 export function BlockingEditor(props: {
   view: SiteView;
   lists: BlocklistsView;
-  clients: readonly Client[];
+  clients: readonly ClientSummary[];
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -303,7 +303,7 @@ function Domains(props: {
 /** The bypassing clients, and a field that adds one by name or MAC. */
 function Bypass(props: {
   macs: string[];
-  clients: readonly Client[];
+  clients: readonly ClientSummary[];
   error: string | undefined;
   onChange: (macs: string[]) => void;
 }) {

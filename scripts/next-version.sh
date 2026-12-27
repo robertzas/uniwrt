@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Prints the next release version from the Conventional Commits since the last vX.Y.Z tag (D-008),
-# or nothing when HEAD is already released. CI runs it on pushes to main; it needs full history.
+# or the existing vX.Y.Z tag when HEAD already carries one (so a rerun repairs that release).
+# CI runs it on pushes to main; it needs full history.
+#
+# `scripts/next-version.sh --repair X.Y.Z` prints X.Y.Z when tag vX.Y.Z points at HEAD; CI's
+# workflow_dispatch repair input uses it to re-run promote/feed/verify for an existing release.
 #
 # A `Release-As: X.Y.Z` line in a commit body since the last tag asks for that version (the
 # highest such line wins): it must be above the last tag and not below what the commits call for.
@@ -17,6 +21,19 @@ if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
   fail "needs the full history and tags (fetch-depth: 0)"
 fi
 
+if [[ ${1:-} == --repair ]]; then
+  (($# == 2)) || fail "usage: next-version.sh [--repair X.Y.Z]"
+  repair=${2#v}
+  [[ $repair =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "--repair needs X.Y.Z or vX.Y.Z, got $2"
+  git rev-parse -q --verify "refs/tags/v$repair^{commit}" >/dev/null ||
+    fail "no release tag v$repair"
+  [[ $(git rev-parse "refs/tags/v$repair^{commit}") == $(git rev-parse HEAD) ]] ||
+    fail "tag v$repair is not at HEAD"
+  echo "$repair"
+  exit 0
+fi
+(($# == 0)) || fail "usage: next-version.sh [--repair X.Y.Z]"
+
 # Whether version $1 is above version $2.
 above() {
   [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1) == "$1" ]]
@@ -25,7 +42,11 @@ above() {
 # The highest release tag reachable from HEAD; other tags (such as v2.0.0-rc.1) don't count.
 last=$(git tag --merged HEAD --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
 if [[ -n $last ]]; then
-  [[ $(git rev-list --count "$last..HEAD") == 0 ]] && exit 0
+  # HEAD is tagged: return that version, so a rerun after a later job failed repairs the release.
+  [[ $(git rev-list --count "$last..HEAD") == 0 ]] && {
+    echo "${last#v}"
+    exit 0
+  }
   range="$last..HEAD"
 else
   range=HEAD

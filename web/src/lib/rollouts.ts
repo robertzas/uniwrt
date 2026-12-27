@@ -162,7 +162,7 @@ export function createRollouts(options: { onChange?: (before: Rollout, after: Ro
     api.firmware.rollouts
       .list(controller.signal)
       .then((found) => {
-        setRollouts(found);
+        if (!controller.signal.aborted) setRollouts(found);
       })
       .catch((err) => {
         if (!controller.signal.aborted) setError(errorText(err));
@@ -174,13 +174,22 @@ export function createRollouts(options: { onChange?: (before: Rollout, after: Ro
     (id) => {
       if (id === undefined) return;
       const controller = new AbortController();
+      let busy = false;
+      let generation = 0;
       const stop = visibleInterval(() => {
+        if (busy || controller.signal.aborted) return;
+        busy = true;
+        const attempt = ++generation;
         void (async () => {
           try {
-            put(await api.firmware.rollouts.get(id, controller.signal));
+            const next = await api.firmware.rollouts.get(id, controller.signal);
+            if (controller.signal.aborted || attempt !== generation) return;
+            put(next);
             setError(undefined);
           } catch (err) {
-            if (!controller.signal.aborted) setError(errorText(err));
+            if (!controller.signal.aborted && attempt === generation) setError(errorText(err));
+          } finally {
+            busy = false;
           }
         })();
       }, ROLLOUT_POLL_MS);

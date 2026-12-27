@@ -58,9 +58,11 @@ impl AutoUpdate {
             jobs: jobs.clone(),
             clock: Arc::clone(clock),
         });
-        let task = supervisor::spawn("auto-update", health, true, move |stopped| {
+        let task_health = health.clone();
+        let task = supervisor::spawn_observed("auto-update", health, true, move |stopped| {
             let ctx = Arc::clone(&ctx);
-            async move { run(ctx, stopped).await }
+            let health = task_health.clone();
+            async move { run(ctx, health, stopped).await }
         });
         Self(task)
     }
@@ -70,16 +72,17 @@ impl AutoUpdate {
     }
 }
 
-async fn run(ctx: Arc<Ctx>, mut stopped: watch::Receiver<bool>) {
+async fn run(ctx: Arc<Ctx>, health: HealthState, mut stopped: watch::Receiver<bool>) {
     let mut done = None;
     let mut look = tokio::time::interval(LOOK_EVERY);
     look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut pulse = supervisor::pulse();
     loop {
         tokio::select! {
-            _ = look.tick() => {}
+            _ = look.tick() => ctx.look(&mut done).await,
+            _ = pulse.tick() => health.beat("auto-update"),
             () = supervisor::wait_stopped(&mut stopped) => return,
         }
-        ctx.look(&mut done).await;
     }
 }
 
@@ -94,12 +97,8 @@ impl Ctx {
             return;
         }
         let now = self.clock.now();
-        let Some(night) = tz::daily_window(
-            now,
-            site_offset(&self.store, now).await,
-            settings.at_min,
-            WINDOW_MIN,
-        ) else {
+        let zone = site_posix(&self.store).await;
+        let Some(night) = daily_window_in(zone, now, settings.at_min, WINDOW_MIN) else {
             return;
         };
         if *done == Some(night) || self.updater.progress().busy() {
@@ -140,18 +139,132 @@ impl Ctx {
     }
 }
 
-/// The site's offset from UTC at `now`, in seconds east (UTC without a site): where the
-/// nightly windows open.
-pub(crate) async fn site_offset(store: &Store, now: Timestamp) -> i32 {
+const DAY_S: i64 = 86_400;
+/// The zone used when the site has no readable time zone.
+pub(crate) const UTC_ZONE: &str = "UTC0";
+
+/// The POSIX TZ string of the site's time zone, falling back to UTC when there is no site or
+/// the zone cannot be read.
+pub(crate) async fn site_posix(store: &Store) -> &'static str {
     match store.head_revision().await {
-        Ok(Some(head)) => tz::posix(&head.config.site.timezone)
-            .and_then(|posix| tz::local(posix, now))
-            .map_or(0, |local| local.offset_s),
-        Ok(None) => 0,
+        Ok(Some(head)) => tz::posix(&head.config.site.timezone).unwrap_or(UTC_ZONE),
+        Ok(None) => UTC_ZONE,
         Err(err) => {
             warn!(%err, "cannot read the site's time zone");
-            0
+            UTC_ZONE
         }
+    }
+}
+
+/// The zone's offset from UTC at the UTC instant `at_s`, in seconds east.
+fn offset_s(zone: &str, at_s: i64) -> i64 {
+    i64::from(tz::offset_s(zone, Timestamp::from_unix_secs(at_s)).unwrap_or(0))
+}
+
+/// The local civil day (days since the local epoch) containing `at` in `zone`.
+pub(crate) fn local_day_in(zone: &str, at: Timestamp) -> i64 {
+    let utc_s = at.as_unix_ms().div_euclid(1_000);
+    (utc_s + offset_s(zone, utc_s)).div_euclid(DAY_S)
+}
+
+/// The UTC second whose local wall clock in `zone` first reaches `local_s`, solving with the
+/// zone's offset at candidate instants. On a spring-forward gap (a wall time that never occurs)
+/// this is the transition instant; on a fall-back repeat (a wall time occurring twice) it is the
+/// earlier occurrence. A zone that does not parse is treated as UTC.
+fn wall_to_utc_s(zone: &str, local_s: i64) -> i64 {
+    let mut offsets: Vec<i64> = Vec::new();
+    for delta in [-2 * DAY_S, -DAY_S, 0, DAY_S, 2 * DAY_S] {
+        let off = offset_s(zone, local_s + delta);
+        if !offsets.contains(&off) {
+            offsets.push(off);
+        }
+    }
+    // Add the offsets at the candidate UTC instants themselves, then keep any candidate that
+    // really shows the requested wall time.
+    for &off in &offsets.clone() {
+        let utc = local_s.saturating_sub(off);
+        let off_at = offset_s(zone, utc);
+        if !offsets.contains(&off_at) {
+            offsets.push(off_at);
+        }
+    }
+    let first = offsets
+        .iter()
+        .filter_map(|&off| {
+            let utc = local_s.saturating_sub(off);
+            (offset_s(zone, utc) == off).then_some(utc)
+        })
+        .min();
+    if let Some(first) = first {
+        return first;
+    }
+    // The local time falls in a spring-forward gap: find the transition instant between the
+    // candidate range the two offsets bracket.
+    let max_off = offsets.iter().copied().max().unwrap_or(0);
+    let min_off = offsets.iter().copied().min().unwrap_or(0);
+    let lo = local_s.saturating_sub(max_off);
+    let hi = local_s.saturating_sub(min_off);
+    let off_lo = offset_s(zone, lo);
+    let off_hi = offset_s(zone, hi);
+    if off_lo == off_hi {
+        // No offset change around the target (unexpected for a gap): map with the current
+        // offset so the caller still gets a deterministic instant.
+        return local_s.saturating_sub(off_hi);
+    }
+    if lo >= hi {
+        return hi;
+    }
+    let (mut a, mut b) = (lo, hi);
+    while b - a > 1 {
+        let mid = a + (b - a) / 2;
+        if offset_s(zone, mid) == off_lo {
+            a = mid;
+        } else {
+            b = mid;
+        }
+    }
+    b
+}
+
+/// The UTC instant the local day `day`'s window opens at `at_min` minutes after local midnight,
+/// in `zone` (the transition instant when that wall time is skipped; the earlier one when it is
+/// repeated).
+pub(crate) fn window_start_in(zone: &str, day: i64, at_min: u16) -> Timestamp {
+    let local_s = day.saturating_mul(DAY_S) + i64::from(at_min) * 60;
+    Timestamp::from_unix_secs(wall_to_utc_s(zone, local_s))
+}
+
+/// The local day whose daily window holds `now` in `zone`, for a window opening `at_min`
+/// minutes after local midnight and lasting `len_min` real minutes.
+pub(crate) fn daily_window_in(
+    zone: &str,
+    now: Timestamp,
+    at_min: u16,
+    len_min: u16,
+) -> Option<i64> {
+    let now_ms = now.as_unix_ms();
+    let today = local_day_in(zone, now);
+    for day in [today, today - 1] {
+        let open = window_start_in(zone, day, at_min).as_unix_ms();
+        let close = open.saturating_add(i64::from(len_min) * 60 * 1_000);
+        if now_ms >= open && now_ms < close {
+            return Some(day);
+        }
+    }
+    None
+}
+
+/// The most recent night whose window (opening at `at_min` local time in `zone`) has opened at
+/// or before `now`, and the UTC instant its window opened: before today's window it is
+/// yesterday's.
+pub(crate) fn due_night_in(zone: &str, now: Timestamp, at_min: u16) -> (i64, Timestamp) {
+    let today = local_day_in(zone, now);
+    let today_open = window_start_in(zone, today, at_min);
+    if now.as_unix_ms() >= today_open.as_unix_ms() {
+        (today, today_open)
+    } else {
+        let yesterday = today - 1;
+        (yesterday, window_start_in(zone, yesterday, at_min))
     }
 }
 
@@ -210,6 +323,71 @@ mod tests {
         assert_eq!(
             pick(&releases, TARGET, Version(1, 2, 5), &[], hours(25)),
             None
+        );
+    }
+
+    #[test]
+    fn daily_windows_follow_the_zone_across_dst_changes() {
+        let berlin = "CET-1CEST,M3.5.0,M10.5.0/3";
+        // Spring forward, 2026-03-29: 02:00 jumps to 03:00, so a 02:30 window is clamped to the
+        // transition instant (01:00 UTC) instead of vanishing.
+        let day = local_day_in(
+            berlin,
+            Timestamp::parse_utc("2026-03-29T12:00:00Z").unwrap(),
+        );
+        let at = |text: &str| Timestamp::parse_utc(text).unwrap();
+        assert_eq!(
+            window_start_in(berlin, day, 150),
+            at("2026-03-29T01:00:00Z")
+        );
+        assert_eq!(
+            daily_window_in(berlin, at("2026-03-29T00:50:00Z"), 150, 60),
+            None
+        );
+        assert_eq!(
+            daily_window_in(berlin, at("2026-03-29T01:00:00Z"), 150, 60),
+            Some(day)
+        );
+        assert_eq!(
+            daily_window_in(berlin, at("2026-03-29T01:59:00Z"), 150, 60),
+            Some(day)
+        );
+        assert_eq!(
+            daily_window_in(berlin, at("2026-03-29T02:00:00Z"), 150, 60),
+            None
+        );
+
+        // Fall back, 2026-10-25: 03:00 goes back to 02:00. The window opens at its first
+        // occurrence (00:30 UTC) and is not offered a second time at 01:30 UTC.
+        let day = local_day_in(
+            berlin,
+            Timestamp::parse_utc("2026-10-25T12:00:00Z").unwrap(),
+        );
+        assert_eq!(
+            window_start_in(berlin, day, 150),
+            at("2026-10-25T00:30:00Z")
+        );
+        assert_eq!(
+            daily_window_in(berlin, at("2026-10-25T00:30:00Z"), 150, 60),
+            Some(day)
+        );
+        assert_eq!(
+            daily_window_in(berlin, at("2026-10-25T01:30:00Z"), 150, 60),
+            None
+        );
+        // The night's due instant is the same before and after the repeated hour.
+        assert_eq!(
+            due_night_in(berlin, at("2026-10-25T00:35:00Z"), 150).1,
+            at("2026-10-25T00:30:00Z")
+        );
+        assert_eq!(
+            due_night_in(berlin, at("2026-10-25T01:35:00Z"), 150).1,
+            at("2026-10-25T00:30:00Z")
+        );
+        // An unparsable zone falls back to UTC.
+        assert_eq!(
+            daily_window_in("bad", at("2026-03-29T02:30:00Z"), 150, 60),
+            Some(local_day_in("bad", at("2026-03-29T02:30:00Z")))
         );
     }
 

@@ -4,10 +4,10 @@
 //! [`MetricsConfig::roll_up_every`], retention every [`MetricsConfig::prune_every`].
 
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -55,11 +55,19 @@ impl Default for MetricsConfig {
 const ROLL_UP_LAG: Duration = Duration::from_secs(40);
 /// The most rollup calls in one round; a longer catch-up goes on next round.
 const ROLL_UPS_PER_ROUND: usize = 48;
-/// Write batches waiting for the store writer; more are dropped (and logged).
+/// Write batches waiting for the store writer; the sampler keeps a bounded overflow backlog and
+/// counts any batch it has to drop.
 const QUEUED_WRITES: usize = 8;
-/// The most bounded metric prunes in one round (64 × 10,000 raw points covers a 15-minute
-/// steady state at 1,000 clients); a longer catch-up goes on next round.
-const PRUNE_BATCHES_PER_ROUND: usize = 64;
+/// The most batches the sampler keeps while the writer is behind or retrying.
+const MAX_PENDING_BATCHES: usize = 64;
+/// How often pending batches are handed to the writer once it has room again.
+const RETRY_QUEUE_EVERY: Duration = Duration::from_millis(100);
+/// The most attempts to store one batch before giving up and counting it as dropped.
+const WRITE_ATTEMPTS: u32 = 3;
+/// The first delay between store attempts, doubled for each further attempt.
+const WRITE_RETRY_DELAY: Duration = Duration::from_millis(250);
+/// How long one prune round may spend deleting before leaving the rest for the next round.
+const PRUNE_BUDGET: Duration = Duration::from_secs(2);
 
 /// Records the engine's metrics until stopped.
 #[derive(Debug)]
@@ -67,6 +75,8 @@ pub struct MetricsRecorder {
     stop: oneshot::Sender<()>,
     tasks: [JoinHandle<()>; 3],
     store_failures: Arc<AtomicU64>,
+    dropped_batches: Arc<AtomicU64>,
+    prune_backlog: Arc<AtomicBool>,
 }
 
 impl MetricsRecorder {
@@ -81,11 +91,14 @@ impl MetricsRecorder {
         let (stop_upkeep, upkeep_stopped) = oneshot::channel();
         let (batches, queued) = mpsc::channel(QUEUED_WRITES);
         let store_failures = Arc::new(AtomicU64::new(0));
+        let dropped_batches = Arc::new(AtomicU64::new(0));
+        let prune_backlog = Arc::new(AtomicBool::new(false));
         let writer = tokio::spawn(write(
             Arc::clone(&ctx),
             repo.clone(),
             queued,
             Arc::clone(&store_failures),
+            Arc::clone(&dropped_batches),
         ));
         let sampling = tokio::spawn(sample(
             Arc::clone(&ctx),
@@ -94,18 +107,39 @@ impl MetricsRecorder {
             stopped,
             stop_upkeep,
             batches,
+            Arc::clone(&dropped_batches),
         ));
-        let upkeep = tokio::spawn(upkeep(ctx, repo, config, upkeep_stopped));
+        let upkeep = tokio::spawn(upkeep(
+            ctx,
+            repo,
+            config,
+            upkeep_stopped,
+            Arc::clone(&prune_backlog),
+        ));
         Self {
             stop,
             tasks: [sampling, writer, upkeep],
             store_failures,
+            dropped_batches,
+            prune_backlog,
         }
     }
 
     /// How many metric write batches the store refused so far.
     pub fn store_failures(&self) -> u64 {
         self.store_failures.load(Ordering::Relaxed)
+    }
+
+    /// How many metric write batches were dropped (store retries exhausted or the bounded
+    /// sampler backlog overflowed) so far.
+    pub fn dropped_batches(&self) -> u64 {
+        self.dropped_batches.load(Ordering::Relaxed)
+    }
+
+    /// Whether the latest prune round hit its time budget with deletion work left for the next
+    /// round.
+    pub fn prune_backlog(&self) -> bool {
+        self.prune_backlog.load(Ordering::Relaxed)
     }
 
     /// Writes every open window, and stops.
@@ -124,10 +158,14 @@ async fn sample(
     mut stopped: oneshot::Receiver<()>,
     stop_upkeep: oneshot::Sender<()>,
     batches: mpsc::Sender<Arc<[Sample]>>,
+    dropped: Arc<AtomicU64>,
 ) {
     let mut sampler = Sampler::new();
     let mut flush = tokio::time::interval(config.flush_every);
     flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut retry = tokio::time::interval(RETRY_QUEUE_EVERY);
+    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut pending: VecDeque<Arc<[Sample]>> = VecDeque::new();
     loop {
         tokio::select! {
             event = bus.recv() => match event {
@@ -135,7 +173,13 @@ async fn sample(
                 Err(RecvError::Lagged(skipped)) => resync(&ctx, &mut sampler, skipped),
                 Err(RecvError::Closed) => break,
             },
-            _ = flush.tick() => enqueue(&batches, &mut sampler, ctx.clock.now()),
+            _ = flush.tick() => {
+                enqueue(&mut pending, &mut sampler, ctx.clock.now(), &dropped);
+                drain_pending(&batches, &mut pending, &dropped);
+            }
+            _ = retry.tick(), if !pending.is_empty() => {
+                drain_pending(&batches, &mut pending, &dropped);
+            }
             _ = &mut stopped => {
                 while let Ok(event) = bus.try_recv() {
                     feed(&mut sampler, &event);
@@ -145,34 +189,66 @@ async fn sample(
         }
     }
     // Every window, the open ones too: a restart within one replaces it with what follows.
-    let end = ctx.clock.now().saturating_add(Duration::from_mins(1));
-    let closed = sampler.drain(end);
-    if !closed.is_empty() {
-        let windows: Arc<[Sample]> = closed.into();
-        let _ = batches.send(windows).await;
+    enqueue(
+        &mut pending,
+        &mut sampler,
+        ctx.clock.now().saturating_add(Duration::from_mins(1)),
+        &dropped,
+    );
+    while let Some(windows) = pending.pop_front() {
+        if batches.send(windows).await.is_err() {
+            let remaining = pending.len() as u64 + 1;
+            dropped.fetch_add(remaining, Ordering::Relaxed);
+            warn!("the metrics writer stopped: pending window batches were dropped");
+            break;
+        }
     }
     let _ = stop_upkeep.send(());
 }
 
-/// Drops windows that are closed without holding up the bus: the writer task stores and
-/// announces them in order.
+/// Takes the windows closed now into the bounded sampler backlog; returns without holding up
+/// the bus when the writer is behind.
 fn enqueue(
-    batches: &mpsc::Sender<Arc<[Sample]>>,
+    pending: &mut VecDeque<Arc<[Sample]>>,
     sampler: &mut Sampler,
     now: uniwrt_core::Timestamp,
+    dropped: &AtomicU64,
 ) {
     let closed = sampler.drain(now);
     if closed.is_empty() {
         return;
     }
-    let windows: Arc<[Sample]> = closed.into();
-    match batches.try_send(windows) {
-        Ok(()) => {}
-        Err(mpsc::error::TrySendError::Full(_)) => {
-            warn!("the metrics writer is behind: a batch of windows was dropped");
-        }
-        Err(mpsc::error::TrySendError::Closed(_)) => {
-            warn!("the metrics writer stopped: a batch of windows was dropped");
+    pending.push_back(closed.into());
+    while pending.len() > MAX_PENDING_BATCHES {
+        pending.pop_front();
+        let count = dropped.fetch_add(1, Ordering::Relaxed) + 1;
+        warn!(
+            dropped_batches = count,
+            "the metrics writer is behind: a batch of windows was dropped"
+        );
+    }
+}
+
+/// Hands as many pending batches to the writer as its queue takes without waiting; the rest
+/// stay for the next retry tick.
+fn drain_pending(
+    batches: &mpsc::Sender<Arc<[Sample]>>,
+    pending: &mut VecDeque<Arc<[Sample]>>,
+    dropped: &AtomicU64,
+) {
+    while let Some(windows) = pending.front() {
+        match batches.try_send(Arc::clone(windows)) {
+            Ok(()) => {
+                pending.pop_front();
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => break,
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                let count = pending.len() as u64;
+                pending.clear();
+                dropped.fetch_add(count, Ordering::Relaxed);
+                warn!("the metrics writer stopped: pending window batches were dropped");
+                break;
+            }
         }
     }
 }
@@ -222,23 +298,38 @@ fn feed(sampler: &mut Sampler, event: &Event) {
 }
 
 /// Stores the closed windows in order; announces ([`Event::Sampled`]) only what the store
-/// accepted.
+/// accepted. A failed batch is retried a few times with backoff, then counted and dropped.
 async fn write<S: MetricsRepo>(
     ctx: Arc<Context>,
     repo: S,
     mut queued: mpsc::Receiver<Arc<[Sample]>>,
     failures: Arc<AtomicU64>,
+    dropped: Arc<AtomicU64>,
 ) {
     while let Some(windows) = queued.recv().await {
-        match repo.record_metrics(windows.to_vec()).await {
-            Ok(()) => ctx.publish(Event::Sampled { samples: windows }),
-            Err(err) => {
-                let failures = failures.fetch_add(1, Ordering::Relaxed) + 1;
-                warn!(
-                    %err,
-                    failures,
-                    "cannot record the metrics; the batch was not announced"
-                );
+        let mut attempt = 1;
+        loop {
+            match repo.record_metrics(windows.to_vec()).await {
+                Ok(()) => {
+                    ctx.publish(Event::Sampled { samples: windows });
+                    break;
+                }
+                Err(err) => {
+                    let count = failures.fetch_add(1, Ordering::Relaxed) + 1;
+                    if attempt >= WRITE_ATTEMPTS {
+                        let batches = dropped.fetch_add(1, Ordering::Relaxed) + 1;
+                        warn!(
+                            %err,
+                            failures = count,
+                            dropped_batches = batches,
+                            "cannot record the metrics; the batch was dropped after retries"
+                        );
+                        break;
+                    }
+                    warn!(%err, failures = count, attempt, "cannot record the metrics; retrying");
+                    tokio::time::sleep(WRITE_RETRY_DELAY * attempt).await;
+                    attempt += 1;
+                }
             }
         }
     }
@@ -249,6 +340,7 @@ async fn upkeep<S: MetricsRepo>(
     repo: S,
     config: MetricsConfig,
     mut stopped: oneshot::Receiver<()>,
+    prune_backlog: Arc<AtomicBool>,
 ) {
     let mut roll_up = tokio::time::interval(config.roll_up_every);
     let mut prune = tokio::time::interval(config.prune_every);
@@ -303,15 +395,31 @@ async fn upkeep<S: MetricsRepo>(
                     client_minute,
                     client_hour,
                 };
-                for _ in 0..PRUNE_BATCHES_PER_ROUND {
+                let started = tokio::time::Instant::now();
+                let mut pruned = 0usize;
+                let mut backlog = false;
+                loop {
                     match repo.prune_metrics(before).await {
                         Ok(0) => break,
-                        Ok(_) => {}
+                        Ok(deleted) => {
+                            pruned = pruned.saturating_add(deleted);
+                            if started.elapsed() >= PRUNE_BUDGET {
+                                backlog = true;
+                                break;
+                            }
+                        }
                         Err(err) => {
                             warn!(%err, "cannot prune the metrics");
                             break;
                         }
                     }
+                }
+                prune_backlog.store(backlog, Ordering::Relaxed);
+                if backlog {
+                    warn!(
+                        pruned,
+                        "the metrics prune used its time budget; the backlog continues next round"
+                    );
                 }
             }
             _ = &mut stopped => return,
@@ -326,12 +434,12 @@ mod tests {
     use uniwrt_core::{Clock as _, ManualClock, NodeId, Timestamp};
     use uniwrt_model::{
         facts::NodeFacts,
-        metric::{Entity, Metric, Resolution},
+        metric::{Entity, Metric, Resolution, Sample},
     };
     use uniwrt_node::proto::ops::Set;
     use uniwrt_store::{MetricsRepo as _, Store};
 
-    use super::{MetricsConfig, MetricsRecorder};
+    use super::{MetricsConfig, MetricsRecorder, drain_pending};
     use crate::{Engine, EngineConfig, Event, testing::SharedLink};
 
     /// Real time with short intervals: the store's writer is a thread, so tokio's paused clock
@@ -569,5 +677,33 @@ mod tests {
         .unwrap();
         assert!(!announced.is_empty());
         recorder.stop().await;
+    }
+
+    #[tokio::test]
+    async fn pending_batches_are_retained_until_the_queue_has_room_or_counted_dropped() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Arc<[Sample]>>(1);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut pending: std::collections::VecDeque<Arc<[Sample]>> =
+            (0..3).map(|_| Arc::from(Vec::<Sample>::new())).collect();
+        drain_pending(&tx, &mut pending, &dropped);
+        assert_eq!(
+            pending.len(),
+            2,
+            "the queue refused the rest instead of dropping them"
+        );
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
+        rx.recv().await.expect("the first batch was queued");
+        drain_pending(&tx, &mut pending, &dropped);
+        assert_eq!(pending.len(), 1);
+        drop(rx);
+        drain_pending(&tx, &mut pending, &dropped);
+        assert!(pending.is_empty());
+        assert_eq!(
+            dropped.load(Ordering::Relaxed),
+            1,
+            "a closed writer is counted"
+        );
     }
 }

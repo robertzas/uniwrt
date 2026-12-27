@@ -1,5 +1,5 @@
 /** The live list of clients (the `clients` topic) and what it adds up to. */
-import { createStore, reconcile } from "solid-js";
+import { createStore, onCleanup, reconcile } from "solid-js";
 import type { Client } from "../api/gen/Client";
 import type { ServerMessage } from "../api/gen/ServerMessage";
 import { clientName } from "./clients";
@@ -12,9 +12,12 @@ export interface ClientsState {
   ready: boolean;
 }
 
+/** What the client ordering and naming need of a client (a full client or its summary). */
+export type ClientOrder = Pick<Client, "mac" | "alias" | "hostname" | "online">;
+
 /** Online clients first, then those with a name (before bare MAC addresses), then by name. */
-export function compareClients(a: Client, b: Client): number {
-  const named = (client: Client) => Number(client.alias != null || client.hostname != null);
+export function compareClients(a: ClientOrder, b: ClientOrder): number {
+  const named = (client: ClientOrder) => Number(client.alias != null || client.hostname != null);
   return (
     Number(b.online) - Number(a.online) ||
     named(b) - named(a) ||
@@ -79,16 +82,21 @@ function mergeDelta(
       state.clients.splice(0, state.clients.length, ...kept);
     }
   }
+  if (message.clients.length === 0) return;
+  // Index by MAC once: insertions do not invalidate the map because it holds clients, not
+  // indices, and each client is found without scanning the list.
+  const byMac = new Map<string, Client>();
+  for (const client of state.clients) byMac.set(client.mac, client);
   let resort = false;
   for (const update of message.clients) {
-    const index = state.clients.findIndex((client) => client.mac === update.mac);
-    if (index >= 0) {
-      const existing = state.clients[index] as Client;
+    const existing = byMac.get(update.mac);
+    if (existing) {
       const before = orderKey(existing);
       reconcile(update)(existing);
       if (orderKey(existing) !== before) resort = true;
     } else {
       state.clients.splice(insertionIndex(state.clients, update), 0, update);
+      byMac.set(update.mac, update);
     }
   }
   if (resort) sortInPlace(state.clients);
@@ -104,20 +112,37 @@ export function applyClients(state: ClientsState, message: ServerMessage) {
   }
 }
 
-const shared = new WeakMap<Live, ClientsState>();
+interface SharedClients {
+  state: ClientsState;
+  consumers: number;
+  unsubscribe: () => void;
+}
 
-/** Every client, live, while the calling component lives (one shared store per session). */
+const shared = new WeakMap<Live, SharedClients>();
+
+/**
+ * Every client, live, shared per session while any calling component lives. The topic is
+ * subscribed while at least one consumer is mounted and released when the last unmounts.
+ */
 export function createClientsView(live: Live): ClientsState {
-  let state = shared.get(live);
-  if (!state) {
+  let entry = shared.get(live);
+  if (!entry) {
     const [clients, setClients] = createStore<ClientsState>({ clients: [], ready: false });
-    live.socket.subscribe("clients", (message) => {
+    const unsubscribe = live.socket.subscribe("clients", (message) => {
       setClients((draft) => applyClients(draft, message));
     });
-    state = clients;
-    shared.set(live, state);
+    entry = { state: clients, consumers: 0, unsubscribe };
+    shared.set(live, entry);
   }
-  return state;
+  const owned = entry;
+  owned.consumers += 1;
+  onCleanup(() => {
+    owned.consumers -= 1;
+    if (owned.consumers > 0) return;
+    owned.unsubscribe();
+    if (shared.get(live) === owned) shared.delete(live);
+  });
+  return owned.state;
 }
 
 /** The mean score of the online Wi-Fi clients with one, and how many there are. */

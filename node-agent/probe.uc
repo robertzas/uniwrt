@@ -25,6 +25,9 @@ const DNS_TIMEOUT_MS = 3000;
 const HTTP_TIMEOUT_S = 5;
 const RTF_REJECT = 0x0200;
 const MAX_COUNT = 60;
+// At most this many learned upstream servers are looked up per "upstreams" target; probe.rs's
+// derived round timeout assumes this cap.
+const MAX_UPSTREAMS = 4;
 
 // The IPv4 default route's gateway, from /proc/net/route (little-endian hex).
 function routes() {
@@ -131,8 +134,11 @@ function upstreams() {
 		let servers = [];
 		for (let line in split(text, "\n")) {
 			let m = match(trim(line), /^nameserver\s+(\S+)$/);
-			if (m && target_ok(m[1]) && index(servers, m[1]) < 0)
+			if (m && target_ok(m[1]) && index(servers, m[1]) < 0) {
 				push(servers, m[1]);
+				if (length(servers) >= MAX_UPSTREAMS)
+					break;
+			}
 		}
 		return servers;
 	}

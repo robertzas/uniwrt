@@ -509,7 +509,20 @@ impl<'a> Run<'a> {
             .iter()
             .filter(|live| live.active && live.deadline.is_none() && !live.confirmed)
         {
-            if progress.node_state(live.node.id) != Some(JobNodeState::Failed) {
+            if progress.node_state(live.node.id) == Some(JobNodeState::Failed) {
+                continue;
+            }
+            if live.follows() {
+                // It has no transaction of its own: it only follows the gateway's address
+                // change, so calling it "Not applied" would be untrue.
+                progress
+                    .node(
+                        live.node.id,
+                        JobNodeState::RolledBack,
+                        "Follows the gateway; it has no transaction of its own",
+                    )
+                    .await;
+            } else {
                 progress
                     .node(live.node.id, JobNodeState::RolledBack, "Not applied")
                     .await;

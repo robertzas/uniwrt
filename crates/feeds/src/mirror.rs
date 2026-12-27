@@ -3,7 +3,7 @@
 //! serving in [`crate::serve`].
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
@@ -95,6 +95,8 @@ pub(crate) struct Inner {
     /// When each served package was last used (a monotonic tick), for LRU eviction.
     pub access: Mutex<HashMap<PathBuf, u64>>,
     pub access_tick: AtomicU64,
+    /// Files a request is fetching or has just opened; eviction leaves them alone.
+    pub active: Mutex<HashSet<PathBuf>>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -168,6 +170,23 @@ impl Inner {
     pub(crate) fn touch(&self, path: &Path) {
         let tick = self.access_tick.fetch_add(1, Ordering::Relaxed) + 1;
         lock(&self.access).insert(path.to_path_buf(), tick);
+    }
+
+    /// Protects `path` from eviction while a request fetches and opens it.
+    pub(crate) fn protect(&self, path: &Path) {
+        lock(&self.active).insert(path.to_path_buf());
+    }
+
+    pub(crate) fn unprotect(&self, path: &Path) {
+        lock(&self.active).remove(path);
+    }
+
+    /// Forgets access ticks of files removed from the cache.
+    pub(crate) fn forget_access(&self, paths: &[PathBuf]) {
+        let mut access = lock(&self.access);
+        for path in paths {
+            access.remove(path);
+        }
     }
 
     /// Drops one evicted package from what the status reports.
@@ -254,6 +273,7 @@ impl Mirror {
                 budget: AtomicU64::new(crate::cache::DEFAULT_BUDGET_BYTES),
                 access: Mutex::default(),
                 access_tick: AtomicU64::new(0),
+                active: Mutex::default(),
             }),
         })
     }

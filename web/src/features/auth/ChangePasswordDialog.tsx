@@ -3,7 +3,7 @@ import { api, errorText } from "../../lib/api";
 import { MIN_PASSWORD_CHARS, newPasswordError } from "../../lib/session";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
 import { RequestError } from "../../ui/JobOutcome";
 import { TextField } from "../../ui/TextField";
 import { showToast } from "../../ui/Toast";
@@ -22,6 +22,8 @@ export function ChangePasswordDialog(props: { onClose: () => void }) {
   const [error, setError] = createSignal<string>();
   const [nextError, setNextError] = createSignal<string>();
   const [againError, setAgainError] = createSignal<string>();
+  const dirty = () => current() !== "" || next() !== "" || again() !== "";
+  const canClose = () => confirmDiscard({ busy: pending(), dirty: dirty(), message: t.discard });
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
@@ -50,6 +52,7 @@ export function ChangePasswordDialog(props: { onClose: () => void }) {
       onOpenChange={(open) => {
         if (!open) props.onClose();
       }}
+      confirmClose={canClose}
       title={t.title}
       description={t.description}
     >
@@ -92,7 +95,14 @@ export function ChangePasswordDialog(props: { onClose: () => void }) {
           required
         />
         <DialogFooter class="pt-2">
-          <Button variant="ghost" type="button" onClick={() => props.onClose()}>
+          <Button
+            variant="ghost"
+            type="button"
+            onClick={() => {
+              if (canClose()) props.onClose();
+            }}
+            disabled={pending()}
+          >
             {t.cancel}
           </Button>
           <Button variant="primary" type="submit" disabled={pending()}>

@@ -339,16 +339,31 @@ cmd_put() {
 	valid "${1:-}" || fail bad_request "bad transaction id"
 	valid "${2:-}" || fail bad_request "bad package name"
 	dir=$STAGE/$1
+	lock
 	[ -d "$dir" ] || fail not_found "transaction $1 is not staged"
 	rm -f "$dir/checked"
-	(ulimit -f $MAX_BLOCKS && cat >"$dir/config/$2") 2>/dev/null ||
+	# Stage into a temporary file under the lock: a package over the size limit fails without
+	# leaving a truncated file where `check` or `apply` could read it.
+	tmp="$dir/config/.$2.uniwrt-tmp.$$"
+	(umask 077 && ulimit -f $MAX_BLOCKS && cat >"$tmp") 2>/dev/null || {
+		rm -f "$tmp"
 		fail too_large "package $2 is larger than $((MAX_BLOCKS / 2)) KiB"
-	ok "{\"bytes\":$(wc -c <"$dir/config/$2")}"
+	}
+	bytes=$(wc -c <"$tmp") || {
+		rm -f "$tmp"
+		fail failed "cannot read staged package $2"
+	}
+	mv -f "$tmp" "$dir/config/$2" || {
+		rm -f "$tmp"
+		fail failed "cannot stage package $2"
+	}
+	ok "{\"bytes\":$bytes}"
 }
 
 cmd_check() {
 	valid "${1:-}" || fail bad_request "bad transaction id"
 	dir=$STAGE/$1
+	lock
 	[ -d "$dir" ] || fail not_found "transaction $1 is not staged"
 	packages=''
 	for file in "$dir"/config/*; do
@@ -502,7 +517,8 @@ cmd_confirm() {
 	[ "$state" = applied ] || fail busy "transaction $1 is $state"
 	put_file "$JOURNAL/$1/state" confirmed ||
 		fail failed "cannot write the journal in $JOURNAL (is the flash full?)"
-	finished "$1" confirmed null
+	finished "$1" confirmed null ||
+		fail failed "cannot write the transaction's outcome in $JOURNAL (is the flash full?)"
 	rm -f "$JOURNAL/current"
 	sync
 	rm -rf "${JOURNAL:?}/$1"
@@ -606,8 +622,7 @@ cmd_boot() {
 	lock
 	id=$(open_id)
 	if [ -n "$id" ] && [ "$(state_of "$id")" = confirmed ]; then
-		finished "$id" confirmed null
-		rm -f "$JOURNAL/current"
+		finished "$id" confirmed null && rm -f "$JOURNAL/current"
 	elif [ -n "$id" ]; then
 		logger -t uniwrt-txn "transaction $id was open at boot: rolling back"
 		roll_back "$id" boot at_boot

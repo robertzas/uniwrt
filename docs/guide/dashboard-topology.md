@@ -92,12 +92,12 @@ The top bar runs across every page. From left to right:
 - The current page's name.
 - **Search**: opens the [command palette](#command-palette). It shows the shortcut, ⌘K on a Mac, iPhone or iPad and Ctrl K elsewhere. On a phone it is a magnifier icon.
 - **Drift** (admins, only when there is drift): how many managed packages were changed on the devices after uniwrt confirmed them. Select it for the list: each entry shows the device and the package, whether it was removed, and how long ago, and opens that device's **Config** tab. **Review & overwrite** opens the review page, where applying the latest revision writes your settings back. See [Changes](changes.md).
-- **Review changes** (admins, only when there is something to apply): a count of the managed devices that the latest revision hasn't reached yet. Select it to [review and apply](changes.md#review-changes). While an apply runs it reads **Applying…** with a spinner. If the apply ends while you are on another page, a message says whether it worked.
+- **Review changes** (whenever something is pending or an apply is running; everyone sees it): a count of the managed devices that the latest revision hasn't reached yet, or **Applying…** with a spinner while an apply runs. Admins select it to [review and apply](changes.md#review-changes); viewers see which devices are pending (and a running apply's progress) without the plan or the apply actions. If an apply ends while you are on another page, a message says whether it worked.
 - **Help**: opens [help](#help) for the page you are on, beside it. Not shown in the help center.
 - The alerts bell, described below.
-- The controller status: **Online** with the controller's version, **Degraded** when a readiness check fails (its tooltip names the failing checks), **Connecting**, or **Unreachable** when the controller doesn't answer. Hover over it for the build's commit and date. This is the status of the controller itself, not of your network; the network's health is on the [Dashboard](#network-health).
+- The controller status: **Online** with the controller's version, **Degraded** when a readiness check fails, **Connecting**, or **Unreachable** when the controller doesn't answer. Select it to open the **Controller status** popover: the failing readiness checks (or that every check passes), the build's commit and date, and storage status once sampled (**Low on space.** or **Space is available.**; exact volume and database sizes are in the support bundle). This is the status of the controller itself, not of your network; the network's health is on the [Dashboard](#network-health).
 
-On a phone, **Drift** and **Review changes** shrink to icons with a count, and the controller status leaves out the version.
+On a phone, **Drift** and **Review changes** shrink to icons with a count, and the controller status is its colored dot (select it for the popover).
 
 ### Alerts bell
 
@@ -140,13 +140,15 @@ To use the command palette:
 The palette offers, in groups:
 
 - **Go to**: every page in the sidebar.
-- **Devices**: **Adopt a device**, **Set up your internet router** (only while no gateway is adopted), **Review and apply changes**, then every adopted device, found by name, role, MAC address, IP address or model.
+- **Devices**: **Adopt a device**, **Set up your internet router** (only while a gateway waits for its setup), **Restart a device…**, then every adopted device, found by name, role, MAC address, IP address or model.
+- **Network**: **Add a Wi-Fi network**, **Add a network**, **Run a speed test**.
+- **Controller**: **Review and apply changes**, **Back up the controller now**, **Download the support bundle**.
 - **Clients**: every client the controller knows, found by name, hostname, MAC address, IP address or vendor.
 - **Appearance**: **Use the Graphite pro skin** and the other skins, **Use the light theme** and the other themes.
 - **Account**: **Sign out**.
-- **Help**: **Help for this page** and **Open the help center**. Once you type, also every chapter and section of this guide, with its chapter beside it: running one opens it in the help panel.
+- **Help**: **Show the Get started checklist** (admins), **Help for this page** and **Open the help center**. Once you type, also every chapter and section of this guide, with its chapter beside it: running one opens it in the help panel.
 
-- Viewers don't get the commands that change the network (adopting, setup, reviewing changes).
+- Viewers don't get the commands that change the network (adopting, setup, reviewing changes, restarting, adding Wi-Fi networks or networks, speed tests, backups, the support bundle or showing the checklist).
 
 ## Help
 

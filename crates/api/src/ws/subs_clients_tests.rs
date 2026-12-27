@@ -101,3 +101,72 @@ async fn the_clients_topics_merge_views_and_queue_samples_and_sessions() {
     let refused = h.set(&["client:02:00:00:00:00:fe"]).await;
     assert_eq!(refused[0]["type"], "error");
 }
+
+#[tokio::test]
+async fn client_summaries_snapshot_and_only_changed_projections() {
+    let mut h = harness().await;
+    let first = collect(&h.fleet, 1_000);
+    let snapshot = h.set(&["client-summaries"]).await;
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0]["type"], "client_summaries_snapshot");
+    assert_eq!(snapshot[0]["topic"], "client-summaries");
+    let clients = snapshot[0]["clients"].as_array().unwrap();
+    assert_eq!(clients.len(), first.clients.len());
+    let sample = clients
+        .iter()
+        .find(|summary| summary["connection"].is_object())
+        .expect("a connected client");
+    assert!(sample["mac"].is_string());
+    assert!(sample["ips"].is_array());
+    assert!(sample["online"].is_boolean());
+    let connection = &sample["connection"];
+    assert!(connection["medium"].is_string());
+    assert!(connection.get("node").is_some());
+    assert!(connection.get("upstream_name").is_some());
+    assert!(connection.get("ssid").is_some());
+    assert_eq!(h.flush(), Vec::<Value>::new());
+
+    // A rebuild that changes only timestamps or samples has the same projection: nothing sent.
+    let second = collect(&h.fleet, 1_010);
+    h.apply(Event::Clients {
+        changes: Arc::new(second),
+    })
+    .await;
+    assert_eq!(h.flush(), Vec::<Value>::new());
+
+    // Renaming a client changes just that summary.
+    let mac = first.clients[0].mac;
+    let changes = h
+        .fleet
+        .book()
+        .rename(mac, Some("Phone".into()))
+        .expect("a known client")
+        .1;
+    h.apply(Event::Clients {
+        changes: Arc::new(changes),
+    })
+    .await;
+    let delta = h.flush();
+    assert_eq!(delta.len(), 1);
+    assert_eq!(delta[0]["type"], "client_summaries_delta");
+    let summaries = delta[0]["clients"].as_array().unwrap();
+    assert_eq!(summaries.len(), 1, "{summaries:?}");
+    assert_eq!(summaries[0]["mac"], mac.to_string());
+    assert_eq!(summaries[0]["alias"], "Phone");
+    assert_eq!(delta[0]["removed"], serde_json::json!([]));
+
+    // Forgotten clients are listed once.
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            removed: vec![mac],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    let delta = h.flush();
+    assert_eq!(delta.len(), 1);
+    assert_eq!(delta[0]["type"], "client_summaries_delta");
+    assert_eq!(delta[0]["clients"], serde_json::json!([]));
+    assert_eq!(delta[0]["removed"][0], mac.to_string());
+    assert_eq!(h.flush(), Vec::<Value>::new());
+}

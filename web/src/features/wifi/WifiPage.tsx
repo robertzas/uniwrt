@@ -3,7 +3,7 @@ import { Plus, TriangleAlert, Wifi } from "lucide";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, useContext } from "solid-js";
 import type { SiteView } from "../../api/gen/SiteView";
 import type { Wlan } from "../../api/gen/Wlan";
-import { createClientsView } from "../../lib/clientList";
+import { createClientSummariesView } from "../../lib/clientSummaries";
 import { countries } from "../../lib/countries";
 import { LiveContext } from "../../lib/live";
 import { onNow } from "../../lib/schedule";
@@ -13,7 +13,6 @@ import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { Icon } from "../../ui/Icon";
-import { RequestError } from "../../ui/JobOutcome";
 import { QueryError } from "../../ui/QueryError";
 import { BandsCard } from "./BandsCard";
 import { JoinDialog } from "./JoinDialog";
@@ -41,17 +40,19 @@ export function WifiPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams<{ new?: string }>();
   const admin = () => session.user.role === "admin";
-  const clients = createClientsView(live);
+  const clients = createClientSummariesView(live);
   const site = useSite();
+  /** The site document once it has loaded; reading `site.data` before a failure would throw. */
+  const view = () => (site.isSuccess ? site.data : undefined);
   const [editing, setEditing] = createSignal<Editing>();
   const [joining, setJoining] = createSignal<Wlan>();
   // The palette's "Add a Wi-Fi network" opens the editor on the fresh site.
   createEffect(
-    () => (params.new === "1" && admin() ? site.data : undefined),
-    (view) => {
-      if (!view) return;
+    () => (params.new === "1" && admin() ? view() : undefined),
+    (current) => {
+      if (!current) return;
       setParams({ new: undefined }, { replace: true });
-      setEditing({ wlan: undefined, view });
+      setEditing({ wlan: undefined, view: current });
     },
   );
   // The schedules' "on now" follows the clock.
@@ -62,14 +63,14 @@ export function WifiPage() {
   const nodeName = (id: number) =>
     live.fleet.nodes.find((node) => node.id === id)?.name ?? `#${id}`;
   const networkName = (id: string) =>
-    site.data?.config.networks.find((network) => network.id === id)?.name ?? id;
+    view()?.config.networks.find((network) => network.id === id)?.name ?? id;
   const country = createMemo(() => {
-    const code = site.data?.config.site.country;
+    const code = view()?.config.site.country;
     return code ? (countries().find((c) => c.code === code)?.name ?? code) : undefined;
   });
   /** The adopted nodes that don't manage `wireless`: applies leave their Wi-Fi alone. */
   const unmanaged = createMemo(() => {
-    const nodes = site.data?.config.nodes;
+    const nodes = view()?.config.nodes;
     if (!nodes) return [];
     return live.fleet.nodes.filter(
       (node) => !nodes.find((config) => config.node === node.id)?.managed.includes("wireless"),
@@ -80,7 +81,7 @@ export function WifiPage() {
   const steeringWpad = createMemo(() => live.fleet.nodes.filter((node) => node.basic_wpad));
   /** The devices whose hostapd lacks 802.11v while a WLAN asks for roaming hints (D-089). */
   const basicWpad = createMemo(() => {
-    const config = site.data?.config;
+    const config = view()?.config;
     if (!config?.wlans.some((wlan) => wlan.roaming.hints)) return [];
     return steeringWpad();
   });
@@ -98,10 +99,10 @@ export function WifiPage() {
         <h1 class="font-semibold text-2xl tracking-tight">{t.title}</h1>
         <p class="mt-1 text-fg-muted text-sm">{t.description}</p>
       </header>
-      <Show when={site.data && site.data.config.site.country === null}>
+      <Show when={view() && view()?.config.site.country === null}>
         <Note text={t.noCountry} action={t.setCountry} onAction={() => navigate("/settings")} />
       </Show>
-      <Show when={unmanaged().length > 0 && (site.data?.config.wlans.length ?? 0) > 0}>
+      <Show when={unmanaged().length > 0 && (view()?.config.wlans.length ?? 0) > 0}>
         <Note
           text={t.unmanaged(
             unmanaged()
@@ -112,7 +113,7 @@ export function WifiPage() {
           onAction={() => navigate("/devices")}
         />
       </Show>
-      <Show when={basicWpad().length > 0 && site.data?.config.steering.profile === "off"}>
+      <Show when={basicWpad().length > 0 && view()?.config.steering.profile === "off"}>
         <WpadNote text={t.basicWpad(basicWpad().length)} nodes={basicWpad()} />
       </Show>
       <Card aria-label={t.title}>
@@ -123,7 +124,7 @@ export function WifiPage() {
               <Button
                 size="sm"
                 icon={Plus}
-                onClick={() => site.data && setEditing({ wlan: undefined, view: site.data })}
+                onClick={() => view() && setEditing({ wlan: undefined, view: view() as SiteView })}
               >
                 {t.add}
               </Button>
@@ -131,7 +132,7 @@ export function WifiPage() {
           }
         />
         <Show
-          when={site.data}
+          when={view()}
           fallback={
             <Show
               when={!site.isError}
@@ -149,9 +150,9 @@ export function WifiPage() {
             </Show>
           }
         >
-          {(view) => (
+          {(current) => (
             <Show
-              when={view().config.wlans.length > 0}
+              when={current().config.wlans.length > 0}
               fallback={
                 <EmptyState
                   icon={Wifi}
@@ -162,7 +163,7 @@ export function WifiPage() {
                       ? [
                           {
                             label: t.add,
-                            onClick: () => setEditing({ wlan: undefined, view: view() }),
+                            onClick: () => setEditing({ wlan: undefined, view: current() }),
                           },
                         ]
                       : []
@@ -171,7 +172,7 @@ export function WifiPage() {
               }
             >
               <ul class="divide-y divide-edge border-edge border-t">
-                <For each={view().config.wlans}>
+                <For each={current().config.wlans}>
                   {(wlan) => (
                     <WlanRow
                       wlan={wlan}
@@ -180,12 +181,12 @@ export function WifiPage() {
                       clients={clientsOn(wlan, clients.clients)}
                       on={
                         wlan.schedule
-                          ? onNow(wlan.schedule, view().config.site.timezone, now())
+                          ? onNow(wlan.schedule, current().config.site.timezone, now())
                           : undefined
                       }
-                      warnings={warningsOf(view().issues, wlan.id)}
+                      warnings={warningsOf(current().issues, wlan.id)}
                       admin={admin()}
-                      onEdit={() => setEditing({ wlan, view: view() })}
+                      onEdit={() => setEditing({ wlan, view: current() })}
                       onJoin={() => setJoining(wlan)}
                     />
                   )}
@@ -195,7 +196,6 @@ export function WifiPage() {
           )}
         </Show>
         <div class="px-4 pt-3 pb-4">
-          <RequestError text={site.error?.message} />
           <p class="text-fg-subtle text-xs">
             {[country() ? t.country(country() ?? "") : "", admin() ? "" : t.adminOnly]
               .filter(Boolean)
@@ -203,12 +203,12 @@ export function WifiPage() {
           </p>
         </div>
       </Card>
-      <Show when={site.data}>
-        {(view) => (
+      <Show when={view()}>
+        {(current) => (
           <>
-            <SteeringCard view={view()} admin={admin()} basicWpad={steeringWpad()} />
-            <MeshCard view={view()} admin={admin()} />
-            <BandsCard view={view()} admin={admin()} />
+            <SteeringCard view={current()} admin={admin()} basicWpad={steeringWpad()} />
+            <MeshCard view={current()} admin={admin()} />
+            <BandsCard view={current()} admin={admin()} />
           </>
         )}
       </Show>

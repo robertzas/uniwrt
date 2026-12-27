@@ -105,6 +105,11 @@ interface Session {
   /** More arrived than were held: releasing reads the newest page again. */
   overflow: boolean;
   snapshots: number;
+  /** The newest entry shown before a reconnect, to tell whether the new page overlaps it. */
+  reconnectNewest: LogRecord | undefined;
+  /** Arrivals during a reconnect read, replayed after the page merges. */
+  pending: LogRecord[] | undefined;
+  refreshing: boolean;
 }
 
 /** The entries `query` finds, live while its range is, for as long as the caller lives. */
@@ -161,16 +166,25 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
       return;
     }
     if (incoming.length === 0) return;
+    if (s.pending !== undefined) {
+      s.pending.push(...incoming);
+      return;
+    }
     if (holding()) hold(s, incoming);
     else show(s, incoming);
   };
 
   /** Reads the newest page: the first time, or again after the socket may have missed some. */
   const read = async (s: Session, again: boolean) => {
+    if (again) {
+      if (s.refreshing) return;
+      s.refreshing = true;
+      s.pending = [];
+    }
     const filter = withWindow(s.query.filter, s.window);
     try {
       const page = await api.logs.page(filter, null, PAGE, s.controller.signal);
-      if (session !== s) return;
+      if (session !== s || s.controller.signal.aborted) return;
       if (!again) {
         const early = s.early ?? [];
         s.early = undefined;
@@ -179,7 +193,13 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
         arrive(s, early);
         return;
       }
-      const newest = current()?.records[0];
+      const buffered = s.pending ?? [];
+      s.pending = undefined;
+      // The newest entry before the reconnect snapshot merged: the page's oldest still newer
+      // than it means the snapshot skipped entries, so replace what is shown (and let older
+      // pages follow) rather than silently leaving the missed ones out.
+      const newest = s.reconnectNewest ?? current()?.records[0];
+      s.reconnectNewest = undefined;
       const oldest = page.records.at(-1);
       const gap =
         page.next !== null &&
@@ -187,12 +207,25 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
         oldest !== undefined &&
         compareRecords(oldest, newest) < 0;
       if (gap && holding()) {
+        hold(s, buffered);
         s.overflow = true;
         patch(s, () => ({ held: s.held.size + 1 }));
-      } else if (gap) show(s, page.records, true);
-      else arrive(s, page.records);
+      } else {
+        if (gap) show(s, page.records, true);
+        else arrive(s, page.records);
+        arrive(s, buffered);
+      }
     } catch {
       if (!again) patch(s, () => ({ status: "failed" }));
+    } finally {
+      if (again) {
+        const pending = s.pending;
+        s.pending = undefined;
+        s.refreshing = false;
+        if (session === s && !s.controller.signal.aborted && pending && pending.length > 0) {
+          arrive(s, pending);
+        }
+      }
     }
   };
 
@@ -224,13 +257,21 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
         ids: new Set(),
         overflow: false,
         snapshots: 0,
+        reconnectNewest: undefined,
+        pending: undefined,
+        refreshing: false,
       };
       session = s;
       const onMessage = (message: ServerMessage) => {
         if (message.type === "log_snapshot") {
           s.snapshots += 1;
           // After a reconnect the snapshot holds only the newest 200: read the page again.
-          if (s.snapshots > 1 && s.early === undefined) void read(s, true);
+          if (s.snapshots > 1 && s.early === undefined) {
+            // Capture the newest entry before the snapshot merges into the list, or the page's
+            // gap test sees the snapshot's newest entries and misses the >200 it skipped.
+            s.reconnectNewest = current()?.records[0] ?? s.reconnectNewest;
+            void read(s, true);
+          }
           arrive(s, message.entries.filter(s.admit));
         } else if (message.type === "log_delta") {
           arrive(s, message.entries.filter(s.admit));

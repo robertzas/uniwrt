@@ -183,7 +183,7 @@ fn work(conn: Connection, mut inbox: mpsc::Receiver<Msg>, batches: &AtomicUsize)
             commit(&conn, &mut batch);
         }
         if let Some(reply) = vacuum {
-            let _ = reply.send(conn.execute_batch("VACUUM"));
+            let _ = reply.send(vacuum_secure(&conn));
         }
     }
     shut_down(conn);
@@ -226,6 +226,29 @@ fn run_batch(conn: &Connection, batch: &mut [Box<dyn Op>]) -> rusqlite::Result<(
         let _ = conn.execute_batch("ROLLBACK");
     }
     result
+}
+
+/// Truncates the write-ahead log so old pages it held cannot linger on disk.
+fn checkpoint_truncate(conn: &Connection) -> rusqlite::Result<()> {
+    let (busy, _, _): (i64, i64, i64) =
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    if busy != 0 {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("cannot truncate the write-ahead log".to_owned()),
+        ));
+    }
+    Ok(())
+}
+
+/// Rebuilds the database after legacy plaintext rows were resealed, with the WAL truncated on
+/// both sides so neither free pages nor WAL frames keep the old plaintext.
+fn vacuum_secure(conn: &Connection) -> rusqlite::Result<()> {
+    checkpoint_truncate(conn)?;
+    conn.execute_batch("VACUUM")?;
+    checkpoint_truncate(conn)
 }
 
 /// Updates query statistics and folds the WAL into the database before closing.

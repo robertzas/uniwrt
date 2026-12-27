@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Info, RefreshCw, TriangleAlert } from "lucide";
 import { createSignal, For, Show } from "solid-js";
 import type { BlocklistsView } from "../../../api/gen/BlocklistsView";
-import type { Client } from "../../../api/gen/Client";
+import type { ClientSummary } from "../../../api/gen/ClientSummary";
 import type { SiteView } from "../../../api/gen/SiteView";
 import { api, errorText } from "../../../lib/api";
 import { formatCount, formatDateTime, NONE } from "../../../lib/format";
@@ -29,7 +29,7 @@ export function BlockingCard(props: {
   view: SiteView;
   admin: boolean;
   /** The known clients, to name and pick the bypassing ones. */
-  clients: readonly Client[];
+  clients: readonly ClientSummary[];
 }) {
   const queryClient = useQueryClient();
   const state = useQuery(() => ({

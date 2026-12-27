@@ -33,6 +33,15 @@ set)
   key_of "$key"; sec=${rest%%.*}; opt=${rest#*.}
   printf '%s' "$value" >"$state/$sec.$opt"
   ;;
+add_list)
+  key=${1%%=*}; value=${1#*=}
+  key_of "$key"; sec=${rest%%.*}; opt=${rest#*.}
+  if [ -s "$state/$sec.$opt" ]; then
+    printf '%s %s' "$(cat "$state/$sec.$opt")" "$value" >"$state/$sec.$opt"
+  else
+    printf '%s' "$value" >"$state/$sec.$opt"
+  fi
+  ;;
 delete)
   key_of "$1"
   case $rest in
@@ -77,7 +86,7 @@ fn a_swconfig_wan_port_moves_into_the_lan_vlan_and_not_the_bridge() {
     fs::create_dir_all(&state).unwrap();
     fs::write(
         state.join("sections"),
-        "dev_lan device\nlan interface\nwan interface\nwan6 interface\nsw switch\nv1 switch_vlan\nv2 switch_vlan\n",
+        "dev_lan device\nlan interface\nwan interface\nwan6 interface\nsw switch\nv1 switch_vlan\nv2 switch_vlan\nv3 switch_vlan\n",
     )
     .unwrap();
     write_prop(&state, "dev_lan.name", "br-lan");
@@ -92,6 +101,10 @@ fn a_swconfig_wan_port_moves_into_the_lan_vlan_and_not_the_bridge() {
     write_prop(&state, "v2.device", "switch0");
     write_prop(&state, "v2.vlan", "2");
     write_prop(&state, "v2.ports", "1 0t");
+    // A guest VLAN on the same switch must not receive the WAN port.
+    write_prop(&state, "v3.device", "switch0");
+    write_prop(&state, "v3.vlan", "3");
+    write_prop(&state, "v3.ports", "2t 0t");
 
     let bin = root.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
@@ -123,6 +136,11 @@ fn a_swconfig_wan_port_moves_into_the_lan_vlan_and_not_the_bridge() {
         fs::read_to_string(state.join("v1.ports")).unwrap(),
         "2 3 4 5 0t 1"
     );
+    assert_eq!(
+        fs::read_to_string(state.join("v3.ports")).unwrap(),
+        "2t 0t",
+        "the guest VLAN keeps its ports"
+    );
     for gone in [
         "v2.device",
         "v2.vlan",
@@ -136,4 +154,101 @@ fn a_swconfig_wan_port_moves_into_the_lan_vlan_and_not_the_bridge() {
     for gone in ["v2 ", "wan ", "wan6 "] {
         assert!(!sections.contains(gone), "{sections}");
     }
+}
+
+/// Runs `bridge_wan` from the generated script against the stub `uci` and the state directory.
+fn run_bridge_wan(root: &Path, state: &Path) {
+    let script = first_boot(
+        KEY,
+        &[Endpoint {
+            host: "uniwrt.lan".to_owned(),
+            port: 443,
+        }],
+        NodeRole::Ap,
+        None,
+    )
+    .unwrap();
+    let start = script.find("bridge_wan() {").expect("the helper");
+    let end = script
+        .find("\nif [ \"$ROLE\" != gateway ]")
+        .expect("its call");
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let uci = bin.join("uci");
+    fs::write(&uci, UCI).unwrap();
+    fs::set_permissions(&uci, fs::Permissions::from_mode(0o755)).unwrap();
+    let helper_file = root.join("helper.sh");
+    fs::write(
+        &helper_file,
+        format!("{}\nbridge_wan\n", &script[start..end]),
+    )
+    .unwrap();
+    let output = Command::new("sh")
+        .arg(&helper_file)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("UCI_STATE", state)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn a_dsa_8021q_wan_bridges_its_underlying_port_not_the_vlan_device() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    fs::write(
+        state.join("sections"),
+        "dev_lan device\ndev_wan device\nlan interface\nwan interface\nwan6 interface\n",
+    )
+    .unwrap();
+    write_prop(&state, "dev_lan.name", "br-lan");
+    write_prop(&state, "dev_lan.ports", "eth0");
+    write_prop(&state, "dev_wan.name", "eth1.2");
+    write_prop(&state, "dev_wan.type", "8021q");
+    write_prop(&state, "dev_wan.ifname", "eth1");
+    write_prop(&state, "dev_wan.vid", "2");
+    write_prop(&state, "lan.device", "br-lan");
+    write_prop(&state, "wan.device", "eth1.2");
+    write_prop(&state, "wan6.device", "eth1.2");
+
+    run_bridge_wan(root.path(), &state);
+    assert_eq!(
+        fs::read_to_string(state.join("dev_lan.ports")).unwrap(),
+        "eth0 eth1"
+    );
+    let sections = fs::read_to_string(state.join("sections")).unwrap();
+    for gone in ["wan ", "wan6 "] {
+        assert!(
+            !sections.lines().any(|line| line.starts_with(gone)),
+            "{sections}"
+        );
+    }
+}
+
+#[test]
+fn a_dotted_wan_without_a_device_section_bridges_its_parent() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    fs::write(
+        state.join("sections"),
+        "dev_lan device\nlan interface\nwan interface\nwan6 interface\n",
+    )
+    .unwrap();
+    write_prop(&state, "dev_lan.name", "br-lan");
+    write_prop(&state, "dev_lan.ports", "eth0");
+    write_prop(&state, "lan.device", "br-lan");
+    write_prop(&state, "wan.device", "eth2.7");
+    write_prop(&state, "wan6.device", "eth2.7");
+
+    run_bridge_wan(root.path(), &state);
+    let ports = fs::read_to_string(state.join("dev_lan.ports")).unwrap();
+    assert_eq!(ports, "eth0 eth2");
+    assert!(!ports.contains("eth2.7"), "{ports}");
 }

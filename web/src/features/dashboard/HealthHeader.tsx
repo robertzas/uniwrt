@@ -55,16 +55,19 @@ export function HealthHeader(props: {
   nodes: readonly NodeSummary[];
   graph: Graph | undefined;
   summary: DashboardSummary | undefined;
+  /** The dashboard summary has not arrived yet: show loading, not zero/empty states. */
+  loading?: boolean;
 }) {
   const internet = () => internetHealth(props.nodes, props.graph);
   const mesh = () => meshHealth(props.graph);
+  const loading = () => props.loading === true;
   const wifi = () => {
     const score = props.summary?.experience.score ?? null;
     return {
       clients: props.summary?.clients.wifi ?? 0,
       weak: props.summary?.clients.weak ?? 0,
       score,
-      tone: scoreTone(score),
+      tone: loading() ? ("neutral" as const) : scoreTone(score),
     };
   };
   const nodes = () => nodesHealth(props.nodes);
@@ -121,8 +124,14 @@ export function HealthHeader(props: {
         icon={Wifi}
         label={t.wifi}
         tone={wifi().tone}
-        value={wifi().score ?? NONE}
-        detail={wifi().clients === 0 ? t.noWifi : t.wifiDetail(wifi().clients, wifi().weak)}
+        value={loading() ? "…" : (wifi().score ?? NONE)}
+        detail={
+          loading()
+            ? t.loading
+            : wifi().clients === 0
+              ? t.noWifi
+              : t.wifiDetail(wifi().clients, wifi().weak)
+        }
       />
       <Tile
         href="/devices"
@@ -142,9 +151,11 @@ export function HealthHeader(props: {
         href="/clients"
         icon={Laptop}
         label={t.clients}
-        tone={clients().online > 0 ? "ok" : "neutral"}
-        value={clients().online}
-        detail={strings.clients.stat.onlineDetail(clients().wifi, clients().wired)}
+        tone={!loading() && clients().online > 0 ? "ok" : "neutral"}
+        value={loading() ? "…" : clients().online}
+        detail={
+          loading() ? t.loading : strings.clients.stat.onlineDetail(clients().wifi, clients().wired)
+        }
       />
     </section>
   );

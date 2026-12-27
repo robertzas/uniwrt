@@ -6,7 +6,7 @@ import {
   type VirtualItem,
   Virtualizer,
 } from "@tanstack/virtual-core";
-import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { LogRecord } from "../../api/gen/LogRecord";
 import * as strings from "./strings";
 
@@ -90,13 +90,14 @@ function PlainRows(props: LogListProps) {
 function VirtualRows(props: LogListProps & { scroller: () => HTMLDivElement | undefined }) {
   const [items, setItems] = createSignal<VirtualItem[]>([]);
   const [total, setTotal] = createSignal(0);
+  let scrollElement: HTMLDivElement | undefined;
   const sync = (instance: Virtualizer<HTMLDivElement, HTMLLIElement>) => {
     setItems(instance.getVirtualItems());
     setTotal(instance.getTotalSize());
   };
   const virtualizer = new Virtualizer<HTMLDivElement, HTMLLIElement>({
     count: untrack(() => props.records.length),
-    getScrollElement: () => props.scroller() ?? null,
+    getScrollElement: () => scrollElement ?? null,
     estimateSize: () => 31,
     getItemKey: (index) => props.records[index]?.id ?? index,
     overscan: 15,
@@ -107,11 +108,15 @@ function VirtualRows(props: LogListProps & { scroller: () => HTMLDivElement | un
   });
   // Mount once the scroll box is in the DOM: onSettled can run before refs are set (D-045).
   createEffect(props.scroller, (element) => {
+    scrollElement = element;
     if (!element) return;
     const cleanup = virtualizer._didMount();
     virtualizer._willUpdate();
     sync(virtualizer);
-    return cleanup;
+    return () => {
+      scrollElement = undefined;
+      cleanup?.();
+    };
   });
   createEffect(
     () => props.records.length,
@@ -130,20 +135,27 @@ function VirtualRows(props: LogListProps & { scroller: () => HTMLDivElement | un
       style={{ "padding-top": `${before()}px`, "padding-bottom": `${after()}px` }}
     >
       <For each={items()} keyed={(item) => item.key}>
-        {(item) => (
-          <Show when={props.records[item().index]}>
-            {(record) => (
-              <li
-                data-index={item().index}
-                aria-setsize={props.records.length}
-                aria-posinset={item().index + 1}
-                ref={(el) => virtualizer.measureElement(el)}
-              >
-                {props.row(record())}
-              </li>
-            )}
-          </Show>
-        )}
+        {(item) => {
+          const current = createMemo(() => {
+            const index = item().index;
+            const record = props.records[index];
+            return record ? { index, record } : undefined;
+          });
+          return (
+            <Show when={current()} keyed>
+              {(row) => (
+                <li
+                  data-index={row.index}
+                  aria-setsize={props.records.length}
+                  aria-posinset={row.index + 1}
+                  ref={(el) => virtualizer.measureElement(el)}
+                >
+                  {props.row(row.record)}
+                </li>
+              )}
+            </Show>
+          );
+        }}
       </For>
     </ul>
   );

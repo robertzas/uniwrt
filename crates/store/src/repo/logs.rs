@@ -25,6 +25,8 @@ const SIZE_SAMPLE: i64 = 1_000;
 const ROW_OVERHEAD: f64 = 96.0;
 /// The most words of a text filter that are searched for.
 const MAX_TERMS: usize = 16;
+/// The most histogram buckets one call may allocate (the API asks for at most 500).
+const MAX_HISTOGRAM_BUCKETS: usize = 100_000;
 
 impl LogRepo for Store {
     async fn record_logs(&self, logs: Vec<NewLog>) -> Result<Vec<LogRecord>> {
@@ -137,42 +139,90 @@ impl LogRepo for Store {
         to: Timestamp,
         step: Duration,
     ) -> Result<Vec<LogBucket>> {
-        let step = i64::try_from(step.as_millis()).unwrap_or(i64::MAX).max(1);
-        let (from, to) = (from.as_unix_ms(), to.as_unix_ms().max(from.as_unix_ms()));
+        let step = i128::try_from(step.as_millis()).unwrap_or(i128::MAX).max(1);
+        let (from_ms, to_ms) = (from.as_unix_ms(), to.as_unix_ms());
+        if to_ms <= from_ms {
+            return Ok(Vec::new());
+        }
+        let from_i = i128::from(from_ms);
+        let span = i128::from(to_ms) - from_i;
+        let count = span / step + i128::from(span % step != 0);
+        if count > i128::try_from(MAX_HISTOGRAM_BUCKETS).unwrap_or(i128::MAX) {
+            return Err(Error::TooManyBuckets {
+                buckets: u128::try_from(count).unwrap_or(u128::MAX),
+                max: MAX_HISTOGRAM_BUCKETS,
+            });
+        }
+        let buckets = usize::try_from(count).unwrap_or(0);
+        let mut histogram: Vec<_> = (0..buckets)
+            .map(|index| {
+                let start = from_i + step * i128::try_from(index).unwrap_or(0);
+                let start =
+                    i64::try_from(start).unwrap_or(if start < 0 { i64::MIN } else { i64::MAX });
+                LogBucket {
+                    start: Timestamp::from_unix_ms(start),
+                    counts: [0; 8],
+                }
+            })
+            .collect();
+        let step_ms = i64::try_from(step).unwrap_or(i64::MAX);
         self.read(move |conn| {
             let mut sql = Where::from(&filter);
-            sql.push("time >= ? AND time < ?", [from, to]);
+            sql.push("time >= ? AND time < ?", [from_ms, to_ms]);
             // The covering `logs_time_severity` index answers an unfiltered range without
-            // touching the log rows themselves (migration 0033).
-            let query = format!(
-                "SELECT (time - {from}) / {step}, severity, count(*) FROM logs {}
-                 GROUP BY 1, 2",
-                sql.clause()
-            );
-            let buckets = usize::try_from((to - from + step - 1) / step).unwrap_or(0);
-            let mut histogram: Vec<_> = (0..buckets)
-                .map(|index| LogBucket {
-                    start: Timestamp::from_unix_ms(
-                        from.saturating_add(step.saturating_mul(i64::try_from(index).unwrap_or(0))),
-                    ),
-                    counts: [0; 8],
-                })
-                .collect();
-            let mut statement = conn.prepare(&query)?;
-            let rows = statement.query_map(params_from_iter(sql.values), |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, u8>(1)?,
-                    row.get::<_, u32>(2)?,
-                ))
-            })?;
-            for row in rows {
-                let (bucket, severity, count) = row?;
-                if let Some(bucket) = usize::try_from(bucket)
-                    .ok()
-                    .and_then(|b| histogram.get_mut(b))
-                {
-                    bucket.counts[usize::from(severity.min(7))] += count;
+            // touching the log rows themselves (migration 0033). When the range or step does
+            // not fit signed 64-bit arithmetic, bucket the returned timestamps here in i128.
+            if span <= i128::from(i64::MAX) && step <= i128::from(i64::MAX) {
+                let query = format!(
+                    "SELECT (time - ?) / ?, severity, count(*) FROM logs {}
+                     GROUP BY 1, 2",
+                    sql.clause()
+                );
+                let mut values = vec![Value::Integer(from_ms), Value::Integer(step_ms)];
+                values.extend(sql.values);
+                let mut statement = conn.prepare(&query)?;
+                let rows = statement.query_map(params_from_iter(values), |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })?;
+                for row in rows {
+                    let (bucket, severity, count) = row?;
+                    if let Some(bucket) = usize::try_from(bucket)
+                        .ok()
+                        .and_then(|b| histogram.get_mut(b))
+                    {
+                        let counts = usize::try_from(severity.clamp(0, 7)).unwrap_or(7);
+                        bucket.counts[counts] = bucket.counts[counts]
+                            .saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
+                    }
+                }
+            } else {
+                let query = format!(
+                    "SELECT time, severity, count(*) FROM logs {} GROUP BY 1, 2",
+                    sql.clause()
+                );
+                let mut statement = conn.prepare(&query)?;
+                let rows = statement.query_map(params_from_iter(sql.values), |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })?;
+                for row in rows {
+                    let (time, severity, count) = row?;
+                    let bucket = (i128::from(time) - from_i) / step;
+                    if let Some(bucket) = usize::try_from(bucket)
+                        .ok()
+                        .and_then(|b| histogram.get_mut(b))
+                    {
+                        let counts = usize::try_from(severity.clamp(0, 7)).unwrap_or(7);
+                        bucket.counts[counts] = bucket.counts[counts]
+                            .saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
+                    }
                 }
             }
             Ok(histogram)
@@ -220,15 +270,16 @@ impl LogRepo for Store {
                 return Ok(0);
             };
             // Ids grow in arrival order: the first that arrived in time, found by walking up
-            // from the oldest (over exactly the entries to delete).
+            // from the oldest, but only within this batch so a backlog is not rescanned.
+            let window_end = first.saturating_add(PRUNE_BATCH);
             let in_time = conn
                 .query_row(
-                    "SELECT id FROM logs WHERE received >= ?1 ORDER BY id LIMIT 1",
-                    [prune.before.as_unix_ms()],
+                    "SELECT id FROM logs WHERE id < ?1 AND received >= ?2 ORDER BY id LIMIT 1",
+                    [window_end, prune.before.as_unix_ms()],
                     |row| row.get::<_, i64>(0),
                 )
                 .optional()?
-                .unwrap_or(last + 1);
+                .unwrap_or(window_end);
             let text: Option<f64> = conn.query_row(
                 "SELECT avg(length(message) + coalesce(length(program), 0)
                             + coalesce(length(host), 0) + coalesce(length(pattern), 0))
@@ -240,7 +291,7 @@ impl LogRepo for Store {
             #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
             let fit = (prune.max_bytes as f64 / per_entry) as i64;
             let in_size = last.saturating_sub(fit) + 1;
-            let keep_from = in_time.max(in_size).min(first.saturating_add(PRUNE_BATCH));
+            let keep_from = in_time.max(in_size).min(window_end);
             let deleted = if keep_from > first {
                 conn.execute("DELETE FROM logs WHERE id < ?1", [keep_from])?
             } else {

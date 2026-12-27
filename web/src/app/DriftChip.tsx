@@ -7,6 +7,7 @@ import { LiveContext } from "../lib/live";
 import { SessionContext } from "../lib/session";
 import * as strings from "../lib/strings";
 import { Icon } from "../ui/Icon";
+import { STATUS_BADGE } from "../ui/tokens";
 
 const t = strings.changes.drift;
 
@@ -51,7 +52,10 @@ function Chip() {
           <span class="hidden sm:inline">{t.text}</span>
           <span
             aria-hidden="true"
-            class="h-4 min-w-4 rounded-full bg-warn px-1 text-center font-semibold text-[10px] text-canvas leading-4 tabular-nums max-sm:absolute max-sm:-top-1 max-sm:-right-1 max-sm:ring-2 max-sm:ring-canvas"
+            class={[
+              "h-4 min-w-4 rounded-full px-1 text-center font-semibold text-[10px] leading-4 tabular-nums max-sm:absolute max-sm:-top-1 max-sm:-right-1 max-sm:ring-2 max-sm:ring-canvas",
+              STATUS_BADGE.warn,
+            ]}
           >
             {count() > 99 ? "99+" : count()}
           </span>

@@ -128,6 +128,92 @@ fn secret_named_options_are_sealed_and_render_back() {
 }
 
 #[test]
+fn secret_named_list_options_are_refused_by_import() {
+    let mut packages = release!("25.12");
+    let network = format!(
+        "{}config route 'leak'\n\toption target '10.9.0.0/16'\n\tlist token 'tok-1'\n\tlist token 'tok-2'\n",
+        include_str!("../../../uci/fixtures/openwrt/25.12/network")
+    );
+    packages.extend(parse(&[("network", &network)]));
+    let found = [Found {
+        node: GATEWAY,
+        role: NodeRole::Gateway,
+        facts: x86_facts(),
+        packages,
+    }];
+    let import = run(&SiteConfig::defaults(None), &found);
+    let issues = &import.nodes[0].issues;
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.path.contains("token") && issue.message.contains("list")),
+        "{issues:?}"
+    );
+    assert!(
+        import
+            .site
+            .nodes
+            .iter()
+            .flat_map(|node| &node.raw)
+            .flat_map(|raw| &raw.options)
+            .all(|(name, _)| name != "token"),
+        "the secret list is not kept in plain text"
+    );
+}
+
+#[test]
+fn a_posix_only_system_timezone_maps_back_to_its_iana_zone() {
+    let mut packages = release!("25.12");
+    let system = include_str!("../../../uci/fixtures/openwrt/25.12/system")
+        .replace(
+            "option timezone 'GMT0'",
+            "option timezone 'CET-1CEST,M3.5.0,M10.5.0/3'",
+        )
+        .replace("\toption zonename 'UTC'\n", "");
+    packages.extend(parse(&[("system", &system)]));
+    let found = [Found {
+        node: GATEWAY,
+        role: NodeRole::Gateway,
+        facts: x86_facts(),
+        packages,
+    }];
+    let import = run(&SiteConfig::defaults(None), &found);
+    assert_lossless(&import);
+    assert_eq!(import.site.site.timezone, "Europe/Berlin");
+}
+
+#[test]
+fn reserved_import_interfaces_stay_raw_instead_of_becoming_networks() {
+    let mut packages = release!("25.12");
+    let network = format!(
+        "{}config interface 'wanl9'\n\toption device 'br-lan'\n\toption proto 'static'\n\tlist ipaddr '192.168.50.1/24'\n\nconfig interface 'uw_custom'\n\toption device 'br-lan'\n\toption proto 'static'\n\tlist ipaddr '192.168.60.1/24'\n",
+        include_str!("../../../uci/fixtures/openwrt/25.12/network")
+    );
+    packages.extend(parse(&[("network", &network)]));
+    let found = [Found {
+        node: GATEWAY,
+        role: NodeRole::Gateway,
+        facts: x86_facts(),
+        packages,
+    }];
+    let import = run(&SiteConfig::defaults(None), &found);
+    assert_lossless(&import);
+    let ids: Vec<_> = import.site.networks.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["lan"]);
+    for name in ["wanl9", "uw_custom"] {
+        assert!(
+            import.nodes[0].sections.iter().any(|section| {
+                section.package == "network"
+                    && section.kind == "interface"
+                    && section.name.as_deref() == Some(name)
+                    && section.fate == Fate::Raw
+            }),
+            "{name} stays raw"
+        );
+    }
+}
+
+#[test]
 fn raw_secrets_are_sealed_and_render_back() {
     let mut packages = release!("25.12");
     let wireguard = "

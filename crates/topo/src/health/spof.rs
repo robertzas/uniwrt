@@ -51,6 +51,9 @@ pub(super) fn find(nodes: &mut [TopoNode], edges: &mut [TopoEdge]) {
         }
     }
     let idom = dominators(&successors, &predecessors);
+    for edge in edges.iter_mut() {
+        edge.critical = false;
+    }
     for at in 0..nodes.len() {
         nodes[at].depends_on = None;
         if !relays(nodes[at].kind) {

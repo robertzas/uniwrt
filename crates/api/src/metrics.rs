@@ -109,12 +109,12 @@ pub(crate) async fn get(
         )));
     }
     let resolution = retention.resolution_for(&entity, from, to, now);
-    let mut series = Vec::with_capacity(metrics.len());
-    for metric in metrics {
-        let points = api
-            .store()
-            .metric_points(&entity, metric, resolution, from, to)
-            .await?;
+    let read = api
+        .store()
+        .metric_points_many(&entity, &metrics, resolution, from, to)
+        .await?;
+    let mut series = Vec::with_capacity(read.len());
+    for (metric, points) in read {
         let drawn = downsample(&points, resolution, width);
         let flat = drawn.min == drawn.avg && drawn.max == drawn.avg;
         series.push(MetricSeries {

@@ -84,7 +84,7 @@ async fn the_router_s_files_describe_it_and_a_controller_without_a_dial_adopts_n
         })
     );
     let (status, _) = send(Method::POST, Some(&json!({ "name": "x" }))).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown fields");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "unknown fields");
     let (status, err) = send(Method::POST, Some(&json!({}))).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(err.to_string().contains("cannot reach nodes"), "{err}");

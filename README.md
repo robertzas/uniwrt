@@ -13,7 +13,7 @@ Adopt, configure, visualize, troubleshoot and upgrade every OpenWrt router in yo
 </div>
 
 > [!NOTE]
-> **Status: heading for 1.0.** Every feature milestone through M10 is done, including the controller's OpenWrt gateway package and signed feed; M11 (backup lines at access points) is under way. The 1.0 release waits for a run on real hardware. Track progress in [docs/STATUS.md](docs/STATUS.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: heading for 1.0.** Every feature milestone through M10 is done, including the controller's OpenWrt gateway package and signed feed; M11 (backup lines at access points) is under way, with two multi-angle audit rounds' hardening landed (D-171, D-172). The 1.0 release waits for a run on real hardware. Track progress in [docs/STATUS.md](docs/STATUS.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Why
 

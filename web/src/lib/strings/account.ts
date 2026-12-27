@@ -15,6 +15,7 @@ export const account = {
     tooShort: (count: number) => `Use at least ${count} characters.`,
     mismatch: "The passwords don't match.",
     cancel: "Cancel",
+    discard: "Discard your changes to the password?",
     submit: "Change password",
     pending: "Changing…",
     done: "Password changed",

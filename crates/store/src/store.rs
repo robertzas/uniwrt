@@ -41,7 +41,7 @@ impl Store {
                 .map_err(|_| Error::Aborted)??;
         let writer = Writer::spawn(conn).map_err(Error::Writer)?;
         let readers = Arc::new(Readers::new(path.clone(), READERS));
-        Ok(Self {
+        let store = Self {
             inner: Arc::new(Inner {
                 path,
                 clock,
@@ -49,7 +49,10 @@ impl Store {
                 readers,
                 sealer: RwLock::new(None),
             }),
-        })
+        };
+        // A crash between resealing legacy rows and cleaning up leaves this flag set.
+        crate::vault::finish_plaintext_cleanup(&store, false).await?;
+        Ok(store)
     }
 
     /// Commits queued writes, checkpoints and closes the database. Later calls fail with

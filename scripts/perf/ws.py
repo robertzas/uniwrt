@@ -15,11 +15,12 @@ import struct
 import sys
 import time
 
-TOPICS = ["fleet", "topology", "clients"]
+TOPICS = ["fleet", "topology", "clients", "dashboard"]
 EXPECTED = {
     "fleet_snapshot",
     "topology_snapshot",
     "clients_snapshot",
+    "dashboard_snapshot",
 }
 
 

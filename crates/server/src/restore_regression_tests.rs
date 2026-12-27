@@ -6,7 +6,7 @@ use std::{fs, sync::Arc};
 use uniwrt_core::SystemClock;
 use uniwrt_store::{
     MasterKey, Store, Vault, VaultRepo as _,
-    controller_backup::{ControllerBackups, Staging},
+    controller_backup::{ControllerBackups, HostKeySource, Staging},
 };
 use zeroize::Zeroizing;
 
@@ -56,8 +56,9 @@ async fn a_rekey_interrupted_before_cleanup_is_retried_with_the_host_key() {
     let host = MasterKey::generate().unwrap();
     master_key::write(&key_path, &host).unwrap();
 
-    let staging = Staging::new(data.path());
+    let staging = Staging::new_with_key(data.path(), HostKeySource::new(&key_path, true));
     staging.stage(file, PASS).await.unwrap();
+    assert!(!data.path().join("master.key").exists());
     // The staged backup's key is sealed, not left in plaintext beside the staged database.
     let ready = data.path().join("restore/ready");
     assert!(!ready.join("master.key").exists());

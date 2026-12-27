@@ -50,6 +50,15 @@ pub struct StorageHealth {
     pub low: bool,
 }
 
+/// The public, coarse storage health: whether space is low. Exact volume and database sizes
+/// stay behind an admin's session in the support bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct StorageStatus {
+    /// True below 10 % free or below 100 MiB free.
+    pub low: bool,
+}
+
 /// The controller's liveness, build identity and readiness.
 #[derive(Debug, Serialize, TS)]
 #[ts(export)]
@@ -68,8 +77,8 @@ pub(crate) struct Health {
     pub(crate) degraded: bool,
     /// The checks behind `ready`, without internal details.
     pub(crate) checks: Vec<HealthCheck>,
-    /// The latest storage sample, when the monitor has run.
-    pub(crate) storage: Option<StorageHealth>,
+    /// Coarse storage status when the monitor has run.
+    pub(crate) storage: Option<StorageStatus>,
 }
 
 /// A point-in-time view of readiness, for the health route and the support bundle.
@@ -131,12 +140,20 @@ impl HealthState {
         );
     }
 
-    /// A heartbeat from a running task.
+    /// A heartbeat from a running task. It advances the beat time without clearing a failed
+    /// state; [`task_started`](Self::task_started) marks a (re)started task healthy again once
+    /// the supervisor has seen it survive briefly.
     pub fn beat(&self, name: &'static str) {
         if let Some(task) = self.tasks().get_mut(name) {
             task.beat = Instant::now();
-            task.ok = true;
         }
+    }
+
+    /// How long ago `name` last beat, if it is a known task.
+    pub fn task_beat_age(&self, name: &'static str) -> Option<Duration> {
+        self.tasks()
+            .get(name)
+            .map(|task| Instant::now().saturating_duration_since(task.beat))
     }
 
     /// A task stopped unexpectedly or panicked; keep it in the checks as failed.
@@ -240,7 +257,9 @@ pub(crate) async fn get(State(api): State<Api>) -> Json<Health> {
         ready: snapshot.ready,
         degraded: !snapshot.ready,
         checks: snapshot.checks,
-        storage: snapshot.storage,
+        storage: snapshot
+            .storage
+            .map(|stats| StorageStatus { low: stats.low }),
     })
 }
 

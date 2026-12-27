@@ -65,21 +65,34 @@ step 'arch check' '[0-9]+ crates, [0-9]+ web imports' scripts/arch-check.sh
 if need cargo-deny cargo-deny cargo deny --version; then
   step cargo-deny '' cargo deny check
 fi
-step scripts '' bash -c 'scripts/next-version.test.sh && scripts/arch-check.test.sh && scripts/perf.test.sh && scripts/compat.test.sh && scripts/hw-acceptance.test.sh && scripts/package.test.sh && scripts/feed.test.sh && scripts/pins.test.sh && scripts/sbom.test.sh'
+step scripts '' bash -c 'scripts/next-version.test.sh && scripts/image-attestations.test.sh && scripts/arch-check.test.sh && scripts/perf.test.sh && scripts/compat.test.sh && scripts/hw-acceptance.test.sh && scripts/package.test.sh && scripts/feed.test.sh && scripts/pins.test.sh && scripts/sbom.test.sh'
 if need web bun bun --version; then
-  # The last "N passed" is vitest's test count (after its file count).
+  # The last "N passed" is vitest's test count (after its file count). A fresh dist so the JS
+  # budget measures this build.
   step web '[0-9]+ passed' \
-    bash -c 'cd web && bun install --frozen-lockfile && bun run check'
+    bash -c 'cd web && rm -rf dist && bun install --frozen-lockfile && bun run check'
+  step 'web budget' 'Initial JS.*' scripts/perf.sh js web/dist
+  if need 'new-feature test' cargo-nextest cargo nextest --version; then
+    step new-feature 'all new-feature tests passed' scripts/new-feature.test.sh
+  fi
 fi
 # The security scanners of CI's audit job (D-150); `just setup` installs the pinned tools.
+# zizmor audits online when a GitHub token is in the environment (CI sets GH_TOKEN); locally it
+# runs offline unless one is exported.
 if need zizmor zizmor zizmor --version; then
-  step zizmor '' zizmor --quiet --format plain .github/
+  zizmor_args=(--quiet --format plain)
+  [[ -n ${GH_TOKEN:-}${GITHUB_TOKEN:-} ]] || zizmor_args+=(--offline)
+  step zizmor '' zizmor "${zizmor_args[@]}" .github/
 fi
 if need osv-scanner osv-scanner osv-scanner --version; then
   step osv-scanner '' osv-scanner scan source --lockfile web/bun.lock
 fi
 if need shellcheck shellcheck shellcheck --version; then
-  step shellcheck '' shellcheck scripts/*.sh scripts/compat/*.sh scripts/hw-acceptance/*.sh node-agent/speedtest.sh node-agent/txn/txn node-agent/txn/uniwrt-guard node-agent/ztp/first-boot.sh node-agent/ztp/uniwrt-hello node-agent/adoption/lend.sh packaging/openwrt/scripts/*
+  step shellcheck '' shellcheck scripts/*.sh scripts/compat/*.sh scripts/hw-acceptance/*.sh \
+    scripts/cc-mold node-agent/speedtest.sh node-agent/txn/txn node-agent/txn/uniwrt-guard \
+    node-agent/txn/uniwrt-hotplug node-agent/ztp/first-boot.sh node-agent/ztp/uniwrt-hello \
+    node-agent/adoption/lend.sh packaging/openwrt/scripts/* \
+    packaging/openwrt/files/etc/init.d/uniwrt
 fi
 
 if ((${#failed[@]})); then

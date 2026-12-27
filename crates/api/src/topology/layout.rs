@@ -147,7 +147,7 @@ mod tests {
         let res = demo.send(put("node:1", json!({ "x": 1e9, "y": 0 }))).await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         let res = demo.send(put("node:1", json!({ "x": 1 }))).await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let long = "x".repeat(129);
         let res = demo.send(put(&long, json!({ "x": 1, "y": 1 }))).await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);

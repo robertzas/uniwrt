@@ -10,7 +10,7 @@ use uniwrt_core::{ManualClock, Timestamp};
 use uniwrt_model::facts::NodeFacts;
 use uniwrt_node::{
     AgentState, Error, ExecRequest, LinkState, NodeLink as _, facts,
-    proto::ops::{Collect, Ping, Set},
+    proto::ops::{Collect, Exec, Ping, Set},
     txn::{self, Footprint, Outcome, Reason, TxnId},
 };
 use uniwrt_sim::{LinkFaults, SimConfig, SimFleet, SimLink, txn::Faults};
@@ -61,6 +61,27 @@ async fn op_and_command_timeouts_fire_on_the_calls_deadline() {
     }
     link.clear_faults();
     assert!(link.faults().op_delays.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_agent_op_exec_answers_commands_like_the_exec_path() {
+    let fleet = SimFleet::spawn(&config(), &ManualClock::new(Timestamp::from_unix_secs(1)));
+    let link = fleet.link(0).unwrap();
+    let out = link
+        .request(
+            &Exec::new(["cat", "/etc/openwrt_release"]),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.code, Some(0));
+    assert!(out.stdout.contains("OpenWrt"), "{out:?}");
+    let missing = link
+        .request(&Exec::new(["no-such-command"]), Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(missing.code, Some(127));
+    assert!(missing.stderr.contains("not found"), "{missing:?}");
 }
 
 #[tokio::test(start_paused = true)]

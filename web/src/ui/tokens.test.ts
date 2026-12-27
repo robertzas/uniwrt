@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { CONTROL_BORDER, STATUS_BADGE } from "./tokens";
 
 /*
  * Checks the contrast promises in tokens.css for every skin and theme. Translucent layers (glass)
@@ -214,6 +215,29 @@ describe.each(Object.entries(skins))("%s skin", (_, tokens) => {
 
     it("on-accent text reaches 4.5:1 on the accent fill", () => {
       expect(contrast(color("on-accent"), color("accent-fill"))).toBeGreaterThanOrEqual(4.5);
+    });
+
+    it("the control boundary token reaches 3:1 on every ground", () => {
+      const name = CONTROL_BORDER.match(/\bborder-([\w-]+)/)?.[1];
+      if (!name) throw new Error(`no border token in ${CONTROL_BORDER}`);
+      const out: string[] = [];
+      for (const [ground, bg] of grounds(tokens, theme)) {
+        const ratio = contrast(color(name), bg);
+        if (ratio < 3) out.push(`${name} on ${ground}: ${ratio.toFixed(2)}`);
+      }
+      expect(out).toEqual([]);
+    });
+
+    it("the status badge fill and text pairs reach 4.5:1", () => {
+      const out: string[] = [];
+      for (const [tone, classes] of Object.entries(STATUS_BADGE)) {
+        const fill = classes.match(/\bbg-([\w-]+)/)?.[1];
+        const text = classes.match(/\btext-([\w-]+)/)?.[1];
+        if (!fill || !text) throw new Error(`bad badge classes ${classes}`);
+        const ratio = contrast(color(text), color(fill));
+        if (ratio < 4.5) out.push(`${tone}: ${text} on ${fill}: ${ratio.toFixed(2)}`);
+      }
+      expect(out).toEqual([]);
     });
 
     it("the current page stays readable in the navigation", () => {

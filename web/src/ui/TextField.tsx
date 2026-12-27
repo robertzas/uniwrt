@@ -3,6 +3,7 @@ import { CircleAlert, Eye, EyeOff } from "lucide";
 import { createSignal, createUniqueId, Show } from "solid-js";
 import * as strings from "../lib/strings";
 import { Icon } from "./Icon";
+import { CONTROL_BORDER } from "./tokens";
 
 export interface TextFieldProps {
   label: string;
@@ -54,7 +55,7 @@ export function TextField(props: TextFieldProps) {
           aria-describedby={note() ? `${id}-note` : undefined}
           class={[
             "h-10 w-full rounded-control border bg-canvas px-3 text-fg text-sm outline-none transition-[border-color,box-shadow] placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30 disabled:opacity-60",
-            props.error ? "border-crit" : "border-edge",
+            props.error ? "border-crit" : CONTROL_BORDER,
             { "pr-10": password() },
           ]}
         />

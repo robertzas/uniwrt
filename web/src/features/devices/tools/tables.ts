@@ -1,5 +1,5 @@
 /** What the device's tables show (D-142): filtering, address order, clients and NAT. */
-import type { Client } from "../../../api/gen/Client";
+import type { ClientSummary } from "../../../api/gen/ClientSummary";
 import type { IpFamily } from "../../../api/gen/IpFamily";
 import type { NeighborEntry } from "../../../api/gen/NeighborEntry";
 import type { TrackedConnection } from "../../../api/gen/TrackedConnection";
@@ -103,14 +103,14 @@ export function compareText(a: string | null | undefined, b: string | null | und
 
 /** The clients the controller knows, by MAC address and by IP address. */
 export interface ClientIndex {
-  byMac: ReadonlyMap<string, Client>;
-  byIp: ReadonlyMap<string, Client>;
+  byMac: ReadonlyMap<string, ClientSummary>;
+  byIp: ReadonlyMap<string, ClientSummary>;
 }
 
 /** Indexes the clients; an address two clients held goes to the one online (else the first). */
-export function indexClients(clients: readonly Client[]): ClientIndex {
-  const byMac = new Map<string, Client>();
-  const byIp = new Map<string, Client>();
+export function indexClients(clients: readonly ClientSummary[]): ClientIndex {
+  const byMac = new Map<string, ClientSummary>();
+  const byIp = new Map<string, ClientSummary>();
   for (const client of clients) {
     byMac.set(client.mac.toLowerCase(), client);
     for (const ip of client.ips) {
@@ -122,7 +122,10 @@ export function indexClients(clients: readonly Client[]): ClientIndex {
 }
 
 /** The client a neighbor entry is: by its MAC address, else by its IP address. */
-export function neighborClient(entry: NeighborEntry, index: ClientIndex): Client | undefined {
+export function neighborClient(
+  entry: NeighborEntry,
+  index: ClientIndex,
+): ClientSummary | undefined {
   return (
     (entry.mac ? index.byMac.get(entry.mac.toLowerCase()) : undefined) ??
     index.byIp.get(entry.address.toLowerCase())

@@ -629,12 +629,21 @@ async fn read_pipe_times_out_and_kills_its_command() {
     run(&session, &["mkdir", "-p", "/var/run/uniwrt/run"]).await;
     let pidfile = "/var/run/uniwrt/run/hung.pid";
     let script = r#"
+import * as fs from "fs";
 import * as exec from "/var/run/uniwrt/agent/exec.uc";
 let ok = exec.read_pipe(["printf", "%s", "a b'c"], 1, 1000);
 let start = clock(true);
 let hung = exec.read_pipe(["sh", "-c", "sleep 30 & echo $! >/var/run/uniwrt/run/hung.pid; wait"], 1, 1000);
 let secs = clock(true)[0] - start[0];
-print(sprintf("%J\n", { ok: ok, hung: hung, secs: secs }));
+let quick = exec.read_pipe(["printf", "%s", "quick"], 37, 1000);
+sleep(100);
+let left = 0;
+for (let path in fs.glob("/proc/*/cmdline") ?? []) {
+	let args = split(fs.readfile(path, 4096) ?? "", "\0");
+	if (length(args) >= 2 && match(args[0], /(^|\/)sleep$/) && args[1] == "37")
+		left++;
+}
+print(sprintf("%J\n", { ok: ok, hung: hung, secs: secs, quick: quick, sleepers: left }));
 "#;
     let out = session
         .exec(&uniwrt_node::ExecRequest::new(["ucode", "-e", script]))
@@ -649,6 +658,11 @@ print(sprintf("%J\n", { ok: ok, hung: hung, secs: secs }));
     assert_eq!(answer["ok"], "a b'c");
     assert!(answer["hung"].is_null(), "{answer}");
     assert!(answer["secs"].as_i64().unwrap() <= 3, "{answer}");
+    assert_eq!(answer["quick"], "quick");
+    assert_eq!(
+        answer["sleepers"], 0,
+        "the watchdog's sleep child is gone: {answer}"
+    );
     let pid = run(&session, &["cat", pidfile]).await;
     let pid = pid.trim().to_owned();
     assert!(pid.parse::<u32>().is_ok(), "child pid: {pid:?}");
@@ -661,6 +675,74 @@ print(sprintf("%J\n", { ok: ok, hung: hung, secs: secs }));
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     run(&session, &["rm", "-f", pidfile]).await;
+}
+
+/// Collect budget: sub-second remainders do not round up to a whole second, and an exhausted
+/// budget is an error (never an empty/partial success).
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+async fn the_collect_budget_is_sub_second_safe_and_exhaustion_is_an_error() {
+    let (session, _) = adopt().await;
+    Bundle::get().ensure(&session).await.unwrap();
+    let script = r#"
+import * as bus from "/var/run/uniwrt/agent/bus.uc";
+import * as board from "/var/run/uniwrt/agent/collect/board.uc";
+import { budget_start, budget_stop, budget_seconds } from "/var/run/uniwrt/agent/util.uc";
+budget_start(500);
+let short = budget_seconds(2);
+budget_stop();
+let unlimited = budget_seconds(2);
+budget_start(1500);
+let capped = budget_seconds(2);
+budget_stop();
+budget_start(0);
+let failed = null;
+try {
+	board.collect();
+}
+catch (e) {
+	failed = e.message;
+}
+let call = null;
+let call_err = null;
+try {
+	call = bus.call("system", "board");
+}
+catch (e) {
+	call_err = e.message;
+}
+budget_stop();
+print(sprintf("%J\n", {
+	short: short, unlimited: unlimited, capped: capped,
+	failed: failed, call: call, call_err: call_err,
+}));
+"#;
+    let out = session
+        .exec(&uniwrt_node::ExecRequest::new(["ucode", "-e", script]))
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["short"], 0, "{answer}");
+    assert_eq!(answer["unlimited"], 2, "{answer}");
+    assert_eq!(answer["capped"], 1, "{answer}");
+    assert!(
+        answer["failed"]
+            .as_str()
+            .is_some_and(|m| m.contains("budget")),
+        "{answer}"
+    );
+    assert!(answer["call"].is_null(), "{answer}");
+    assert!(
+        answer["call_err"]
+            .as_str()
+            .is_some_and(|m| m.contains("budget")),
+        "{answer}"
+    );
 }
 
 /// The DSA check reads DEVTYPE=dsa from each device's uevent, not a nonexistent `dsa` attribute.

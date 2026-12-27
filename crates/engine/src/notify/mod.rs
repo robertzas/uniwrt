@@ -23,18 +23,24 @@ use tokio::{
     },
     task::JoinHandle,
 };
-use tracing::warn;
+use tracing::{debug, warn};
 use uniwrt_core::{Clock, NotifierId};
 use uniwrt_model::{
-    alerts::AlertFilter,
+    alerts::{AlertFilter, AlertRecord},
     notify::{NotificationSettings, NotifierConfig, NotifierSpec},
 };
 use uniwrt_node::NodeLink;
-use uniwrt_notify::{Item, Message, Names, Policy, Secrets, Send, SendError, Sender};
+use uniwrt_notify::{Item, Kind, Message, Names, Policy, Secrets, Send, SendError, Sender};
 use uniwrt_store::{AlertRepo, NodeRepo, NotifierRepo, SettingsRepo, VaultRepo};
 
 use self::worker::{Shared, Stats, Worker};
 use crate::{Engine, Event, engine::Context};
+
+/// Where pending deliveries are kept across a stop, until the next start takes them over.
+const PENDING_KEY: &str = "notifications.pending";
+
+/// How long stopping tries to deliver pending notifications at once before saving them.
+const SHUTDOWN_DRAIN: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct NotifyConfig {
@@ -165,6 +171,7 @@ impl Notifications {
             link_url: None,
         };
         task.reload().await;
+        task.restore_pending().await;
         let active = AlertFilter {
             active: true,
             ..AlertFilter::default()
@@ -259,6 +266,82 @@ where
             };
             self.dispatch(sends).await;
         }
+        self.shutdown().await;
+    }
+
+    /// Stops all workers and either delivers what was pending or saves it for the next start.
+    async fn shutdown(self) {
+        let mut pending = Vec::new();
+        for (id, (started, worker)) in self.workers {
+            let items = worker.stop_and_take().await;
+            if items.is_empty() {
+                continue;
+            }
+            let message = Message::new(
+                items.clone(),
+                started.link_url.as_deref(),
+                self.ctx.clock.now(),
+            );
+            let sent = tokio::time::timeout(
+                SHUTDOWN_DRAIN,
+                self.shared
+                    .sender
+                    .send(&started.config.spec, &started.secrets, &message),
+            )
+            .await;
+            match sent {
+                Ok(Ok(())) => {
+                    if let Err(err) = self
+                        .shared
+                        .repo
+                        .record_delivery(id, self.ctx.clock.now(), None)
+                        .await
+                    {
+                        warn!(%id, %err, "cannot record how a notification went");
+                    }
+                }
+                _ => pending.extend(items.into_iter().map(|item| (id, item))),
+            }
+        }
+        if !pending.is_empty() {
+            let value = encode_pending(&pending);
+            if let Err(err) = self.shared.repo.put_setting(PENDING_KEY, value).await {
+                warn!(%err, "cannot save pending notifications");
+            }
+        }
+    }
+
+    /// Takes over the pending deliveries a previous stop saved, if any.
+    async fn restore_pending(&mut self) {
+        let value = match self.repo.setting(PENDING_KEY).await {
+            Ok(Some(value)) if !value.is_null() => value,
+            Ok(_) => return,
+            Err(err) => {
+                warn!(%err, "cannot read pending notifications");
+                return;
+            }
+        };
+        let mut dropped = 0usize;
+        for (id, item) in decode_pending(&value) {
+            if let Some((_, worker)) = self.workers.get(&id) {
+                worker.push(id, item);
+            } else {
+                dropped += 1;
+            }
+        }
+        if dropped > 0 {
+            warn!(
+                dropped,
+                "dropped pending notifications of removed notifiers"
+            );
+        }
+        if let Err(err) = self
+            .repo
+            .put_setting(PENDING_KEY, serde_json::Value::Null)
+            .await
+        {
+            warn!(%err, "cannot clear the restored pending notifications");
+        }
     }
 
     /// The enabled notifiers, their secrets and the settings, from the store and the vault.
@@ -282,6 +365,7 @@ where
                 return;
             }
         };
+        let mut old = std::mem::take(&mut self.workers);
         let mut workers = HashMap::new();
         let mut filters = Vec::new();
         for notifier in notifiers.into_iter().filter(|n| n.config.enabled) {
@@ -292,9 +376,28 @@ where
                 link_url: link_url.clone(),
             };
             filters.push((id, started.config.filter.clone()));
-            let worker = match self.workers.remove(&id) {
+            let worker = match old.remove(&id) {
                 Some((before, worker)) if before == started => worker,
-                _ => Worker::start(
+                Some((_, worker)) => {
+                    // The notifier changed: keep its queued and retrying deliveries and hand
+                    // them to its new worker, in their original order.
+                    let pending = worker.stop_and_take().await;
+                    if !pending.is_empty() {
+                        debug!(%id, pending = pending.len(), "migrating pending notifications");
+                    }
+                    let worker = Worker::start(
+                        id,
+                        started.config.spec.clone(),
+                        started.secrets.clone(),
+                        link_url.clone(),
+                        Arc::clone(&self.shared),
+                    );
+                    for item in pending {
+                        worker.push(id, item);
+                    }
+                    worker
+                }
+                None => Worker::start(
                     id,
                     started.config.spec.clone(),
                     started.secrets.clone(),
@@ -304,7 +407,14 @@ where
             };
             workers.insert(id, (started, worker));
         }
-        // The workers of notifiers gone or changed stop as they drop.
+        // Workers of notifiers gone or disabled stop; their pending deliveries no longer have
+        // a destination.
+        for (id, (_, worker)) in old {
+            let pending = worker.stop_and_take().await;
+            if !pending.is_empty() {
+                warn!(%id, pending = pending.len(), "dropping pending notifications of a disabled or deleted notifier");
+            }
+        }
         self.workers = workers;
         self.policy.set_notifiers(filters);
         self.link_url = link_url;
@@ -355,6 +465,84 @@ where
                 .collect();
         }
         names
+    }
+}
+
+fn encode_pending(pending: &[(NotifierId, Item)]) -> serde_json::Value {
+    serde_json::Value::Array(
+        pending
+            .iter()
+            .map(|(notifier, item)| {
+                serde_json::json!({
+                    "notifier": notifier.get(),
+                    "kind": item.kind.name(),
+                    "alert": &item.alert,
+                    "subject": &item.subject,
+                    "cause": &item.cause,
+                    "link": &item.link,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn decode_pending(value: &serde_json::Value) -> Vec<(NotifierId, Item)> {
+    let Some(entries) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut pending = Vec::new();
+    for entry in entries {
+        let Some(id) = entry.get("notifier").and_then(serde_json::Value::as_i64) else {
+            continue;
+        };
+        let Some(kind) = entry
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .and_then(kind_from_name)
+        else {
+            continue;
+        };
+        let Some(alert) = entry
+            .get("alert")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<AlertRecord>(value).ok())
+        else {
+            continue;
+        };
+        let Some(subject) = entry.get("subject").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let cause = entry
+            .get("cause")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let link = entry
+            .get("link")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        pending.push((
+            NotifierId::new(id),
+            Item {
+                kind,
+                alert,
+                subject: subject.to_owned(),
+                cause,
+                link,
+            },
+        ));
+    }
+    pending
+}
+
+fn kind_from_name(name: &str) -> Option<Kind> {
+    match name {
+        "opened" => Some(Kind::Opened),
+        "reopened" => Some(Kind::Reopened),
+        "reminder" => Some(Kind::Reminder),
+        "resolved" => Some(Kind::Resolved),
+        "test" => Some(Kind::Test),
+        "digest" => Some(Kind::Digest),
+        _ => None,
     }
 }
 

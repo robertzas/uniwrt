@@ -12,6 +12,7 @@ use axum::{
     extract::{State, rejection::JsonRejection},
 };
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 use ts_rs::TS;
 use uniwrt_clients::{Client as ClientView, ClientSample};
 use uniwrt_core::{MacAddr, Timestamp};
@@ -102,12 +103,19 @@ pub(crate) async fn patch(
     }
     let alias = alias(body.alias.as_deref().unwrap_or_default())
         .map_err(|err| ApiError::BadRequest(err.to_string()))?;
+    let previous = api.fleet().client(mac).ok_or_else(|| unknown(mac))?;
+    let old_alias = previous.client.alias.clone();
     let record = api
         .fleet()
         .rename_client(mac, alias.clone())
         .ok_or_else(|| unknown(mac))?;
-    api.store().save_choices(record).await?;
-    api.store()
+    if let Err(err) = api.store().save_choices(record.clone()).await {
+        // Keep the live book and the stored choices in step when persistence fails.
+        let _ = api.fleet().rename_client(mac, old_alias);
+        return Err(err.into());
+    }
+    if let Err(err) = api
+        .store()
         .record(AuditEntry {
             at: api.now(),
             action: AuditAction::RenameClient,
@@ -119,7 +127,17 @@ pub(crate) async fn patch(
                 None => format!("{mac}, alias removed"),
             }),
         })
-        .await?;
+        .await
+    {
+        // Undo both the stored alias and the live view: the rename is not audited.
+        let mut previous_record = record;
+        previous_record.alias = old_alias.clone();
+        if let Err(rollback) = api.store().save_choices(previous_record).await {
+            warn!(%rollback, %mac, "cannot roll back a client alias after an audit failure");
+        }
+        let _ = api.fleet().rename_client(mac, old_alias);
+        return Err(err.into());
+    }
     let view = api.fleet().client(mac).ok_or_else(|| unknown(mac))?;
     Ok(Json(view.client))
 }

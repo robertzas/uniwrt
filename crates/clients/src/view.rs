@@ -102,7 +102,8 @@ pub(crate) struct Seen<'a> {
     pub(crate) upstream: &'a str,
     pub(crate) upstream_name: Option<&'a str>,
     pub(crate) node: Option<NodeId>,
-    pub(crate) port: Option<String>,
+    /// The access point's interface or the node's port, borrowed from the topology.
+    pub(crate) port: Option<&'a str>,
     pub(crate) medium: ClientMedium,
     /// Its link is up and the node reporting it is not offline.
     pub(crate) online: bool,
@@ -177,7 +178,7 @@ pub(crate) fn observe<'a>(
         } else {
             ClientMedium::Wired
         };
-        let wifi_port = port.as_deref().filter(|_| medium == ClientMedium::Wifi);
+        let wifi_port = port.filter(|_| medium == ClientMedium::Wifi);
         let station = wifi_port
             .and_then(|port| node.and_then(|node| stations.get(&(node, mac, port)).copied()));
         let radio =
@@ -207,18 +208,18 @@ pub(crate) fn observe<'a>(
 
 /// The node and port of an upstream vertex: a node's own port, or the port of the node that an
 /// inferred switch hangs from (`switch:<node>:<port>`).
-fn place(upstream: &str, port: Option<&str>) -> (Option<NodeId>, Option<String>) {
+fn place<'a>(upstream: &'a str, port: Option<&'a str>) -> (Option<NodeId>, Option<&'a str>) {
     let node = |id: &str| id.parse().ok().filter(|id| *id > 0).map(NodeId::new);
     if let Some(id) = upstream.strip_prefix("node:") {
-        return (node(id), port.map(str::to_owned));
+        return (node(id), port);
     }
     if let Some((id, port)) = upstream
         .strip_prefix("switch:")
         .and_then(|rest| rest.split_once(':'))
     {
-        return (node(id), Some(port.to_owned()));
+        return (node(id), Some(port));
     }
-    (None, port.map(str::to_owned))
+    (None, port)
 }
 
 #[cfg(test)]
@@ -231,11 +232,11 @@ mod tests {
     fn upstreams_name_their_node_and_port() {
         assert_eq!(
             place("node:3", Some("phy1-ap0")),
-            (Some(NodeId::new(3)), Some("phy1-ap0".to_owned()))
+            (Some(NodeId::new(3)), Some("phy1-ap0"))
         );
         assert_eq!(
             place("switch:2:lan3", None),
-            (Some(NodeId::new(2)), Some("lan3".to_owned()))
+            (Some(NodeId::new(2)), Some("lan3"))
         );
         assert_eq!(place("peer:02:00:00:00:00:33", None), (None, None));
         assert_eq!(place("node:x", None), (None, None));

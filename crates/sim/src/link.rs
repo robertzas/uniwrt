@@ -15,8 +15,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json, value::RawValue};
 use tokio::sync::{broadcast, watch};
 use uniwrt_node::{
-    AgentEvent, AgentState, Error, ExecOutput, ExecRequest, ExecStream, LinkState, NodeLink,
-    PtySize, Result, Terminal,
+    AgentEvent, AgentState, Error, ExecOutput, ExecRequest, ExecStream, ExitStatus, LinkState,
+    NodeLink, PtySize, Result, Terminal,
     proto::ops::{LogFollow, LogMode, NeighborReport, Set, SetInterval, Topic},
 };
 
@@ -226,15 +226,22 @@ impl SimLink {
             "btm" => self.btm(&mut world, op, args)?,
             "ubus" => self.ubus(&mut world, op, args)?,
             "mtu" => self.mtu(&world, op, args)?,
-            "scan" => {
-                let ifname: String = field(op, args, "ifname")?;
-                render::scan::scan(&world, self.node, &ifname).ok_or_else(|| Error::Remote {
-                    op: op.to_owned(),
-                    code: "not_found".to_owned(),
-                    msg: format!("the radio cannot scan: no such device {ifname}"),
-                })?
+            "exec" => {
+                drop(session);
+                self.exec_op(&mut world, op, args)?
             }
+            "scan" => self.scan(&world, op, args)?,
             _ => return Err(bad_request(op, "unknown op")),
+        })
+    }
+
+    /// `scan`: a radio's scan answer ([`render::scan::scan`]).
+    fn scan(&self, world: &crate::world::World, op: &str, args: &RawValue) -> Result<Value> {
+        let ifname: String = field(op, args, "ifname")?;
+        render::scan::scan(world, self.node, &ifname).ok_or_else(|| Error::Remote {
+            op: op.to_owned(),
+            code: "not_found".to_owned(),
+            msg: format!("the radio cannot scan: no such device {ifname}"),
         })
     }
 
@@ -376,6 +383,31 @@ impl SimLink {
         }
     }
 
+    /// The `exec` op: the same command engine as [`NodeLink::exec`], answering the agent's
+    /// `{"code","signal","stdout","stderr"}` shape.
+    fn exec_op(&self, world: &mut crate::world::World, op: &str, args: &RawValue) -> Result<Value> {
+        let request: uniwrt_node::proto::ops::Exec = serde_json::from_str(args.get())
+            .map_err(|err| bad_request(op, &format!("arguments: {err}")))?;
+        let request = ExecRequest::new(request.argv)
+            .timeout(Duration::from_millis(request.timeout_ms.max(1)))
+            .max_output(usize::try_from(request.max_output).unwrap_or(usize::MAX));
+        let output = self.run_with_world(world, &request);
+        if output.stdout.len() + output.stderr.len() > request.max_output {
+            return Err(remote(op, "too_large", "the command's output is too large"));
+        }
+        let (code, signal) = match &output.status {
+            ExitStatus::Code(code) => (i32::try_from(*code).ok(), None),
+            ExitStatus::Signal(name) => (None, signal_number(name)),
+            ExitStatus::Unknown => (None, None),
+        };
+        Ok(json!({
+            "code": code,
+            "signal": signal,
+            "stdout": String::from_utf8_lossy(&output.stdout),
+            "stderr": String::from_utf8_lossy(&output.stderr),
+        }))
+    }
+
     fn run(&self, request: &ExecRequest) -> Result<ExecOutput> {
         if !self.running() {
             return Err(Error::Disconnected {
@@ -383,18 +415,22 @@ impl SimLink {
             });
         }
         let mut world = self.shared.world();
+        Ok(self.run_with_world(&mut world, request))
+    }
+
+    fn run_with_world(&self, world: &mut crate::world::World, request: &ExecRequest) -> ExecOutput {
         {
             let disk = lock(&self.shared.nodes[self.node].disk);
-            let tables = render::tables::exec(&world, self.node, &disk.tool.files, &request.argv);
+            let tables = render::tables::exec(world, self.node, &disk.tool.files, &request.argv);
             if let Some(output) = tables {
-                return Ok(output);
+                return output;
             }
         }
         if request.argv == ["reboot"] {
             let mut happenings = Vec::new();
             world.restart(self.node, &mut happenings);
-            self.shared.dispatch(&world, &happenings);
-            return Ok(render::commands::ok(Vec::new()));
+            self.shared.dispatch(world, &happenings);
+            return render::commands::ok(Vec::new());
         }
         if self.node == 0 {
             // The world, then the gateway's disk, then the device's, as everywhere.
@@ -402,15 +438,15 @@ impl SimLink {
             let gateway = lock(&self.shared.nodes[0].disk);
             let device = bench.map(|n| lock(&self.shared.nodes[n].disk));
             let device = device.as_ref().map(|disk| &disk.tool.files);
-            if let Some(output) = port::exec(&mut world, &gateway.tool.files, device, request) {
-                return Ok(output);
+            if let Some(output) = port::exec(world, &gateway.tool.files, device, request) {
+                return output;
             }
         }
         let mut disk = lock(&self.shared.nodes[self.node].disk);
         let output =
             render::commands::exec(&world.nodes[self.node], request, &mut disk, world.now_ms());
-        crate::fleet::follow_bounces(&mut world, self.node, &mut disk);
-        Ok(output)
+        crate::fleet::follow_bounces(world, self.node, &mut disk);
+        output
     }
 
     /// An upload: only to `/tmp` (the DNS blocklist's files, D-133).
@@ -505,6 +541,22 @@ fn unsupported(op: &str) -> Error {
         code: "unsupported".to_owned(),
         msg: "a simulated node runs no commands".to_owned(),
     }
+}
+
+/// The signal number the agent's exec op reports for a signal's name.
+fn signal_number(name: &str) -> Option<i32> {
+    Some(match name {
+        "HUP" => 1,
+        "INT" => 2,
+        "QUIT" => 3,
+        "ABRT" => 6,
+        "KILL" => 9,
+        "SEGV" => 11,
+        "PIPE" => 13,
+        "ALRM" => 14,
+        "TERM" => 15,
+        _ => return None,
+    })
 }
 
 impl NodeLink for SimLink {

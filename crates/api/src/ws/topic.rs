@@ -1,8 +1,8 @@
 //! WS topics as clients name them: `fleet`, `node:<id>`, `logs` or
 //! `logs?node=<id>|host=<name>&min=<severity>` (each parameter optional, in any order: every
 //! source and every entry by default), `events` or `events?node=<id>&min=<level>` (likewise),
-//! `alerts`, `jobs`, `topology`, `clients`, `client:<mac>`, `dashboard`, `rf`, `config` and
-//! `diag:<run>`.
+//! `alerts`, `jobs`, `topology`, `clients`, `client-summaries`, `client:<mac>`, `dashboard`,
+//! `rf`, `config` and `diag:<run>`.
 
 use std::fmt;
 
@@ -37,6 +37,8 @@ pub(crate) enum Topic {
     Topology,
     /// Every client, then the ones that change.
     Clients,
+    /// A lightweight view of every client, then the ones that change.
+    ClientSummaries,
     /// One client: its view, samples and sessions; viewing it speeds up its node's telemetry.
     Client(MacAddr),
     /// The dashboard's client summary and event labels, then what changes in them.
@@ -79,6 +81,9 @@ impl Topic {
         }
         if name == "clients" {
             return Ok(Self::Clients);
+        }
+        if name == "client-summaries" {
+            return Ok(Self::ClientSummaries);
         }
         if name == "dashboard" {
             return Ok(Self::Dashboard);
@@ -124,8 +129,8 @@ impl Topic {
         }
         Err(BadTopic(format!(
             "Unknown topic {name:?}: use fleet, node:<id>, logs?node=<id>&min=<severity>, \
-             events?node=<id>&min=<level>, alerts, jobs, topology, clients, client:<mac>, \
-             dashboard, rf, config or diag:<run>"
+             events?node=<id>&min=<level>, alerts, jobs, topology, clients, client-summaries, \
+             client:<mac>, dashboard, rf, config or diag:<run>"
         )))
     }
 }
@@ -210,6 +215,7 @@ mod tests {
         assert_eq!(Topic::parse("fleet"), Ok(Topic::Fleet));
         assert_eq!(Topic::parse("topology"), Ok(Topic::Topology));
         assert_eq!(Topic::parse("clients"), Ok(Topic::Clients));
+        assert_eq!(Topic::parse("client-summaries"), Ok(Topic::ClientSummaries));
         assert_eq!(Topic::parse("dashboard"), Ok(Topic::Dashboard));
         assert_eq!(Topic::parse("alerts"), Ok(Topic::Alerts));
         assert_eq!(Topic::parse("rf"), Ok(Topic::Rf));

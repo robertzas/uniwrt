@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/solid-query";
 import { ShieldCheck, TriangleAlert } from "lucide";
 import { createEffect, createMemo, Show, useContext } from "solid-js";
 import { api } from "../../lib/api";
-import { createClientsView } from "../../lib/clientList";
+import { createClientSummariesView } from "../../lib/clientSummaries";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
 import { SessionContext } from "../../lib/session";
@@ -11,7 +11,6 @@ import { useSite } from "../../lib/site";
 import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
 import { Icon } from "../../ui/Icon";
-import { RequestError } from "../../ui/JobOutcome";
 import { QueryError } from "../../ui/QueryError";
 import type { HostChoice } from "./ForwardDialog";
 import { ForwardsCard } from "./ForwardsCard";
@@ -33,8 +32,10 @@ export function SecurityPage() {
   const next = useNextSteps();
   const navigate = useNavigate();
   const admin = () => session.user.role === "admin";
-  const clients = createClientsView(live);
+  const clients = createClientSummariesView(live);
   const site = useSite();
+  /** The site document once it has loaded; reading `site.data` before a failure would throw. */
+  const view = () => (site.isSuccess ? site.data : undefined);
   const gateway = () => live.fleet.nodes.find((node) => node.role === "gateway");
   // The gateway's UPnP mappings, in a light slice (the full node detail is not polled).
   const gatewayFacts = useQuery(() => {
@@ -49,7 +50,7 @@ export function SecurityPage() {
   });
   const managed = () => {
     const node = gateway();
-    return site.data?.config.nodes.find((config) => config.node === node?.id)?.managed;
+    return view()?.config.nodes.find((config) => config.node === node?.id)?.managed;
   };
   /** The gateway, when applies leave its firewall alone. */
   const unmanaged = () => {
@@ -98,7 +99,7 @@ export function SecurityPage() {
         )}
       </Show>
       <Show
-        when={site.data}
+        when={view()}
         fallback={
           <Show
             when={!site.isError}
@@ -116,12 +117,12 @@ export function SecurityPage() {
           </Show>
         }
       >
-        {(view) => (
+        {(v) => (
           <>
-            <MatrixCard view={view()} admin={admin()} />
-            <ForwardsCard view={view()} admin={admin()} hosts={hosts()} />
+            <MatrixCard view={v()} admin={admin()} />
+            <ForwardsCard view={v()} admin={admin()} hosts={hosts()} />
             <UpnpCard
-              view={view()}
+              view={v()}
               admin={admin()}
               mappings={gatewayFacts.data?.port_mappings ?? []}
               unmanaged={
@@ -137,7 +138,6 @@ export function SecurityPage() {
           </>
         )}
       </Show>
-      <RequestError text={site.error?.message} />
     </div>
   );
 }

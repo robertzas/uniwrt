@@ -332,6 +332,28 @@ async fn a_node_topic_merges_status_and_changed_parts_until_the_flush() {
 }
 
 #[tokio::test]
+async fn a_config_only_facts_change_sends_the_config_patch() {
+    let mut h = harness().await;
+    let node = h.adopt(2).await;
+    let topic = format!("node:{node}");
+    h.set(&[&topic]).await;
+    let mut facts = (**h.fleet.node(node).unwrap().facts.as_ref().unwrap()).clone();
+    facts.config.insert("network".to_owned(), "abcd".to_owned());
+    let facts = Arc::new(facts);
+    h.fleet.views().get_mut(&node).unwrap().facts = Some(Arc::clone(&facts));
+    h.apply(Event::Facts {
+        node,
+        facts,
+        changed: vec![Set::Config],
+    })
+    .await;
+    let delta = h.flush();
+    assert_eq!(delta.len(), 1);
+    assert_eq!(keys(&delta[0]["facts"]), ["collected_at", "config"]);
+    assert_eq!(delta[0]["facts"]["config"]["network"], "abcd");
+}
+
+#[tokio::test]
 async fn events_and_roams_queue_in_order_up_to_a_cap() {
     let mut h = harness().await;
     let node = h.adopt(2).await;

@@ -48,5 +48,17 @@ if (SYFT="$tmp/missing" scripts/sbom.sh ui "$tmp/none.json" 2>/dev/null); then
   expect "missing syft" refused accepted
 fi
 
+# The SBOM content check: a non-trivial SPDX document passes; an empty or malformed one fails.
+pkgs=$(for i in $(seq 1 10); do
+  printf '{"SPDXID":"SPDXRef-%s","name":"pkg%s"}' "$i" "$i"
+  ((i == 10)) || printf ','
+done)
+printf '{"spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","packages":[%s]}\n' "$pkgs" >"$tmp/good.spdx.json"
+scripts/sbom.sh check "$tmp/good.spdx.json" >/dev/null || expect "a real SBOM" accepted refused
+printf '{"spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","packages":[]}\n' >"$tmp/empty.spdx.json"
+if (scripts/sbom.sh check "$tmp/empty.spdx.json" 2>/dev/null); then expect "an empty SBOM" refused accepted; fi
+if (scripts/sbom.sh check "$tmp/ui.spdx.json" 2>/dev/null); then expect "a header-only SBOM" refused accepted; fi
+if (scripts/sbom.sh check "$tmp/missing.spdx.json" 2>/dev/null); then expect "a missing SBOM" refused accepted; fi
+
 if ((fails)); then exit 1; fi
 echo "sbom.test.sh: ok"

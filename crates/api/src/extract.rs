@@ -129,10 +129,12 @@ pub(crate) fn query_rejection(rejection: &QueryRejection) -> ApiError {
 }
 
 pub(crate) fn json_rejection(rejection: &JsonRejection) -> ApiError {
-    if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        ApiError::PayloadTooLarge(rejection.body_text())
-    } else {
-        ApiError::BadRequest(rejection.body_text())
+    let detail = rejection.body_text();
+    match rejection.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => ApiError::PayloadTooLarge(detail),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => ApiError::UnsupportedMediaType(detail),
+        StatusCode::UNPROCESSABLE_ENTITY => ApiError::UnprocessableEntity(detail),
+        _ => ApiError::BadRequest(detail),
     }
 }
 
@@ -186,29 +188,40 @@ mod tests {
     }
 
     async fn send(method: Method, uri: &str, body: &str) -> axum::response::Response {
+        send_with_type(method, uri, body, Some("application/json")).await
+    }
+
+    async fn send_with_type(
+        method: Method,
+        uri: &str,
+        body: &str,
+        content_type: Option<&str>,
+    ) -> axum::response::Response {
+        let mut request = Request::builder().method(method).uri(uri);
+        if let Some(content_type) = content_type {
+            request = request.header(header::CONTENT_TYPE, content_type);
+        }
         app()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(uri)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(body.to_owned()))
-                    .unwrap(),
-            )
+            .oneshot(request.body(Body::from(body.to_owned())).unwrap())
             .await
             .unwrap()
     }
 
     #[tokio::test]
     async fn malformed_path_query_and_body_are_problem_json() {
-        for (method, uri, body) in [
-            (Method::GET, "/p/nope", ""),
-            (Method::GET, "/q?limit=abc", ""),
-            (Method::POST, "/j", r#"{"n":"#),
-            (Method::POST, "/j", r#"{"n":"not a number"}"#),
+        for (method, uri, body, status) in [
+            (Method::GET, "/p/nope", "", StatusCode::BAD_REQUEST),
+            (Method::GET, "/q?limit=abc", "", StatusCode::BAD_REQUEST),
+            (Method::POST, "/j", r#"{"n":"#, StatusCode::BAD_REQUEST),
+            (
+                Method::POST,
+                "/j",
+                r#"{"n":"not a number"}"#,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
         ] {
             let res = send(method.clone(), uri, body).await;
-            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+            assert_eq!(res.status(), status, "{method} {uri}");
             assert_eq!(
                 res.headers()[header::CONTENT_TYPE],
                 "application/problem+json",
@@ -218,8 +231,22 @@ mod tests {
                 .await
                 .unwrap();
             let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(problem["status"], 400);
+            assert_eq!(problem["status"], status.as_u16());
             assert!(problem["detail"].is_string());
+        }
+        // A missing or wrong media type stays 415, as axum's own rejection does.
+        for content_type in [None, Some("text/plain")] {
+            let res = send_with_type(Method::POST, "/j", r#"{"n":7}"#, content_type).await;
+            assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            assert_eq!(
+                res.headers()[header::CONTENT_TYPE],
+                "application/problem+json"
+            );
+            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(problem["status"], 415);
         }
         assert_eq!(send(Method::GET, "/p/7", "").await.status(), StatusCode::OK);
         assert_eq!(

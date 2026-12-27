@@ -31,6 +31,8 @@ let key_path = "/var/run/uniwrt/tailscale.key";
 let key_seq = 0;
 let active = {};
 let task_seq = 0;
+// A key file older than this is stale even if a process with its pid still exists (pid reuse).
+const KEY_MAX_AGE_S = 600;
 
 // How long `set`, `down` and `logout` (which tells the coordination server) may take.
 const COMMAND_MS = 30000;
@@ -58,14 +60,29 @@ function paths(binary, key) {
 	key_path = key;
 }
 
+// Whether `pid` is a running uniwrt agent (its command line is `ucode .../main.uc`), not just a
+// process that happened to reuse an old pid.
+function live_agent(pid) {
+	if (!match(pid, /^[0-9]+$/))
+		return false;
+	let cmdline = fs.readfile(`/proc/${pid}/cmdline`);
+	if (cmdline == null)
+		return false;
+	let args = split(cmdline, "\0");
+	return length(args) >= 2 && (args[0] == "ucode" || match(args[0], /\/ucode$/)) &&
+		args[1] == "/var/run/uniwrt/agent/main.uc";
+}
+
 // Removes stale auth-key files: the old fixed name, and unique ones whose owning process is
-// gone (a concurrent agent's live key is kept).
+// gone, is not an agent (pid reuse) or is older than a key op can last.
 function cleanup() {
 	fs.unlink(key_path);
+	let now = time();
 	for (let path in fs.glob(`${key_path}.*`) ?? []) {
 		let suffix = substr(path, length(key_path) + 1);
 		let pid = split(suffix, ".")[0];
-		if (match(pid, /^[0-9]+$/) && fs.access(`/proc/${pid}`) == true)
+		let st = fs.stat(path);
+		if (st && now - st.mtime <= KEY_MAX_AGE_S && live_agent(pid))
 			continue;
 		fs.unlink(path);
 	}

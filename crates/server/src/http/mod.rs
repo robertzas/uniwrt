@@ -7,11 +7,14 @@
 pub(crate) mod compress;
 pub(crate) mod plain;
 
+use std::any::Any;
+
 use axum::{
     Router,
     extract::{ConnectInfo, Request},
-    http::{HeaderMap, Method, Uri, header},
+    http::{HeaderMap, Method, StatusCode, Uri, header},
     middleware::{self, Next},
+    response::Response,
 };
 use tower_http::{catch_panic::CatchPanicLayer, trace::TraceLayer};
 use uniwrt_api::{Api, Client, security};
@@ -40,10 +43,28 @@ pub(crate) fn router(assets: &'static Assets, api: Api) -> Router {
                 ui::respond(assets, &method, path, &headers)
             },
         )
-        // Innermost first: panics become 500s that still get security headers and a trace.
-        .layer(CatchPanicLayer::new())
+        // Innermost first: panics become RFC 9457 problems with security headers and a trace.
+        .layer(CatchPanicLayer::custom(panic_response))
         .layer(middleware::map_response(security::headers))
         .layer(TraceLayer::new_for_http())
+}
+
+/// Turns a handler panic into the same `problem+json` 500 (with `no-store`) as an internal error.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "CatchPanicLayer's handler trait passes the panic payload by value"
+)]
+pub(crate) fn panic_response(panic: Box<dyn Any + Send + 'static>) -> Response {
+    let detail = panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("unknown panic");
+    tracing::error!(panic = detail, "a request handler panicked");
+    uniwrt_api::problem::response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "The controller failed to handle the request; its log has the details".to_owned(),
+    )
 }
 
 /// `app` as the HTTPS listener serves it: the client is the connection's peer, over HTTPS.
@@ -214,6 +235,9 @@ mod tests {
         assert_eq!(json["ready"], false);
         assert_eq!(json["degraded"], true);
         assert_eq!(json["storage"]["low"], true);
+        assert!(json["storage"].get("available_bytes").is_none(), "{json}");
+        assert!(json["storage"].get("total_bytes").is_none(), "{json}");
+        assert!(json["storage"].get("db_bytes").is_none(), "{json}");
         assert!(
             json["checks"]
                 .as_array()
@@ -323,6 +347,35 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(header(&res, "content-encoding"), None);
+    }
+
+    #[tokio::test]
+    async fn a_handler_panic_is_a_problem_json_with_no_store() {
+        use axum::{Router, middleware, routing::get};
+
+        let app = Router::new()
+            .route("/boom", get(|| async { panic!("boom") }))
+            .layer(tower_http::catch_panic::CatchPanicLayer::custom(
+                super::panic_response,
+            ))
+            .layer(middleware::map_response(uniwrt_api::security::headers));
+        let res = app
+            .oneshot(Request::builder().uri("/boom").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            header(&res, "content-type"),
+            Some("application/problem+json")
+        );
+        assert_eq!(header(&res, "cache-control"), Some("no-store"));
+        assert_eq!(header(&res, "x-content-type-options"), Some("nosniff"));
+        let json: Value = serde_json::from_slice(&body(res).await).unwrap();
+        assert_eq!(json["status"], 500);
+        assert_eq!(
+            json["detail"],
+            "The controller failed to handle the request; its log has the details"
+        );
     }
 
     #[tokio::test]

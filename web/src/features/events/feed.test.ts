@@ -83,4 +83,68 @@ describe("the events feed reconnect gap", () => {
     dispose();
     socket.close();
   });
+
+  it("buffers live deltas during the reconnect read and reapplies them after the page", async () => {
+    let release!: (response: Response) => void;
+    const second = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return Response.json({ events: [event(1, NOW - 10_000)], next: "c1" });
+      return second;
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { feed, ws, dispose, socket } = openFeed();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(feed.events().map((e) => e.id)).toEqual([1]));
+    ws.receive({ type: "events_snapshot", topic: "events", events: [] });
+
+    // Reconnect: the snapshot has event 6, the page will be older (the gap case), and a live
+    // delta with event 7 arrives before the page resolves. Neither may be overwritten or dropped.
+    ws.receive({
+      type: "events_snapshot",
+      topic: "events",
+      events: [event(6, NOW - 2_000)],
+    });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    ws.receive({
+      type: "events_delta",
+      topic: "events",
+      events: [event(7, NOW - 1_000)],
+    });
+    expect(feed.events().map((e) => e.id)).toEqual([1]);
+    release(Response.json({ events: [event(5, NOW - 3_000)], next: "c5" }));
+    await vi.waitFor(() => expect(feed.events().map((e) => e.id)).toEqual([7, 6, 5]));
+    dispose();
+    socket.close();
+  });
+
+  it("replays a fold delta over the older reconnect page record", async () => {
+    let release!: (response: Response) => void;
+    const second = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return Response.json({ events: [event(1, NOW - 10_000)], next: "c1" });
+      return second;
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { feed, ws, dispose, socket } = openFeed();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(feed.events().map((e) => e.id)).toEqual([1]));
+    ws.receive({ type: "events_snapshot", topic: "events", events: [] });
+
+    ws.receive({ type: "events_snapshot", topic: "events", events: [event(1, NOW - 10_000)] });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    const folded = { ...event(1, NOW - 10_000), count: 4, last_at: NOW - 500 };
+    ws.receive({ type: "events_delta", topic: "events", events: [folded] });
+    release(Response.json({ events: [event(1, NOW - 10_000)], next: null }));
+    await vi.waitFor(() => expect(feed.events()[0]?.count).toBe(4));
+    dispose();
+    socket.close();
+  });
 });
