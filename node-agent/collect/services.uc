@@ -21,6 +21,13 @@ const RUNDIR = "/var/run/ddns";
 // traversable by dnsmasq (uniwrt_model::site::blocking::CONF_DIR, mode 0755, files 0644).
 const BLOCKLIST = "/var/run/uniwrt-dnsmasq.d/blocklist.servers";
 const BLOCKLIST_CONF = "/var/run/uniwrt-dnsmasq.d/blocklist.conf";
+// The main dnsmasq must be configured with this confdir for the files in BLOCKLIST to be what
+// dnsmasq actually reads. Older controllers rendered `/tmp/dnsmasq.uniwrt.d,*.conf` (and one
+// intermediate revision `/var/run/uniwrt/dnsmasq.d,*.conf`); an upgraded gateway can still
+// have one of those until the controller migrates its UCI or the next apply renders the new
+// option. Never report the new path as loaded while dnsmasq points elsewhere.
+const CONF_DIR_OPTION = "/var/run/uniwrt-dnsmasq.d,*.conf";
+const LEGACY_DIRS = ["/tmp/dnsmasq.uniwrt.d", "/var/run/uniwrt/dnsmasq.d"];
 const WG = "/usr/bin/wg";
 // netifd names the tunnel's device after its interface (render's `interface vpn`). The command is
 // a constant and is read through a pipe rather than `exec`, whose output files would hold the
@@ -206,7 +213,21 @@ function collect() {
 		});
 	});
 	let uptime = split(read("/proc/uptime") ?? "", " ")[0];
-	let head = fs.readfile(BLOCKLIST, 128);
+	// The blocklist facts say what dnsmasq actually reads: when its main section points at a
+	// legacy confdir, the files at the new path are not loaded, so report no list (the
+	// controller migrates/pushes) and `blocklist_conf` only says stale controlled files exist so
+	// turning filtering off still removes them. This keeps an upgraded gateway from looking
+	// synced while dnsmasq reads another directory.
+	let active = cursor.get("dhcp", "@dnsmasq[0]", "confdir") == CONF_DIR_OPTION;
+	let head = active ? fs.readfile(BLOCKLIST, 128) : null;
+	let blocklist_conf = fs.access(BLOCKLIST_CONF) == true;
+	if (!active) {
+		let stale = fs.access(BLOCKLIST) == true || blocklist_conf;
+		for (let dir in LEGACY_DIRS)
+			stale = stale || fs.access(`${dir}/blocklist.servers`) == true ||
+				fs.access(`${dir}/blocklist.conf`) == true;
+		blocklist_conf = stale;
+	}
 	budget_check();
 	let doh = instances("https-dns-proxy");
 	let dot = instances("stubby");
@@ -223,7 +244,7 @@ function collect() {
 		doh: doh,
 		dot: dot,
 		blocklist: head == null ? null : split(head, "\n")[0],
-		blocklist_conf: fs.access(BLOCKLIST_CONF) == true,
+		blocklist_conf: blocklist_conf,
 		wireguard: wireguard_facts,
 		tailscale: tailscale_facts,
 		ssh: ssh_facts,

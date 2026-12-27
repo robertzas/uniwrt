@@ -232,7 +232,7 @@ fn a_dsa_8021q_wan_bridges_its_underlying_port_not_the_vlan_device() {
 }
 
 #[test]
-fn config_modes_preserve_existing_files_and_make_new_ones_readable() {
+fn config_modes_preserve_existing_files_without_stat_and_make_new_ones_readable() {
     let script = first_boot(
         KEY,
         &[Endpoint {
@@ -255,8 +255,24 @@ fn config_modes_preserve_existing_files_and_make_new_ones_readable() {
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
     };
     file("network", 0o600);
-    file("dhcp", 0o644);
+    file("dhcp", 0o600);
+    file("dropbear", 0o600);
+    file("firewall", 0o644);
     file("wireless", 0o640);
+    // A BusyBox-like PATH: the tools the mode helpers need, and no `stat`.
+    let bin = root.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for tool in ["ls", "cut", "tr", "chmod"] {
+        let found = Command::new("sh")
+            .args(["-c", &format!("command -v {tool}")])
+            .output()
+            .unwrap();
+        let target = String::from_utf8(found.stdout).unwrap();
+        let target = target.trim();
+        assert!(!target.is_empty(), "{tool} is installed");
+        std::os::unix::fs::symlink(target, bin.join(tool)).unwrap();
+    }
+    assert!(!bin.join("stat").exists());
     let helper_file = root.path().join("helper.sh");
     fs::write(
         &helper_file,
@@ -272,7 +288,7 @@ fn config_modes_preserve_existing_files_and_make_new_ones_readable() {
     .unwrap();
     let output = Command::new("sh")
         .arg(&helper_file)
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", &bin)
         .output()
         .unwrap();
     assert!(
@@ -288,12 +304,18 @@ fn config_modes_preserve_existing_files_and_make_new_ones_readable() {
             .mode()
             & 0o777
     };
+    for private in ["network", "dhcp", "dropbear"] {
+        assert_eq!(
+            mode(private),
+            0o600,
+            "an existing private file stays private: {private}"
+        );
+    }
     assert_eq!(
-        mode("network"),
-        0o600,
-        "an existing private file stays private"
+        mode("firewall"),
+        0o644,
+        "an existing readable file is restored"
     );
-    assert_eq!(mode("dhcp"), 0o644, "an existing readable file is restored");
     assert_eq!(mode("wireless"), 0o640, "an existing mode is kept exactly");
     assert_eq!(mode("created"), 0o644, "a new config file is readable");
 }
