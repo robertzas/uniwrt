@@ -15,7 +15,10 @@ use uniwrt_model::{
     },
     ztp::ZtpApproval,
 };
-use uniwrt_store::{JobRepo as _, NodeRepo as _, RevisionRepo as _, UserRepo as _, ZtpRepo as _};
+use uniwrt_store::{
+    JobRepo as _, NodeRepo as _, RevisionRepo as _, UserRepo as _, VaultRepo as _, ZtpRepo as _,
+};
+use zeroize::Zeroizing;
 
 use crate::{
     Author,
@@ -194,6 +197,23 @@ async fn a_device_adopted_as_another_node_replaces_nothing() {
 #[tokio::test]
 async fn a_reset_node_awaits_its_device_and_any_adoption_brings_it_back() {
     let (setup, id) = adopted().await;
+    let mac = setup.store.node(id).await.unwrap().unwrap().mac;
+    setup
+        .vault
+        .put_secret(
+            &format!("node/{id}/root_password"),
+            Zeroizing::new(b"old password".to_vec()),
+        )
+        .await
+        .unwrap();
+    setup
+        .vault
+        .put_secret(
+            &format!("adopt/{mac}/root_password"),
+            Zeroizing::new(b"pending password".to_vec()),
+        )
+        .await
+        .unwrap();
     let started = setup
         .jobs
         .reset(id, Some(admin(&setup).await))
@@ -201,6 +221,24 @@ async fn a_reset_node_awaits_its_device_and_any_adoption_brings_it_back() {
         .unwrap();
     let job = finished(&setup, started).await;
     assert_eq!(job.state, JobState::Succeeded, "{job:#?}");
+    assert!(
+        setup
+            .vault
+            .secret(&format!("node/{id}/root_password"))
+            .await
+            .unwrap()
+            .is_none(),
+        "a reset device's old root password is cleared"
+    );
+    assert!(
+        setup
+            .vault
+            .secret(&format!("adopt/{mac}/root_password"))
+            .await
+            .unwrap()
+            .is_none(),
+        "its pending adoption secret is cleared too"
+    );
     assert_eq!(
         states(&job),
         [
@@ -256,4 +294,34 @@ async fn a_reset_node_awaits_its_device_and_any_adoption_brings_it_back() {
     // Used once: the device is adopted again.
     let (job, _) = setup.adopt(setup.request(Some(PASSWORD))).await;
     assert_eq!(job.error.unwrap().code, JobErrorCode::AlreadyAdopted);
+}
+
+#[tokio::test]
+async fn replacing_a_device_removes_a_stale_root_password_not_kept() {
+    let (setup, id) = adopted().await;
+    setup
+        .vault
+        .put_secret(
+            &format!("node/{id}/root_password"),
+            Zeroizing::new(b"old device password".to_vec()),
+        )
+        .await
+        .unwrap();
+    *setup.node.collected.lock().unwrap() = Some(COLLECTED.replace(OLD_MAC, NEW_MAC));
+    let started = setup
+        .jobs
+        .replace(id, setup.request(Some(PASSWORD)), None)
+        .await
+        .unwrap();
+    let job = finished(&setup, started).await;
+    assert_eq!(job.state, JobState::Succeeded, "{job:#?}");
+    assert!(
+        setup
+            .vault
+            .secret(&format!("node/{id}/root_password"))
+            .await
+            .unwrap()
+            .is_none(),
+        "the replaced device's old password is not left behind"
+    );
 }

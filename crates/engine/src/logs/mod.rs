@@ -13,7 +13,10 @@ mod source;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     net::IpAddr,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -25,7 +28,7 @@ use tokio::{
     task::JoinHandle,
     time::Instant,
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 use uniwrt_core::{NodeId, Timestamp};
 use uniwrt_model::log::{LogEntry, LogVia, NewLog};
 use uniwrt_node::{NodeLink, proto::ops::Set};
@@ -76,12 +79,24 @@ const QUEUED_BATCHES: usize = 64;
 const PRUNES_PER_ROUND: usize = 20;
 /// How often quiet syslog is looked for.
 const QUIET_CHECK: Duration = Duration::from_secs(30);
+/// The most attempts to store one batch before dropping it.
+const WRITE_ATTEMPTS: u32 = 3;
+/// The first delay between store attempts, doubled for each further attempt.
+const WRITE_RETRY_DELAY: Duration = Duration::from_millis(250);
+/// How long the writer waits before restarting after a panic, and its cap.
+const WRITER_RESTART_MIN: Duration = Duration::from_millis(100);
+const WRITER_RESTART_MAX: Duration = Duration::from_secs(5);
+/// A writer that ran this long resets its restart backoff.
+const WRITER_STABLE: Duration = Duration::from_secs(60);
 
 /// Records logs until stopped.
 #[derive(Debug)]
 pub struct LogRecorder {
     stop: oneshot::Sender<()>,
     tasks: [JoinHandle<()>; 4],
+    store_failures: Arc<AtomicU64>,
+    dropped_batches: Arc<AtomicU64>,
+    writer_restarts: Arc<AtomicU64>,
 }
 
 impl LogRecorder {
@@ -111,14 +126,50 @@ impl LogRecorder {
         let (stop, stopped) = oneshot::channel();
         let (stop_upkeep, upkeep_stopped) = oneshot::channel();
         let ctx = Arc::clone(engine.context());
-        let writer = tokio::spawn(write(Arc::clone(&ctx), repo.clone(), queued));
-        let intake =
-            tokio::spawn(intake.run(bus, syslog, repo.clone(), batches, stopped, stop_upkeep));
+        let store_failures = Arc::new(AtomicU64::new(0));
+        let dropped_batches = Arc::new(AtomicU64::new(0));
+        let writer_restarts = Arc::new(AtomicU64::new(0));
+        let writer = tokio::spawn(write(
+            Arc::clone(&ctx),
+            repo.clone(),
+            queued,
+            Arc::clone(&store_failures),
+            Arc::clone(&dropped_batches),
+            Arc::clone(&writer_restarts),
+        ));
+        let intake = tokio::spawn(intake.run(
+            bus,
+            syslog,
+            repo.clone(),
+            batches,
+            stopped,
+            stop_upkeep,
+            Arc::clone(&dropped_batches),
+        ));
         let upkeep = tokio::spawn(upkeep(ctx, repo, config, upkeep_stopped));
         Self {
             stop,
             tasks: [intake, writer, upkeep, dns_task],
+            store_failures,
+            dropped_batches,
+            writer_restarts,
         }
+    }
+
+    /// How many log write attempts the store refused so far.
+    pub fn store_failures(&self) -> u64 {
+        self.store_failures.load(Ordering::Relaxed)
+    }
+
+    /// How many log write batches were dropped (retries exhausted, a closed writer channel, or
+    /// a writer panic) so far.
+    pub fn dropped_batches(&self) -> u64 {
+        self.dropped_batches.load(Ordering::Relaxed)
+    }
+
+    /// How many times the log writer restarted after a panic.
+    pub fn writer_restarts(&self) -> u64 {
+        self.writer_restarts.load(Ordering::Relaxed)
     }
 
     /// Stores what was taken in, and stops.
@@ -142,6 +193,10 @@ struct Intake<L: NodeLink> {
 }
 
 impl<L: NodeLink> Intake<L> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the spawned loop's channels and counters"
+    )]
     async fn run<S: LogRepo>(
         mut self,
         mut bus: broadcast::Receiver<Event>,
@@ -150,6 +205,7 @@ impl<L: NodeLink> Intake<L> {
         batches: mpsc::Sender<Vec<NewLog>>,
         mut stopped: oneshot::Receiver<()>,
         stop_upkeep: oneshot::Sender<()>,
+        dropped: Arc<AtomicU64>,
     ) {
         let mut flush = tokio::time::interval(self.config.flush_every);
         let mut quiet = tokio::time::interval(QUIET_CHECK.min(self.config.syslog_quiet));
@@ -166,7 +222,7 @@ impl<L: NodeLink> Intake<L> {
                     Err(RecvError::Closed) => break,
                 },
                 Some(received) = recv(&mut syslog) => self.on_syslog(received),
-                _ = flush.tick() => self.flush(&batches).await,
+                _ = flush.tick() => self.flush(&batches, &dropped).await,
                 _ = quiet.tick() => self.hand_back_quiet(),
                 _ = &mut stopped => {
                     while let Ok(event) = bus.try_recv() {
@@ -176,10 +232,10 @@ impl<L: NodeLink> Intake<L> {
                 }
             }
             if self.pending.len() >= self.config.max_batch {
-                self.flush(&batches).await;
+                self.flush(&batches, &dropped).await;
             }
         }
-        self.flush(&batches).await;
+        self.flush(&batches, &dropped).await;
         let _ = stop_upkeep.send(());
     }
 
@@ -349,10 +405,17 @@ impl<L: NodeLink> Intake<L> {
         }
     }
 
-    async fn flush(&mut self, batches: &mpsc::Sender<Vec<NewLog>>) {
+    async fn flush(&mut self, batches: &mpsc::Sender<Vec<NewLog>>, dropped: &AtomicU64) {
         if !self.pending.is_empty() {
             let batch = std::mem::take(&mut self.pending);
-            let _ = batches.send(batch).await;
+            if let Err(err) = batches.send(batch).await {
+                let count = dropped.fetch_add(1, Ordering::Relaxed) + 1;
+                error!(
+                    %err,
+                    dropped_batches = count,
+                    "the log writer stopped: a batch of log entries was dropped"
+                );
+            }
         }
     }
 }
@@ -453,14 +516,84 @@ fn claim<K: Eq + std::hash::Hash>(map: &mut HashMap<K, Option<NodeId>>, key: K, 
         .or_insert(Some(node));
 }
 
-/// Stores batches in order and announces what was stored.
-async fn write<S: LogRepo>(ctx: Arc<Context>, repo: S, mut queued: mpsc::Receiver<Vec<NewLog>>) {
+/// Stores batches in order and announces what was stored. A panic restarts the loop with the
+/// same queue, counting the batch in flight as dropped.
+async fn write<S: LogRepo>(
+    ctx: Arc<Context>,
+    repo: S,
+    mut queued: mpsc::Receiver<Vec<NewLog>>,
+    failures: Arc<AtomicU64>,
+    dropped: Arc<AtomicU64>,
+    restarts: Arc<AtomicU64>,
+) {
+    let mut delay = WRITER_RESTART_MIN;
+    loop {
+        let started = tokio::time::Instant::now();
+        let outcome = crate::engine::catch_unwind(write_batches(
+            &ctx,
+            &repo,
+            &mut queued,
+            &failures,
+            &dropped,
+        ))
+        .await;
+        match outcome {
+            Ok(()) => return,
+            Err(panic) => {
+                failures.fetch_add(1, Ordering::Relaxed);
+                dropped.fetch_add(1, Ordering::Relaxed);
+                restarts.fetch_add(1, Ordering::Relaxed);
+                error!(
+                    panic = crate::engine::panic_message(panic.as_ref()),
+                    "the log writer panicked; restarting it in {delay:?}"
+                );
+            }
+        }
+        let ran = started.elapsed();
+        tokio::time::sleep(delay).await;
+        if ran >= WRITER_STABLE {
+            delay = WRITER_RESTART_MIN;
+        } else {
+            delay = (delay * 2).min(WRITER_RESTART_MAX);
+        }
+    }
+}
+
+/// Stores one batch at a time, retrying a refused write a bounded number of times.
+async fn write_batches<S: LogRepo>(
+    ctx: &Context,
+    repo: &S,
+    queued: &mut mpsc::Receiver<Vec<NewLog>>,
+    failures: &AtomicU64,
+    dropped: &AtomicU64,
+) {
     while let Some(batch) = queued.recv().await {
-        match repo.record_logs(batch).await {
-            Ok(records) => ctx.publish(Event::Logged {
-                records: records.into(),
-            }),
-            Err(err) => warn!(%err, "cannot store log entries"),
+        let mut attempt = 1;
+        loop {
+            match repo.record_logs(batch.clone()).await {
+                Ok(records) => {
+                    ctx.publish(Event::Logged {
+                        records: records.into(),
+                    });
+                    break;
+                }
+                Err(err) => {
+                    let count = failures.fetch_add(1, Ordering::Relaxed) + 1;
+                    if attempt >= WRITE_ATTEMPTS {
+                        let batches = dropped.fetch_add(1, Ordering::Relaxed) + 1;
+                        warn!(
+                            %err,
+                            failures = count,
+                            dropped_batches = batches,
+                            "cannot store log entries; the batch was dropped after retries"
+                        );
+                        break;
+                    }
+                    warn!(%err, failures = count, attempt, "cannot store log entries; retrying");
+                    tokio::time::sleep(WRITE_RETRY_DELAY * attempt).await;
+                    attempt += 1;
+                }
+            }
         }
     }
 }

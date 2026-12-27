@@ -25,7 +25,7 @@ use uniwrt_model::{
         tz,
         wireless::Weekday,
     },
-    status::NodeState,
+    status::{NodeState, StatusReason},
 };
 use uniwrt_store::{NodeRepo as _, RevisionRepo as _, Store};
 
@@ -70,7 +70,10 @@ struct Seen {
     time: RebootTime,
     online: bool,
     busy: bool,
+    /// Its system facts' uptime, only when the last collection of that set succeeded.
     uptime_s: Option<u64>,
+    /// When those system facts were collected; used to reject stale uptime evidence.
+    facts_at: Option<Timestamp>,
 }
 
 /// What a look found.
@@ -152,6 +155,19 @@ impl Ctx {
             .filter_map(|node| {
                 let time = config.reboot_time(node.id)?.clone();
                 let view = self.engine.node(node.id);
+                let status = view.as_ref().map(|v| &v.status);
+                let system_failed = status.is_some_and(|status| {
+                    status.reasons.iter().any(|reason| {
+                        matches!(
+                            reason,
+                            StatusReason::CollectFailed { set, .. } if set == "system"
+                        )
+                    })
+                });
+                let facts = view
+                    .as_ref()
+                    .and_then(|v| v.facts.as_ref())
+                    .filter(|_| !system_failed);
                 Some(Seen {
                     id: node.id,
                     time,
@@ -159,10 +175,8 @@ impl Ctx {
                         .as_ref()
                         .is_some_and(|v| v.status.state != NodeState::Offline),
                     busy: self.jobs.holds(node.id),
-                    uptime_s: view
-                        .as_ref()
-                        .and_then(|v| v.facts.as_ref())
-                        .map(|f| f.system.uptime_s),
+                    uptime_s: facts.map(|f| f.system.uptime_s),
+                    facts_at: facts.map(|f| f.collected_at),
                 })
             })
             .collect();
@@ -274,8 +288,20 @@ fn decide(nodes: &[Seen], zone: &str, now: Timestamp, memory: &Memory) -> Look {
         if tried {
             continue;
         }
-        let opened_s = u64::try_from(since_s).unwrap_or(0);
-        if node.uptime_s.is_some_and(|up| up < opened_s) {
+        let window_open_ms = now
+            .as_unix_ms()
+            .saturating_sub(since_s.saturating_mul(1_000));
+        let restarted = node.online
+            && node.uptime_s.is_some_and(|uptime| {
+                uptime > 0
+                    && node.facts_at.is_some_and(|at| {
+                        let at_ms = at.as_unix_ms();
+                        at_ms <= now.as_unix_ms()
+                            && at_ms >= window_open_ms
+                            && i128::from(uptime) * 1_000 <= i128::from(at_ms - window_open_ms)
+                    })
+            });
+        if restarted {
             look.done.push(node.id);
         } else if !node.online {
             look.waiting.push((node.id, RebootMissed::Offline));
@@ -321,7 +347,7 @@ mod tests {
         Timestamp::parse_utc(&format!("2026-11-15T{h:02}:{m:02}:00Z")).unwrap()
     }
 
-    fn seen(id: i64) -> Seen {
+    fn seen_at(id: i64, now: Timestamp) -> Seen {
         Seen {
             id: NodeId::new(id),
             time: RebootTime {
@@ -331,15 +357,20 @@ mod tests {
             online: true,
             busy: false,
             uptime_s: Some(86_400),
+            facts_at: Some(now),
         }
+    }
+
+    fn seen(id: i64) -> Seen {
+        seen_at(id, sunday_at(4, 10))
     }
 
     #[test]
     fn nodes_are_due_within_their_window_once() {
-        let nodes = [seen(1), seen(2)];
         let mut memory = Memory::default();
         let before = sunday_at(3, 59);
         let at = sunday_at(4, 10);
+        let nodes = [seen_at(1, at), seen_at(2, at)];
         let look = decide(&nodes, UTC, before, &memory);
         assert_eq!(look.due, Vec::<NodeId>::new());
         let look = decide(&nodes, UTC, at, &memory);
@@ -351,7 +382,8 @@ mod tests {
         assert_eq!(again.due, [NodeId::new(2)]);
         // A week on, it is due again.
         let week = Timestamp::parse_utc("2026-11-22T04:00:00Z").unwrap();
-        let next = decide(&nodes, UTC, week, &memory);
+        let next_nodes = [seen_at(1, week), seen_at(2, week)];
+        let next = decide(&next_nodes, UTC, week, &memory);
         assert_eq!(next.due, [NodeId::new(1), NodeId::new(2)]);
     }
 
@@ -363,16 +395,57 @@ mod tests {
         let nodes = [
             Seen {
                 uptime_s: Some(300),
-                ..seen(1)
+                ..seen_at(1, now)
             },
             Seen {
                 uptime_s: Some(660),
-                ..seen(2)
+                ..seen_at(2, now)
             },
         ];
         let look = decide(&nodes, UTC, now, &Memory::default());
         assert_eq!(look.done, [NodeId::new(1)]);
         assert_eq!(look.due, [NodeId::new(2)]);
+    }
+
+    #[test]
+    fn stale_zero_or_failed_uptime_facts_do_not_count_as_restarted() {
+        // Ten minutes into the window: a node booted five minutes ago is done, but stale facts
+        // collected before the window opened, a zero uptime, or a missing (failed) collection
+        // are not trusted.
+        let now = sunday_at(4, 10);
+        let window_open = sunday_at(4, 0);
+        let nodes = [
+            Seen {
+                uptime_s: Some(300),
+                facts_at: Some(window_open.saturating_sub(Duration::from_secs(1))),
+                ..seen_at(1, now)
+            },
+            Seen {
+                uptime_s: Some(0),
+                facts_at: Some(now),
+                ..seen_at(2, now)
+            },
+            Seen {
+                uptime_s: None,
+                facts_at: None,
+                ..seen_at(3, now)
+            },
+            Seen {
+                uptime_s: Some(300),
+                facts_at: Some(now),
+                ..seen_at(4, now)
+            },
+            Seen {
+                online: false,
+                uptime_s: Some(60),
+                facts_at: Some(now),
+                ..seen_at(5, now)
+            },
+        ];
+        let look = decide(&nodes, UTC, now, &Memory::default());
+        assert_eq!(look.done, [NodeId::new(4)]);
+        assert_eq!(look.waiting, [(NodeId::new(5), RebootMissed::Offline)]);
+        assert_eq!(look.due, [NodeId::new(1), NodeId::new(2), NodeId::new(3)]);
     }
 
     #[test]

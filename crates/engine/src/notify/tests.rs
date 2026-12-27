@@ -581,3 +581,117 @@ async fn reloading_migrates_more_pending_than_the_queue_capacity() {
     delivered(&store, notifier.id).await;
     notifications.stop().await;
 }
+
+/// A webhook that accepts connections and never answers, so a delivery stays in flight.
+async fn hanging_webhook() -> (SocketAddr, mpsc::UnboundedReceiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (seen, accepted) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let _ = seen.send(());
+            tokio::spawn(async move {
+                let _tcp = tcp;
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+    (addr, accepted)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_hanging_notifiers_stop_bounded_and_persist_while_draining() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(START));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+        .await
+        .unwrap();
+    let mut accepted = Vec::new();
+    let mut ids = Vec::new();
+    for index in 0..3 {
+        let (addr, seen) = hanging_webhook().await;
+        let mut config = config(WebhookFormat::Generic);
+        config.name = format!("Hanging {index}");
+        let notifier = store.create_notifier(config).await.unwrap();
+        ids.push(notifier.id);
+        let mut secrets = Secrets::default();
+        secrets.url = Some(format!("http://{addr}/hook"));
+        vault
+            .put_secret(&Secrets::vault_name(notifier.id), secrets.to_json())
+            .await
+            .unwrap();
+        accepted.push(seen);
+    }
+    let engine = Engine::<crate::testing::SharedLink>::new(EngineConfig::default(), clock);
+    let notifications = Notifications::start(
+        &engine,
+        store.clone(),
+        vault,
+        Sender::new("uniwrt/test").unwrap(),
+        NotifyConfig {
+            tick_every: Duration::from_secs(60),
+            gather: Duration::from_millis(20),
+            retries: vec![Duration::from_mins(10)],
+            queue: 8,
+        },
+    )
+    .await;
+    engine.context().publish(Event::Alerts {
+        alerts: (1..=3)
+            .map(|id| alert(id, EventLevel::Warning))
+            .collect::<Vec<_>>()
+            .into(),
+    });
+    // Wait until every notifier's first delivery is in flight.
+    for seen in &mut accepted {
+        tokio::time::timeout(Duration::from_secs(5), seen.recv())
+            .await
+            .expect("the first delivery reached its webhook")
+            .unwrap();
+    }
+    let started = std::time::Instant::now();
+    let stop = tokio::spawn(async move {
+        notifications.stop().await;
+    });
+    // The pending deliveries are persisted before the shared drain deadline expires.
+    let saved_ids = |value: &Value| -> Vec<i64> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["notifier"].as_i64())
+            .collect()
+    };
+    let mut saved = false;
+    for _ in 0..200 {
+        if let Some(value) = store.setting(PENDING_KEY).await.unwrap()
+            && ids.iter().all(|id| saved_ids(&value).contains(&id.get()))
+        {
+            saved = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(saved, "pending deliveries were persisted while draining");
+    assert!(
+        !stop.is_finished(),
+        "persistence happened before the drains ended"
+    );
+    tokio::time::timeout(Duration::from_secs(5), stop)
+        .await
+        .expect("stopping several hanging notifiers is bounded")
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(4), "stop took {elapsed:?}");
+    let saved = store.setting(PENDING_KEY).await.unwrap().unwrap();
+    for id in ids {
+        assert!(
+            saved_ids(&saved).contains(&id.get()),
+            "{id} missing from {saved}"
+        );
+    }
+}

@@ -81,6 +81,9 @@ pub(crate) struct NodeActor<L> {
 struct Session {
     /// The hello that started this session: another one is another agent.
     hello: Hello,
+    /// When the link came up for this session: a coalesced reconnect with the same hello is
+    /// still a new session.
+    since: uniwrt_core::Timestamp,
     caps: AgentCaps,
     focused: bool,
     plan: Plan,
@@ -173,22 +176,24 @@ impl<L: NodeLink> NodeActor<L> {
 
     fn on_link_state(&mut self) {
         self.link_state = self.states.borrow_and_update().clone();
-        let hello = match &self.link_state {
+        let session = match &self.link_state {
             LinkState::Up {
+                since,
                 agent: AgentState::Running(hello),
-                ..
-            } => Some(hello.clone()),
+            } => Some((*since, hello.clone())),
             _ => None,
         };
-        let same = match (&hello, &self.session) {
-            (Some(hello), Some(session)) => *hello == session.hello,
+        let same = match (&session, &self.session) {
+            (Some((since, hello)), Some(current)) => {
+                *since == current.since && *hello == current.hello
+            }
             _ => false,
         };
-        match (hello, self.session.is_some(), same) {
-            (Some(hello), false, _) => self.start_session(&hello),
-            (Some(hello), true, false) => {
+        match (session, self.session.is_some(), same) {
+            (Some((since, hello)), false, _) => self.start_session(since, &hello),
+            (Some((since, hello)), true, false) => {
                 self.end_session();
-                self.start_session(&hello);
+                self.start_session(since, &hello);
             }
             (None, true, _) => self.end_session(),
             _ => {}
@@ -213,7 +218,7 @@ impl<L: NodeLink> NodeActor<L> {
         }
     }
 
-    fn start_session(&mut self, hello: &Hello) {
+    fn start_session(&mut self, since: uniwrt_core::Timestamp, hello: &Hello) {
         self.generation += 1;
         self.jobs.clear();
         self.health.reset();
@@ -255,6 +260,7 @@ impl<L: NodeLink> NodeActor<L> {
         self.logs.retry_at = None;
         self.session = Some(Session {
             hello: hello.clone(),
+            since,
             caps,
             focused,
             plan,

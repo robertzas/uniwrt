@@ -93,6 +93,17 @@ pub struct Receiver {
     stop: watch::Sender<bool>,
     tasks: Vec<JoinHandle<()>>,
     dropped: Arc<AtomicU64>,
+    #[cfg(test)]
+    hooks: Arc<Hooks>,
+}
+
+/// Counters and switches only tests use.
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct Hooks {
+    parse_calls: AtomicU64,
+    panics: AtomicU64,
+    panic_next: std::sync::atomic::AtomicBool,
 }
 
 /// Shared by the listeners.
@@ -108,6 +119,8 @@ struct Shared {
     next_connection: AtomicU64,
     /// When the last warning about drops went out.
     warned: Mutex<Option<Instant>>,
+    #[cfg(test)]
+    hooks: Arc<Hooks>,
 }
 
 /// How often drops are reported in the log at most.
@@ -121,6 +134,8 @@ impl Receiver {
     ) -> io::Result<(Self, mpsc::Receiver<Received>)> {
         let (tx, rx) = mpsc::channel(config.queue.max(1));
         let dropped = Arc::new(AtomicU64::new(0));
+        #[cfg(test)]
+        let hooks = Arc::new(Hooks::default());
         let shared = Arc::new(Shared {
             tx,
             clock,
@@ -130,6 +145,8 @@ impl Receiver {
             idle_timeout: config.idle_timeout,
             next_connection: AtomicU64::new(1),
             warned: Mutex::new(None),
+            #[cfg(test)]
+            hooks: Arc::clone(&hooks),
         });
         let (stop, stopped) = watch::channel(false);
         let mut tasks = Vec::new();
@@ -163,6 +180,8 @@ impl Receiver {
                 stop,
                 tasks,
                 dropped,
+                #[cfg(test)]
+                hooks,
             },
             rx,
         ))
@@ -181,6 +200,21 @@ impl Receiver {
         self.dropped.load(Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    fn parse_calls(&self) -> u64 {
+        self.hooks.parse_calls.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    fn panic_count(&self) -> u64 {
+        self.hooks.panics.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    fn panic_next_connection(&self) {
+        self.hooks.panic_next.store(true, Ordering::SeqCst);
+    }
+
     /// Stops listening and closes the connections.
     pub async fn stop(self) {
         let _ = self.stop.send(true);
@@ -191,29 +225,47 @@ impl Receiver {
 }
 
 impl Shared {
+    fn limiter_for(&self, query: bool) -> &Mutex<Limiter> {
+        if query { &self.queries } else { &self.limiter }
+    }
+
     fn deliver(&self, peer: IpAddr, tcp: bool, connection: Option<u64>, bytes: &[u8]) {
         let now = Instant::now();
-        // Cheap checks before parsing: a full queue or a sender over both of its rates cannot
-        // place anything.
-        if self.tx.capacity() == 0 || !self.may_send(peer, now) {
+        // Cheap checks before parsing: a full queue, or a sender over the rate of the class
+        // the raw message looks like, cannot place anything. A single-class flood is thus
+        // rejected before the syslog parser runs.
+        let guessed = looks_like_query(bytes);
+        if self.tx.capacity() == 0
+            || !self
+                .limiter_for(guessed)
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .allow(peer, now)
+        {
             self.drop_one(peer);
             return;
         }
+        #[cfg(test)]
+        self.hooks.parse_calls.fetch_add(1, Ordering::Relaxed);
         let at = self.clock.now();
         let Some(message) = parse(bytes, at) else {
             return;
         };
         let entry = &message.entry;
         let query = dns_queries::parse(entry.program.as_deref(), &entry.message).is_some();
-        let limiter = if query { &self.queries } else { &self.limiter };
-        let allowed = limiter
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .allow(peer, now);
+        if query != guessed
+            && !self
+                .limiter_for(query)
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .allow(peer, now)
+        {
+            self.drop_one(peer);
+            return;
+        }
         // The query log leaves the other half of the queue to everything else.
         let room = !query || self.tx.capacity() > self.tx.max_capacity() / 2;
-        let sent = allowed
-            && room
+        let sent = room
             && self
                 .tx
                 .try_send(Received::Message {
@@ -229,20 +281,6 @@ impl Shared {
         }
     }
 
-    /// Whether `peer` has a token in either of its buckets, without spending one.
-    fn may_send(&self, peer: IpAddr, now: Instant) -> bool {
-        for limiter in [&self.limiter, &self.queries] {
-            if limiter
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .has_token(peer, now)
-            {
-                return true;
-            }
-        }
-        false
-    }
-
     fn drop_one(&self, peer: IpAddr) {
         let total = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
         let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
@@ -252,6 +290,36 @@ impl Shared {
             warn!(%peer, total, "syslog messages dropped: a sender over its rate, or too many to store");
         }
     }
+}
+
+/// Markers of dnsmasq's query-log lines, after the program name.
+const QUERY_MARKERS: [&[u8]; 12] = [
+    b"query[",
+    b"dnssec-query[",
+    b"dnssec-retry[",
+    b"forwarded ",
+    b"cached ",
+    b"cached-stale ",
+    b"config ",
+    b"DHCP ",
+    b"reply ",
+    b"validation ",
+    b"ipset ",
+    b"nftset ",
+];
+
+/// A cheap pre-parse guess at whether a raw syslog message is one of dnsmasq's query-log
+/// lines. It is conservative only in that a false guess still goes through the real check
+/// after parsing; it never lets a sender consume the wrong budget forever: a guessed class
+/// spends its token before parsing, and a different real class spends its token too.
+fn looks_like_query(bytes: &[u8]) -> bool {
+    let Some(at) = bytes.windows(7).position(|window| window == b"dnsmasq") else {
+        return false;
+    };
+    let rest = &bytes[at + 7..];
+    QUERY_MARKERS
+        .iter()
+        .any(|marker| rest.windows(marker.len()).any(|window| window == *marker))
 }
 
 async fn udp(socket: UdpSocket, shared: Arc<Shared>, mut stopped: watch::Receiver<bool>) {
@@ -267,6 +335,24 @@ async fn udp(socket: UdpSocket, shared: Arc<Shared>, mut stopped: watch::Receive
     }
 }
 
+/// Decrements a peer's open connection count when its task ends, panics, or is aborted.
+struct PeerSlot {
+    peer: IpAddr,
+    per_peer: Arc<Mutex<HashMap<IpAddr, usize>>>,
+}
+
+impl Drop for PeerSlot {
+    fn drop(&mut self) {
+        let mut per_peer = self.per_peer.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = per_peer.get_mut(&self.peer) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                per_peer.remove(&self.peer);
+            }
+        }
+    }
+}
+
 async fn tcp(
     listener: TcpListener,
     slots: Arc<Semaphore>,
@@ -275,29 +361,38 @@ async fn tcp(
     mut stopped: watch::Receiver<bool>,
 ) {
     let mut connections = tokio::task::JoinSet::new();
-    let mut per_peer: HashMap<IpAddr, usize> = HashMap::new();
+    let per_peer = Arc::new(Mutex::new(HashMap::new()));
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((stream, from)) => {
                     let peer = from.ip().to_canonical();
-                    let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+                    let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
                         debug!(%from, "syslog TCP connection refused: too many");
                         continue;
                     };
-                    let count = per_peer.entry(peer).or_default();
-                    if *count >= max_per_peer {
-                        debug!(%from, "syslog TCP connection refused: too many from this sender");
-                        continue;
+                    {
+                        let mut counts = per_peer
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        let count = counts.entry(peer).or_default();
+                        if *count >= max_per_peer {
+                            debug!(%from, "syslog TCP connection refused: too many from this sender");
+                            continue;
+                        }
+                        *count += 1;
                     }
-                    *count += 1;
+                    let slot = PeerSlot {
+                        peer,
+                        per_peer: Arc::clone(&per_peer),
+                    };
                     let connection_id = shared.next_connection.fetch_add(1, Ordering::Relaxed);
                     let shared = Arc::clone(&shared);
                     let stopped = stopped.clone();
                     connections.spawn(async move {
+                        let _permit = permit;
+                        let _slot = slot;
                         connection(stream, peer, connection_id, &shared, stopped).await;
-                        drop(slot);
-                        peer
                     });
                 }
                 Err(err) => {
@@ -307,16 +402,8 @@ async fn tcp(
                 }
             },
             joined = connections.join_next(), if !connections.is_empty() => match joined {
-                Some(Ok(peer)) => {
-                    if let Some(count) = per_peer.get_mut(&peer) {
-                        *count = count.saturating_sub(1);
-                        if *count == 0 {
-                            per_peer.remove(&peer);
-                        }
-                    }
-                }
+                Some(Ok(())) | None => {}
                 Some(Err(err)) => debug!(%err, "a syslog TCP connection task failed"),
-                None => {}
             },
             _ = stopped.changed() => break,
         }
@@ -331,6 +418,11 @@ async fn connection(
     shared: &Shared,
     mut stopped: watch::Receiver<bool>,
 ) {
+    #[cfg(test)]
+    if shared.hooks.panic_next.swap(false, Ordering::SeqCst) {
+        shared.hooks.panics.fetch_add(1, Ordering::SeqCst);
+        panic!("test: a syslog connection task panics");
+    }
     let mut framer = Framer::new();
     let mut buf = vec![0; 16 * 1024];
     loop {
@@ -384,11 +476,13 @@ impl Limiter {
         }
     }
 
+    #[cfg(test)]
     fn tokens(&self, tokens: f64, at: Instant, now: Instant) -> f64 {
         (tokens + now.saturating_duration_since(at).as_secs_f64() * self.rate).min(self.burst)
     }
 
     /// Whether `peer` has a token now, without spending one.
+    #[cfg(test)]
     fn has_token(&self, peer: IpAddr, now: Instant) -> bool {
         match self.buckets.get(&peer) {
             Some(bucket) => self.tokens(bucket.tokens, bucket.at, now) >= 1.0,
@@ -767,6 +861,153 @@ mod tests {
             panic!("closed: {closed:?}");
         };
         assert_eq!(Some(closed_id), connection);
+        receiver.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_single_class_flood_is_rejected_before_parsing_and_leaves_the_other_class() {
+        let config = ReceiverConfig {
+            rate: 1,
+            burst: 2,
+            query_rate: 1,
+            query_burst: 2,
+            queue: 32,
+            ..config()
+        };
+        let (receiver, mut rx) = Receiver::bind(
+            &config,
+            Arc::new(ManualClock::new(Timestamp::from_unix_ms(0))),
+        )
+        .await
+        .unwrap();
+        let mut stream = TcpStream::connect(receiver.tcp_addr().unwrap())
+            .await
+            .unwrap();
+        let mut flood = String::new();
+        for n in 0..10 {
+            writeln!(flood, "<13>a: flood {n}").unwrap();
+        }
+        for serial in 1..=5 {
+            writeln!(
+                flood,
+                "<30>dnsmasq[9]: {serial} 10.0.0.2/1 query[A] q{serial}.example from 10.0.0.2"
+            )
+            .unwrap();
+        }
+        stream.write_all(flood.as_bytes()).await.unwrap();
+        // Two normal messages and two queries fit their own bursts; the rest of the normal
+        // flood and queries are dropped before parsing.
+        let mut delivered = Vec::new();
+        for _ in 0..4 {
+            let Received::Message { message, .. } = next(&mut rx).await else {
+                panic!("a message");
+            };
+            delivered.push(message.entry.message);
+        }
+        assert_eq!(
+            delivered,
+            [
+                "flood 0".to_owned(),
+                "flood 1".to_owned(),
+                "1 10.0.0.2/1 query[A] q1.example from 10.0.0.2".to_owned(),
+                "2 10.0.0.2/1 query[A] q2.example from 10.0.0.2".to_owned(),
+            ]
+        );
+        // Wait for the flood to finish dropping; parsing ran only for the four allowed ones.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while receiver.dropped() < 11 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            receiver.parse_calls(),
+            4,
+            "the parser was not called for rejected messages"
+        );
+        receiver.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_query_flood_does_not_spend_the_normal_messages_budget() {
+        let config = ReceiverConfig {
+            rate: 10,
+            burst: 10,
+            query_rate: 1,
+            query_burst: 1,
+            queue: 32,
+            ..config()
+        };
+        let (receiver, mut rx) = Receiver::bind(
+            &config,
+            Arc::new(ManualClock::new(Timestamp::from_unix_ms(0))),
+        )
+        .await
+        .unwrap();
+        let mut stream = TcpStream::connect(receiver.tcp_addr().unwrap())
+            .await
+            .unwrap();
+        let mut flood = String::new();
+        for serial in 1..=10 {
+            writeln!(
+                flood,
+                "<30>dnsmasq[9]: {serial} 10.0.0.2/1 query[A] q{serial}.example from 10.0.0.2"
+            )
+            .unwrap();
+        }
+        flood.push_str("<30>netifd: Interface 'wan' is now up\n");
+        stream.write_all(flood.as_bytes()).await.unwrap();
+        let mut messages = Vec::new();
+        for _ in 0..2 {
+            let Received::Message { message, .. } = next(&mut rx).await else {
+                panic!("a message");
+            };
+            messages.push(message.entry.message);
+        }
+        assert_eq!(
+            messages,
+            [
+                "1 10.0.0.2/1 query[A] q1.example from 10.0.0.2",
+                "Interface 'wan' is now up"
+            ]
+        );
+        assert_eq!(receiver.parse_calls(), 2);
+        receiver.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_panicking_connection_task_releases_its_peer_slot() {
+        let config = ReceiverConfig {
+            max_connections_per_peer: 1,
+            ..config()
+        };
+        let (receiver, mut rx) = Receiver::bind(
+            &config,
+            Arc::new(ManualClock::new(Timestamp::from_unix_ms(0))),
+        )
+        .await
+        .unwrap();
+        receiver.panic_next_connection();
+        let first = TcpStream::connect(receiver.tcp_addr().unwrap())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while receiver.panic_count() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(first);
+        let mut second = TcpStream::connect(receiver.tcp_addr().unwrap())
+            .await
+            .unwrap();
+        second.write_all(b"<13>a: after panic\n").await.unwrap();
+        let Received::Message { message, .. } = next(&mut rx).await else {
+            panic!("the peer may connect again");
+        };
+        assert_eq!(message.entry.message, "after panic");
         receiver.stop().await;
     }
 }

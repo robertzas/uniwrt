@@ -67,6 +67,10 @@ pub(crate) struct FakeNode {
     pub(crate) collect_hook: Mutex<Option<CollectHook>>,
     /// Answers commands before the rest (the WAN test's `ping` and `wget`).
     pub(crate) exec_hook: Mutex<Option<ExecHook>>,
+    /// Drops the connection instead of replying after executing this tool command, once.
+    pub(crate) drop_after: Mutex<Option<&'static str>>,
+    /// Delays this tool command's reply.
+    pub(crate) delay_command: Mutex<Option<(&'static str, Duration)>>,
     /// The address the controller's host takes when the node's ports bounce (and loses when a
     /// rollback bounces them again); `None` for a host that keeps its address.
     pub(crate) renews_to: Mutex<Option<&'static str>>,
@@ -95,6 +99,8 @@ impl FakeNode {
             delay_collect: Mutex::default(),
             collect_hook: Mutex::default(),
             exec_hook: Mutex::default(),
+            drop_after: Mutex::default(),
+            delay_command: Mutex::default(),
             renews_to: Mutex::default(),
             mtu: Mutex::new(1532),
             radios: Mutex::default(),
@@ -231,7 +237,7 @@ impl Dial for FleetDial {
                     pinned: host_key.clone(),
                 });
             }
-            Ok(Box::new(FakeRemote(Arc::clone(node))) as Box<dyn Remote>)
+            Ok(Box::new(FakeRemote(Arc::clone(node), AtomicBool::new(false))) as Box<dyn Remote>)
         })
     }
 }
@@ -243,11 +249,42 @@ fn refused(target: &Target) -> Error {
     }
 }
 
-struct FakeRemote(Arc<FakeNode>);
+struct FakeRemote(Arc<FakeNode>, AtomicBool);
 
 impl Remote for FakeRemote {
     fn exec(&self, request: ExecRequest) -> BoxFuture<'_, Result<ExecOutput>> {
-        Box::pin(async move { self.0.run(&request) })
+        Box::pin(async move {
+            if self.1.load(Ordering::SeqCst) {
+                return Err(Error::Disconnected {
+                    what: "exec".to_owned(),
+                });
+            }
+            let command = (request.argv.len() >= 2 && request.argv[0] == TOOL)
+                .then(|| request.argv[1].as_str());
+            let delay = {
+                let delay = self.0.delay_command.lock().unwrap();
+                delay
+                    .as_ref()
+                    .filter(|(name, _)| command == Some(*name))
+                    .map(|(_, delay)| *delay)
+            };
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            let drop = {
+                let drop = self.0.drop_after.lock().unwrap();
+                drop.is_some_and(|name| command == Some(name))
+            };
+            let result = self.0.run(&request);
+            if drop && result.is_ok() {
+                *self.0.drop_after.lock().unwrap() = None;
+                self.1.store(true, Ordering::SeqCst);
+                return Err(Error::Disconnected {
+                    what: "exec".to_owned(),
+                });
+            }
+            result
+        })
     }
 
     fn collect<'a>(&'a self, _sets: &'a [Set]) -> BoxFuture<'a, Result<Collected>> {

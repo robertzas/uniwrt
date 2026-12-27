@@ -755,3 +755,17 @@ async fn concurrent_adds_and_removes_leave_a_consistent_engine() {
         fleet.engine.link(NODE).is_some()
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_coalesced_reconnect_with_the_same_hello_starts_a_new_session() {
+    let fleet = Fleet::new();
+    let mut script = fleet.node(NODE, true).await;
+    set_up(&mut script).await;
+    // The link went down and back up between two looks, with the same agent and hello but a new
+    // session start.
+    script.set_state(LinkState::Up {
+        since: NOW.saturating_add(Duration::from_secs(5)),
+        agent: AgentState::Running(hello(true)),
+    });
+    set_up(&mut script).await;
+}

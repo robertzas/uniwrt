@@ -17,7 +17,6 @@ use uniwrt_firmware::{CONTROLLER_REPO, ControllerRelease, GitHub, Releases, Vers
 use uniwrt_jobs::Jobs;
 use uniwrt_model::{
     controller::{SOAK_S, WINDOW_MIN},
-    job::JobState,
     site::tz,
 };
 use uniwrt_store::{RevisionRepo as _, Store};
@@ -38,7 +37,6 @@ struct Ctx {
     updater: Updater,
     github: GitHub,
     store: Store,
-    jobs: Jobs,
     clock: Arc<dyn Clock>,
 }
 
@@ -47,7 +45,7 @@ impl AutoUpdate {
         updater: Updater,
         github: GitHub,
         store: &Store,
-        jobs: &Jobs,
+        _jobs: &Jobs,
         clock: &Arc<dyn Clock>,
         health: &HealthState,
     ) -> Self {
@@ -55,7 +53,6 @@ impl AutoUpdate {
             updater,
             github,
             store: store.clone(),
-            jobs: jobs.clone(),
             clock: Arc::clone(clock),
         });
         let task_health = health.clone();
@@ -132,10 +129,18 @@ impl Ctx {
     }
 
     async fn job_running(&self) -> bool {
-        self.jobs
-            .jobs(20)
-            .await
-            .is_ok_and(|jobs| jobs.iter().any(|job| job.state == JobState::Running))
+        job_running(&self.store).await
+    }
+}
+
+/// Whether any job is still running, failing closed when the store cannot be read.
+pub(crate) async fn job_running(store: &Store) -> bool {
+    match store.any_job_running().await {
+        Ok(running) => running,
+        Err(err) => {
+            warn!(%err, "cannot check for a running job; waiting as if one runs");
+            true
+        }
     }
 }
 
@@ -388,6 +393,23 @@ mod tests {
         assert_eq!(
             daily_window_in("bad", at("2026-03-29T02:30:00Z"), 150, 60),
             Some(local_day_in("bad", at("2026-03-29T02:30:00Z")))
+        );
+    }
+
+    #[tokio::test]
+    async fn job_running_fails_closed_and_finds_old_running_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = std::sync::Arc::new(uniwrt_core::ManualClock::new(Timestamp::from_unix_secs(
+            1_800_000_000,
+        )));
+        let store = Store::open(dir.path().join("test.db"), clock)
+            .await
+            .unwrap();
+        assert!(!job_running(&store).await);
+        store.close().await;
+        assert!(
+            job_running(&store).await,
+            "a store error must be treated as a running job"
         );
     }
 

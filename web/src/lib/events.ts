@@ -168,6 +168,12 @@ export function describeEvent(event: EventRecord, names: Names): Described {
     }
     case "scheduled_reboot_missed":
       return withDetail(titles.scheduledRebootMissed(node), d.rebootMissed[what.why]);
+    case "scheduled_backup_missed": {
+      const parts: string[] = [];
+      if (what.offline > 0) parts.push(d.backupOffline(what.offline));
+      if (what.failed) parts.push(d.backupFailed);
+      return withDetail(titles.scheduledBackupMissed, parts.join(" · "));
+    }
     case "led_schedule_failed":
       return withDetail(titles.ledScheduleFailed(node), what.error);
     case "led_schedule_ok":
@@ -187,15 +193,9 @@ export function describeEvent(event: EventRecord, names: Names): Described {
         d.flash(formatBytes(what.available_bytes), formatBytes(what.total_bytes)),
       );
     case "storage_low":
-      return withDetail(
-        titles.storageLow,
-        d.storage(formatBytes(what.available_bytes), formatBytes(what.total_bytes)),
-      );
+      return withDetail(titles.storageLow, d.storage(what.free_percent));
     case "storage_ok":
-      return withDetail(
-        titles.storageOk,
-        d.storage(formatBytes(what.available_bytes), formatBytes(what.total_bytes)),
-      );
+      return withDetail(titles.storageOk, d.storage(what.free_percent));
     case "controller_backup_failed":
       return { title: titles.controllerBackupFailed };
     case "controller_backup_stale":

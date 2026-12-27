@@ -5,7 +5,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -587,4 +590,79 @@ async fn an_upgrade_interrupted_by_a_restart_halts_the_rollout_on_its_node() {
         halted.error.as_deref(),
         Some("OpenWrt's upgrade failed: The controller stopped while the job ran")
     );
+}
+
+/// The lab's image source, panicking on the first upgrade request to inject a driver panic.
+struct PanicOnceImages {
+    inner: Arc<Images>,
+    panicked: AtomicBool,
+}
+
+impl RolloutImages for PanicOnceImages {
+    fn ahead<'a>(
+        &'a self,
+        node: NodeId,
+        choice: &'a UpgradeChoice,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.inner.ahead(node, choice)
+    }
+
+    fn request<'a>(
+        &'a self,
+        node: NodeId,
+        choice: &'a UpgradeChoice,
+    ) -> BoxFuture<'a, Result<UpgradeRequest, String>> {
+        if !self.panicked.swap(true, Ordering::SeqCst) {
+            return Box::pin(async { panic!("injected rollout driver panic") });
+        }
+        self.inner.request(node, choice)
+    }
+}
+
+#[tokio::test]
+async fn a_panicking_rollout_driver_restarts_and_finishes() {
+    let lab = lab(NodeRole::Gateway, 0).await;
+    lab.rollouts.stop();
+    let images = Arc::new(PanicOnceImages {
+        inner: Arc::clone(&lab.images),
+        panicked: AtomicBool::new(false),
+    });
+    let rollouts = Rollouts::new(
+        lab.setup.jobs.clone(),
+        RolloutTiming {
+            retry: Duration::from_millis(20),
+            look: Duration::from_millis(20),
+        },
+    );
+    rollouts.start(images);
+    let rollout = rollouts
+        .create(
+            RolloutRequest {
+                nodes: vec![(lab.nodes[0], asu())],
+                canary: None,
+                window: None,
+                facts: BTreeMap::new(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        lab.images.asked.lock().unwrap().clone(),
+        Vec::<NodeId>::new(),
+        "the first request panicked before asking the inner source"
+    );
+    let done = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let now = rollouts.get(rollout.id).await.unwrap().unwrap();
+            if now.state == RolloutState::Done {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the restarted driver finishes the rollout");
+    assert_eq!(done.nodes[0].state, RolloutNodeState::Upgraded);
+    rollouts.stop();
 }

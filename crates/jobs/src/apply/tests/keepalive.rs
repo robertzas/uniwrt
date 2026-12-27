@@ -15,8 +15,9 @@ use uniwrt_model::{
     node::NodeRole,
 };
 use uniwrt_node::txn::TOOL;
+use uniwrt_store::ApplyRepo as _;
 
-use super::fleet::{Fleet, fleet_with_timing, output};
+use super::fleet::{Fault, Fleet, fleet_with_timing, output};
 use crate::ApplyTiming;
 
 const GW: (NodeRole, &str) = (NodeRole::Gateway, "192.168.1.1");
@@ -148,4 +149,101 @@ async fn a_keepalive_extend_that_cannot_be_retried_fails_the_check() {
         .find(|node| node.node == fleet.nodes[0].0.id)
         .unwrap();
     assert_eq!(gateway.state, JobNodeState::RolledBack);
+}
+
+/// A confirm whose reply is lost after the node recorded it: the apply logs in again, sees the
+/// node's status confirmed and retries the idempotent confirm instead of rolling it back.
+#[tokio::test]
+async fn a_lost_confirm_reply_reconnects_and_confirms() {
+    let fleet = fleet_with_timing(&[GW, AP], timing()).await;
+    *fleet.fake(0).drop_after.lock().unwrap() = Some("confirm");
+    let job = fleet.apply().await;
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    assert!(
+        job.nodes
+            .iter()
+            .all(|node| node.state == JobNodeState::Confirmed),
+        "{:?}",
+        job.nodes
+    );
+    assert_eq!(fleet.store.applied_revisions().await.unwrap().len(), 2);
+    // The tool ran confirm on the gateway, its reply was lost, then after reconnecting status
+    // and an idempotent confirm ran again.
+    let confirms = fleet
+        .journal()
+        .into_iter()
+        .filter(|line| line.ends_with(" confirm"))
+        .count();
+    assert!(confirms >= 3, "{:?}", fleet.journal());
+}
+
+/// A confirm failure after another node confirmed leaves the apply partial; its rollback
+/// command loses its reply too, so the cleanup logs in again and retries the rollback.
+#[tokio::test]
+async fn a_partial_apply_reconnects_before_retrying_its_rollback() {
+    let fleet = fleet_with_timing(&[GW, AP], timing()).await;
+    *fleet.fake(0).fault.lock().unwrap() = Some(Fault::Late);
+    *fleet.fake(0).drop_after.lock().unwrap() = Some("rollback");
+    let job = fleet.apply().await;
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(
+        job.error.as_ref().unwrap().code,
+        JobErrorCode::PartialApply,
+        "{:?}",
+        job.error
+    );
+    let ap = job.nodes.iter().find(|node| node.name == "ap-1").unwrap();
+    assert_eq!(ap.state, JobNodeState::Confirmed, "{:?}", job.nodes);
+    let rollbacks = fleet
+        .journal()
+        .into_iter()
+        .filter(|line| line.contains("192.168.1.1 rollback"))
+        .count();
+    assert!(rollbacks >= 2, "{:?}", fleet.journal());
+}
+
+/// After the gateway's apply reply is lost, the AP's slow apply leaves the gateway's dead-man
+/// timer due: keepalive logs in again and extends it instead of silently failing on no login.
+#[tokio::test(start_paused = true)]
+async fn a_lost_apply_reply_keepalive_reconnects_and_extends() {
+    let fleet = fleet_with_timing(&[GW, AP], timing()).await;
+    *fleet.fake(0).drop_after.lock().unwrap() = Some("apply");
+    *fleet.fake(1).delay_command.lock().unwrap() = Some(("apply", Duration::from_secs(16)));
+    let revision = fleet.head().await.meta.id;
+    let mut updates = fleet.jobs.subscribe();
+    let started = fleet.jobs.apply(revision, None).await.unwrap();
+    let mut found = None;
+    for iteration in 0u32.. {
+        while let Ok(job) = updates.try_recv() {
+            if job.id == started.id && job.state != JobState::Running {
+                found = Some((*job).clone());
+            }
+        }
+        if let Some(job) = found.take() {
+            found = Some(job);
+            break;
+        }
+        assert!(iteration < 1000, "the apply timed out");
+        tokio::time::advance(Duration::from_millis(250)).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+    let job = found.unwrap();
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    assert!(
+        fleet
+            .journal()
+            .iter()
+            .any(|line| line == "192.168.1.1 extend"),
+        "keepalive reconnected and extended the gateway: {:?}",
+        fleet.journal()
+    );
+    assert!(
+        job.nodes
+            .iter()
+            .all(|node| node.state == JobNodeState::Confirmed),
+        "{:?}",
+        job.nodes
+    );
 }
