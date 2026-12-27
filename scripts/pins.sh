@@ -11,6 +11,13 @@ declare -A OPENWRT_IMAGES=(
   [25.12.6]='openwrt/rootfs:x86-64-25.12.6@sha256:14401c04218c2e0da0448f099710ada2460636a92395f353351cc616cf3f67af'
 )
 
+# The kernel each pinned release ships, for sanitizing captures (scripts/wifi-lab.sh).
+# shellcheck disable=SC2034 # used by the scripts that source this manifest
+declare -A OPENWRT_KERNELS=(
+  [24.10.8]=6.6.110
+  [25.12.6]=6.12.58
+)
+
 # apk-tools 3.0.9 (Alpine 3.23), which builds the apk and signs the feed's apk index.
 # shellcheck disable=SC2034 # used by the scripts that source this manifest
 ALPINE_IMAGE='alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2'
@@ -38,3 +45,23 @@ image_release() {
   tag=$(image_tag "$1")
   printf '%s\n' "${tag##*-}"
 }
+
+# The newest pinned release's image, for privileged host helper containers (test-system.sh and
+# wifi-lab.sh). Derive it from the release matrix so bumping a release updates it everywhere.
+# shellcheck disable=SC2034 # used by the scripts that source this manifest
+OPENWRT_HELPER_IMAGE=$(openwrt_image "$(printf '%s\n' "${OPENWRT_RELEASES[@]}" | sort -V | tail -n 1)")
+
+# The 24.10 release's image, carrying the usign that signs the ipk feed (feed.sh).
+openwrt_usign_image() {
+  local release
+  for release in "${OPENWRT_RELEASES[@]}"; do
+    if [[ $release == 24.10.* ]]; then
+      openwrt_image "$release"
+      return 0
+    fi
+  done
+  echo "pins.sh: no 24.10 release in OPENWRT_RELEASES (${OPENWRT_RELEASES[*]})" >&2
+  return 1
+}
+# shellcheck disable=SC2034 # used by the scripts that source this manifest
+OPENWRT_USIGN_IMAGE=$(openwrt_usign_image)

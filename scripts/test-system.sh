@@ -34,7 +34,7 @@ source scripts/pins.sh
 # job per release: keep the `system` job's matrix in .github/workflows/ci.yml in line.
 RELEASES=("${OPENWRT_RELEASES[@]}")
 ROLES=(isp gw ap fac)
-HELPER_IMAGE=$(openwrt_image 25.12.6)
+HELPER_IMAGE=$OPENWRT_HELPER_IMAGE
 ENV_FILE=target/system.env
 
 host_root() {

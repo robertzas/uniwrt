@@ -9,6 +9,7 @@ START=99
 STOP=10
 USE_PROCD=1
 PROG=/usr/bin/uniwrt
+DEFAULT_ENV_FILE=/etc/default/uniwrt
 
 add_tls_name() {
 	tls_names="${tls_names:+$tls_names,}$1"
@@ -18,13 +19,22 @@ start_service() {
 	local enabled data_dir https_listen http_listen syslog_listen log self_upgrade tls_names=''
 	local log_retention_days log_max_bytes event_retention_days event_max_events
 	local metrics_raw_hours metrics_minute_days metrics_hour_days client_retention_days
-	local backup_dir feeds_budget_bytes
-	# An optional root-owned env file for UNIWRT_* overrides (KEY=value lines); UCI options set
-	# below take precedence over it. Its values are passed to procd explicitly, and the
-	# controller's own defaults fill in anything left unset.
-	if [ -r /etc/default/uniwrt ]; then
+	local backup_dir feeds_budget_bytes name is_set value
+	# An optional root-owned env file for UNIWRT_* overrides (KEY=value lines). Only the
+	# documented runtime variables are forwarded to the controller (see the allowlist below);
+	# UCI options take precedence over the file, and unset variables are omitted so the
+	# controller's own defaults apply.
+	unset UNIWRT_HTTP_LISTEN UNIWRT_HTTPS_LISTEN UNIWRT_TLS_NAMES UNIWRT_TRUSTED_PROXIES \
+		UNIWRT_SYSLOG_LISTEN UNIWRT_IPERF3_LISTEN UNIWRT_ASU_URL UNIWRT_DATA_DIR \
+		UNIWRT_BACKUP_DIR UNIWRT_MASTER_KEY_FILE UNIWRT_MASTER_KEY UNIWRT_SELF_UPGRADE \
+		UNIWRT_LOG UNIWRT_LOG_RETENTION_DAYS UNIWRT_LOG_MAX_BYTES \
+		UNIWRT_EVENT_RETENTION_DAYS UNIWRT_EVENT_MAX_EVENTS UNIWRT_METRICS_RAW_HOURS \
+		UNIWRT_METRICS_MINUTE_DAYS UNIWRT_METRICS_HOUR_DAYS UNIWRT_CLIENT_RETENTION_DAYS \
+		UNIWRT_FEEDS_BUDGET_BYTES UNIWRT_DB_CHECK UNIWRT_DEMO UNIWRT_DEMO_SEED \
+		UNIWRT_DEMO_ACCESS_POINTS UNIWRT_DEMO_CLIENTS UNIWRT_DEMO_FACTORY
+	if [ -r "$DEFAULT_ENV_FILE" ]; then
 		# shellcheck source=/dev/null
-		. /etc/default/uniwrt
+		. "$DEFAULT_ENV_FILE"
 	fi
 	config_load uniwrt
 	config_get_bool enabled main enabled 1
@@ -48,6 +58,8 @@ start_service() {
 	config_list_foreach main tls_name add_tls_name
 	mkdir -p "$data_dir" && chmod 0700 "$data_dir"
 
+	# UCI options take precedence over /etc/default/uniwrt; leave a variable unset when neither
+	# sets it, so the binary's default applies.
 	[ -n "$log_retention_days" ] && UNIWRT_LOG_RETENTION_DAYS="$log_retention_days"
 	[ -n "$log_max_bytes" ] && UNIWRT_LOG_MAX_BYTES="$log_max_bytes"
 	[ -n "$event_retention_days" ] && UNIWRT_EVENT_RETENTION_DAYS="$event_retention_days"
@@ -58,33 +70,29 @@ start_service() {
 	[ -n "$client_retention_days" ] && UNIWRT_CLIENT_RETENTION_DAYS="$client_retention_days"
 	[ -n "$backup_dir" ] && UNIWRT_BACKUP_DIR="$backup_dir"
 	[ -n "$feeds_budget_bytes" ] && UNIWRT_FEEDS_BUDGET_BYTES="$feeds_budget_bytes"
-	: "${UNIWRT_LOG_RETENTION_DAYS:=14}"
-	: "${UNIWRT_LOG_MAX_BYTES:=1GiB}"
-	: "${UNIWRT_EVENT_RETENTION_DAYS:=60}"
-	: "${UNIWRT_EVENT_MAX_EVENTS:=200000}"
-	: "${UNIWRT_METRICS_RAW_HOURS:=48}"
-	: "${UNIWRT_METRICS_MINUTE_DAYS:=14}"
-	: "${UNIWRT_METRICS_HOUR_DAYS:=400}"
-	: "${UNIWRT_CLIENT_RETENTION_DAYS:=30}"
+	UNIWRT_SELF_UPGRADE=$self_upgrade
 
+	# Explicit allowlist: the documented runtime UNIWRT_* variables. Every variable that is set
+	# is passed to procd; unset ones are omitted.
+	set --
+	for name in UNIWRT_HTTP_LISTEN UNIWRT_HTTPS_LISTEN UNIWRT_TLS_NAMES \
+		UNIWRT_TRUSTED_PROXIES UNIWRT_SYSLOG_LISTEN UNIWRT_IPERF3_LISTEN UNIWRT_ASU_URL \
+		UNIWRT_DATA_DIR UNIWRT_BACKUP_DIR UNIWRT_MASTER_KEY_FILE UNIWRT_MASTER_KEY \
+		UNIWRT_SELF_UPGRADE UNIWRT_LOG UNIWRT_LOG_RETENTION_DAYS UNIWRT_LOG_MAX_BYTES \
+		UNIWRT_EVENT_RETENTION_DAYS UNIWRT_EVENT_MAX_EVENTS UNIWRT_METRICS_RAW_HOURS \
+		UNIWRT_METRICS_MINUTE_DAYS UNIWRT_METRICS_HOUR_DAYS UNIWRT_CLIENT_RETENTION_DAYS \
+		UNIWRT_FEEDS_BUDGET_BYTES UNIWRT_DB_CHECK UNIWRT_DEMO UNIWRT_DEMO_SEED \
+		UNIWRT_DEMO_ACCESS_POINTS UNIWRT_DEMO_CLIENTS UNIWRT_DEMO_FACTORY; do
+		eval "is_set=\${$name+x}"
+		[ -n "$is_set" ] || continue
+		eval "value=\${$name}"
+		set -- "$@" "$name=$value"
+	done
 	procd_open_instance
 	procd_set_param command "$PROG" serve --data-dir "$data_dir" \
 		--https-listen "$https_listen" --http-listen "$http_listen" \
 		--syslog-listen "$syslog_listen" --log "$log"
 	[ -n "$tls_names" ] && procd_append_param command --tls-names "$tls_names"
-	set -- \
-		"UNIWRT_SELF_UPGRADE=$self_upgrade" \
-		"UNIWRT_LOG_RETENTION_DAYS=$UNIWRT_LOG_RETENTION_DAYS" \
-		"UNIWRT_LOG_MAX_BYTES=$UNIWRT_LOG_MAX_BYTES" \
-		"UNIWRT_EVENT_RETENTION_DAYS=$UNIWRT_EVENT_RETENTION_DAYS" \
-		"UNIWRT_EVENT_MAX_EVENTS=$UNIWRT_EVENT_MAX_EVENTS" \
-		"UNIWRT_METRICS_RAW_HOURS=$UNIWRT_METRICS_RAW_HOURS" \
-		"UNIWRT_METRICS_MINUTE_DAYS=$UNIWRT_METRICS_MINUTE_DAYS" \
-		"UNIWRT_METRICS_HOUR_DAYS=$UNIWRT_METRICS_HOUR_DAYS" \
-		"UNIWRT_CLIENT_RETENTION_DAYS=$UNIWRT_CLIENT_RETENTION_DAYS"
-	[ -n "${UNIWRT_BACKUP_DIR:-}" ] && set -- "$@" "UNIWRT_BACKUP_DIR=$UNIWRT_BACKUP_DIR"
-	[ -n "${UNIWRT_FEEDS_BUDGET_BYTES:-}" ] && set -- "$@" "UNIWRT_FEEDS_BUDGET_BYTES=$UNIWRT_FEEDS_BUDGET_BYTES"
-	[ -n "${UNIWRT_MASTER_KEY_FILE:-}" ] && set -- "$@" "UNIWRT_MASTER_KEY_FILE=$UNIWRT_MASTER_KEY_FILE"
 	procd_set_param env "$@"
 	# Respawned forever, 5 s apart; a stop gets 15 s (the controller drains requests for 5).
 	procd_set_param respawn 3600 5 0

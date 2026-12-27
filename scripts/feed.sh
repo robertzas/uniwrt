@@ -28,7 +28,7 @@ ROOT=$PWD
 cd "$caller"
 
 # usign (OpenWrt 24.10's), pinned by digest in scripts/pins.sh.
-OPENWRT=$(openwrt_image 24.10.8)
+OPENWRT=$OPENWRT_USIGN_IMAGE
 REPO=robertzas/uniwrt
 FAMILIES=(aarch64 armv7 x86_64)
 

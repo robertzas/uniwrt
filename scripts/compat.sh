@@ -7,13 +7,22 @@
 #   scripts/compat.sh versions          the releases to check against, one tag per line
 #   scripts/compat.sh run BIN [TAG...]  checks x86_64 binary BIN against them (default: versions)
 #
-# The releases: the newest `vX.Y.Z` tag before HEAD and, from 1.0, the first release of its major
-# (`vX.0.0`): every X.y.z upgrades in place from both. The older binaries come from the GitHub
-# releases (`gh release download`, checked against their SHA256SUMS). COMPAT_OUT keeps each
-# release's output and logs (default: a temporary directory, removed unless a check fails).
+# The releases: the newest `vX.Y.Z` tag before HEAD that has a published GitHub release and, from
+# 1.0, the first release of its major (`vX.0.0`): every X.y.z upgrades in place from both. Tags
+# without a published release (for example one left behind when a release run failed) are skipped,
+# so they cannot poison the selection. The older binaries come from the GitHub releases
+# (`gh release download`, checked against their SHA256SUMS). COMPAT_OUT keeps each release's
+# output and logs (default: a temporary directory, removed unless a check fails).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=robertzas/uniwrt
+
+# TAG: true when the tag has a published (not draft) GitHub release.
+release_published() {
+  local tag=$1 json
+  json=$(gh release view "$tag" --repo "$repo" --json isDraft 2>/dev/null) || return 1
+  jq -e '.isDraft == false' >/dev/null <<<"$json" 2>/dev/null
+}
 
 # FILE: checks the release asset's provenance attestation from this repository's CI on main.
 # Returns 0 when verified, 2 when no attestation exists for the file (a historical release before
@@ -41,14 +50,22 @@ verify_attestation() {
 }
 
 versions() {
-  local previous major
-  previous=$(git tag --merged HEAD~ --list 'v*' 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
-    sort -V | tail -n 1) || true
+  local previous='' major tag
+  while IFS= read -r tag; do
+    [[ -n $tag ]] || continue
+    if release_published "$tag"; then
+      previous=$tag
+      break
+    fi
+  done < <(git tag --merged HEAD~ --list 'v*' 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
+    sort -Vr)
   [[ -n $previous ]] || return 0
   echo "$previous"
   major=${previous#v}
   major=${major%%.*}
-  if ((major >= 1)) && [[ $previous != "v$major.0.0" ]] && git rev-parse -q --verify "refs/tags/v$major.0.0" >/dev/null; then
+  if ((major >= 1)) && [[ $previous != "v$major.0.0" ]] &&
+    git rev-parse -q --verify "refs/tags/v$major.0.0" >/dev/null &&
+    release_published "v$major.0.0"; then
     echo "v$major.0.0"
   fi
 }

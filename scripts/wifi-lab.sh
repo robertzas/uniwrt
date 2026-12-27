@@ -35,7 +35,7 @@ declare -A RADIOS=([a]="0 1" [b]="2 3" [c]="4 5")
 HWSIM_RADIOS=6
 ENV_FILE=target/wifi-lab.env
 LOADED=target/wifi-lab.loaded
-HELPER_IMAGE=$(openwrt_image 25.12.6)
+HELPER_IMAGE=$OPENWRT_HELPER_IMAGE
 
 # Runs a command as root on the host: in a privileged container that shares the host's network
 # and PID namespaces and chroots into its filesystem.
@@ -189,7 +189,7 @@ boot() {
   done
   echo "the lab did not come up: client c has no addresses, or a's mesh is not up" >&2
   diagnose >&2
-  exit 1
+  return 1
 }
 
 # Whether client c answers transition requests on both uplinks: a's 2g access point serves one,
@@ -234,9 +234,6 @@ down() {
   fi
 }
 
-# The kernel each release ships, for sanitizing: captures must not carry the host's.
-declare -A KERNEL=([25.12.6]=6.12.58 [24.10.8]=6.6.110)
-
 # Installs the working tree's agent, as version "capture".
 install_agent() {
   docker exec "$1" sh -c 'rm -rf /var/run/uniwrt/agent && mkdir -p /var/run/uniwrt/agent'
@@ -245,8 +242,9 @@ install_agent() {
 }
 
 # Runs the working tree's agent on each node and saves its answer to collecting every set,
-# sanitized like the container captures (TESTING.md): the host's model, CPU and kernel, and the
-# client's hostname, which is its container ID.
+# sanitized like the container captures (TESTING.md): the host's model, CPU and kernel (the
+# kernel each release ships is in scripts/pins.sh), and the client's hostname, which is its
+# container ID.
 capture() {
   local role release container
   for role in a b; do
@@ -273,7 +271,7 @@ def dump(v, depth=0):
         items = [pad + json.dumps(k) + ": " + dump(x, depth + 1) for k, x in v.items()]
         return "{\n" + ",\n".join(items) + "\n" + "  " * depth + "}"
     return "[\n" + ",\n".join(pad + dump(x, depth + 1) for x in v) + "\n" + "  " * depth + "]"
-print(dump(clean(json.loads(sys.stdin.read())["ok"])))' "$(uname -r)" "${KERNEL[$release]}" \
+print(dump(clean(json.loads(sys.stdin.read())["ok"])))' "$(uname -r)" "${OPENWRT_KERNELS[$release]}" \
         "$(docker exec "$container" ubus call system board | sed -n 's/.*"model": "\(.*\)",/\1/p')" Container \
         "$(docker exec "$container" ubus call system board | sed -n 's/.*"system": "\(.*\)",/\1/p')" \
         'Intel(R) Core(TM) CPU' \
@@ -323,6 +321,9 @@ capture_events() {
     sed "s/$(docker inspect -f '{{.Config.Hostname}}' uniwrt-wifi-c)/lab-client/g" \
       >"crates/node/fixtures/events/hwsim-a-$release.jsonl"
 }
+
+# Sourced by scripts/wifi-lab.test.sh for its functions.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
 case ${1:-} in
 up) up ;;

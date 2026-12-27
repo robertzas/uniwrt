@@ -65,7 +65,7 @@ step 'arch check' '[0-9]+ crates, [0-9]+ web imports' scripts/arch-check.sh
 if need cargo-deny cargo-deny cargo deny --version; then
   step cargo-deny '' cargo deny check
 fi
-step scripts '' bash -c 'scripts/next-version.test.sh && scripts/image-attestations.test.sh && scripts/arch-check.test.sh && scripts/perf.test.sh && scripts/compat.test.sh && scripts/hw-acceptance.test.sh && scripts/package.test.sh && scripts/feed.test.sh && scripts/pins.test.sh && scripts/sbom.test.sh'
+step scripts '' bash -c 'scripts/next-version.test.sh && scripts/image-attestations.test.sh && scripts/arch-check.test.sh && scripts/perf.test.sh && scripts/compat.test.sh && scripts/hw-acceptance.test.sh && scripts/package.test.sh && scripts/feed.test.sh && scripts/pins.test.sh && scripts/sbom.test.sh && scripts/uci-conformance.test.sh && scripts/wifi-lab.test.sh && scripts/init-script.test.sh'
 if need web bun bun --version; then
   # The last "N passed" is vitest's test count (after its file count). A fresh dist so the JS
   # budget measures this build.
@@ -86,6 +86,11 @@ if need zizmor zizmor zizmor --version; then
 fi
 if need osv-scanner osv-scanner osv-scanner --version; then
   step osv-scanner '' osv-scanner scan source --lockfile web/bun.lock
+fi
+# Syft is required too (docs/FOLLOWUPS.md, security scanners): the SBOM scripts and the release
+# job use the pinned one `just setup` installs.
+if need syft syft syft version; then
+  step syft 'Version:.*' syft version
 fi
 if need shellcheck shellcheck shellcheck --version; then
   step shellcheck '' shellcheck scripts/*.sh scripts/compat/*.sh scripts/hw-acceptance/*.sh \

@@ -7,6 +7,30 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 failures=0
 
+# Stub `gh release view` for version selection: a tag listed in GH_UNPUBLISHED has no release;
+# one in GH_DRAFT has only a draft release; everything else has a published release.
+mkdir -p "$tmp/ghbin"
+cat >"$tmp/ghbin/gh" <<'EOF'
+#!/usr/bin/env bash
+if [[ ${1-} == release && ${2-} == view ]]; then
+  tag=${3-}
+  if [[ -n ${GH_UNPUBLISHED:-} ]] && grep -qxF "$tag" "$GH_UNPUBLISHED" 2>/dev/null; then
+    echo "release not found" >&2
+    exit 1
+  fi
+  if [[ -n ${GH_DRAFT:-} ]] && grep -qxF "$tag" "$GH_DRAFT" 2>/dev/null; then
+    echo '{"isDraft":true}'
+  else
+    echo '{"isDraft":false}'
+  fi
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$tmp/ghbin/gh"
+: >"$tmp/unpublished"
+: >"$tmp/drafts"
+
 repo() {
   rm -rf "$tmp/repo"
   git init -q "$tmp/repo"
@@ -19,7 +43,8 @@ repo() {
 commit() { git commit -q --allow-empty -m "$1"; }
 expect() {
   local got
-  got=$("$script" versions | paste -sd ' ' -)
+  got=$(GH_UNPUBLISHED="$tmp/unpublished" GH_DRAFT="$tmp/drafts" PATH="$tmp/ghbin:$PATH" \
+    "$script" versions | paste -sd ' ' -)
   if [[ $got == "$1" ]]; then
     printf 'ok    %s\n' "$2"
   else
@@ -59,6 +84,34 @@ expect 'v2.0.1 v2.0.0' "the current major's first release, not 1.0.0"
 git checkout -q -b side v1.0.1
 commit 'fix: side'
 expect 'v1.0.1 v1.0.0' 'only tags reachable from HEAD'
+
+# Tags without a published release are skipped: dangling tags and draft releases must not be
+# selected, and a dangling major-first tag isn't added either.
+: >"$tmp/unpublished"
+: >"$tmp/drafts"
+repo
+commit 'chore: start'
+commit 'feat: one'
+git tag v0.1.0 HEAD~
+git tag v0.2.0 HEAD~
+echo v0.2.0 >"$tmp/unpublished"
+expect 'v0.1.0' 'a dangling tag without a published release is skipped'
+: >"$tmp/unpublished"
+echo v0.2.0 >"$tmp/drafts"
+expect 'v0.1.0' 'a draft release is not a published release'
+: >"$tmp/drafts"
+commit 'feat: two'
+git tag v1.0.0
+git tag v1.1.0
+commit 'fix: after'
+echo v1.0.0 >"$tmp/unpublished"
+expect 'v1.1.0' 'a dangling major-first tag is skipped'
+{
+  echo v1.1.0
+  echo v0.2.0
+  echo v0.1.0
+} >>"$tmp/unpublished"
+expect '' 'no published release means nothing to check'
 
 # compat.sh run checks release attestations before writing: the tarball's attestation is
 # mandatory; an old release's unattested SHA256SUMS falls back to the tarball's attestation,

@@ -14,14 +14,18 @@
 # lacks the package (D-166): sysupgrade keeps the controller's files but not its caches, and the
 # package goes back in from the feed over the files restored without it. /opt/uniwrt is a small
 # tmpfs.
-# Usage: scripts/test-package.sh BIN_DIR [image…]   (BIN_DIR holds uniwrt-amd64 and uniwrt-arm64)
+# Usage: scripts/test-package.sh BIN_DIR [image…]
+#   (BIN_DIR holds uniwrt-amd64, uniwrt-arm64 and uniwrt-armv7)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # The pinned OpenWrt images (scripts/pins.sh); a run is reproducible across the test matrix.
 # shellcheck source=scripts/pins.sh
 source scripts/pins.sh
 
-(($# >= 1)) || { echo "usage: scripts/test-package.sh BIN_DIR [image…]" >&2 && exit 2; }
+(($# >= 1)) || {
+  echo "usage: scripts/test-package.sh BIN_DIR [image…] (BIN_DIR holds uniwrt-amd64, uniwrt-arm64 and uniwrt-armv7)" >&2
+  exit 2
+}
 bin_dir=$1
 shift
 images=("$@")
@@ -39,7 +43,9 @@ trap cleanup EXIT
 
 # Two versions of the same binary, for the upgrade, and the feeds: the first version, a tampered
 # copy (its packages swapped after signing for others of that name and version, from a changed
-# binary), then both versions. A feed always holds all three families and both formats.
+# binary), an apk-only tampered copy (so the container's signed-index APK check is exercised
+# without the host IPK check tripping first), then both versions. A feed always holds all three
+# families and both formats.
 scripts/package.sh 0.0.0-dev.1 "$bin_dir" "$pkgs/1" x86_64 aarch64 armv7 >/dev/null
 scripts/package.sh 0.0.0-dev.2 "$bin_dir" "$pkgs/2" x86_64 >/dev/null
 scripts/feed.sh keys "$pkgs/keys" >/dev/null
@@ -53,21 +59,31 @@ cp "$pkgs/2/x86_64/"* "$pkgs/in2/x86_64/"
 scripts/feed.sh build "$pkgs/in1" "$pkgs/feed1" >/dev/null
 scripts/feed.sh build "$pkgs/in2" "$pkgs/feed2" >/dev/null
 cp -R "$pkgs/feed1" "$pkgs/tampered"
+cp -R "$pkgs/feed1" "$pkgs/tampered-apk"
 mkdir "$pkgs/evil-bin"
 cp "$bin_dir/uniwrt-amd64" "$pkgs/evil-bin/" && printf x >>"$pkgs/evil-bin/uniwrt-amd64"
 scripts/package.sh 0.0.0-dev.1 "$pkgs/evil-bin" "$pkgs/evil" x86_64 >/dev/null
 cp "$pkgs/evil/x86_64/uniwrt-0.0.0_git1.apk" "$pkgs/tampered/apk/x86_64/"
 cp "$pkgs/evil/x86_64/uniwrt_0.0.0_git1_all.ipk" "$pkgs/tampered/ipk/x86_64/"
+cp "$pkgs/evil/x86_64/uniwrt-0.0.0_git1.apk" "$pkgs/tampered-apk/apk/x86_64/"
 
-# The feed verifier accepts the signed feeds and refuses the tampered one (its apk package no
-# longer matches the signed index's hash); verify-feed-install installs from a feed with the
-# published key check on both OpenWrt releases.
+# The feed verifier accepts the signed feeds and refuses the tampered ones: the mixed tamper
+# trips the host IPK check; the apk-only tamper passes every host check and reaches the
+# container's signed-index APK verification (package size and content hash), which refuses it.
 scripts/feed.sh verify "$pkgs/feed1" >/dev/null
 scripts/feed.sh verify "$pkgs/feed2" >/dev/null
 if scripts/feed.sh verify "$pkgs/tampered" >/dev/null 2>&1; then
   echo "FAIL: feed.sh verify accepted the tampered feed" >&2
   exit 1
 fi
+if err=$(scripts/feed.sh verify "$pkgs/tampered-apk" 2>&1 >/dev/null); then
+  echo "FAIL: feed.sh verify accepted the apk-only tampered feed" >&2
+  exit 1
+fi
+[[ $err == *"the apk index or its packages are invalid"* ]] || {
+  echo "FAIL: the apk-only tamper didn't reach the container's APK verification: $err" >&2
+  exit 1
+}
 echo "== verify-feed-install.sh on the signed feed"
 scripts/verify-feed-install.sh "$pkgs/feed2"
 
