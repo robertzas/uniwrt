@@ -58,8 +58,9 @@ function overflow(page: Page, scope = "main"): Promise<string[]> {
       found.push(`the page scrolls to ${root.scrollWidth} px`);
     const container = document.querySelector(scope);
     for (const element of container?.querySelectorAll("*") ?? []) {
-      // A tab strip, or a chart too dense to shrink, scrolls sideways on purpose.
-      if (element.closest('[role="tablist"], [data-scrolls-sideways]')) continue;
+      // A tab strip, a chart too dense to shrink, or screen-reader-only content (chart summaries,
+      // status text), which is clipped rather than shown.
+      if (element.closest('[role="tablist"], [data-scrolls-sideways], .sr-only')) continue;
       const box = element.getBoundingClientRect();
       if (box.width === 0 || box.height === 0 || box.right <= width + 1) continue;
       // Name the outermost element only: its children are past the edge with it.
