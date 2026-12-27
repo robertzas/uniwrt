@@ -38,7 +38,7 @@ If someone saves another revision while you review, the page says **Revision N w
 - **Installs first**: packages the new configuration needs that the device lacks. They come from OpenWrt's package feeds (or the controller's mirror, see [Offline packages](updates.md#offline-packages)) before anything else changes. A rollback keeps them installed, with their services off.
 - **Started at boot**: services the apply turns **on** or **off**.
 - A note when the device moves to another address, and when the controller's own network changes address. In that case the gateway keeps the old address beside the new one until the controller's host has an address on the new network, and its LAN ports go down for a few seconds so wired devices ask for a new address.
-- **The *package* package**: one expandable diff per UCI package, with each section **Added**, **Removed**, **Changed** or **Moved**, option by option. Secrets show as **secret**; the device receives the real value.
+- **Per-package diffs**: one expandable diff per UCI package, with each section **Added**, **Removed**, **Changed** or **Moved**, option by option. Secrets show as **secret**; the device receives the real value.
 - **Drift**: a package that was changed on the device by hand. This apply rewrites it (see [Drift](#drift)).
 - **Raw overrides**: UCI sections the site keeps for this device and writes as they are (see [UCI explorer](#uci-explorer)).
 

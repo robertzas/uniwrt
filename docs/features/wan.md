@@ -128,7 +128,7 @@ The test fails (`no_internet`) when IPv4 doesn't reach the internet (steps 1–5
 - **Adding a line** applies the AP's part with the fleet's first transaction (with the install step's USB drivers on the AP for a tether) and the gateway's `wanl<id>` and mwan3 in its WAN round, after it.
 - **Removing a line, or demoting, decommissioning or replacing its AP** takes it out of mwan3 first (the gateway's WAN round), then off the AP (the apply's Lines step; features/lifecycle.md); a demotion or a decommission of an AP that carries a line asks first.
 
-⚠️ To verify on hardware: the AP's own SSIDs keep running on the client's radio while it isn't associated (it is in the hwsim lab).
+⚠️ To verify on hardware: the AP's own SSIDs keep running on the client's radio while it isn't associated (planned for M11.1d's labs).
 
 ## Install step (D-076)
 

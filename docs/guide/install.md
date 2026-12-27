@@ -171,7 +171,7 @@ The key signs the feed's index, and the index holds each package's hash, so the 
 
 The controller starts as soon as it is installed and at every boot. Open `https://<gateway>:8443` and [create the admin account](#create-the-admin-account). Its log is in the system log: `logread -e uniwrt`.
 
-Its settings are in `/etc/config/uniwrt`: the data directory (`/opt/uniwrt`), the listen addresses of the [ports](#ports), the log level, self-upgrade, extra names for its certificate, and UCI options for retention limits, the backup directory and the feed-mirror budget (see [Settings reference](#settings-reference)). After a change, run `uci commit uniwrt && /etc/init.d/uniwrt reload`. Your changes survive an upgrade of the package. The same retention/size overrides (and `UNIWRT_BACKUP_DIR`, `UNIWRT_FEEDS_BUDGET_BYTES` or `UNIWRT_MASTER_KEY_FILE`) can be put in an optional root-owned `/etc/default/uniwrt` (one `NAME=value` per line, kept by sysupgrade); the UCI options take precedence over that file, and after editing the file restart the service (`/etc/init.d/uniwrt restart`).
+Its settings are in `/etc/config/uniwrt`: the data directory (`/opt/uniwrt`), the listen addresses of the [ports](#ports), the log level, self-upgrade, extra names for its certificate, and UCI options for retention limits, the backup directory and the feed-mirror budget (see [Settings reference](#settings-reference)). After a change, run `uci commit uniwrt && /etc/init.d/uniwrt reload`. Your changes survive an upgrade of the package. The same overrides can be put in an optional root-owned `/etc/default/uniwrt` (one `NAME=value` per line, kept by sysupgrade) using the supported `UNIWRT_*` variables from [Settings reference](#settings-reference), such as the retention and size limits, `UNIWRT_BACKUP_DIR`, `UNIWRT_FEEDS_BUDGET_BYTES`, `UNIWRT_MASTER_KEY_FILE`, `UNIWRT_TRUSTED_PROXIES` or `UNIWRT_TLS_NAMES`; options in `/etc/config/uniwrt` take precedence over the same setting, any variable left unset keeps the binary's default, and after editing the file restart the service (`/etc/init.d/uniwrt restart`).
 
 - **Upgrade:** the controller updates itself from the **Updates** page, as anywhere else (see [Updates](updates.md)), or the package manager does: `apk upgrade uniwrt`, or `opkg update && opkg upgrade uniwrt`. The feed holds the last three releases. Whichever is newer runs: a package as new as the release the controller installed replaces it. To leave upgrades to the package manager, set `option self_upgrade 'off'`; a release the controller installed before keeps running until the package catches up.
 - **Room:** a self-update needs about 80 MB free in `/opt/uniwrt` (the download, the new binary and a copy of the database, plus 16 MB to spare). With less, the install stops before it changes anything and says how much is missing: free some room, or point `data_dir` at a USB disk (copy `/opt/uniwrt` there first, with the controller stopped).
@@ -225,7 +225,7 @@ Moving from another controller? Under the form, **Moving a controller? Restore a
 
 On its first start the controller creates its own small certificate authority (the local CA) and uses it to issue its HTTPS certificate. Browsers don't know this CA, so they warn until you trust it on each device you use. Once you do, the warnings are gone for good, and the certificate renews itself.
 
-The CA is limited: it can sign only local names (`localhost`, and names under `lan`, `home.arpa`, `local` and `internal`), private and link-local addresses, and the names configured on the first start. A device that trusts it can't be fooled about any other site, even by someone who stole the CA's key.
+The CA is limited: it can sign only local names (`localhost`, and names under `lan`, `home.arpa`, `local` and `internal`), private and link-local addresses, and the names configured on the first start. A device that trusts it can't be fooled about any other site, even by someone who stole the CA's key. The controller also replaces the CA and certificate if the CA is not currently valid or has too little lifetime left (for example one created before NTP set the clock); the log then says clients must download and trust `/api/v1/tls/ca.crt` again.
 
 ### Download and check the CA
 
@@ -275,7 +275,7 @@ docker run --rm -i -v uniwrt-data:/data -v "$PWD":/in:ro \
   ghcr.io/robertzas/uniwrt:latest restore /in/uniwrt-backup-<time>.tar.gz.age
 ```
 
-A restore keeps what it replaces in `<data dir>/restore/previous` until the next restore.
+A restore keeps what it replaces in `<data dir>/restore/previous` until the next restore; an interrupted restore is completed or safely retried at the next start, and the previous database and key stay until the restored one is in place.
 
 ## Behind a reverse proxy
 
@@ -322,7 +322,7 @@ Every flag of `uniwrt serve` has an environment variable. Lists are comma-separa
 
 `UNIWRT_FEEDS_BUDGET_BYTES` sets the package mirror's cache budget (3 GiB by default; a byte count or a binary suffix such as `512MiB` or `2GiB`). When running the binary or container, `UNIWRT_DB_CHECK` chooses the startup database check (`quick` by default, `full`, or `off`). `UNIWRT_BACKUP_PASSPHRASE` gives `uniwrt restore` its passphrase. `TOKIO_WORKER_THREADS` overrides the number of worker threads (one per core, at most 4).
 
-On a small gateway (such as a 128 MB OpenWrt router), keep less history with, for example:
+On a small controller host (such as a 256 MB OpenWrt gateway, the minimum, or a small server), keep less history with, for example:
 
 ```sh
 UNIWRT_LOG_RETENTION_DAYS=3 UNIWRT_LOG_MAX_BYTES=256MiB \
@@ -331,7 +331,7 @@ UNIWRT_METRICS_RAW_HOURS=24 UNIWRT_METRICS_MINUTE_DAYS=7 UNIWRT_METRICS_HOUR_DAY
 UNIWRT_CLIENT_RETENTION_DAYS=14 ./uniwrt serve --data-dir /opt/uniwrt
 ```
 
-With Docker, pass the same values as `-e NAME=value`. On the OpenWrt gateway package, uncomment the matching options in `/etc/config/uniwrt` (`log_retention_days`, `log_max_bytes`, `event_retention_days`, `event_max_events`, `metrics_raw_hours`, `metrics_minute_days`, `metrics_hour_days`, `client_retention_days`, `backup_dir`, `feeds_budget_bytes`) and run `uci commit uniwrt && /etc/init.d/uniwrt reload`, or put `UNIWRT_*` variables in an optional `/etc/default/uniwrt` (one `NAME=value` per line; UCI options take precedence) and restart the service (`/etc/init.d/uniwrt restart`). For example, with `/etc/default/uniwrt`:
+With Docker, pass the same values as `-e NAME=value`. On the OpenWrt gateway package, uncomment the matching options in `/etc/config/uniwrt` (`log_retention_days`, `log_max_bytes`, `event_retention_days`, `event_max_events`, `metrics_raw_hours`, `metrics_minute_days`, `metrics_hour_days`, `client_retention_days`, `backup_dir`, `feeds_budget_bytes`) and run `uci commit uniwrt && /etc/init.d/uniwrt reload`, or put the matching supported `UNIWRT_*` variables in an optional `/etc/default/uniwrt` (one `NAME=value` per line; UCI options take precedence, and unset variables keep the binary's defaults) and restart the service (`/etc/init.d/uniwrt restart`). For example, with `/etc/default/uniwrt`:
 
 ```sh
 cat >/etc/default/uniwrt <<'EOF'

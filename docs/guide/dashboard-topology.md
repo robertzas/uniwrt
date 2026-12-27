@@ -28,7 +28,6 @@ The progress line reads "3 of 6 done", and the title changes to **You're all set
 To hide the checklist, select the **×** button (**Hide the checklist**). It stays hidden in that browser. To show it again, run **Show the Get started checklist** from the command palette (Ctrl+K, or Cmd+K on a Mac), or select the same button at the top of the help center's [Getting started](getting-started.md) chapter.
 
 - Viewers don't see the checklist.
-- Once hidden, the checklist stays hidden in that browser until you run **Show the Get started checklist** from the command palette or press the same button at the top of the help center's Getting started chapter.
 
 ### Network health
 
@@ -156,7 +155,7 @@ This guide is built into the app, for the version you run, and works offline. It
 
 To get help for a page:
 
-1. Select **Help** (the question mark) in the top bar, or press ?.
+1. Select **Help** (the question mark) in the top bar, or press ? outside a text field or dialog.
 2. The help panel opens at the page's section, beside the page on a wide screen and from the bottom edge on a phone. On a device's page or in Settings it opens at the tab you are on, and it follows you to the next page.
 3. Links in the panel open other sections in the panel; **Back** returns. Select **Open in the help center** to read the section as a full page, or **Close help** (or press Esc) to close the panel.
 
@@ -167,7 +166,7 @@ The help center, at `/help`, lists the **Chapters** on the left and, on a wide s
 | Where | Key | Does |
 |---|---|---|
 | Anywhere | ⌘K or Ctrl+K | Opens or closes the command palette |
-| Anywhere but a text field | ? | Opens or closes help for the page |
+| Anywhere but a text field or dialog | ? | Opens or closes help for the page |
 | Help panel | Esc | Closes the panel |
 | Command palette | ↑ ↓, Home, End | Moves through the results |
 | Command palette | ↵ | Runs the selected entry |
@@ -177,7 +176,7 @@ The help center, at `/help`, lists the **Chapters** on the left and, on a wide s
 | Topology map | Arrow keys | Pans the map |
 | Topology map | Esc | Clears the selection |
 
-The topology keys work while the map has focus: select the map or move to it with Tab. Screen reader and keyboard users can also reach every device, client and link through a hidden list of the map's contents: moving to an entry selects it and opens its details.
+The topology keys work while the map has focus: select the map or move to it with Tab. Every device, client and link is also reachable from **Devices and clients on the map** (the list button in the page header): choosing an entry closes the dialog and selects it, opening its details for keyboard and screen-reader users.
 
 ## Topology
 
@@ -214,6 +213,7 @@ The map fits itself to the screen until you pan or zoom. **Fit to screen** in th
 
 The toolbar's buttons are icons; hover over one for its name.
 
+- **Devices and clients on the map** (the list button beside the view switch): opens a dialog listing every device, client and link; choose one to select it and open its details.
 - **Zoom out**, **Zoom in** and **Fit to screen**.
 - **Unpin all**: shown in the RF / mesh and Clients views while some device is pinned.
 - **Weak spots**: see [Mesh health](#mesh-health).
