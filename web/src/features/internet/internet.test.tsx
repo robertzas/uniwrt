@@ -424,8 +424,12 @@ describe("the WAN monitor", () => {
     const dns = within(table).getByText("ISP DNS · 192.0.2.53").closest("tr") as HTMLElement;
     expect(within(dns).getByText("No answer")).toHaveAttribute("title", "timed out");
 
-    // Picking a row charts it: the stored series of `probe:<key>`.
-    await user.click(cloudflare);
+    // Picking a target by keyboard charts it: the stored series of `probe:<key>`.
+    const pick = within(cloudflare).getByRole("button", { name: /^Cloudflare/ });
+    expect(cloudflare).not.toHaveAttribute("tabindex");
+    expect(pick).toHaveAttribute("aria-pressed", "false");
+    pick.focus();
+    await user.keyboard("{Enter}");
     expect(within(card).getByLabelText("Target")).toHaveValue("cloudflare");
     await waitFor(() =>
       expect(calls.some((c) => c.url.includes("entity=probe%3Acloudflare"))).toBe(true),

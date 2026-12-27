@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Ruler } from "lucide";
-import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { Floor } from "../../api/gen/Floor";
 import type { LengthUnit } from "../../api/gen/LengthUnit";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
@@ -115,7 +115,7 @@ export function FloorEditor(props: {
   };
 
   const tolerance = () => SNAP_PX / zoom();
-  const pick = (point: PlanPoint, event: PointerEvent) => {
+  const pick = (point: PlanPoint, event: { altKey: boolean }) => {
     const mode = props.mode;
     const at = clamp(point);
     if (mode.kind === "walls") {
@@ -218,160 +218,171 @@ export function FloorEditor(props: {
   return (
     <Show when={image()}>
       {(plan) => (
-        <PlanCanvas
-          src={api.floors.imageUrl(props.floor.id, plan().version)}
-          width={plan().width_px}
-          height={plan().height_px}
-          label={t.canvas.plan(props.floor.name)}
-          picking={props.mode.kind !== "idle"}
-          onPick={pick}
-          onHover={(point, event) => {
-            if (props.mode.kind === "walls") {
-              props.walls.move(point && clamp(point), tolerance(), event.altKey);
-            }
-          }}
-          onZoom={setZoom}
-          underlay={props.underlay?.(moving())}
-          overlay={
-            <>
-              <Show when={props.mode.kind === "walls"}>
-                <WallsToolbar
-                  state={props.walls}
-                  length={distance}
-                  onDone={() => props.onMode({ kind: "idle" })}
-                />
-              </Show>
-              <Show when={hint()}>
-                {(text) => (
-                  <p
-                    role="status"
-                    class="absolute top-2 left-2 max-w-[70%] rounded-control border border-edge bg-surface/95 px-3 py-2 text-sm shadow-card"
-                  >
-                    {text()}
-                    <Show when={scaleError()}>
-                      {(error) => <span class="mt-1 block text-crit-text text-xs">{error()}</span>}
-                    </Show>
-                  </p>
-                )}
-              </Show>
-              <Show when={props.mode.kind === "scale" && props.mode.to}>
-                <form
-                  aria-label={t.scale.set}
-                  onSubmit={saveScale}
-                  class="absolute top-2 left-2 flex max-w-[calc(100%-4rem)] flex-wrap items-end gap-2 rounded-control border border-edge bg-surface/95 p-3 shadow-card"
-                >
-                  <div class="flex flex-col gap-1 text-xs">
-                    <label for="scale-length" class="font-medium">
-                      {t.scale.length}
-                    </label>
-                    <input
-                      id="scale-length"
-                      class={[INPUT, "w-28"]}
-                      type="number"
-                      inputmode="decimal"
-                      step="any"
-                      min="0"
-                      value={length()}
-                      onInput={(event) => setLength(event.currentTarget.value)}
-                      autofocus
-                    />
-                  </div>
-                  <div class="flex flex-col gap-1 text-xs">
-                    <label for="scale-unit" class="font-medium">
-                      {t.scale.unit}
-                    </label>
-                    <select
-                      id="scale-unit"
-                      class={[SELECT, "w-20"]}
-                      value={unit()}
-                      onChange={(event) => setUnit(event.currentTarget.value as LengthUnit)}
+        <>
+          <PlanCanvas
+            src={api.floors.imageUrl(props.floor.id, plan().version)}
+            width={plan().width_px}
+            height={plan().height_px}
+            label={t.canvas.plan(props.floor.name)}
+            picking={props.mode.kind !== "idle"}
+            onPick={pick}
+            onHover={(point, event) => {
+              if (props.mode.kind === "walls") {
+                props.walls.move(point && clamp(point), tolerance(), event.altKey);
+              }
+            }}
+            onZoom={setZoom}
+            underlay={props.underlay?.(moving())}
+            overlay={
+              <>
+                <Show when={props.mode.kind === "walls"}>
+                  <WallsToolbar
+                    state={props.walls}
+                    length={distance}
+                    onDone={() => props.onMode({ kind: "idle" })}
+                  />
+                </Show>
+                <Show when={hint()}>
+                  {(text) => (
+                    <p
+                      role="status"
+                      class="absolute top-2 left-2 max-w-[70%] rounded-control border border-edge bg-surface/95 px-3 py-2 text-sm shadow-card"
                     >
-                      <option value="m">m</option>
-                      <option value="ft">ft</option>
-                    </select>
-                  </div>
-                  <Button type="submit" variant="primary" size="sm">
-                    {t.scale.save}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => props.onMode({ kind: "idle" })}
+                      {text()}
+                      <Show when={scaleError()}>
+                        {(error) => (
+                          <span class="mt-1 block text-crit-text text-xs">{error()}</span>
+                        )}
+                      </Show>
+                    </p>
+                  )}
+                </Show>
+                <Show when={props.mode.kind === "scale" && props.mode.to}>
+                  <form
+                    aria-label={t.scale.set}
+                    onSubmit={saveScale}
+                    class="absolute top-2 left-2 flex max-w-[calc(100%-4rem)] flex-wrap items-end gap-2 rounded-control border border-edge bg-surface/95 p-3 shadow-card"
                   >
-                    {t.scale.cancel}
-                  </Button>
-                  <Show when={scaleError()}>
-                    {(error) => <p class="w-full text-crit-text text-xs">{error()}</p>}
-                  </Show>
-                </form>
-              </Show>
-              <Show when={bar()}>
-                {(b) => (
-                  <div
-                    role="img"
-                    aria-label={`${t.scale.bar}: ${b().label}`}
-                    class="pointer-events-none absolute bottom-2 left-2 flex items-center gap-2 rounded-control bg-surface/90 px-2 py-1 text-fg text-xs shadow-card"
-                  >
-                    <Icon icon={Ruler} class="size-3.5 text-fg-muted" />
-                    <svg width={Math.round(b().px)} height="8" aria-hidden="true">
-                      <path
-                        d={`M0.5 0v8M${Math.round(b().px) - 0.5} 0v8M0 4H${Math.round(b().px)}`}
-                        class="stroke-fg"
-                        stroke-width="1.5"
+                    <div class="flex flex-col gap-1 text-xs">
+                      <label for="scale-length" class="font-medium">
+                        {t.scale.length}
+                      </label>
+                      <input
+                        id="scale-length"
+                        class={[INPUT, "w-28"]}
+                        type="number"
+                        inputmode="decimal"
+                        step="any"
+                        min="0"
+                        value={length()}
+                        onInput={(event) => setLength(event.currentTarget.value)}
+                        autofocus
                       />
-                    </svg>
-                    <span class="font-mono tabular-nums">{b().label}</span>
-                  </div>
-                )}
-              </Show>
-            </>
-          }
-        >
-          {(frame) => (
-            <>
-              <WallsLayer
-                frame={frame}
-                walls={props.walls.shown()}
-                state={props.mode.kind === "walls" ? props.walls : undefined}
-                length={distance}
-              />
-              <Show when={props.mode.kind === "scale" && props.mode.from}>
-                {(from) => {
-                  const a = () => frame.project(from());
-                  const b = () => {
-                    const mode = props.mode;
-                    return mode.kind === "scale" && mode.to ? frame.project(mode.to) : a();
-                  };
-                  return (
-                    <g class="pointer-events-none">
-                      <line
-                        x1={a().x}
-                        y1={a().y}
-                        x2={b().x}
-                        y2={b().y}
-                        class="stroke-accent"
-                        stroke-width="2.5"
-                        stroke-dasharray="6 4"
-                      />
-                      <circle cx={a().x} cy={a().y} r="5" class="fill-accent" />
-                      <circle cx={b().x} cy={b().y} r="5" class="fill-accent" />
-                    </g>
-                  );
-                }}
-              </Show>
-              {props.marks?.(frame)}
-              <Markers
-                frame={frame}
-                markers={markers()}
-                editable={props.admin && props.mode.kind === "idle"}
-                onMove={(node, at) => setMoved(node, clamp(at))}
-                onDrop={drop}
-                onNudge={nudge}
-              />
-            </>
-          )}
-        </PlanCanvas>
+                    </div>
+                    <div class="flex flex-col gap-1 text-xs">
+                      <label for="scale-unit" class="font-medium">
+                        {t.scale.unit}
+                      </label>
+                      <select
+                        id="scale-unit"
+                        class={[SELECT, "w-20"]}
+                        value={unit()}
+                        onChange={(event) => setUnit(event.currentTarget.value as LengthUnit)}
+                      >
+                        <option value="m">m</option>
+                        <option value="ft">ft</option>
+                      </select>
+                    </div>
+                    <Button type="submit" variant="primary" size="sm">
+                      {t.scale.save}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => props.onMode({ kind: "idle" })}
+                    >
+                      {t.scale.cancel}
+                    </Button>
+                    <Show when={scaleError()}>
+                      {(error) => <p class="w-full text-crit-text text-xs">{error()}</p>}
+                    </Show>
+                  </form>
+                </Show>
+                <Show when={bar()}>
+                  {(b) => (
+                    <div
+                      role="img"
+                      aria-label={`${t.scale.bar}: ${b().label}`}
+                      class="pointer-events-none absolute bottom-2 left-2 flex items-center gap-2 rounded-control bg-surface/90 px-2 py-1 text-fg text-xs shadow-card"
+                    >
+                      <Icon icon={Ruler} class="size-3.5 text-fg-muted" />
+                      <svg width={Math.round(b().px)} height="8" aria-hidden="true">
+                        <path
+                          d={`M0.5 0v8M${Math.round(b().px) - 0.5} 0v8M0 4H${Math.round(b().px)}`}
+                          class="stroke-fg"
+                          stroke-width="1.5"
+                        />
+                      </svg>
+                      <span class="font-mono tabular-nums">{b().label}</span>
+                    </div>
+                  )}
+                </Show>
+              </>
+            }
+          >
+            {(frame) => (
+              <>
+                <WallsLayer
+                  frame={frame}
+                  walls={props.walls.shown()}
+                  state={props.mode.kind === "walls" ? props.walls : undefined}
+                  length={distance}
+                />
+                <Show when={props.mode.kind === "scale" && props.mode.from}>
+                  {(from) => {
+                    const a = () => frame.project(from());
+                    const b = () => {
+                      const mode = props.mode;
+                      return mode.kind === "scale" && mode.to ? frame.project(mode.to) : a();
+                    };
+                    return (
+                      <g class="pointer-events-none">
+                        <line
+                          x1={a().x}
+                          y1={a().y}
+                          x2={b().x}
+                          y2={b().y}
+                          class="stroke-accent"
+                          stroke-width="2.5"
+                          stroke-dasharray="6 4"
+                        />
+                        <circle cx={a().x} cy={a().y} r="5" class="fill-accent" />
+                        <circle cx={b().x} cy={b().y} r="5" class="fill-accent" />
+                      </g>
+                    );
+                  }}
+                </Show>
+                {props.marks?.(frame)}
+                <Markers
+                  frame={frame}
+                  markers={markers()}
+                  editable={props.admin && props.mode.kind === "idle"}
+                  onMove={(node, at) => setMoved(node, clamp(at))}
+                  onDrop={drop}
+                  onNudge={nudge}
+                />
+              </>
+            )}
+          </PlanCanvas>
+          <ul class="sr-only" aria-label={t.devices.list}>
+            <For each={markers()}>
+              {(marker) => (
+                <li>{`${marker.name}${marker.state ? `, ${t.devices.state[marker.state]}` : ""}`}</li>
+              )}
+            </For>
+          </ul>
+        </>
       )}
     </Show>
   );

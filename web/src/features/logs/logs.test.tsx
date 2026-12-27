@@ -257,6 +257,30 @@ describe("the logs page", () => {
     expect(await screen.findByRole("button", { name: "Saved searches: Switch" })).toBeVisible();
   });
 
+  it("zooms with the histogram keyboard and back out", async () => {
+    const user = userEvent.setup();
+    const { history } = await renderAt("/insights/logs");
+    await screen.findByText("port 3 down");
+    const plot = await screen.findByRole("img", { name: /^Log volume: 3 entries/ });
+    expect(plot).toHaveAttribute("tabindex", "0");
+    plot.focus();
+    await user.keyboard("{Home}{Enter}");
+    await waitFor(() => {
+      const params = new URL(history.get(), "http://test").searchParams;
+      expect(params.get("from")).toBeTruthy();
+      expect(params.get("to")).toBeTruthy();
+    });
+    const zoomed = new URL(history.get(), "http://test").searchParams;
+    expect(Number(zoomed.get("to")) - Number(zoomed.get("from"))).toBe(60_000);
+    plot.focus();
+    await user.keyboard("{Shift>}{Enter}{/Shift}");
+    await waitFor(() => {
+      const params = new URL(history.get(), "http://test").searchParams;
+      expect(params.get("from")).toBeNull();
+      expect(params.get("range")).toBe("1h");
+    });
+  });
+
   it("says what it found nothing for", async () => {
     stored = [];
     const user = userEvent.setup();

@@ -247,6 +247,9 @@ export const terminal = {
   reconnect: "Reconnect",
   disconnect: "Disconnect",
   label: (node: string) => `Terminal on ${node}`,
+  region: (node: string) => `Terminal session on ${node}`,
+  instructions:
+    "The terminal is an interactive shell: type directly to send keys to the device. With a screen reader, new output is announced as it arrives.",
   state: {
     idle: "Not connected",
     loading: "Loading…",

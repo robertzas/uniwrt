@@ -23,13 +23,19 @@ export const floors = {
     zoomOut: "Zoom out",
     fit: "Fit the plan",
     plan: (name: string) => `Plan of ${name}`,
+    group: (plan: string) => `${plan} controls`,
+    keyboard: {
+      pick: "Use the arrow keys to move the point and Enter to pick it. Hold Shift to move faster.",
+      at: (x: number, y: number) => `Point at ${x}% across and ${y}% down.`,
+    },
   },
   scale: {
     set: "Set scale",
     change: "Change scale",
     none: "No scale yet: set one so the plan knows its distances.",
-    pickFrom: "Click one end of something whose length you know (a wall, a door).",
-    pickTo: "Now click its other end.",
+    pickFrom:
+      "Click one end of something whose length you know (a wall, a door), or use the arrow keys and Enter.",
+    pickTo: "Now click its other end, or use the arrow keys and Enter.",
     length: "Its real length",
     unit: "Unit",
     save: "Save scale",
@@ -49,10 +55,17 @@ export const floors = {
     none: "No devices adopted yet.",
     place: "Place",
     takeOff: "Take off",
-    placeHint: (name: string) => `Click the plan where ${name} is. Esc cancels.`,
+    placeHint: (name: string) =>
+      `Click the plan where ${name} is, or use the arrow keys and Enter. Esc cancels.`,
     cancel: "Cancel",
     onFloor: (floor: string) => `On ${floor}`,
     marker: (name: string) => `${name}: drag or use the arrow keys to move`,
+    list: "Devices on this plan",
+    state: {
+      online: "Online",
+      degraded: "Degraded",
+      offline: "Offline",
+    },
     needsPlan: "Upload a plan to place devices on this floor.",
   },
   walls: {

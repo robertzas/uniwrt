@@ -1,6 +1,14 @@
 import "uplot/dist/uPlot.min.css";
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onSettled,
+  Show,
+} from "solid-js";
 import type uPlot from "uplot";
 import { formatDateTime } from "../../lib/format";
 import * as strings from "../../lib/strings";
@@ -62,6 +70,7 @@ const WHOLE_STEPS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 50
  * The canvas follows the skin and theme. Without a canvas (tests), only the legend renders.
  */
 export function TimeChart(props: TimeChartProps) {
+  const statusId = createUniqueId();
   const [hover, setHover] = createSignal<number | null>(null);
   const aligned = createMemo(() => align(props.lines));
   const empty = () => !hasData(aligned());
@@ -217,26 +226,28 @@ export function TimeChart(props: TimeChartProps) {
           </For>
         </span>
       </figcaption>
-      <div
-        ref={(el) => {
-          host = el;
-        }}
-        role="img"
-        aria-label={props.title}
-        aria-keyshortcuts={props.onZoom ? "+ -" : undefined}
-        tabindex={props.onZoom ? 0 : undefined}
-        onKeyDown={onKeyDown}
-        class={[
-          "relative min-w-0 touch-pan-y select-none [&_.u-select]:bg-accent/15",
-          props.onZoom &&
-            "rounded-control focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
-          // Without data an axis says nothing: only the message shows.
-          empty() && "[&_.uplot]:invisible",
-        ]}
-        style={{ height: `${props.height ?? 160}px` }}
-      >
+      <div class="relative min-w-0" style={{ height: `${props.height ?? 160}px` }}>
+        <div
+          ref={(el) => {
+            host = el;
+          }}
+          role="img"
+          aria-label={props.title}
+          aria-describedby={empty() ? statusId : undefined}
+          aria-keyshortcuts={props.onZoom ? "+ -" : undefined}
+          tabindex={props.onZoom ? 0 : undefined}
+          onKeyDown={onKeyDown}
+          class={[
+            "relative size-full touch-pan-y select-none [&_.u-select]:bg-accent/15",
+            props.onZoom &&
+              "rounded-control focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+            // Without data an axis says nothing: only the message shows.
+            empty() && "[&_.uplot]:invisible",
+          ]}
+        />
         <Show when={empty()}>
           <p
+            id={statusId}
             role="status"
             class="pointer-events-none absolute inset-0 z-10 grid place-items-center text-fg-subtle text-sm"
           >

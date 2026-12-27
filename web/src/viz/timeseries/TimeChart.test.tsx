@@ -49,4 +49,23 @@ describe("TimeChart accessibility", () => {
     fireEvent.keyDown(chart, { key: "-" });
     expect(onZoom).toHaveBeenCalledTimes(2);
   });
+
+  it("keeps loading and empty status outside the image and describes it", () => {
+    const view = render(() => (
+      <TimeChart title="Throughput" lines={[]} format={(v) => `${v} Mbps`} loading />
+    ));
+    const chart = screen.getByRole("img", { name: "Throughput" });
+    const status = screen.getByRole("status");
+    expect(chart).not.toContainElement(status);
+    expect(status).toHaveTextContent("Loading…");
+    expect(chart).toHaveAttribute("aria-describedby", status.id);
+    view.unmount();
+
+    render(() => (
+      <TimeChart title="Throughput" lines={[]} format={(v) => `${v} Mbps`} empty="Nothing yet." />
+    ));
+    const empty = screen.getByRole("status");
+    expect(screen.getByRole("img", { name: "Throughput" })).not.toContainElement(empty);
+    expect(empty).toHaveTextContent("Nothing yet.");
+  });
 });

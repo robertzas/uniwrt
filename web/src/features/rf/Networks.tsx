@@ -36,7 +36,15 @@ export function Networks(props: {
       id: "name",
       header: t.name,
       cell: (n) => (
-        <span class="flex min-w-0 flex-col">
+        <button
+          type="button"
+          aria-pressed={props.selected === n.bss.bssid ? "true" : "false"}
+          onClick={(event) => {
+            event.stopPropagation();
+            props.onSelect(n.bss.bssid);
+          }}
+          class="flex w-full min-w-0 flex-col rounded-control text-left focus-visible:outline-2 focus-visible:outline-accent"
+        >
           <span class="flex items-center gap-2">
             <span
               class={[
@@ -56,7 +64,7 @@ export function Networks(props: {
           <Show when={n.kind === "own" ? n.bss.mesh_id : null}>
             {(id) => <span class="text-fg-subtle text-xs">{t.mesh(id())}</span>}
           </Show>
-        </span>
+        </button>
       ),
     },
     {
@@ -139,6 +147,7 @@ export function Networks(props: {
           rows={rows()}
           rowKey={(n) => n.bss.bssid}
           onRowClick={(n) => props.onSelect(n.bss.bssid)}
+          rowFocusable={false}
           empty={<p class="py-8 text-center text-fg-subtle text-sm">{t.empty}</p>}
         />
       </div>

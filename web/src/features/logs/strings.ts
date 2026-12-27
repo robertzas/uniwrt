@@ -106,7 +106,10 @@ export const logs = {
     summary: (total: number, errors: number, warnings: number) =>
       `Log volume: ${total.toLocaleString()} entries, ${errors.toLocaleString()} errors and ${warnings.toLocaleString()} warnings`,
     loading: "Counting entries…",
-    hint: "Click a bar or drag across bars to zoom in.",
+    hint: "Click, drag, or use the arrow keys and Enter to zoom.",
+    instructions:
+      "Use the left and right arrow keys to move between bars, Home and End to jump to the ends, Enter to zoom into the highlighted bar, and Shift+Enter to zoom back out.",
+    bar: (range: string, counts: string) => `${range}: ${counts}`,
   },
   picker: {
     count: (n: number) => `${n} selected`,

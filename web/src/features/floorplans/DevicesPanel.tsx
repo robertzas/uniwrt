@@ -51,6 +51,7 @@ export function DevicesPanel(props: {
   const row = (node: NodeSummary, detail: string | undefined, action: "place" | "off") => (
     <li class="flex min-h-10 items-center gap-2.5 py-1">
       <StatusDot tone={tones[node.status.state]} />
+      <span class="sr-only">{strings.devices.state[node.status.state]}</span>
       <div class="min-w-0 flex-1">
         <p class="truncate font-medium text-sm">{node.name}</p>
         <Show when={detail}>
