@@ -108,7 +108,10 @@ beforeEach(() => {
   );
 });
 
-async function renderPage(role?: "viewer") {
+async function renderPage(
+  role?: "viewer",
+  nodes = [summary(1, "Gateway", { role: "gateway" }), summary(2, "Attic AP")],
+) {
   const { socket, ws } = openTestSocket();
   const Router = createAppRouter(memoryHistory("/insights/floor-plans"));
   render(() => (
@@ -118,7 +121,7 @@ async function renderPage(role?: "viewer") {
       </SignedInProviders>
     </QueryClientProvider>
   ));
-  sendFleet(ws, [summary(1, "Gateway", { role: "gateway" }), summary(2, "Attic AP")]);
+  sendFleet(ws, nodes);
 }
 
 /** A click on the plan at a point of the canvas (jsdom lays nothing out: the plan sits at 0.95×). */
@@ -178,6 +181,42 @@ describe("the floor plans page", () => {
     await waitFor(() => expect(sent("PUT", /\/nodes\/2$/)).toHaveLength(2), { timeout: 2000 });
     const nudged = sent("PUT", /\/nodes\/2$/)[1]?.body as { x: number };
     expect(nudged.x).toBeGreaterThan(105);
+    // The plan drawing is only the background image; the marker button stays exposed outside it.
+    const planImage = screen.getByRole("img", { name: "Plan of Ground" });
+    expect(within(planImage).queryByRole("button")).toBeNull();
+    const list = screen.getByRole("list", { name: "Devices on this plan" });
+    expect(within(list).getByRole("listitem")).toHaveTextContent("Attic AP, Online");
+  });
+
+  it("places a device and sets the scale with the keyboard", async () => {
+    floors = [floor()];
+    await renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Place Attic AP" }));
+    const controls = screen.getByRole("group", { name: "Plan of Ground controls" });
+    expect(controls).toHaveAttribute("tabindex", "0");
+    expect(controls).toHaveAttribute("aria-describedby");
+    await waitFor(() => expect(controls).toHaveFocus());
+    expect(screen.getByRole("status")).toHaveTextContent(/arrow keys and Enter/);
+    await user.keyboard("{ArrowRight}{ArrowDown}{Enter}");
+    await waitFor(() => expect(sent("PUT", /\/floors\/1\/nodes\/2$/)).toHaveLength(1));
+    const placed = sent("PUT", /\/floors\/1\/nodes\/2$/)[0]?.body as { x: number; y: number };
+    expect(placed.x).toBeGreaterThan(400);
+    expect(placed.y).toBeGreaterThan(300);
+
+    await user.click(await screen.findByRole("button", { name: "Set scale" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Click one end"));
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("Now click its other end"),
+    );
+    await user.keyboard("{Shift>}{ArrowRight}{/Shift}{Enter}");
+    const form = await screen.findByRole("form", { name: "Set scale" });
+    await user.type(within(form).getByLabelText("Its real length"), "10");
+    await user.click(within(form).getByRole("button", { name: "Save scale" }));
+    await waitFor(() => expect(sent("PUT", /\/floors\/1$/)).toHaveLength(1));
+    const saved = sent("PUT", /\/floors\/1$/)[0]?.body as Floor | undefined;
+    expect(saved?.scale?.length_m).toBeCloseTo(10);
   });
 
   it("sets the scale from two clicks and a length in feet", async () => {
@@ -207,10 +246,29 @@ describe("the floor plans page", () => {
     floors = [floor({ nodes: [{ node: 2, at: { x: 10, y: 10 } }] })];
     await renderPage("viewer");
     expect(await screen.findByRole("img", { name: "Plan of Ground" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Attic AP" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Attic AP" })).toBeInTheDocument();
     for (const name of ["Add floor", "Edit floor", "Set scale", "Place Gateway", "Take off"]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
+  });
+
+  it("labels each device's status for screen readers", async () => {
+    floors = [
+      floor({
+        nodes: [
+          { node: 2, at: { x: 10, y: 10 } },
+          { node: 3, at: { x: 20, y: 20 } },
+        ],
+      }),
+    ];
+    await renderPage(undefined, [
+      summary(1, "Gateway", { role: "gateway" }),
+      summary(2, "Attic AP", { status: { state: "degraded", since: 0, reasons: [] } }),
+      summary(3, "Offline AP", { status: { state: "offline", since: 0, reasons: [] } }),
+    ]);
+    const devices = await screen.findByRole("region", { name: "Devices" });
+    expect(within(devices).getByText("Degraded")).toHaveClass("sr-only");
+    expect(within(devices).getByText("Offline")).toHaveClass("sr-only");
   });
 
   it("shows the coverage on a band: dead zones and where another node would help", async () => {

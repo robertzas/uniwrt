@@ -128,6 +128,9 @@ function ClientCell(props: { row: ClientRow }) {
           class="-right-0.5 -bottom-0.5 absolute ring-2 ring-surface"
         />
       </span>
+      <span class="sr-only">
+        {client().online ? strings.client.online : strings.client.offline}
+      </span>
       <span class="flex min-w-0 flex-col">
         <span class="flex min-w-0 items-center gap-1.5">
           <span

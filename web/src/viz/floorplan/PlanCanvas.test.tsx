@@ -30,4 +30,30 @@ describe("PlanCanvas", () => {
     ObservedResize.callback?.([], {} as ResizeObserver);
     expect(transform()).toBe(zoomed);
   });
+
+  it("keeps the plan background as the image and picks points with the keyboard", () => {
+    vi.stubGlobal("ResizeObserver", ObservedResize);
+    const onPick = vi.fn();
+    render(() => (
+      <PlanCanvas
+        src="/plan.png"
+        width={1000}
+        height={800}
+        label="Plan of Ground floor"
+        picking
+        onPick={onPick}
+      />
+    ));
+    const image = screen.getByRole("img", { name: "Plan of Ground floor" });
+    const controls = screen.getByRole("group", { name: "Plan of Ground floor controls" });
+    expect(image).not.toContainElement(controls);
+    expect(controls).toHaveAttribute("tabindex", "0");
+    controls.focus();
+    fireEvent.keyDown(controls, { key: "ArrowRight" });
+    fireEvent.keyDown(controls, { key: "Enter" });
+    expect(onPick).toHaveBeenCalledTimes(1);
+    const [point] = onPick.mock.calls[0] as [{ x: number; y: number }];
+    expect(point.x).toBeGreaterThan(500);
+    expect(point.y).toBeCloseTo(400);
+  });
 });

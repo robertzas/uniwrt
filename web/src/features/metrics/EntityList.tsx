@@ -45,9 +45,9 @@ export function EntityList(props: {
           <For each={props.groups}>
             {(group) => (
               <section class="mb-2 last:mb-0">
-                <h3 class="px-2 pt-2 pb-1 font-medium text-fg-subtle text-xs uppercase tracking-wide">
+                <h2 class="px-2 pt-2 pb-1 font-medium text-fg-subtle text-xs uppercase tracking-wide">
                   {m.kind[group.kind]}
-                </h3>
+                </h2>
                 <ul>
                   <For each={group.rows}>
                     {(row) => (

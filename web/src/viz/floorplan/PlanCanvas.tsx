@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Maximize, Minus, Plus } from "lucide";
-import { createEffect, createSignal, onSettled, untrack } from "solid-js";
+import { createEffect, createSignal, createUniqueId, onSettled, Show, untrack } from "solid-js";
 import * as strings from "../../lib/strings";
 import { Icon } from "../../ui/Icon";
 
@@ -35,7 +35,7 @@ export function PlanCanvas(props: {
   height: number;
   label: string;
   picking?: boolean;
-  onPick?: (point: PlanPoint, event: PointerEvent) => void;
+  onPick?: (point: PlanPoint, event: { altKey: boolean }) => void;
   onHover?: (point: PlanPoint | undefined, event: PointerEvent) => void;
   /** Called with each zoom, for scale bars. */
   onZoom?: (zoom: number) => void;
@@ -47,8 +47,24 @@ export function PlanCanvas(props: {
 }) {
   let svg!: SVGSVGElement;
   const [view, setView] = createSignal({ x: 0, y: 0, zoom: 1 });
+  const [keyCursor, setKeyCursor] = createSignal<PlanPoint>();
+  let lastCursor: PlanPoint | undefined;
+  const [announcement, setAnnouncement] = createSignal("");
+  const hintId = createUniqueId();
   let fitZoom = 1;
   let drag: { id: number; x: number; y: number; moved: boolean } | undefined;
+  const clampPoint = (point: PlanPoint): PlanPoint => ({
+    x: Math.min(props.width, Math.max(0, point.x)),
+    y: Math.min(props.height, Math.max(0, point.y)),
+  });
+  const center = (): PlanPoint => ({ x: props.width / 2, y: props.height / 2 });
+  const announceAt = (point: PlanPoint) =>
+    setAnnouncement(
+      t.keyboard.at(
+        Math.round((point.x / Math.max(1, props.width)) * 100),
+        Math.round((point.y / Math.max(1, props.height)) * 100),
+      ),
+    );
 
   const size = () => {
     const box = svg?.getBoundingClientRect();
@@ -95,8 +111,24 @@ export function PlanCanvas(props: {
   let fittedKey = "";
   createEffect(sourceKey, (key) => {
     fittedKey = key;
+    lastCursor = undefined;
+    setKeyCursor(undefined);
+    setAnnouncement("");
     untrack(fitView);
   });
+  let wasPicking = false;
+  createEffect(
+    () => props.picking === true,
+    (picking) => {
+      if (picking && !wasPicking) svg?.focus();
+      if (!picking) {
+        lastCursor = undefined;
+        setKeyCursor(undefined);
+        setAnnouncement("");
+      }
+      wasPicking = picking;
+    },
+  );
   createEffect(
     () => view().zoom,
     (zoom) => {
@@ -145,19 +177,59 @@ export function PlanCanvas(props: {
       props.onPick?.(frame.toPlan(event.clientX, event.clientY), event);
     }
   };
+  const moveCursor = (point: PlanPoint) => {
+    lastCursor = point;
+    setKeyCursor(point);
+    announceAt(point);
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (!props.picking || event.target !== svg) return;
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+    const current = clampPoint(lastCursor ?? center());
+    const step = ((event.shiftKey ? 5 : 1) * 8) / view().zoom;
+    const next =
+      event.key === "ArrowLeft"
+        ? { x: current.x - step, y: current.y }
+        : event.key === "ArrowRight"
+          ? { x: current.x + step, y: current.y }
+          : event.key === "ArrowUp"
+            ? { x: current.x, y: current.y - step }
+            : event.key === "ArrowDown"
+              ? { x: current.x, y: current.y + step }
+              : undefined;
+    if (next) {
+      event.preventDefault();
+      moveCursor(clampPoint(next));
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      moveCursor(current);
+      props.onPick?.(current, event);
+    }
+  };
 
   const button =
-    "grid size-8 place-items-center rounded-control text-fg-muted hover:bg-surface-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent";
+    "grid size-8 place-items-center rounded-control text-fg-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent";
   return (
     <div class="relative h-[min(70vh,44rem)] min-h-80 overflow-hidden rounded-control bg-canvas">
+      {/* biome-ignore lint/a11y/useSemanticElements: an SVG plan surface can't be a <fieldset>. */}
       <svg
         ref={svg}
-        role="img"
-        aria-label={props.label}
+        role="group"
+        aria-label={t.group(props.label)}
+        aria-describedby={props.picking ? hintId : undefined}
+        aria-keyshortcuts={
+          props.picking ? "ArrowLeft ArrowRight ArrowUp ArrowDown Enter" : undefined
+        }
+        tabindex={props.picking ? 0 : undefined}
         class={[
           "block size-full touch-none select-none",
-          props.picking ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing",
+          props.picking
+            ? "cursor-crosshair focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+            : "cursor-grab active:cursor-grabbing",
         ]}
+        onKeyDown={onKeyDown}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -166,12 +238,33 @@ export function PlanCanvas(props: {
         }}
         onPointerLeave={(event) => props.onHover?.(undefined, event)}
       >
-        <g transform={`translate(${view().x} ${view().y}) scale(${view().zoom})`}>
+        {/* biome-ignore lint/a11y/noInteractiveElementToNoninteractiveRole: the drawing is the image; markers and controls stay interactive beside it. */}
+        <g
+          role="img"
+          aria-label={props.label}
+          transform={`translate(${view().x} ${view().y}) scale(${view().zoom})`}
+        >
           <rect width={props.width} height={props.height} fill="#fff" />
           <image href={props.src} width={props.width} height={props.height} />
           {props.underlay}
         </g>
         {props.children?.(frame)}
+        <Show when={props.picking ? keyCursor() : undefined}>
+          {(cursor) => {
+            const at = () => frame.project(cursor());
+            return (
+              // biome-ignore lint/a11y/noAriaHiddenOnFocusable: a decorative keyboard cursor inside the labelled plan group.
+              <g
+                aria-hidden="true"
+                class="pointer-events-none"
+                transform={`translate(${at().x} ${at().y})`}
+              >
+                <circle r="11" class="fill-none stroke-accent" stroke-width="2" />
+                <path d="M-15 0H15M0 -15V15" class="stroke-accent" stroke-width="2" />
+              </g>
+            );
+          }}
+        </Show>
       </svg>
       <div class="absolute top-2 right-2 flex flex-col rounded-control border border-edge bg-surface/90 shadow-card backdrop-blur">
         <button type="button" class={button} aria-label={t.zoomIn} onClick={() => zoomBy(1.4)}>
@@ -185,6 +278,12 @@ export function PlanCanvas(props: {
         </button>
       </div>
       {props.overlay}
+      <p id={hintId} class="sr-only">
+        {t.keyboard.pick}
+      </p>
+      <p class="sr-only" aria-live="polite">
+        {announcement()}
+      </p>
     </div>
   );
 }

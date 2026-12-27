@@ -199,10 +199,12 @@ describe("the clients page", () => {
     const table = await screen.findByRole("table", { name: "Clients" });
     const rows = within(table).getAllByRole("row").slice(1);
     expect(rows.map((row) => within(row).getAllByRole("cell")[0]?.textContent)).toEqual([
-      "Annas-iPhoneApple · Phone",
-      "Toms-PixelPrivate address+1 addressPhone",
-      "raspberrypiRaspberry Pi · Server",
+      "OnlineAnnas-iPhoneApple · Phone",
+      "OnlineToms-PixelPrivate address+1 addressPhone",
+      "OfflineraspberrypiRaspberry Pi · Server",
     ]);
+    expect(within(rows[0] as HTMLElement).getByText("Online")).toHaveClass("sr-only");
+    expect(within(rows[2] as HTMLElement).getByText("Offline")).toHaveClass("sr-only");
     expect(within(rows[0] as HTMLElement).getByText("Living room · Home · 5 GHz")).toBeVisible();
     expect(within(rows[2] as HTMLElement).getByText("Gateway · lan2")).toBeVisible();
     expect(screen.getByText("Experience by access point")).toBeVisible();

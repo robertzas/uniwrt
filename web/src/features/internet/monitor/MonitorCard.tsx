@@ -59,15 +59,23 @@ export function MonitorCard(props: { admin: boolean; now: number }) {
       id: "target",
       header: t.columns.target,
       cell: (row) => (
-        <div class="min-w-0">
-          <div class="flex items-center gap-2">
+        <button
+          type="button"
+          aria-pressed={chosen()?.key === row.key ? "true" : "false"}
+          onClick={(event) => {
+            event.stopPropagation();
+            setPicked(row.key);
+          }}
+          class="block w-full min-w-0 rounded-control text-left focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          <span class="flex items-center gap-2">
             <span class="truncate font-medium">{row.name}</span>
             <Show when={row.kind}>
               {(kind) => <span class="text-fg-subtle text-xs">{t.kinds[kind()]}</span>}
             </Show>
-          </div>
-          <div class="truncate text-fg-subtle text-xs">{row.detail}</div>
-        </div>
+          </span>
+          <span class="block truncate text-fg-subtle text-xs">{row.detail}</span>
+        </button>
       ),
     },
     {
@@ -179,6 +187,7 @@ export function MonitorCard(props: { admin: boolean; now: number }) {
                     rows={rows()}
                     rowKey={(row) => row.key}
                     onRowClick={(row) => setPicked(row.key)}
+                    rowFocusable={false}
                   />
                 </Show>
               </Show>

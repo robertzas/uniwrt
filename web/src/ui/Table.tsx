@@ -7,7 +7,15 @@ import {
   Virtualizer,
 } from "@tanstack/virtual-core";
 import { ArrowDown, ArrowUp, ChevronsUpDown } from "lucide";
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Show,
+  untrack,
+} from "solid-js";
 import { Icon } from "./Icon";
 
 export interface Column<T> {
@@ -72,6 +80,9 @@ export interface TableProps<T> {
   rowKey: (row: T) => string;
   /** Makes rows clickable and keyboard-activatable (Enter, Space). */
   onRowClick?: (row: T) => void;
+  /** Whether `onRowClick` rows are tab stops themselves. Set false when a cell holds a real
+   * button or link (the row stays clickable for the pointer). */
+  rowFocusable?: boolean;
   /** Gives each row a real link in its primary cell (stretched over the row); takes precedence
    * over `onRowClick` for keyboard and screen-reader users. */
   rowHref?: (row: T) => string;
@@ -85,10 +96,19 @@ export interface TableProps<T> {
 }
 
 const VIRTUALIZE_ABOVE = 200;
-
+const ROW_ESTIMATE = 36;
+const TEXT = {
+  scrollHint:
+    "Scroll the table with the arrow keys, Page Up, Page Down, Home or End. Show all rows to browse them without scrolling.",
+  showAll: (count: number) => `Show all ${count.toLocaleString()} rows`,
+  showFewer: "Show fewer rows",
+};
 /** A data table with a sticky header; long tables render only the rows in view. */
 export function Table<T>(props: TableProps<T>) {
-  const virtual = () => props.rows.length > (props.virtualizeAbove ?? VIRTUALIZE_ABOVE);
+  const hintId = createUniqueId();
+  const [plain, setPlain] = createSignal(false);
+  const long = () => props.rows.length > (props.virtualizeAbove ?? VIRTUALIZE_ABOVE);
+  const virtual = () => long() && !plain();
   const [order, setOrder] = createSignal<SortOrder | undefined>(untrack(() => props.sortBy));
   const rows = createMemo(() => {
     const by = order();
@@ -96,6 +116,7 @@ export function Table<T>(props: TableProps<T>) {
     if (!by || !compare) return props.rows;
     return [...props.rows].sort(by.desc ? (a, b) => compare(b, a) : compare);
   });
+  const rowCount = () => (props.rows.length === 0 ? 2 : rows().length + 1);
   const sorted = (column: Column<T>) => {
     const by = order();
     if (by?.column !== column.id) return "none";
@@ -109,90 +130,115 @@ export function Table<T>(props: TableProps<T>) {
   const layout = (): Layout => ({ places: places(), aside: aside() });
   // Explicit roles keep the table's semantics where the phone layout changes its display.
   return (
-    <div
-      class={[
-        "relative overflow-auto",
-        { "max-h-[70vh] overscroll-contain": virtual() },
-        props.class,
-      ]}
-    >
-      <table
-        // biome-ignore lint/a11y/noRedundantRoles: kept where the phone layout's display drops it.
-        role="table"
-        aria-label={props.label}
-        class="w-full border-collapse text-sm max-md:block"
+    <>
+      <section
+        data-table-scroll=""
+        // Long tables scroll by keyboard as well as pointer; focus stays on the scroller.
+        tabindex={virtual() ? 0 : undefined}
+        aria-label={virtual() ? props.label : undefined}
+        aria-describedby={virtual() ? hintId : undefined}
+        class={[
+          "relative overflow-auto",
+          virtual() &&
+            "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent",
+          { "max-h-[70vh] overscroll-contain": virtual() },
+          props.class,
+        ]}
       >
-        {/* biome-ignore lint/a11y/noRedundantRoles: kept where the phone layout's display drops it. */}
-        <thead role="rowgroup" class={sortable() ? "max-md:block" : "max-md:sr-only"}>
-          <tr
-            // biome-ignore lint/a11y/noRedundantRoles: kept where the phone layout's display drops it.
-            role="row"
-            class="max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-x-4 max-md:gap-y-1 max-md:border-edge max-md:border-b max-md:px-4 max-md:py-1"
-          >
-            <For each={props.columns}>
-              {(column) => (
-                <th
-                  // biome-ignore lint/a11y/noRedundantRoles: kept where the phone layout's display drops it.
-                  role="columnheader"
-                  scope="col"
-                  aria-sort={column.sort ? sorted(column) : undefined}
-                  class={[
-                    "sticky top-0 z-[1] h-8 whitespace-nowrap border-edge border-b bg-surface px-4 font-medium text-fg-subtle text-xs glass:backdrop-blur-panel",
-                    column.align === "end" ? "text-right" : "text-left",
-                    column.class,
-                    column.sort
-                      ? "max-md:static max-md:w-auto max-md:min-w-0 max-md:max-w-none max-md:border-0 max-md:bg-transparent max-md:px-0 max-md:backdrop-blur-none"
-                      : "max-md:sr-only",
-                  ]}
-                >
-                  <Show when={column.sort} fallback={column.header}>
-                    <button
-                      type="button"
-                      onClick={() => toggle(column)}
-                      class={[
-                        "inline-flex items-center gap-1 rounded-control hover:text-fg focus-visible:outline-2 focus-visible:outline-accent",
-                        { "flex-row-reverse": column.align === "end" },
-                      ]}
-                    >
-                      {column.header}
-                      <Icon
-                        icon={
-                          sorted(column) === "ascending"
-                            ? ArrowUp
-                            : sorted(column) === "descending"
-                              ? ArrowDown
-                              : ChevronsUpDown
-                        }
-                        class={["size-3", { "opacity-40": sorted(column) === "none" }]}
-                      />
-                    </button>
-                  </Show>
-                </th>
-              )}
-            </For>
-          </tr>
-        </thead>
-        <Show
-          when={props.rows.length > 0}
-          fallback={
-            <tbody>
-              <tr>
-                <td colspan={props.columns.length} class="px-4 py-10 text-center text-fg-subtle">
-                  {props.empty}
-                </td>
-              </tr>
-            </tbody>
-          }
+        <table
+          // biome-ignore lint/a11y/noRedundantRoles: kept where the phone layout's display drops it.
+          role="table"
+          aria-label={props.label}
+          aria-rowcount={rowCount()}
+          class="w-full border-collapse text-sm max-md:block"
         >
+          {/* biome-ignore lint/a11y/noRedundantRoles: kept where the phone layout's display drops it. */}
+          <thead role="rowgroup" class={sortable() ? "max-md:block" : "max-md:sr-only"}>
+            <tr
+              // biome-ignore lint/a11y/noRedundantRoles: kept where the phone layout's display drops it.
+              role="row"
+              aria-rowindex={1}
+              class="max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-x-4 max-md:gap-y-1 max-md:border-edge max-md:border-b max-md:px-4 max-md:py-1"
+            >
+              <For each={props.columns}>
+                {(column) => (
+                  <th
+                    // biome-ignore lint/a11y/noRedundantRoles: kept where the phone layout's display drops it.
+                    role="columnheader"
+                    scope="col"
+                    aria-sort={column.sort ? sorted(column) : undefined}
+                    class={[
+                      "sticky top-0 z-[1] h-8 whitespace-nowrap border-edge border-b bg-surface px-4 font-medium text-fg-subtle text-xs glass:backdrop-blur-panel",
+                      column.align === "end" ? "text-right" : "text-left",
+                      column.class,
+                      column.sort
+                        ? "max-md:static max-md:w-auto max-md:min-w-0 max-md:max-w-none max-md:border-0 max-md:bg-transparent max-md:px-0 max-md:backdrop-blur-none"
+                        : "max-md:sr-only",
+                    ]}
+                  >
+                    <Show when={column.sort} fallback={column.header}>
+                      <button
+                        type="button"
+                        onClick={() => toggle(column)}
+                        class={[
+                          "inline-flex items-center gap-1 rounded-control hover:text-fg focus-visible:outline-2 focus-visible:outline-accent",
+                          { "flex-row-reverse": column.align === "end" },
+                        ]}
+                      >
+                        {column.header}
+                        <Icon
+                          icon={
+                            sorted(column) === "ascending"
+                              ? ArrowUp
+                              : sorted(column) === "descending"
+                                ? ArrowDown
+                                : ChevronsUpDown
+                          }
+                          class={["size-3", { "opacity-40": sorted(column) === "none" }]}
+                        />
+                      </button>
+                    </Show>
+                  </th>
+                )}
+              </For>
+            </tr>
+          </thead>
           <Show
-            when={virtual()}
-            fallback={<PlainBody table={props} layout={layout()} rows={rows()} />}
+            when={props.rows.length > 0}
+            fallback={
+              <tbody>
+                <tr aria-rowindex={2}>
+                  <td colspan={props.columns.length} class="px-4 py-10 text-center text-fg-subtle">
+                    {props.empty}
+                  </td>
+                </tr>
+              </tbody>
+            }
           >
-            <VirtualBody table={props} layout={layout()} rows={rows()} />
+            <Show
+              when={virtual()}
+              fallback={<PlainBody table={props} layout={layout()} rows={rows()} />}
+            >
+              <VirtualBody table={props} layout={layout()} rows={rows()} />
+            </Show>
           </Show>
-        </Show>
-      </table>
-    </div>
+        </table>
+      </section>
+      <Show when={long()}>
+        <button
+          type="button"
+          class="mt-1 self-start rounded-control text-accent text-xs hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+          onClick={() => setPlain((all) => !all)}
+        >
+          {plain() ? TEXT.showFewer : TEXT.showAll(rows().length)}
+        </button>
+      </Show>
+      <Show when={virtual()}>
+        <p id={hintId} class="sr-only">
+          {TEXT.scrollHint}
+        </p>
+      </Show>
+    </>
   );
 }
 
@@ -214,7 +260,9 @@ function PlainBody<T>(props: BodyProps<T>) {
     // biome-ignore lint/a11y/noRedundantRoles: kept where the phone layout's display drops it.
     <tbody role="rowgroup" class="max-md:block">
       <For each={props.rows} keyed={props.table.rowKey}>
-        {(row) => <Row table={props.table} layout={props.layout} row={row()} />}
+        {(row, index) => (
+          <Row table={props.table} layout={props.layout} row={row()} rowIndex={index() + 2} />
+        )}
       </For>
     </tbody>
   );
@@ -233,8 +281,8 @@ function VirtualBody<T>(props: BodyProps<T>) {
   let keys: readonly string[] = untrack(() => props.rows.map((row) => props.table.rowKey(row)));
   const virtualizer = new Virtualizer<HTMLElement, HTMLTableRowElement>({
     count: keys.length,
-    getScrollElement: () => untrack(body)?.closest<HTMLElement>(".overflow-auto") ?? null,
-    estimateSize: () => 36,
+    getScrollElement: () => untrack(body)?.closest<HTMLElement>("[data-table-scroll]") ?? null,
+    estimateSize: () => ROW_ESTIMATE,
     getItemKey: (index) => keys[index] ?? index,
     overscan: 10,
     observeElementRect,
@@ -248,7 +296,45 @@ function VirtualBody<T>(props: BodyProps<T>) {
     const cleanup = virtualizer._didMount();
     virtualizer._willUpdate();
     sync(virtualizer);
-    return cleanup;
+    const scroll = element.closest<HTMLElement>("[data-table-scroll]");
+    const onKey = (event: KeyboardEvent) => {
+      if (!scroll || event.target !== scroll) return;
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      const viewport = scroll.clientHeight || 400;
+      const page = Math.max(ROW_ESTIMATE, viewport - ROW_ESTIMATE);
+      const max = Math.max(0, virtualizer.getTotalSize() - viewport);
+      let next: number;
+      switch (event.key) {
+        case "ArrowDown":
+          next = scroll.scrollTop + ROW_ESTIMATE;
+          break;
+        case "ArrowUp":
+          next = scroll.scrollTop - ROW_ESTIMATE;
+          break;
+        case "PageDown":
+          next = scroll.scrollTop + page;
+          break;
+        case "PageUp":
+          next = scroll.scrollTop - page;
+          break;
+        case "Home":
+          next = 0;
+          break;
+        case "End":
+          next = max;
+          break;
+        default:
+          return;
+      }
+      event.preventDefault();
+      scroll.scrollTop = Math.min(max, Math.max(0, next));
+      scroll.dispatchEvent(new Event("scroll"));
+    };
+    scroll?.addEventListener("keydown", onKey);
+    return () => {
+      scroll?.removeEventListener("keydown", onKey);
+      cleanup?.();
+    };
   });
   createEffect(
     () => props.rows.map((row) => props.table.rowKey(row)),
@@ -280,6 +366,7 @@ function VirtualBody<T>(props: BodyProps<T>) {
                 layout={props.layout}
                 row={row()}
                 index={item().index}
+                rowIndex={item().index + 2}
                 ref={(el) => virtualizer.measureElement(el)}
               />
             )}
@@ -299,9 +386,11 @@ function Row<T>(props: {
   layout: Layout;
   row: T;
   index?: number;
+  rowIndex: number;
   ref?: (el: HTMLTableRowElement) => void;
 }) {
   const clickable = () => props.table.onRowClick !== undefined && props.table.rowHref === undefined;
+  const focusable = () => clickable() && props.table.rowFocusable !== false;
   const activate = (event: KeyboardEvent) => {
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
@@ -312,11 +401,12 @@ function Row<T>(props: {
     <tr
       // biome-ignore lint/a11y/noRedundantRoles: kept where the phone layout's display drops it.
       role="row"
+      aria-rowindex={props.rowIndex}
       ref={props.ref}
       data-index={props.index}
-      tabindex={clickable() ? 0 : undefined}
+      tabindex={focusable() ? 0 : undefined}
       onClick={() => clickable() && props.table.onRowClick?.(props.row)}
-      onKeyDown={(event) => (clickable() ? activate(event) : undefined)}
+      onKeyDown={(event) => (focusable() ? activate(event) : undefined)}
       class={[
         "group h-row border-edge border-b last:border-b-0",
         "max-md:grid max-md:h-auto max-md:grid-cols-[minmax(0,1fr)_auto] max-md:items-center max-md:gap-x-3 max-md:gap-y-1 max-md:px-4 max-md:py-3",

@@ -156,6 +156,18 @@ describe("the RF page", () => {
     expect(within(networks).getByText("Netgear")).toBeVisible();
     expect(within(networks).getByText("Looks like yours")).toBeVisible();
     expect(within(networks).getByText("Attic AP")).toBeVisible();
+    const networkTable = within(networks).getByRole("table", { name: "Networks heard" });
+    const networkRow = within(networkTable).getByText("Home").closest("tr") as HTMLElement;
+    const networkButton = within(networkRow).getByRole("button", { name: /^Home/ });
+    expect(networkRow).not.toHaveAttribute("tabindex");
+    expect(networkButton).toHaveAttribute("aria-pressed", "false");
+    networkButton.focus();
+    await user.keyboard("{Enter}");
+    expect(networkButton).toHaveAttribute("aria-pressed", "true");
+    expect(within(networkTable).getByRole("button", { name: /^Neighbor-5G/ })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
     await userEvent.setup().click(within(networks).getByRole("button", { name: "Neighbors" }));
     await waitFor(() => expect(within(networks).queryByText("Attic AP")).toBeNull());
   });
