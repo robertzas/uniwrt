@@ -96,20 +96,21 @@ impl EventRepo for Store {
 
     async fn prune_events(&self, prune: EventsPrune) -> Result<usize> {
         self.write(move |conn| {
-            let Some(last) = conn.query_row("SELECT max(id) FROM events", [], |row| {
+            let Some(last) = conn.query_row("SELECT (SELECT max(id) FROM events)", [], |row| {
                 row.get::<_, Option<i64>>(0)
             })?
             else {
                 return Ok(0);
             };
             // The latest raised event of each condition is kept: after a restart it resumes the
-            // alert, and its clear event would otherwise stick forever. Computed once per batch.
+            // alert, and its clear event would otherwise stick forever. Computed from the
+            // covering `events_condition` index rather than scanning every event row.
             let protected: std::collections::HashSet<i64> = conn
                 .prepare_cached(
-                    "SELECT e.id FROM events e
-                     WHERE e.cond_key IS NOT NULL AND e.cond_raised = 1
-                       AND e.id = (SELECT max(e2.id) FROM events e2
-                                   WHERE e2.cond_key = e.cond_key)",
+                    "SELECT id FROM events
+                     WHERE cond_raised = 1
+                       AND id IN (SELECT max(id) FROM events
+                                  WHERE cond_key IS NOT NULL GROUP BY cond_key)",
                 )?
                 .query_map([], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;

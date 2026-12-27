@@ -23,7 +23,7 @@ use uniwrt_model::{
 use uniwrt_sim::SimLink;
 use uniwrt_store::{
     AuditRepo as _, NewSession, SessionRepo as _, SettingsRepo as _, Store, UserRepo as _,
-    controller_backup::{ControllerBackups, Staging},
+    controller_backup::{ControllerBackups, RESERVE_BYTES, Staging, unpacked_bound},
 };
 
 use crate::{
@@ -430,6 +430,14 @@ async fn low_space_refuses_backups_uploads_and_unlock_with_problem_json() {
     h.free.store(u64::MAX >> 1, Ordering::SeqCst);
     let (status, state) = h.upload(b"not a backup".to_vec()).await;
     assert_eq!(status, StatusCode::CREATED, "{state}");
+    // The unlock preflight includes the same reserve as the upload and backup preflights.
+    let expansion = unpacked_bound(12);
+    h.free
+        .store(expansion + RESERVE_BYTES - 1, Ordering::SeqCst);
+    let (status, err) = h
+        .send(Method::POST, "/v1/controller/restore/unlock", Some(&good))
+        .await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{err}");
     h.free.store(1, Ordering::SeqCst);
     let (status, err) = h
         .send(Method::POST, "/v1/controller/restore/unlock", Some(&good))
@@ -439,7 +447,7 @@ async fn low_space_refuses_backups_uploads_and_unlock_with_problem_json() {
         h.send(Method::GET, "/v1/controller/restore", None).await.1["state"],
         "uploaded"
     );
-    h.free.store(u64::MAX >> 1, Ordering::SeqCst);
+    h.free.store(expansion + RESERVE_BYTES, Ordering::SeqCst);
     let (status, _) = h
         .send(Method::POST, "/v1/controller/restore/unlock", Some(&good))
         .await;

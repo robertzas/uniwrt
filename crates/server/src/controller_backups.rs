@@ -23,7 +23,7 @@ use uniwrt_model::{
 };
 use uniwrt_store::{
     Error, EventRepo as _, SettingsRepo as _, Store, Vault, VaultRepo as _,
-    controller_backup::ControllerBackups,
+    controller_backup::{ControllerBackups, RESERVE_BYTES},
 };
 
 use crate::{
@@ -35,8 +35,6 @@ use crate::{
 
 /// How often it looks whether a backup is due.
 const LOOK_EVERY: Duration = Duration::from_mins(5);
-/// Left free on the backup filesystem after the snapshot and its encrypted copy.
-const RESERVE_BYTES: u64 = 16 << 20;
 /// A backup newer than this is fresh enough to not warn about staleness.
 const STALE_AFTER_MS: i64 = 48 * 3_600 * 1_000;
 
@@ -73,6 +71,8 @@ impl NightlyBackups {
         health: &HealthState,
     ) -> Self {
         let engine = engine.clone();
+        // Sweep leftovers of a backup interrupted by a previous shutdown from both directories.
+        backups.clean_leftovers();
         let ctx = Arc::new(Ctx {
             store: store.clone(),
             vault: vault.clone(),
@@ -142,6 +142,22 @@ impl Ctx {
     /// staleness as events.
     async fn look(&self, state: &mut LookState) {
         let now = self.clock.now();
+        match self.vault.secret(PASSPHRASE_SECRET).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                // Without a passphrase no backup is due (nor stale): skip quietly without
+                // recording a failed outcome, and clear any condition raised before the
+                // passphrase was removed.
+                debug!("controller backup skipped: no backup passphrase is set");
+                state.stale = false;
+                self.ok(state, now);
+                return;
+            }
+            Err(err) => {
+                warn!(%err, "controller backup: cannot read the passphrase");
+                return;
+            }
+        }
         let zone = site_posix(&self.store).await;
         let backups = match self.backups.list().await {
             Ok(backups) => backups,
@@ -174,12 +190,6 @@ impl Ctx {
         if state.done == Some(night) {
             return;
         }
-        if let Ok(None) = self.vault.secret(PASSPHRASE_SECRET).await {
-            // Without a passphrase no backup is due: skip quietly without recording a failed
-            // outcome (which would surface as an alert in Settings).
-            debug!("controller backup skipped: no backup passphrase is set");
-            return;
-        }
         if let Err(why) = self.preflight().await {
             state.done = Some(night);
             self.record_outcome(now, Some(why.clone())).await;
@@ -209,6 +219,8 @@ impl Ctx {
             Err(Error::NotFound { .. }) => {
                 // The passphrase was removed after the check: still not a failed backup.
                 debug!("controller backup skipped: no backup passphrase is set");
+                state.stale = false;
+                self.ok(state, now);
             }
             Err(err) => {
                 state.done = Some(night);
@@ -607,6 +619,52 @@ mod tests {
             "no failure outcome is recorded without a passphrase"
         );
         assert!(noted.lock().unwrap().is_empty());
+        store.close().await;
+    }
+
+    #[tokio::test]
+    async fn no_passphrase_clears_a_raised_condition_without_raising_staleness() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(at("2026-11-15T08:00:00Z")));
+        let store = Store::open(dir.path().join("uniwrt.db"), Arc::clone(&clock))
+            .await
+            .unwrap();
+        let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+            .await
+            .unwrap();
+        let backups = ControllerBackups::new(dir.path().join("backups"), None).with_work_factor(4);
+        std::fs::create_dir_all(backups.dir()).unwrap();
+        std::fs::write(
+            backups
+                .dir()
+                .join("uniwrt-backup-2026-11-01T020000Z.tar.gz.age"),
+            b"old",
+        )
+        .unwrap();
+        store
+            .record_events(vec![uniwrt_model::events::EventWrite::Insert(
+                NewEvent::new(
+                    at("2026-11-15T07:00:00Z"),
+                    EventKind::ControllerBackupFailed,
+                )
+                .condition("controller-backup", true),
+            )])
+            .await
+            .unwrap();
+        let noted = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ctx = noting_ctx(&dir, &store, vault, backups, clock, Arc::clone(&noted));
+        let mut state = LookState {
+            condition_raised: ctx.persisted_raised().await,
+            ..LookState::default()
+        };
+        assert!(state.condition_raised);
+        ctx.look(&mut state).await;
+        let events = noted.lock().unwrap().clone();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].what, EventKind::ControllerBackupOk);
+        assert_eq!(events[0].condition.as_ref().map(|c| c.raised), Some(false));
+        assert!(!state.condition_raised);
+        assert!(!state.stale);
         store.close().await;
     }
 

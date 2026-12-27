@@ -136,6 +136,14 @@ fn a_leaf_is_renewed_when_it_nears_expiry_its_names_change_or_its_ca_does() {
     let ca = Ca::create(Permitted::for_ca(&wanted), NOW).unwrap();
     let leaf = ca.issue(&wanted, NOW).unwrap();
     assert_eq!(leaf.renewal(&ca.name, &wanted, NOW), None);
+    assert_eq!(
+        leaf.renewal(
+            &ca.name,
+            &wanted,
+            NOW.saturating_sub(Duration::from_hours(48))
+        ),
+        Some("its validity is in the future")
+    );
 
     let late = leaf.not_after.saturating_sub(RENEW_BEFORE);
     assert_eq!(leaf.renewal(&ca.name, &wanted, late), None);
@@ -161,7 +169,8 @@ fn the_stored_forms_round_trip_and_serve() {
     let wanted = names(&[]);
     let ca = Ca::create(Permitted::for_ca(&wanted), NOW).unwrap();
     let leaf = ca.issue(&wanted, NOW).unwrap();
-    let ca: Ca = serde_json::from_slice(&serde_json::to_vec(&ca).unwrap()).unwrap();
+    let ca_json = serde_json::to_vec(&ca).unwrap();
+    let ca: Ca = serde_json::from_slice(&ca_json).unwrap();
     let leaf: super::Leaf = serde_json::from_slice(&serde_json::to_vec(&leaf).unwrap()).unwrap();
     assert_eq!(leaf.renewal(&ca.name, &wanted, NOW), None);
     #[expect(
@@ -172,4 +181,67 @@ fn the_stored_forms_round_trip_and_serve() {
     let key = leaf.certified_key(ca.der().unwrap(), &provider).unwrap();
     assert_eq!(key.cert.len(), 2);
     assert_eq!(key.cert[1], ca.der().unwrap());
+}
+
+#[test]
+fn a_ca_is_replaced_when_it_is_not_valid_or_lacks_remaining_lifetime() {
+    use super::CA_RENEW_BEFORE;
+
+    let wanted = names(&[]);
+    let ca = Ca::create(Permitted::for_ca(&wanted), NOW).unwrap();
+    assert_eq!(
+        ca.not_before,
+        Some(NOW.saturating_sub(Duration::from_hours(24)))
+    );
+    assert_eq!(ca.replacement(NOW), None);
+    // Before it starts (a backward clock jump), expired, or within a year of expiry.
+    assert_eq!(
+        ca.replacement(NOW.saturating_sub(Duration::from_hours(48))),
+        Some("its validity is in the future")
+    );
+    assert_eq!(
+        ca.replacement(ca.not_after.saturating_add(Duration::from_secs(1))),
+        Some("it has expired")
+    );
+    assert_eq!(
+        ca.replacement(
+            ca.not_after
+                .saturating_sub(CA_RENEW_BEFORE)
+                .saturating_add(Duration::from_secs(1))
+        ),
+        Some("it expires soon")
+    );
+    let mut empty = Ca::create(Permitted::for_ca(&wanted), NOW).unwrap();
+    empty.not_before = Some(empty.not_after);
+    assert_eq!(empty.replacement(NOW), Some("its validity is empty"));
+}
+
+#[test]
+fn signing_refuses_an_expired_or_empty_ca() {
+    let wanted = names(&[]);
+    let mut ca = Ca::create(Permitted::for_ca(&wanted), NOW).unwrap();
+    let expired = ca.not_after.saturating_add(Duration::from_hours(48));
+    let Err(err) = ca.issue(&wanted, expired) else {
+        panic!("an expired CA must not sign");
+    };
+    assert!(err.to_string().contains("validity window"), "{err:#}");
+    ca.not_before = Some(ca.not_after);
+    let Err(err) = ca.issue(&wanted, NOW) else {
+        panic!("an empty CA must not sign");
+    };
+    assert!(err.to_string().contains("validity window"), "{err:#}");
+}
+
+#[test]
+fn an_old_ca_without_not_before_still_deserializes_and_is_valid() {
+    let wanted = names(&[]);
+    let ca = Ca::create(Permitted::for_ca(&wanted), NOW).unwrap();
+    let mut json = serde_json::to_value(&ca).unwrap();
+    json.as_object_mut().unwrap().remove("not_before");
+    let old: Ca = serde_json::from_value(json).unwrap();
+    assert_eq!(old.not_before, None);
+    assert_eq!(old.replacement(NOW), None);
+    // An epoch-0 CA from before NTP is long expired by 2026.
+    let epoch_ca = Ca::create(Permitted::for_ca(&wanted), Timestamp::from_unix_ms(0)).unwrap();
+    assert_eq!(epoch_ca.replacement(NOW), Some("it has expired"));
 }

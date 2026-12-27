@@ -106,10 +106,12 @@ impl NodeRepo for Store {
             else {
                 return Ok(None);
             };
-            // What the controller knew of the old device's configuration.
+            // What the controller knew of the old device's configuration and secrets.
             for table in ["node_config", "config_drift", "drift_mutes", "node_applied"] {
                 conn.execute(&format!("DELETE FROM {table} WHERE node_id = ?1"), [id.get()])?;
             }
+            conn.prepare_cached("DELETE FROM vault WHERE name LIKE ?1")?
+                .execute([format!("node/{}/%", id.get())])?;
             conn.prepare_cached("DELETE FROM ztp_approvals WHERE node_id = ?1 OR mac = ?2")?
                 .execute(params![id.get(), mac.to_string()])?;
             adoption::take_over(conn, id, adoption, &encoded)?;

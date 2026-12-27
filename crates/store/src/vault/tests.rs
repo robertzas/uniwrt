@@ -513,3 +513,204 @@ async fn altered_and_unknown_rows_are_errors() {
         Some(&b"x".to_vec())
     );
 }
+
+#[tokio::test]
+async fn opening_checks_node_backups_under_the_master_key() {
+    use uniwrt_model::{
+        inventory::BackupReason,
+        node::{NewNode, NodeRole},
+    };
+
+    let (_dir, store, _) = testing::open().await;
+    let key_a = MasterKey::generate().unwrap();
+    let vault = Vault::open(&store, &key_a).await.unwrap();
+    vault
+        .put_secret("s", Zeroizing::new(b"x".to_vec()))
+        .await
+        .unwrap();
+    let node = store
+        .create_node(NewNode {
+            name: "ap2".to_owned(),
+            mac: uniwrt_core::MacAddr::new([2, 0, 0, 0, 0, 2]),
+            board_name: "x".to_owned(),
+            host: "10.0.0.2".to_owned(),
+            port: 22,
+            role: NodeRole::Ap,
+        })
+        .await
+        .unwrap();
+    let backup = vault
+        .seal_backup(BackupReason::Manual, testing::START, b"tarball", None)
+        .unwrap();
+    let sha256 = backup.sha256().to_owned();
+    let crate::Kept::New(_) = store.keep_backup(node.id, backup).await.unwrap() else {
+        panic!("a new backup");
+    };
+    // Re-seal only the backup under another key: the vault row still opens with key A, but the
+    // backup does not, so opening with A must count it as unreadable.
+    let key_b = MasterKey::generate().unwrap();
+    let name = format!("backup/{sha256}");
+    let resealed = super::Sealer::new(&key_b).seal(&name, b"tarball").unwrap();
+    store
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE node_backups SET value = ?1 WHERE sha256 = ?2",
+                params![resealed, sha256],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let err = Vault::open(&store, &key_a).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::WrongMasterKey {
+                unreadable: 1,
+                total: 2
+            }
+        ),
+        "{err:?}"
+    );
+    // With key B the vault row is the one that does not open.
+    let err = Vault::open(&store, &key_b).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::WrongMasterKey {
+                unreadable: 1,
+                total: 2
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+async fn setting(store: &Store, key: &'static str) -> Option<String> {
+    store
+        .read(move |conn| {
+            Ok(conn
+                .prepare_cached("SELECT value FROM settings WHERE key = ?1")?
+                .query_row([key], |row| row.get(0))
+                .ok())
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_schema_33_store_without_snapshots_cleans_pending_after_reseal() {
+    let (_dir, store, _) = testing::open().await;
+    put_plain(&store, "legacy", b"secret").await;
+    let _vault = Vault::open(&store, &MasterKey::generate().unwrap())
+        .await
+        .unwrap();
+    assert!(rows(&store).await.iter().all(|(_, alg, _)| alg == ALG));
+    assert_eq!(setting(&store, "store/plaintext_cleanup").await, None);
+    assert_eq!(
+        setting(&store, "store/plaintext_cleanup_done").await,
+        Some(crate::migrate::latest().to_string())
+    );
+}
+
+#[tokio::test]
+async fn a_schema_31_snapshot_is_cleaned_on_a_store_only_open() {
+    use std::sync::Arc;
+
+    use uniwrt_core::ManualClock;
+
+    let (dir, store, clock) = testing::open().await;
+    let path = dir.path().join("test.db");
+    let snaps = crate::migrate::snapshot_dir(&path);
+    std::fs::create_dir_all(&snaps).unwrap();
+    let snapshot = snaps.join("test.db.v31.1.db");
+    std::fs::write(&snapshot, "plaintext").unwrap();
+    store.close().await;
+
+    let reopened = Store::open(&path, Arc::new(ManualClock::new(testing::START)))
+        .await
+        .unwrap();
+    assert!(
+        !snapshot.exists(),
+        "a schema-31 snapshot may hold plaintext"
+    );
+    assert_eq!(
+        setting(&reopened, "store/plaintext_cleanup_done").await,
+        Some(crate::migrate::latest().to_string())
+    );
+    let _ = clock;
+    reopened.close().await;
+}
+
+#[tokio::test]
+async fn a_pending_cleanup_keeps_a_newer_migration_snapshot() {
+    let (dir, store, clock) = testing::open().await;
+    let path = dir.path().join("test.db");
+    let snaps = crate::migrate::snapshot_dir(&path);
+    std::fs::create_dir_all(&snaps).unwrap();
+    for schema in [30u64, 31, 33] {
+        std::fs::write(snaps.join(format!("test.db.v{schema}.1.db")), "x").unwrap();
+    }
+    let current = crate::migrate::latest().to_string();
+    let pending = current.clone();
+    store
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at)
+                 VALUES ('store/plaintext_cleanup', ?1, 0)",
+                [pending],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    store.close().await;
+    let reopened = Store::open(&path, std::sync::Arc::new(clock))
+        .await
+        .unwrap();
+    assert!(!snaps.join("test.db.v30.1.db").exists());
+    assert!(!snaps.join("test.db.v31.1.db").exists());
+    assert!(
+        snaps.join("test.db.v33.1.db").exists(),
+        "a snapshot taken at the reseal schema is newer than the legacy plaintext"
+    );
+    assert_eq!(setting(&reopened, "store/plaintext_cleanup").await, None);
+    assert_eq!(
+        setting(&reopened, "store/plaintext_cleanup_done").await,
+        Some(current)
+    );
+    reopened.close().await;
+}
+
+#[tokio::test]
+async fn cleanup_is_deferred_while_plaintext_rows_remain_and_runs_once_the_vault_opens() {
+    let (dir, store, clock) = testing::open().await;
+    put_plain(&store, "legacy", b"secret").await;
+    let path = dir.path().join("test.db");
+    let snaps = crate::migrate::snapshot_dir(&path);
+    std::fs::create_dir_all(&snaps).unwrap();
+    let snapshot = snaps.join("test.db.v30.1.db");
+    std::fs::write(&snapshot, "plaintext").unwrap();
+    store.close().await;
+
+    let reopened = Store::open(&path, std::sync::Arc::new(clock))
+        .await
+        .unwrap();
+    assert!(
+        snapshot.exists(),
+        "plaintext rows are not safe to clean yet"
+    );
+    assert_eq!(
+        setting(&reopened, "store/plaintext_cleanup_done").await,
+        None
+    );
+    let _vault = Vault::open(&reopened, &MasterKey::generate().unwrap())
+        .await
+        .unwrap();
+    assert!(!snapshot.exists());
+    assert_eq!(
+        setting(&reopened, "store/plaintext_cleanup_done").await,
+        Some(crate::migrate::latest().to_string())
+    );
+    reopened.close().await;
+}

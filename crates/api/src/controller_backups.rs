@@ -33,6 +33,7 @@ use uniwrt_model::{
     },
     user::{AuditAction, AuditEntry, Role, User},
 };
+use uniwrt_store::controller_backup::RESERVE_BYTES;
 use uniwrt_store::{
     AuditRepo as _, SettingsRepo as _, VaultRepo as _,
     controller_backup::{ControllerBackups, Staging, unpacked_bound},
@@ -48,9 +49,6 @@ use crate::{
 
 /// The largest backup an upload takes.
 pub const MAX_UPLOAD_BYTES: u64 = 8 << 30;
-
-/// Left free after a controller backup or a restore preflight.
-const RESERVE_BYTES: u64 = 16 << 20;
 
 /// Free bytes on the filesystem holding a path, if the server can tell (`None` skips the
 /// preflight).
@@ -456,10 +454,11 @@ fn preflight(free_bytes: Option<&FreeBytes>, path: &Path, need: u64, what: &str)
 
 fn no_room(what: &str, free: u64, need: u64) -> ApiError {
     ApiError::InsufficientStorage(format!(
-        "The controller's storage has {} MiB free, and {what} needs about {} MiB (with 16 MiB \
-         to spare). Free some room there",
+        "The controller's storage has {} MiB free, and {what} needs about {} MiB (with {} MiB to \
+         spare). Free some room there",
         free >> 20,
-        need.div_ceil(1 << 20)
+        need.div_ceil(1 << 20),
+        RESERVE_BYTES >> 20
     ))
 }
 
@@ -478,8 +477,9 @@ pub(crate) async fn unlock(
     let RestoreState::Uploaded { size_bytes } = staging.state().await else {
         return Err(ApiError::Conflict("Upload a backup first".to_owned()));
     };
-    // The restore unpacks to at most this shared bound (32x the compressed size + 64 MiB).
-    let need = unpacked_bound(size_bytes);
+    // The restore unpacks to at most this shared bound (32x the compressed size + 64 MiB), plus
+    // room left free.
+    let need = unpacked_bound(size_bytes).saturating_add(RESERVE_BYTES);
     let upload_path = staging.upload_path()?;
     preflight(
         backups.config.free_bytes.as_ref(),

@@ -74,8 +74,12 @@ pub(crate) fn sources() -> impl Iterator<Item = (&'static str, &'static str)> {
         .map(|migration| (migration.name, migration.sql))
 }
 
-/// How many pre-migration snapshots are kept per database.
-const SNAPSHOTS_KEPT: usize = 3;
+/// How many pre-migration snapshots are kept per database. One is enough to recover the schema
+/// before an opening migration; keeping three copies of a full database wastes small flash.
+const SNAPSHOTS_KEPT: usize = 1;
+/// The schema that sealed configuration files: snapshots taken before it (or at it, before
+/// the vault opened) may still hold legacy plaintext.
+pub(crate) const PLAINTEXT_SNAPSHOT_SCHEMA: u64 = 31;
 /// Where pre-migration snapshots live, beside the database.
 pub(crate) fn snapshot_dir(db: &Path) -> PathBuf {
     db.parent()
@@ -125,9 +129,8 @@ pub(crate) fn latest_snapshot(db: &Path) -> Option<PathBuf> {
         .map(|(_, path)| path)
 }
 
-/// Deletes pre-migration snapshots that may hold legacy plaintext (schemas before 0031), or all
-/// of them when `all` is set (after legacy rows were resealed under the vault's key).
-pub(crate) fn remove_plaintext_snapshots(db: &Path, all: bool) -> io::Result<usize> {
+/// Deletes pre-migration snapshots taken from schemas before `before_schema`.
+pub(crate) fn remove_snapshots_before(db: &Path, before_schema: u64) -> io::Result<usize> {
     let dir = snapshot_dir(db);
     let prefix = format!("{}.v", snapshot_prefix(db));
     let mut removed = 0;
@@ -136,7 +139,7 @@ pub(crate) fn remove_plaintext_snapshots(db: &Path, all: bool) -> io::Result<usi
         let Some((from, _, _)) = parse_snapshot(&path, &prefix) else {
             continue;
         };
-        if (all || from < 31) && path.is_file() {
+        if from < before_schema && path.is_file() {
             match fs::remove_file(&path) {
                 Ok(()) => removed += 1,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -147,8 +150,16 @@ pub(crate) fn remove_plaintext_snapshots(db: &Path, all: bool) -> io::Result<usi
     Ok(removed)
 }
 
-/// Whether any pre-migration snapshot was taken before schema 0031 (which sealed the
-/// configuration snapshots and may therefore hold legacy plaintext).
+/// Deletes pre-migration snapshots that may hold legacy plaintext: those taken from schema 0031
+/// or earlier (a schema-0031 snapshot is taken before 0032, and its rows may still be plain
+/// until the vault opens).
+#[cfg(test)]
+pub(crate) fn remove_plaintext_snapshots(db: &Path) -> io::Result<usize> {
+    remove_snapshots_before(db, PLAINTEXT_SNAPSHOT_SCHEMA + 1)
+}
+
+/// Whether any pre-migration snapshot was taken from schema 0031 or earlier and may therefore
+/// hold legacy plaintext.
 pub(crate) fn has_plaintext_snapshots(db: &Path) -> bool {
     let dir = snapshot_dir(db);
     let prefix = format!("{}.v", snapshot_prefix(db));
@@ -158,7 +169,9 @@ pub(crate) fn has_plaintext_snapshots(db: &Path) -> bool {
         .flatten()
         .any(|entry| {
             let path = entry.path();
-            parse_snapshot(&path, &prefix).is_some_and(|(from, _, _)| from < 31) && path.is_file()
+            parse_snapshot(&path, &prefix)
+                .is_some_and(|(from, _, _)| from <= PLAINTEXT_SNAPSHOT_SCHEMA)
+                && path.is_file()
         })
 }
 
@@ -363,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn old_snapshots_are_pruned_to_three() {
+    fn old_snapshots_are_pruned_to_one() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("uniwrt.db");
         let snaps = super::snapshot_dir(&db);
@@ -376,10 +389,7 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(left.len(), 3, "{left:?}");
-        assert!(left.contains(&"uniwrt.db.v30.2.db".to_owned()));
-        assert!(left.contains(&"uniwrt.db.v30.3.db".to_owned()));
-        assert!(left.contains(&"uniwrt.db.v30.4.db".to_owned()));
+        assert_eq!(left, ["uniwrt.db.v30.4.db"]);
     }
 
     #[test]
@@ -391,6 +401,7 @@ mod tests {
         for name in [
             "uniwrt.db.v9.999.db",
             "uniwrt.db.v30.99.db",
+            "uniwrt.db.v31.50.db",
             "uniwrt.db.v33.100.db",
             "uniwrt.db.v33.100-2.db",
             "uniwrt.db.v33.100-10.db",
@@ -401,16 +412,17 @@ mod tests {
             super::latest_snapshot(&db).unwrap().file_name().unwrap(),
             "uniwrt.db.v33.100-10.db"
         );
-        // Only pre-0031 snapshots are legacy plaintext; the newer ones survive.
-        assert_eq!(super::remove_plaintext_snapshots(&db, false).unwrap(), 2);
+        // Schema-31 snapshots too may hold legacy plaintext; newer ones survive.
+        assert_eq!(super::remove_plaintext_snapshots(&db).unwrap(), 3);
         assert!(!snaps.join("uniwrt.db.v9.999.db").exists());
         assert!(!snaps.join("uniwrt.db.v30.99.db").exists());
+        assert!(!snaps.join("uniwrt.db.v31.50.db").exists());
         assert!(snaps.join("uniwrt.db.v33.100.db").exists());
         super::prune_snapshots(&db);
         let left: Vec<_> = std::fs::read_dir(&snaps)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(left.len(), 3, "{left:?}");
+        assert_eq!(left, ["uniwrt.db.v33.100-10.db"]);
     }
 }

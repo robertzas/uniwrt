@@ -29,8 +29,11 @@ use crate::{Error, Result, Secret, Store, VaultRepo};
 /// How the M1.2 stub stored a value: unencrypted.
 pub(crate) const PLAIN: &str = "plain";
 /// Marks a database whose legacy rows are resealed but whose file, WAL and snapshots may still
-/// hold plaintext until the cleanup finishes; cleared only after the vacuum and truncation.
+/// hold plaintext until the cleanup finishes; its value is the schema at which the reseal ran.
+/// Cleared only after the vacuum and truncation.
 const PLAINTEXT_CLEANUP: &str = "store/plaintext_cleanup";
+/// The schema for which the plaintext cleanup (checkpoint, vacuum, snapshots) completed.
+const PLAINTEXT_CLEANUP_DONE: &str = "store/plaintext_cleanup_done";
 
 /// The vault: secrets sealed under the master key. Clones share it.
 #[derive(Clone)]
@@ -69,7 +72,7 @@ impl Vault {
         }
         // Rebuilds the file and truncates the WAL so legacy plaintext no longer lingers in free
         // pages, WAL frames or pre-migration snapshots; retried on the next start after a crash.
-        finish_plaintext_cleanup(store, true).await?;
+        finish_plaintext_cleanup(store).await?;
         store.attach_sealer(Arc::clone(&sealer));
         Ok(Self {
             store: store.clone(),
@@ -89,56 +92,92 @@ impl Vault {
 fn open_and_reseal(conn: &rusqlite::Connection, sealer: &Sealer) -> Result<(usize, usize)> {
     let (resealed, unreadable, total) = reseal_vault(conn, sealer)?;
     let (config_resealed, unreadable_config, total_config) = reseal_config(conn, sealer)?;
-    let unreadable = unreadable + unreadable_config;
+    let (unreadable_backups, total_backups) = verify_backups(conn, sealer)?;
+    let unreadable = unreadable + unreadable_config + unreadable_backups;
     if unreadable > 0 {
         // Leaves the plain rows alone: the batch's savepoint rolls back.
         return Err(Error::WrongMasterKey {
             unreadable,
-            total: total + total_config,
+            total: total + total_config + total_backups,
         });
     }
     if resealed > 0 || config_resealed > 0 {
+        let schema: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         conn.prepare_cached(
-            "INSERT INTO settings (key, value, updated_at) VALUES (?1, 'true', 0)
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, 0)
              ON CONFLICT (key) DO UPDATE SET value = excluded.value",
         )?
-        .execute([PLAINTEXT_CLEANUP])?;
+        .execute(params![PLAINTEXT_CLEANUP, schema.to_string()])?;
     }
     Ok((resealed, config_resealed))
 }
 
 /// Finishes the cleanup a reseal may have left pending (or that an older uniwrt skipped):
 /// truncates the WAL and vacuums the file so no plaintext sits in free pages or WAL frames,
-/// removes snapshots that may hold legacy plaintext, and only then clears the pending flag.
-/// `check_snapshots` is false for stores opened before the vault (only the persisted flag runs).
-pub(crate) async fn finish_plaintext_cleanup(store: &Store, check_snapshots: bool) -> Result<()> {
-    let pending: bool = store
+/// removes snapshots that may hold legacy plaintext, and only then records that cleanup completed
+/// for this schema and clears the pending flag. Runs on every open when the rows are already
+/// sealed, so `reset-admin` and other store-only opens clean up too.
+pub(crate) async fn finish_plaintext_cleanup(store: &Store) -> Result<()> {
+    let (pending, done, schema, rows_safe) = store
         .read(|conn| {
-            Ok(conn
-                .prepare_cached("SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?1)")?
-                .query_row([PLAINTEXT_CLEANUP], |row| row.get(0))?)
+            let setting = |key: &str| -> rusqlite::Result<Option<String>> {
+                conn.prepare_cached("SELECT value FROM settings WHERE key = ?1")?
+                    .query_row([key], |row| row.get(0))
+                    .optional()
+            };
+            let pending = setting(PLAINTEXT_CLEANUP)?;
+            let done = setting(PLAINTEXT_CLEANUP_DONE)?;
+            let schema: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            let rows_safe: bool = conn
+                .prepare_cached(
+                    "SELECT NOT (
+                        EXISTS (SELECT 1 FROM vault WHERE alg = ?1)
+                        OR EXISTS (SELECT 1 FROM node_config WHERE alg = ?1)
+                        OR EXISTS (SELECT 1 FROM config_drift
+                                   WHERE value IS NOT NULL AND (alg IS NULL OR alg = ?1)))",
+                )?
+                .query_row([PLAIN], |row| row.get(0))?;
+            Ok((pending, done, schema, rows_safe))
         })
         .await?;
-    let legacy = check_snapshots && crate::migrate::has_plaintext_snapshots(store.path());
-    if !pending && !legacy {
+    let schema = u64::try_from(schema).unwrap_or(0);
+    let done_schema = done.as_deref().and_then(|value| value.parse::<u64>().ok());
+    let legacy = crate::migrate::has_plaintext_snapshots(store.path());
+    let needs = pending.is_some() || legacy || (done.is_some() && done_schema != Some(schema));
+    if !needs {
         return Ok(());
     }
+    if !rows_safe {
+        // Plain rows remain: the vault open reseals them and sets the pending flag, then retries.
+        return Ok(());
+    }
+    let pending_schema = pending
+        .as_deref()
+        .and_then(|value| value.parse::<u64>().ok());
     store.vacuum().await?;
-    crate::migrate::remove_plaintext_snapshots(store.path(), pending).map_err(|source| {
-        Error::Io {
-            what: "the migration snapshots".to_owned(),
-            source,
-        }
+    // Newer snapshots (at the resealing schema or later) stay: a marker without a parsed schema
+    // (the legacy boolean `true`) removes only the schema-31-and-earlier snapshots that may hold
+    // legacy plaintext.
+    let before = pending_schema.unwrap_or(crate::migrate::PLAINTEXT_SNAPSHOT_SCHEMA + 1);
+    crate::migrate::remove_snapshots_before(store.path(), before).map_err(|source| Error::Io {
+        what: "the migration snapshots".to_owned(),
+        source,
     })?;
-    if pending {
-        store
-            .write(|conn| {
+    let done_value = schema.to_string();
+    store
+        .write(move |conn| {
+            conn.prepare_cached(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, 0)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            )?
+            .execute(params![PLAINTEXT_CLEANUP_DONE, done_value])?;
+            if pending.is_some() {
                 conn.prepare_cached("DELETE FROM settings WHERE key = ?1")?
                     .execute([PLAINTEXT_CLEANUP])?;
-                Ok(())
-            })
-            .await?;
-    }
+            }
+            Ok(())
+        })
+        .await?;
     Ok(())
 }
 
@@ -249,6 +288,32 @@ fn reseal_config(conn: &rusqlite::Connection, sealer: &Sealer) -> Result<(usize,
         }
     }
     Ok((resealed, unreadable, total))
+}
+
+/// Verifies the sealed node backups against their `backup/<sha256>` associated data; returns how
+/// many did not open under `sealer` and the total.
+fn verify_backups(conn: &rusqlite::Connection, sealer: &Sealer) -> Result<(usize, usize)> {
+    let rows = conn
+        .prepare("SELECT sha256, alg, value FROM node_backups")?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let total = rows.len();
+    let mut unreadable = 0;
+    for (sha256, alg, value) in rows {
+        let name = backup::seal_name(&sha256);
+        match alg.as_str() {
+            ALG if sealer.open(&name, &value).is_none() => unreadable += 1,
+            ALG => {}
+            _ => return Err(Error::UnknownSeal { name, alg }),
+        }
+    }
+    Ok((unreadable, total))
 }
 
 impl Store {

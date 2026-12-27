@@ -51,7 +51,7 @@ impl Store {
             }),
         };
         // A crash between resealing legacy rows and cleaning up leaves this flag set.
-        crate::vault::finish_plaintext_cleanup(&store, false).await?;
+        crate::vault::finish_plaintext_cleanup(&store).await?;
         Ok(store)
     }
 
