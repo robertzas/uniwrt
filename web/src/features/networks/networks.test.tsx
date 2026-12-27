@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -166,6 +166,28 @@ describe("Networks", () => {
     expect(put().message).toBe("New network Guest");
     expect(put().config.networks.map((n) => n.id)).toEqual(["lan", "guest"]);
     expect(put().config.networks[1]).toEqual(GUEST);
+  });
+
+  it("guards Cancel, Escape and a click outside on a dirty new-network chooser", async () => {
+    const user = userEvent.setup();
+    await renderNetworks();
+    await user.click(await screen.findByRole("button", { name: "New network" }));
+    const chooser = await screen.findByRole("dialog", { name: "New network" });
+    await waitFor(() => expect(chooser).toContainElement(document.activeElement as HTMLElement));
+    await user.click(within(chooser).getByRole("button", { name: /Guest/ }));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(chooser).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "New network" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog", { name: "New network" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(chooser).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    confirm.mockRestore();
   });
 
   it("edits a network: client checks first, then the server's issues on their fields", async () => {

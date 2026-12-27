@@ -1,10 +1,11 @@
-import { createSignal, For, Show, snapshot, untrack } from "solid-js";
+import { createSignal, createUniqueId, For, Show, snapshot, untrack } from "solid-js";
 import type { SiteView } from "../../api/gen/SiteView";
 import { ApiError, errorText } from "../../lib/api";
 import { saveSite } from "../../lib/site";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
+import { focusFirstInvalid } from "../../ui/FormField";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { Segmented } from "../../ui/Segmented";
@@ -35,7 +36,11 @@ export function TailscaleEditor(props: { view: SiteView; onClose: () => void }) 
   const current = opened.vpn.tailscale;
   const isNew = current === null;
   const networks = () => routable(opened.networks);
-  const [draft, setDraft] = createSignal<TailscaleDraft>(tailscaleDraft(current, opened));
+  const initial = untrack(() => tailscaleDraft(current, opened));
+  const [draft, setDraft] = createSignal<TailscaleDraft>(initial);
+  const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
+  const routesErrorId = createUniqueId();
+  let form: HTMLFormElement | undefined;
   const [errors, setErrors] = createSignal<TailscaleErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();
@@ -71,6 +76,7 @@ export function TailscaleEditor(props: { view: SiteView; onClose: () => void }) 
         setErrors(mapped.errors);
         setOther(mapped.other);
         setFailure(err.message);
+        focusFirstInvalid(form);
       } else {
         setFailure(errorText(err));
       }
@@ -83,15 +89,26 @@ export function TailscaleEditor(props: { view: SiteView; onClose: () => void }) 
     const { edit, errors: found } = tailscaleOf(draft(), current, opened);
     if (!edit) {
       setErrors(found);
+      focusFirstInvalid(form);
       return;
     }
     void store(edit, isNew ? t.messageNew : t.message);
   };
 
+  const canClose = () =>
+    confirmDiscard({
+      busy: busy(),
+      dirty: saved() === undefined && dirty(),
+      message: t.discard,
+    });
+
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && !busy() && props.onClose()}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      confirmClose={canClose}
       title={isNew ? t.titleNew : t.title}
       size="lg"
     >
@@ -101,19 +118,31 @@ export function TailscaleEditor(props: { view: SiteView; onClose: () => void }) 
           <div class="flex flex-col gap-4 px-5 pb-5">
             <SavedRevision revision={saved() ?? 0} />
             <DialogFooter>
-              <Button onClick={() => props.onClose()}>{t.close}</Button>
+              <Button
+                onClick={() => {
+                  if (canClose()) props.onClose();
+                }}
+              >
+                {t.close}
+              </Button>
             </DialogFooter>
           </div>
         }
       >
         <form
+          ref={(el) => {
+            form = el;
+          }}
           class="flex flex-col gap-5 px-5 pt-1 pb-5"
           onSubmit={(event) => {
             event.preventDefault();
             save();
           }}
         >
-          <fieldset class="flex flex-col gap-2">
+          <fieldset
+            class="flex flex-col gap-2"
+            aria-describedby={errors().routes ? routesErrorId : undefined}
+          >
             <legend class="font-medium text-sm">{t.routes}</legend>
             <p class="text-fg-muted text-xs">{t.routesHint}</p>
             <Show
@@ -128,13 +157,19 @@ export function TailscaleEditor(props: { view: SiteView; onClose: () => void }) 
                       onChange={(on) => toggle(network.id, on)}
                       label={network.name}
                       hint={subnetOf(network)}
+                      invalid={Boolean(errors().routes)}
+                      describedby={errors().routes ? routesErrorId : undefined}
                     />
                   )}
                 </For>
               </div>
             </Show>
             <Show when={errors().routes}>
-              <p class="text-crit-text text-xs">{errors().routes}</p>
+              {(error) => (
+                <p id={routesErrorId} class="text-crit-text text-xs" role="alert">
+                  {error()}
+                </p>
+              )}
             </Show>
           </fieldset>
           <Checkbox
@@ -188,7 +223,11 @@ export function TailscaleEditor(props: { view: SiteView; onClose: () => void }) 
             <p>{strings.vpn.tailscale.logs}</p>
           </div>
           <Show when={errors().port}>
-            <p class="text-crit-text text-xs">{errors().port}</p>
+            {(error) => (
+              <p class="text-crit-text text-xs" role="alert">
+                {error()}
+              </p>
+            )}
           </Show>
           <Show when={failure()}>
             <div class="flex flex-col gap-1">
@@ -226,7 +265,13 @@ export function TailscaleEditor(props: { view: SiteView; onClose: () => void }) 
               </Button>
             </Show>
             <span class="flex-1" />
-            <Button variant="ghost" onClick={() => props.onClose()} disabled={busy()}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (canClose()) props.onClose();
+              }}
+              disabled={busy()}
+            >
               {t.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={busy()}>

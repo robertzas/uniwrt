@@ -111,7 +111,7 @@ function Group(props: {
               <button
                 type="button"
                 class={[
-                  "flex w-full items-start gap-3 px-3 py-2.5 text-left transition-colors hover:bg-raised focus-visible:bg-raised focus-visible:outline-none",
+                  "flex w-full items-start gap-3 px-3 py-2.5 text-left transition-colors hover:bg-raised focus-visible:bg-raised focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2",
                   { "bg-accent/10": preset.id === props.chosen },
                 ]}
                 aria-current={preset.id === props.chosen ? "true" : undefined}

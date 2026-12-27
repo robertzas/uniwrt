@@ -1,5 +1,14 @@
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/solid-query";
-import { createSignal, Loading, lazy, Match, onSettled, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  Loading,
+  lazy,
+  Match,
+  onSettled,
+  Show,
+  Switch,
+} from "solid-js";
 import type { AuthState } from "../api/gen/AuthState";
 import type { UserInfo } from "../api/gen/UserInfo";
 import { AuthFrame, SignIn } from "../features/auth/SignIn";
@@ -11,6 +20,7 @@ import * as strings from "../lib/strings";
 import { LiveSocket } from "../lib/ws";
 import { Button } from "../ui/Button";
 import { Toaster } from "../ui/Toast";
+import { pageTitle } from "./nav";
 import { createAppRouter, SETUP_PATH } from "./routes";
 import { Shell } from "./Shell";
 
@@ -65,6 +75,42 @@ export function Gate() {
     setUser(null);
   };
   onSettled(() => onSessionEnded(ended));
+
+  // Auth screens (the unreachable notice, the signed-out screens) own the title; a signed-in
+  // transition gets the current page's title at once, before its lazy page mounts, and moves
+  // focus into the app (or back to the sign-in form when the session ends).
+  let lastUser: UserInfo | null | undefined;
+  createEffect(
+    () =>
+      [auth.isError, auth.isSuccess, auth.isSuccess ? (auth.data?.user ?? null) : null] as const,
+    ([isError, isSuccess, user]) => {
+      if (isError) {
+        document.title = `${strings.auth.unreachable.title} · ${strings.appName}`;
+        return;
+      }
+      if (!isSuccess) return;
+      if (user && window.location.pathname !== SETUP_PATH) {
+        const title = pageTitle(window.location.pathname) ?? strings.appName;
+        document.title = `${title} · ${strings.appName}`;
+      }
+      if (user === lastUser) return;
+      const previous = lastUser;
+      lastUser = user;
+      queueMicrotask(() => {
+        if (user) {
+          document.querySelector<HTMLElement>("#main")?.focus({ preventScroll: true });
+        } else if (previous !== undefined) {
+          const screen = document.querySelector<HTMLElement>("main");
+          const target = screen?.querySelector<HTMLElement>(
+            "input:not([disabled]), button:not([disabled])",
+          );
+          if (target && (document.activeElement === document.body || !document.activeElement)) {
+            target.focus({ preventScroll: true });
+          }
+        }
+      });
+    },
+  );
 
   return (
     <Switch fallback={<Splash />}>

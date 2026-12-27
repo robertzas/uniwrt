@@ -70,12 +70,17 @@ describe("Review & apply", () => {
   it("counts the devices behind in the top bar and opens the review", async () => {
     const user = userEvent.setup();
     const { history } = await renderAt("/wifi");
-    const tray = await screen.findByRole("link", { name: "Pending changes: 2 devices to update" });
+    const tray = await screen.findByRole("link", {
+      name: "Pending changes: 2 devices to update · Review changes",
+    });
     expect(tray).toHaveTextContent("2");
     await user.click(tray);
     await waitFor(() => expect(history.get()).toBe("/changes"));
     expect(await screen.findByRole("heading", { name: "Review changes", level: 1 })).toBeVisible();
     expect(document.querySelector("header")).toHaveTextContent("Review changes");
+    await waitFor(() => expect(document.title).toBe("Review changes · uniwrt"));
+    await waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
+    expect(document.querySelector('[role="status"].sr-only')).toHaveTextContent("Review changes");
   });
 
   it("shows the impact, each node's diff with secrets masked, and the nodes left alone", async () => {
@@ -114,8 +119,12 @@ describe("Review & apply", () => {
     expect(attic).not.toHaveTextContent("The WAN changes last");
     expect(attic).not.toHaveTextContent("Only its radio channels change");
     expect(gateway).toHaveTextContent("factory subnet");
-    // Packages open and close.
-    await user.click(within(gateway).getByRole("button", { name: "The network package" }));
+    // Packages open and close, named by their visible package path and change count.
+    const network = within(gateway).getByRole("button", { name: /\/etc\/config\/network/ });
+    expect(network).toHaveAccessibleName(/\/etc\/config\/network/);
+    expect(network).toHaveAttribute("aria-expanded", "true");
+    await user.click(network);
+    expect(network).toHaveAttribute("aria-expanded", "false");
     expect(gateway).not.toHaveTextContent("br-lan.20");
     // Its raw overrides, closed until opened, a sealed secret never shown.
     expect(gateway).not.toHaveTextContent("wireguard");
@@ -182,9 +191,9 @@ describe("Review & apply", () => {
     expect(gateway).toHaveTextContent(
       "Overwrites the drift of network: changed on the device after uniwrt confirmed it.",
     );
-    const network = within(gateway).getByRole("button", { name: "The network package" });
+    const network = within(gateway).getByRole("button", { name: /\/etc\/config\/network/ });
     expect(network).toHaveTextContent("Drift");
-    const dhcp = within(gateway).getByRole("button", { name: "The dhcp package" });
+    const dhcp = within(gateway).getByRole("button", { name: /\/etc\/config\/dhcp/ });
     expect(dhcp).not.toHaveTextContent("Drift");
     expect(screen.getByRole("region", { name: "Impact" })).toHaveTextContent(
       "Overwrites a change made by hand on Gateway.",
@@ -206,8 +215,10 @@ describe("Review & apply", () => {
     const devices = await within(progress).findByRole("list", { name: "Devices" });
     expect(devices).toHaveTextContent("Applied, checking");
     expect(devices).toHaveTextContent("Passed its checks");
-    // The top bar says an apply runs.
-    expect(screen.getByRole("link", { name: /Changes are being applied/ })).toBeVisible();
+    // The top bar says an apply runs, including its visible label in its name.
+    const changing = screen.getByRole("link", { name: /Changes are being applied/ });
+    expect(changing).toBeVisible();
+    expect(changing).toHaveAccessibleName(/Applying…/);
     ws.receive({
       type: "jobs_delta",
       topic: "jobs",
@@ -260,6 +271,52 @@ describe("Review & apply", () => {
     expect(screen.getByRole("button", { name: "Apply revision 5" })).toBeDisabled();
   });
 
+  it("keeps an apply failure inline with retry and dismiss", async () => {
+    const user = userEvent.setup();
+    let attempts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url === "/api/v1/apply") {
+          attempts += 1;
+          if (attempts < 3) {
+            return Response.json(
+              { title: "Internal Server Error", detail: "apply unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            );
+          }
+          return Response.json(applyJob("running"), { status: 202 });
+        }
+        if (url === "/api/v1/apply/plan") return Response.json(plan);
+        return Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" });
+      }),
+    );
+    await renderAt("/changes");
+    await user.click(await screen.findByRole("button", { name: "Apply revision 5" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The apply could not start: apply unavailable");
+    // Not only a transient toast: the error stays inline until retried or dismissed.
+    expect(
+      within(screen.getByRole("region", { name: /Notifications/ })).queryByText(
+        /apply unavailable/,
+      ),
+    ).toBeNull();
+
+    await user.click(
+      within(alert.parentElement as HTMLElement).getByRole("button", { name: "Try again" }),
+    );
+    await waitFor(() => expect(attempts).toBe(2));
+    expect(await screen.findByRole("alert")).toHaveTextContent("apply unavailable");
+
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Apply revision 5" }));
+    await waitFor(() => expect(attempts).toBe(3));
+    expect(await screen.findByRole("region", { name: "Applying revision 5" })).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("discards the changes back to the revision the devices hold", async () => {
     const user = userEvent.setup();
     await renderAt("/changes");
@@ -280,7 +337,7 @@ describe("Review & apply", () => {
     const user = userEvent.setup();
     const { history } = await renderAt("/wifi", "viewer");
     await user.click(
-      await screen.findByRole("link", { name: "Pending changes: 2 devices to update" }),
+      await screen.findByRole("link", { name: /^Pending changes: 2 devices to update/ }),
     );
     await waitFor(() => expect(history.get()).toBe("/changes"));
     const card = await screen.findByRole("region", { name: "Pending changes" });

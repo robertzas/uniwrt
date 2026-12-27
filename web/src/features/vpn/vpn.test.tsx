@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +22,8 @@ let calls: { method: string; url: string; body: unknown }[] = [];
 let head = 2;
 let config: SiteConfig = siteConfig();
 let status: VpnStatus;
+/** A refusal the next save answers with, once. */
+let refusal: { path: string; message: string } | undefined;
 
 const phone: VpnPeer = {
   id: "phone",
@@ -84,6 +86,7 @@ function filled(saved: SiteConfig): SiteConfig {
 beforeEach(() => {
   calls = [];
   head = 2;
+  refusal = undefined;
   config = siteConfig();
   config.services.ddns = [
     {
@@ -130,6 +133,14 @@ beforeEach(() => {
       calls.push({ method, url, body });
       if (url === "/api/v1/site" && method === "GET") return Response.json(siteView(head, config));
       if (url === "/api/v1/site" && method === "PUT") {
+        if (refusal) {
+          const issues = [{ ...refusal, severity: "error" }];
+          refusal = undefined;
+          return Response.json(
+            { title: "Unprocessable", detail: "The document has errors", issues },
+            { status: 422, headers: { "content-type": "application/problem+json" } },
+          );
+        }
         head += 1;
         config = filled((body as SiteSave).config);
         return Response.json(siteView(head, config));
@@ -276,7 +287,10 @@ describe("VPN", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(await within(dialog).findByText(/overlaps .*'s subnet/)).toBeInTheDocument();
     expect(put()).toBeUndefined();
+    const cancel = vi.spyOn(window, "confirm").mockReturnValue(true);
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(cancel).toHaveBeenCalledWith("Discard your unsaved changes?");
+    cancel.mockRestore();
 
     await userEvent.click(within(peers).getByRole("button", { name: "Edit Robin's phone" }));
     const edit = await screen.findByRole("dialog", { name: "Edit Robin's phone" });
@@ -286,6 +300,81 @@ describe("VPN", () => {
     );
     await within(edit).findByText(/Saved as revision 3/);
     expect(put().config.vpn.wireguard?.peers).toEqual([]);
+  });
+
+  it("focuses and associates server field errors, local and from the server", async () => {
+    const user = userEvent.setup();
+    config.vpn.wireguard = server([phone]);
+    await renderVpn();
+    const card = await screen.findByRole("region", { name: "WireGuard server" });
+    await user.click(await within(card).findByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog", { name: "WireGuard server" });
+    const port = within(dialog).getByLabelText("UDP port");
+    await user.clear(port);
+    await user.type(port, "70000");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(within(dialog).getByText("A port is 1 to 65535.")).toBeInTheDocument();
+    await waitFor(() => expect(port).toHaveFocus());
+    expect(port).toHaveAttribute("aria-invalid", "true");
+    expect(port).toHaveAccessibleDescription("A port is 1 to 65535.");
+
+    await user.clear(port);
+    await user.type(port, "51820");
+    refusal = { path: "vpn/wireguard/address", message: "The tunnel overlaps Default's subnet" };
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(
+      await within(dialog).findByText("The tunnel overlaps Default's subnet"),
+    ).toBeInTheDocument();
+    const address = within(dialog).getByLabelText("Gateway's tunnel address");
+    await waitFor(() => expect(address).toHaveFocus());
+    expect(address).toHaveAttribute("aria-invalid", "true");
+    expect(address).toHaveAccessibleDescription("The tunnel overlaps Default's subnet");
+  });
+
+  it("guards Cancel, Escape and a click outside on dirty peer and server drafts", async () => {
+    const user = userEvent.setup();
+    config.vpn.wireguard = server([phone]);
+    await renderVpn();
+    const peers = await screen.findByRole("region", { name: "Peers" });
+    await user.click(within(peers).getByRole("button", { name: "Add peer" }));
+    const peer = await screen.findByRole("dialog", { name: "Add peer" });
+    await waitFor(() => expect(peer).toContainElement(document.activeElement as HTMLElement));
+    await user.type(within(peer).getByLabelText("Name"), "Draft");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(peer).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Add peer" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog", { name: "Add peer" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(peer).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    const card = await screen.findByRole("region", { name: "WireGuard server" });
+    await user.click(within(card).getByRole("button", { name: "Edit" }));
+    const serverDialog = await screen.findByRole("dialog", { name: "WireGuard server" });
+    await waitFor(() =>
+      expect(serverDialog).toContainElement(document.activeElement as HTMLElement),
+    );
+    const port = within(serverDialog).getByLabelText("UDP port");
+    await user.clear(port);
+    await user.type(port, "51821");
+    confirm.mockClear();
+    confirm.mockReturnValue(false);
+    await user.click(within(serverDialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog", { name: "WireGuard server" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    confirm.mockRestore();
   });
 
   it("adds the tunnel's zone to the firewall matrix", async () => {

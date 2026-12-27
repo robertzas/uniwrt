@@ -56,18 +56,16 @@ export function NotifierRow(props: {
           />
         </Show>
       </div>
-      <div
-        class={[
-          "grid size-8 shrink-0 place-items-center rounded-control border border-edge bg-raised text-fg-muted",
-          { "opacity-60": !n().enabled },
-        ]}
-      >
+      <div class="grid size-8 shrink-0 place-items-center rounded-control border border-edge bg-raised text-fg-muted">
         <Icon icon={KIND_ICONS[n().spec.kind]} class="size-4" />
       </div>
-      <div class={["flex min-w-0 flex-1 flex-col gap-1", { "opacity-60": !n().enabled }]}>
+      <div class="flex min-w-0 flex-1 flex-col gap-1">
         <div class="flex flex-wrap items-center gap-2">
           <span class="font-medium text-fg text-sm">{n().name}</span>
           <Badge>{t.kinds[n().spec.kind]}</Badge>
+          <Show when={!n().enabled}>
+            <Badge>{t.off}</Badge>
+          </Show>
         </div>
         <p class="truncate font-mono text-fg-muted text-xs">{targetOf(n())}</p>
         <p class="text-fg-subtle text-xs">{filterOf(n().filter, props.nodeName)}</p>

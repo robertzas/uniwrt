@@ -12,8 +12,8 @@ import { saveSite } from "../../../lib/site";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../../ui/Dialog";
-import { FormField, INPUT } from "../../../ui/FormField";
+import { confirmDiscard, Dialog, DialogFooter } from "../../../ui/Dialog";
+import { FormField, focusFirstInvalid, INPUT } from "../../../ui/FormField";
 import { RequestError } from "../../../ui/JobOutcome";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { TextField } from "../../../ui/TextField";
@@ -49,9 +49,10 @@ export function BlockingEditor(props: {
   onSaved: () => void;
 }) {
   // The settings as the dialog opened: later revisions don't reset what is being typed.
-  const [draft, setDraft] = createSignal<BlockingDraft>(
-    untrack(() => blockingDraft(props.view.config.services.blocking)),
-  );
+  const initial = untrack(() => blockingDraft(props.view.config.services.blocking));
+  const [draft, setDraft] = createSignal<BlockingDraft>(initial);
+  const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
+  let form: HTMLFormElement | undefined;
   const [errors, setErrors] = createSignal<BlockingErrors>(NO_ERRORS);
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();
@@ -71,6 +72,7 @@ export function BlockingEditor(props: {
     const { blocking, errors: found } = blockingOf(draft());
     if (!blocking) {
       setErrors(found);
+      focusFirstInvalid(form);
       return;
     }
     setBusy(true);
@@ -87,6 +89,7 @@ export function BlockingEditor(props: {
         const mapped = blockingErrorsOfIssues(err.issues.filter((i) => i.severity === "error"));
         setErrors(mapped.errors);
         setOther(mapped.other);
+        focusFirstInvalid(form);
       }
       setFailure(errorText(err));
     } finally {
@@ -94,10 +97,20 @@ export function BlockingEditor(props: {
     }
   };
 
+  const canClose = () =>
+    confirmDiscard({
+      busy: busy(),
+      dirty: saved() === undefined && dirty(),
+      message: strings.networks.editor.discard,
+    });
+
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && !busy() && props.onClose()}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      confirmClose={canClose}
       title={t.title}
       size="lg"
     >
@@ -107,12 +120,21 @@ export function BlockingEditor(props: {
           <div class="flex flex-col gap-4 px-5 pb-5">
             <SavedRevision revision={saved() ?? 0} />
             <DialogFooter>
-              <Button onClick={() => props.onClose()}>{t.close}</Button>
+              <Button
+                onClick={() => {
+                  if (canClose()) props.onClose();
+                }}
+              >
+                {t.close}
+              </Button>
             </DialogFooter>
           </div>
         }
       >
         <form
+          ref={(el) => {
+            form = el;
+          }}
           class="flex flex-col gap-5 px-5 pt-1 pb-5"
           onSubmit={(event) => {
             event.preventDefault();
@@ -213,7 +235,13 @@ export function BlockingEditor(props: {
           </Show>
           <RequestError text={failure()} />
           <DialogFooter>
-            <Button variant="ghost" onClick={() => props.onClose()} disabled={busy()}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (canClose()) props.onClose();
+              }}
+              disabled={busy()}
+            >
               {t.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={busy()}>

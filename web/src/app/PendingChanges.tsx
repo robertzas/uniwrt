@@ -54,7 +54,11 @@ export function PendingChanges() {
     <Show when={applying() || pending() > 0}>
       <a
         href="/changes"
-        aria-label={applying() ? t.tray.applyingLabel : t.tray.label(pending())}
+        aria-label={
+          applying()
+            ? `${t.tray.applyingLabel} · ${t.tray.applying}`
+            : `${t.tray.label(pending())} · ${t.tray.text}`
+        }
         class="relative flex h-8 items-center gap-2 rounded-control border border-accent/40 bg-accent/10 px-2.5 font-medium text-fg text-sm transition-colors hover:bg-accent/20 max-sm:w-8 max-sm:justify-center max-sm:px-0"
       >
         <Icon

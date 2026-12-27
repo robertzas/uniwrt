@@ -147,3 +147,8 @@ export const ports = {
   adminOnly: "Only admins can change the ports.",
   message: (node: string) => `Ports of ${node}`,
 } as const;
+
+/** Strings only the radio dialog uses. */
+export const radioDialog = {
+  discard: "Discard your unsaved changes?",
+} as const;

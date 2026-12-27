@@ -118,12 +118,16 @@ describe("BackupsTab", () => {
     expect(rows[0]).toHaveTextContent(`Taken ${formatDateTime(T0)}`);
     expect(within(rows[0] as HTMLElement).getByText("Copied")).toBeInTheDocument();
     expect(within(rows[1] as HTMLElement).getByText("Not copied")).toBeInTheDocument();
-    expect(
-      within(rows[0] as HTMLElement).getByRole("link", { name: /Download the backup/ }),
-    ).toHaveAttribute(
+    const download = within(rows[0] as HTMLElement).getByRole("link", {
+      name: /Download the backup/,
+    });
+    expect(download).toHaveAttribute(
       "href",
       "/api/v1/controller/backups/uniwrt-backup-20261118T020000Z.tar.gz.age",
     );
+    expect(download.className).toContain("focus-visible:outline-2");
+    expect(download.className).toContain("focus-visible:outline-accent");
+    expect(download.className).not.toContain("ring-accent/40");
     expect(card).toHaveTextContent("Kept in /data/backups and copied to /mnt/nas.");
   });
 

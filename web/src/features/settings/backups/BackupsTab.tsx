@@ -136,7 +136,7 @@ export function BackupsTab(props: { admin: boolean }) {
                                 download={backup.name}
                                 aria-label={t.downloadLabel(when())}
                                 class={[
-                                  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-control border bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                                  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-control border bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2",
                                   CONTROL_BORDER,
                                 ]}
                               >

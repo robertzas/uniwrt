@@ -42,7 +42,11 @@ export function AccountMenu(props: { compact?: boolean }) {
         gutter={8}
       >
         <Popover.Trigger
-          aria-label={strings.account.label}
+          aria-label={
+            props.compact
+              ? strings.account.label
+              : `${strings.account.label}: ${session.user.username}`
+          }
           class={[
             "flex h-9 items-center gap-2.5 rounded-control text-fg-muted text-sm transition-colors hover:bg-raised hover:text-fg data-expanded:bg-raised data-expanded:text-fg",
             props.compact ? "w-full justify-center" : "w-full px-2",

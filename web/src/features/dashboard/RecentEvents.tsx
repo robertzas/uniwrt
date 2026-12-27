@@ -119,15 +119,16 @@ export function RecentEvents(props: {
                 <li>
                   <a
                     href={`/insights/alerts?alert=${alert.id}`}
-                    class={[
-                      "flex min-w-0 items-center gap-3 rounded-control px-2 py-1.5 hover:bg-raised",
-                      { "opacity-60": alert.acknowledged !== null || alert.silenced },
-                    ]}
+                    class="flex min-w-0 items-center gap-3 rounded-control px-2 py-1.5 hover:bg-raised"
                   >
                     <span
                       class={[
                         "grid size-8 shrink-0 place-items-center rounded-lg",
-                        TILES[levelTones[alert.level]],
+                        TILES[
+                          alert.acknowledged !== null || alert.silenced
+                            ? "neutral"
+                            : levelTones[alert.level]
+                        ],
                       ]}
                     >
                       <Icon icon={subjectIcon(alert)} class="size-4" />

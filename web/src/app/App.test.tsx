@@ -50,6 +50,7 @@ describe("Gate", () => {
     renderGate();
 
     await screen.findByRole("heading", { name: "Create the admin account" });
+    expect(document.title).toBe("Create the admin account · uniwrt");
     expect(screen.getByText("Setup stays open for 9 more minutes.")).toBeInTheDocument();
     await user.type(screen.getByLabelText("Password"), "correct horse battery");
     await user.type(screen.getByLabelText("Confirm password"), "correct horse batter");
@@ -83,6 +84,7 @@ describe("Gate", () => {
     renderGate();
 
     await screen.findByRole("heading", { name: "Sign in" });
+    expect(document.title).toBe("Sign in · uniwrt");
     await user.type(screen.getByLabelText("Username"), "admin");
     await user.type(screen.getByLabelText("Password"), "nope");
     await user.click(screen.getByRole("button", { name: "Sign in" }));
@@ -95,6 +97,8 @@ describe("Gate", () => {
 
     await user.click(screen.getByRole("button", { name: "Sign in" }));
     await screen.findByRole("navigation", { name: "Main" });
+    await waitFor(() => expect(document.title).toBe("Dashboard · uniwrt"));
+    await waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
   });
 
   it("returns to sign-in when the hub ends the session, and signs out", async () => {
@@ -106,12 +110,14 @@ describe("Gate", () => {
     FakeWebSocket.last.open();
     FakeWebSocket.last.drop(4401);
     await screen.findByRole("heading", { name: "Sign in" });
+    expect(document.title).toBe("Sign in · uniwrt");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Username")));
     expect(screen.getByRole("status")).toHaveTextContent("Your session ended");
 
     await user.type(screen.getByLabelText("Username"), "admin");
     await user.type(screen.getByLabelText("Password"), "correct horse battery");
     await user.click(screen.getByRole("button", { name: "Sign in" }));
-    await user.click(await screen.findByRole("button", { name: "Account" }));
+    await user.click(await screen.findByRole("button", { name: "Account: admin" }));
     await user.click(await screen.findByRole("button", { name: "Sign out" }));
     await screen.findByRole("heading", { name: "Sign in" });
     expect(screen.queryByText(/session ended/)).not.toBeInTheDocument();
@@ -129,5 +135,16 @@ describe("Gate", () => {
     stubServer(authState({ setup: "closed" }));
     renderGate();
     await screen.findByRole("heading", { name: "Setup is closed" });
+    expect(document.title).toBe("Setup is closed · uniwrt");
+  });
+
+  it("titles the unreachable screen", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => problem(500, "auth unavailable")),
+    );
+    renderGate();
+    await screen.findByRole("heading", { name: "Can't reach the controller" });
+    await waitFor(() => expect(document.title).toBe("Can't reach the controller · uniwrt"));
   });
 });

@@ -31,9 +31,12 @@ describe("Change your password", () => {
     render(() => <ChangePasswordDialog onClose={() => {}} />);
     await fill("the old password", "short", "short");
     expect(screen.getByText("Use at least 12 characters.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("New password")).toHaveFocus());
+    expect(screen.getByLabelText("New password")).toHaveAttribute("aria-invalid", "true");
     await userEvent.setup().type(screen.getByLabelText("New password"), " but long now");
     await userEvent.setup().click(screen.getByRole("button", { name: "Change password" }));
     expect(screen.getByText("The passwords don't match.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("New password again")).toHaveFocus());
     expect(calls).toEqual([]);
   });
 

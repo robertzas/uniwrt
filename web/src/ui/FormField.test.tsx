@@ -2,6 +2,7 @@ import { render, screen } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FormField, focusFirstInvalid, INPUT } from "./FormField";
+import { TextField } from "./TextField";
 
 describe("FormField and INPUT", () => {
   afterEach(() => {
@@ -18,6 +19,9 @@ describe("FormField and INPUT", () => {
     ));
     const input = screen.getByLabelText("SSID");
     expect(input).toHaveClass("border-edge-strong");
+    expect(input).toHaveClass("focus-visible:outline-2", "focus-visible:outline-accent");
+    expect(input.className).not.toContain("ring-accent/30");
+    expect(input.className).not.toContain("outline-none");
     expect(input).toHaveAttribute("aria-invalid", "true");
     const note = screen.getByRole("alert");
     expect(note).toHaveTextContent("Give it a name");
@@ -45,5 +49,13 @@ describe("FormField and INPUT", () => {
     focusFirstInvalid(form);
     vi.advanceTimersByTime(1);
     expect(document.activeElement).toBe(screen.getByLabelText("Name"));
+  });
+
+  it("uses the solid focus outline on TextField too", () => {
+    render(() => <TextField label="Name" value="" onInput={() => {}} />);
+    const input = screen.getByLabelText("Name");
+    expect(input).toHaveClass("focus-visible:outline-2", "focus-visible:outline-accent");
+    expect(input.className).not.toContain("ring-accent/30");
+    expect(input.className).not.toContain("outline-none");
   });
 });

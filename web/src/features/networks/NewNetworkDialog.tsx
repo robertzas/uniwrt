@@ -6,7 +6,8 @@ import type { Purpose } from "../../api/gen/Purpose";
 import { api, errorText } from "../../lib/api";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
+import { focusFirstInvalid } from "../../ui/FormField";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 import { TextField } from "../../ui/TextField";
@@ -35,12 +36,16 @@ export function NewNetworkDialog(props: {
   const [vlanError, setVlanError] = createSignal<string>();
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
+  const dirty = () => purpose() !== "iot" || vlan() !== "";
+  const canClose = () =>
+    confirmDiscard({ busy: busy(), dirty: dirty(), message: strings.networks.editor.discard });
 
-  const next = async () => {
+  const next = async (form?: HTMLFormElement) => {
     const text = vlan().trim();
     const id = text === "" ? undefined : Number(text);
     if (id !== undefined && !(Number.isInteger(id) && id >= 1 && id <= 4094)) {
       setVlanError(t.errors.vlan);
+      focusFirstInvalid(form);
       return;
     }
     setBusy(true);
@@ -59,6 +64,7 @@ export function NewNetworkDialog(props: {
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
+      confirmClose={canClose}
       title={t.choose.title}
       description={t.choose.description}
     >
@@ -66,7 +72,8 @@ export function NewNetworkDialog(props: {
         class="flex flex-col gap-4 px-5 pb-5"
         onSubmit={(event) => {
           event.preventDefault();
-          void next();
+          const form = event.currentTarget;
+          void next(form);
         }}
       >
         <fieldset class="grid gap-2 sm:grid-cols-2">
@@ -105,7 +112,13 @@ export function NewNetworkDialog(props: {
         />
         <RequestError text={failure()} />
         <DialogFooter>
-          <Button variant="ghost" onClick={() => props.onOpenChange(false)} disabled={busy()}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              if (canClose()) props.onOpenChange(false);
+            }}
+            disabled={busy()}
+          >
             {t.editor.cancel}
           </Button>
           <Button type="submit" variant="primary" disabled={busy()}>

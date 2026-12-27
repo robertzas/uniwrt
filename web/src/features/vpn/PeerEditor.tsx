@@ -6,7 +6,7 @@ import { ApiError, errorText } from "../../lib/api";
 import { saveSite } from "../../lib/site";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
 import { FormField, focusFirstInvalid, INPUT } from "../../ui/FormField";
 import { focusOnMount } from "../../ui/focus";
 import { RequestError } from "../../ui/JobOutcome";
@@ -44,7 +44,10 @@ export function PeerEditor(props: {
 }) {
   const isNew = untrack(() => props.peer === undefined);
   const server = () => props.server;
-  const [draft, setDraft] = createSignal<PeerDraft>(untrack(() => peerDraft(props.peer, server())));
+  const initial = untrack(() => peerDraft(props.peer, server()));
+  const [draft, setDraft] = createSignal<PeerDraft>(initial);
+  const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
+  let form: HTMLFormElement | undefined;
   const [errors, setErrors] = createSignal<PeerErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();
@@ -83,6 +86,7 @@ export function PeerEditor(props: {
         setErrors(mapped.errors);
         setOther(mapped.other);
         setFailure(err.message);
+        focusFirstInvalid(form);
       } else {
         setFailure(errorText(err));
       }
@@ -104,10 +108,20 @@ export function PeerEditor(props: {
     void store(peer, isNew ? t.messageNew(peer.name) : t.message(peer.name), show, secrets);
   };
 
+  const canClose = () =>
+    confirmDiscard({
+      busy: busy(),
+      dirty: saved() === undefined && dirty(),
+      message: t.discard,
+    });
+
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && !busy() && props.onClose()}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      confirmClose={canClose}
       title={isNew ? t.titleNew : t.title(props.peer?.name ?? "")}
       size="lg"
     >
@@ -124,18 +138,27 @@ export function PeerEditor(props: {
                   </Button>
                 )}
               </Show>
-              <Button onClick={() => props.onClose()}>{t.close}</Button>
+              <Button
+                onClick={() => {
+                  if (canClose()) props.onClose();
+                }}
+              >
+                {t.close}
+              </Button>
             </DialogFooter>
           </div>
         }
       >
         <form
+          ref={(el) => {
+            form = el;
+          }}
           class="flex flex-col gap-5 px-5 pt-1 pb-5"
           onSubmit={(event) => {
             event.preventDefault();
-            const form = event.currentTarget;
+            const element = event.currentTarget;
             save(false);
-            focusFirstInvalid(form);
+            focusFirstInvalid(element);
           }}
         >
           <div class="grid gap-3 sm:grid-cols-2">
@@ -282,7 +305,13 @@ export function PeerEditor(props: {
               </Button>
             </Show>
             <span class="flex-1" />
-            <Button variant="ghost" onClick={() => props.onClose()} disabled={busy()}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (canClose()) props.onClose();
+              }}
+              disabled={busy()}
+            >
               {t.cancel}
             </Button>
             <Show

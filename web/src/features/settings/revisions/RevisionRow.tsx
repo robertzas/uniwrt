@@ -79,7 +79,6 @@ export function RevisionRow(props: RevisionRowProps) {
       <button
         type="button"
         aria-expanded={props.expanded ? "true" : "false"}
-        aria-label={t.toggle(r().id)}
         onClick={() => props.onToggle()}
         class="flex w-full min-w-0 items-start gap-3 px-4 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2"
       >

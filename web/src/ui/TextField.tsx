@@ -54,7 +54,7 @@ export function TextField(props: TextFieldProps) {
           aria-invalid={props.error ? "true" : undefined}
           aria-describedby={note() ? `${id}-note` : undefined}
           class={[
-            "h-10 w-full rounded-control border bg-canvas px-3 text-fg text-sm outline-none transition-[border-color,box-shadow] placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30 disabled:opacity-60",
+            "h-10 w-full rounded-control border bg-canvas px-3 text-fg text-sm placeholder:text-fg-subtle focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60",
             props.error ? "border-crit" : CONTROL_BORDER,
             { "pr-10": password() },
           ]}

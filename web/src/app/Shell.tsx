@@ -80,7 +80,8 @@ export function Shell(props: { children?: JSX.Element }) {
   const rail = () => currentSkin() === "unifi";
 
   // A route change moves focus to the page content, announces its title and closes the drawer
-  // without letting its focus return pull focus back to the menu button.
+  // without letting its focus return pull focus back to the menu button. This runs on mount too,
+  // so the first signed-in screen is focused and announced like any later navigation.
   createEffect(
     () => location.pathname,
     (pathname) => {
@@ -90,7 +91,6 @@ export function Shell(props: { children?: JSX.Element }) {
       setAnnouncement(title);
       main?.focus({ preventScroll: true });
     },
-    { defer: true },
   );
   // The panel follows the page; the help center replaces it.
   createEffect(

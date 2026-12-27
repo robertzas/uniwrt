@@ -142,10 +142,13 @@ export function RulesTab(props: {
           />
         </Show>
       </div>
-      <div class={["flex min-w-0 flex-1 flex-col gap-1", { "opacity-60": !rule.enabled }]}>
+      <div class="flex min-w-0 flex-1 flex-col gap-1">
         <div class="flex flex-wrap items-center gap-2">
           <span class="font-medium text-fg text-sm">{rule.name}</span>
           <Badge tone={levelTones[rule.level]}>{strings.events.levelName[rule.level]}</Badge>
+          <Show when={!rule.enabled}>
+            <Badge>{t.off}</Badge>
+          </Show>
           <Show when={rule.modified}>
             <Badge>{t.modified}</Badge>
           </Show>
