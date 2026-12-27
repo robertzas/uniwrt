@@ -1,7 +1,7 @@
 import * as KDialog from "@kobalte/core/dialog";
 import type { JSX } from "@solidjs/web";
 import { X } from "lucide";
-import { Show } from "solid-js";
+import { createEffect, Show } from "solid-js";
 import * as strings from "../lib/strings";
 import { Icon } from "./Icon";
 
@@ -50,7 +50,10 @@ const overlay =
  * stays on top, and a `DialogFooter` keeps the actions at the bottom, in reach of a thumb.
  */
 export function Dialog(props: DialogProps) {
-  const focus = createFocusReturn(() => props.returnFocus !== false);
+  const focus = createFocusReturn(
+    () => props.returnFocus !== false,
+    () => props.open,
+  );
   const requestChange = (open: boolean) => {
     if (!open && props.confirmClose && !props.confirmClose()) return;
     props.onOpenChange(open);
@@ -87,7 +90,10 @@ export interface DrawerProps extends DialogProps {
 /** A modal panel that slides in from a side of the screen. */
 export function Drawer(props: DrawerProps) {
   const left = () => props.side === "left";
-  const focus = createFocusReturn(() => props.returnFocus !== false);
+  const focus = createFocusReturn(
+    () => props.returnFocus !== false,
+    () => props.open,
+  );
   const requestChange = (open: boolean) => {
     if (!open && props.confirmClose && !props.confirmClose()) return;
     props.onOpenChange(open);
@@ -120,18 +126,41 @@ export function Drawer(props: DrawerProps) {
  * none: this remembers what had focus when the dialog opened and returns focus there, if it is
  * still in the page (an opener that unmounted, such as the ⌘K palette, leaves focus to the body).
  */
-function createFocusReturn(shouldReturn: () => boolean = () => true) {
+function createFocusReturn(
+  shouldReturn: () => boolean = () => true,
+  isOpen: () => boolean = () => true,
+) {
   let opener: HTMLElement | undefined;
+  // Remember what opened the dialog now, not only when the trap's after-paint focus runs: a
+  // dialog closed before that tick still returns focus to its opener.
+  createEffect(
+    () => isOpen(),
+    (open) => {
+      if (!open) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body) opener = active;
+    },
+  );
   return {
     open(event: Event, target: DialogProps["initialFocus"]) {
-      const active = document.activeElement;
+      // A fast open-then-close can run this after-paint initial focus as the dialog closes:
+      // never pull focus into a dialog that is going away.
       const content = event.currentTarget instanceof Element ? event.currentTarget : null;
+      if (!isOpen() || !content?.isConnected) {
+        event.preventDefault();
+        return;
+      }
+      const active = document.activeElement;
       if (active instanceof HTMLElement && active !== document.body && !content?.contains(active)) {
         opener = active;
       }
       focusInitial(event, target);
     },
-    close() {
+    close(event: Event) {
+      // Always keep focus under the app's control: the focus trap would otherwise restore focus
+      // to what was focused before the dialog opened, undoing a route change's focus or
+      // returning focus when the dialog asked not to.
+      event.preventDefault();
       if (shouldReturn() && opener?.isConnected) opener.focus({ preventScroll: true });
       opener = undefined;
     },

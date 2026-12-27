@@ -103,4 +103,38 @@ describe("the virtualized event list", () => {
       expect(existing).toHaveFocus();
     });
   });
+
+  it("refreshes a folded repeat's count and last_at in place, keeping its row and focus", async () => {
+    const total = VIRTUALIZE_ABOVE + 100;
+    const initial = Array.from({ length: total }, (_, i) => event(total - i));
+    const target = initial[0] as EventRecord;
+    const folded = { ...target, count: 4, last_at: target.last_at + 5_000 };
+    const [days, setDays] = createSignal([{ day: "2026-12-27", label: "Today", events: initial }]);
+    await withHeight(async () => {
+      render(() => (
+        <EventList
+          days={days()}
+          row={(item, ref) => (
+            <li ref={ref}>
+              <button type="button" data-testid={`event-${item.id}`}>
+                {item.count}:{item.last_at}
+              </button>
+            </li>
+          )}
+        />
+      ));
+      const existing = await screen.findByTestId(`event-${target.id}`);
+      const row = existing.closest("li");
+      expect(existing).toHaveTextContent(`1:${target.last_at}`);
+      existing.focus();
+      expect(existing).toHaveFocus();
+
+      const next = days()[0]?.events.map((item) => (item.id === target.id ? folded : item)) ?? [];
+      setDays([{ day: "2026-12-27", label: "Today", events: next }]);
+      await waitFor(() => expect(existing).toHaveTextContent(`${folded.count}:${folded.last_at}`));
+      expect(screen.getByTestId(`event-${target.id}`)).toBe(existing);
+      expect(existing.closest("li")).toBe(row);
+      expect(existing).toHaveFocus();
+    });
+  });
 });

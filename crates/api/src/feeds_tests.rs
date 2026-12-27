@@ -136,7 +136,7 @@ async fn the_mirror_plans_the_nodes_feeds_and_follows_its_settings() {
         StatusCode::NOT_FOUND
     );
 
-    // Only adopted nodes' addresses are served; anyone else is refused.
+    // Only adopted nodes' addresses and loopback are served; anyone else is refused.
     assert_eq!(
         fetch_as(&demo, &format!("{path}/{index}"), "203.0.113.7").await,
         StatusCode::FORBIDDEN

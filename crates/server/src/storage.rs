@@ -107,7 +107,8 @@ impl Ctx {
         let mut pulse = supervisor::pulse();
         // Seed from the persisted condition so a storage-low raised before a restart clears on
         // the first healthy sample instead of sticking forever. `None` means it could not be
-        // read: the first sample then decides, and a real low space still raises the event.
+        // read: the first sample then decides, clearing any stuck condition when healthy and
+        // raising the event when space is low.
         let mut last_low = self.persisted_low().await;
         let mut last_store_ok = true;
         loop {
@@ -154,7 +155,7 @@ impl Ctx {
                         )
                         .condition(STORAGE_CONDITION, true),
                     );
-                } else if !low && *last_low == Some(true) {
+                } else if !low && *last_low != Some(false) {
                     self.engine.note(
                         NewEvent::new(
                             now,
@@ -238,6 +239,7 @@ mod tests {
             .await
             .unwrap();
         let engine = Engine::<FleetLink>::new(EngineConfig::default(), clock.clone());
+        let mut bus = engine.subscribe();
         let health = uniwrt_api::HealthState::default();
         let ctx = Ctx {
             data_dir: dir.path().to_path_buf(),
@@ -247,7 +249,7 @@ mod tests {
             health: health.clone(),
             clock,
         };
-        let mut low = None;
+        let mut low = Some(false);
         let mut store_ok = true;
         ctx.check(&mut low, &mut store_ok).await;
         let snapshot = health.snapshot();
@@ -257,6 +259,19 @@ mod tests {
         assert!(storage.db_bytes > 0);
         assert!(!storage.low);
         assert!(snapshot.checks.iter().all(|check| check.ok));
+        while let Ok(event) = bus.try_recv() {
+            assert!(
+                !matches!(
+                    event,
+                    Event::Noted { event: ref noted }
+                        if matches!(
+                            noted.what,
+                            EventKind::StorageLow { .. } | EventKind::StorageOk { .. }
+                        )
+                ),
+                "a known-healthy startup emits no storage event"
+            );
+        }
         store.close().await;
     }
 
@@ -309,6 +324,58 @@ mod tests {
         }
         assert!(cleared, "a healthy sample cleared the persisted condition");
         store.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_unknown_persisted_condition_is_cleared_by_a_healthy_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let store = Store::open(dir.path().join("uniwrt.db"), clock.clone())
+            .await
+            .unwrap();
+        let engine = Engine::<FleetLink>::new(EngineConfig::default(), clock.clone());
+        let ctx = Ctx {
+            data_dir: dir.path().to_path_buf(),
+            db: store.path().to_path_buf(),
+            store: store.clone(),
+            engine: engine.clone(),
+            health: uniwrt_api::HealthState::default(),
+            clock,
+        };
+        store
+            .record_events(vec![EventWrite::Insert(
+                NewEvent::new(
+                    Timestamp::from_unix_secs(1_800_000_000),
+                    EventKind::StorageLow {
+                        available_bytes: 1,
+                        total_bytes: 100,
+                    },
+                )
+                .condition(STORAGE_CONDITION, true),
+            )])
+            .await
+            .unwrap();
+        // Closing the store makes the startup read of the persisted condition fail (unknown).
+        store.close().await;
+        assert_eq!(ctx.persisted_low().await, None);
+        let mut bus = engine.subscribe();
+        let mut low = ctx.persisted_low().await;
+        let mut store_ok = true;
+        ctx.check(&mut low, &mut store_ok).await;
+        assert_eq!(low, Some(false), "the temp directory has room");
+        let mut cleared = false;
+        while let Ok(event) = bus.try_recv() {
+            if let Event::Noted { event } = event
+                && matches!(event.what, EventKind::StorageOk { .. })
+            {
+                assert_eq!(event.condition.as_ref().map(|c| c.raised), Some(false));
+                cleared = true;
+            }
+        }
+        assert!(
+            cleared,
+            "a healthy first sample clears a stuck persisted condition"
+        );
     }
 
     #[tokio::test]

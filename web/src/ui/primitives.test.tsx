@@ -97,6 +97,49 @@ describe("Dialog", () => {
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 
+  it("keeps focus where it moved when returnFocus is false", async () => {
+    const user = userEvent.setup();
+    const [open, setOpen] = createSignal(false);
+    let target: HTMLButtonElement | undefined;
+    render(() => (
+      <>
+        <Button onClick={() => setOpen(true)}>Open</Button>
+        <button
+          type="button"
+          ref={(el) => {
+            target = el;
+          }}
+        >
+          Target
+        </button>
+        <Dialog
+          open={open()}
+          onOpenChange={(next) => {
+            setOpen(next);
+            if (!next) target?.focus();
+          }}
+          title="Rename"
+          returnFocus={false}
+        >
+          <p>Draft</p>
+        </Dialog>
+      </>
+    ));
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    const dialog = await screen.findByRole("dialog", { name: "Rename" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    // Hold the focus trap's after-paint restoration so it can be flushed deterministically.
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    while (frames.length > 0) frames.shift()?.(performance.now());
+    expect(target).toHaveFocus();
+  });
+
   it("is a sheet below md, with its description and a footer that stays in reach", async () => {
     render(() => (
       <Dialog open onOpenChange={() => {}} title="Rename" description="Shown on every page.">

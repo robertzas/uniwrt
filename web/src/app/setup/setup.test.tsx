@@ -443,6 +443,31 @@ describe("the first-run wizard", () => {
     expect(screen.getByText("10.0.0.0/22, router at 10.0.0.1")).toBeInTheDocument();
   });
 
+  it("lands on a skipped step that refuses to save and shows its errors", async () => {
+    secrets = [{ path: "wlans/home/passphrase", set: true }] as SiteView["secrets"];
+    const user = userEvent.setup();
+    const { ws, history } = await renderSetup("admin", "/setup?step=wifi");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+    // Leave an invalid Wi-Fi draft behind and go back to Networks.
+    await user.clear(screen.getByLabelText("Network name (SSID)"));
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 5000 });
+    expect(history.get()).toBe("/setup?step=networks");
+
+    // Jumping past the invalid draft refuses the jump and moves to the step that refused.
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    expect(
+      await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 }),
+    ).toBeVisible();
+    expect(history.get()).toBe("/setup?step=wifi");
+    expect(screen.getByText("Enter a name of up to 32 bytes.")).toBeVisible();
+    expect(screen.getAllByRole("status").some((el) => el.textContent?.includes("Wi-Fi"))).toBe(
+      true,
+    );
+    expect(saves()).toHaveLength(0);
+  });
+
   it("disables step links while a save is in flight", async () => {
     secrets = [{ path: "wlans/home/passphrase", set: true }] as SiteView["secrets"];
     let release: (() => void) | undefined;

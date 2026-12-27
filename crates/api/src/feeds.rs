@@ -9,8 +9,8 @@
 //!   node's package manager fetches, a planned feed's index or a package it lists (plain text
 //!   404 for anything else, 502 when upstream can't give it now). Nodes check the feeds'
 //!   signatures, so the controller's certificate isn't checked by them. Because it is
-//!   unauthenticated it only answers adopted nodes' addresses, rate-limits each client, and
-//!   bounds the mirror's package cache and remembered requests.
+//!   unauthenticated it only answers adopted nodes' addresses and loopback (`127.0.0.1`/`::1`),
+//!   rate-limits each client, and bounds the mirror's package cache and remembered requests.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -125,8 +125,9 @@ pub(crate) fn routes() -> Router<Api> {
 ///
 /// It is unauthenticated (a node's package manager has no session), so it only answers clients
 /// whose address belongs to an adopted node (its management address or one of its interfaces'
-/// addresses), limits each client to [`FEED_RATE_LIMIT`] requests per [`RATE_WINDOW`], and the
-/// mirror itself bounds its package cache (LRU eviction) and remembered requested names.
+/// addresses) or is loopback (`127.0.0.1` or `::1`), limits each client to [`FEED_RATE_LIMIT`]
+/// requests per [`RATE_WINDOW`], and the mirror itself bounds its package cache (LRU eviction)
+/// and remembered requested names.
 pub fn feed_files(api: Api) -> Router {
     Router::new()
         .route("/feeds/{*path}", axum::routing::get(serve))
@@ -142,7 +143,8 @@ const FEED_RATE_LIMIT: usize = 600;
 const RATE_WINDOW: Duration = Duration::from_mins(1);
 /// The most clients tracked by the limiter before the least recently active is dropped.
 const RATE_TRACKED: usize = 1024;
-/// How long an adopted node's addresses are cached before the store is read again.
+/// How long the adopted nodes' addresses (with loopback) are cached before the store is read
+/// again.
 const ADDRESS_TTL: Duration = Duration::from_secs(10);
 /// The longest `/feeds/…` path served; a real feed file path is far shorter.
 const MAX_PATH: usize = 1024;
@@ -197,7 +199,7 @@ impl FeedGate {
         Ok(())
     }
 
-    /// The addresses of the adopted nodes, cached for [`ADDRESS_TTL`].
+    /// The addresses of the adopted nodes and loopback, cached for [`ADDRESS_TTL`].
     async fn node_addresses(&self, api: &Api) -> Result<HashSet<IpAddr>, uniwrt_store::Error> {
         let mut cached = self.nodes.lock().await;
         if let Some((at, addresses)) = cached.as_ref()
@@ -211,6 +213,8 @@ impl FeedGate {
     }
 }
 
+/// Loopback, plus every adopted node's address: its management address (resolved briefly when it
+/// is a hostname) and the addresses of its interfaces.
 async fn load_node_addresses(api: &Api) -> Result<HashSet<IpAddr>, uniwrt_store::Error> {
     let store = api.store();
     let mut addresses = HashSet::new();
@@ -281,7 +285,7 @@ async fn serve(
     if !allowed {
         return text(
             StatusCode::FORBIDDEN,
-            "The feed mirror serves adopted nodes only".to_owned(),
+            "The feed mirror serves adopted node addresses and loopback only".to_owned(),
         );
     }
     let Ok(feeds) = state.api.feeds() else {

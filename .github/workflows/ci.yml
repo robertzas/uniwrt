@@ -911,8 +911,9 @@ jobs:
           # A draft release has no git tag, so push the tag at this commit explicitly: a repair
           # dispatch (`next-version.sh --repair`) requires the tag at HEAD even when a run stops
           # with a leftover draft. Keep an existing tag, refusing one that points elsewhere.
+          # A missing tag makes `gh api` print an error body, so only trust a full commit SHA.
           existing=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha 2>/dev/null || true)
-          if [[ -z $existing ]]; then
+          if [[ ! $existing =~ ^[0-9a-f]{40}$ ]]; then
             gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
               -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
           elif [[ $existing != "$GITHUB_SHA" ]]; then

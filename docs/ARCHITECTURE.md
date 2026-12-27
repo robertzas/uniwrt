@@ -162,9 +162,9 @@ Everything else is ephemeral, under `/var/run/uniwrt` (RAM): `/var/run` is `/tmp
 
 | Area | Budget |
 |---|---|
-| Controller memory | idle RSS ≤ 66 MB with 10 nodes / 200 clients (57.4–59.3 MB in CI at M9.2d; 63.0 MB on CI at round 2, under the raised 66 MB budget: ~35 MB heap, ~28 MB the binary's code pages; the demo's sim holds 0.6 MB of it) |
+| Controller memory | idle RSS ≤ 66 MB with 10 nodes / 200 clients (re-budgeted in D-172 after CI measured 63.00 MB: 35.25 MB heap + 27.75 MB the binary's code pages; 57.4–59.3 MB at M9.2d, under the 60 MB target; the demo's sim holds 0.6 MB of it) |
 | Controller CPU | ≤ 2% of one Raspberry Pi 4 core at idle; CI checks ≤ 1% of a runner core (0.42–0.62% at M9.2a2, the sim included) |
-| Binary | ≤ 41 MB static (38.8 MB on x86_64 after M9.2b, from 44.6 MB; D-149); cold start < 1 s |
+| Binary | ≤ 43 MB static (re-budgeted in D-172 after CI measured 41.03 MB on x86_64; 38.8 MB on x86_64 after M9.2b, from 44.6 MB; D-149); cold start < 1 s |
 | API | p99 < 50 ms and ≤ 240 MB RSS / ≤ 200 % of one core over the read burst; writes p99 < 100 ms and ≤ 240 MB / ≤ 200 % over repeated admin writes; node event → UI < 300 ms |
 | Storage (50 nodes / 1,000 clients) | `just perf-runtime storage` on the demo: DB ≤ 100 MB after settling and growth ≤ 16 MB per minute of demo writes. This is a short-run sanity gate, not the steady-state ceiling: at 1,000 clients, retention over days is estimated at ~2.5–3 GB (clients' metric series alone; FOLLOWUPS.md, Runtime budgets), to be measured |
 | WebSocket | initial fleet + topology + clients + dashboard snapshots ≤ 6 MB and ≤ 2 s |

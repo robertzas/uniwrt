@@ -454,16 +454,20 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
       setStep(to);
       return;
     }
+    // The step that refused to save: an invalid skipped draft lands there with its errors shown.
+    let failed: Step | undefined;
     const saved = await attempt(async () => {
       for (let i = from; i < target; i++) {
         const next = STEPS[i];
         if (!next) continue;
         if (i !== from && !stepDirty(next)) continue;
+        failed = next;
         if (!(await saveStepAt(next))) return false;
       }
       return true;
     });
     if (saved) setStep(to);
+    else if (failed && failed !== step()) setStep(failed);
   };
 
   /**

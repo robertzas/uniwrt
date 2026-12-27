@@ -312,6 +312,9 @@ async fn sh(channel: Channel<Msg>, command: &str) {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // Its own process group, so a cancellation kills the shell and every grandchild (an
+        // inner `sh -c` under dash, for example) instead of only the outer shell.
+        .process_group(0)
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -343,12 +346,26 @@ async fn sh(channel: Channel<Msg>, command: &str) {
             let code = status.ok().and_then(|status| status.code()).unwrap_or(255);
             finish(&write, u32::try_from(code).unwrap_or(255)).await;
         }
-        // The client closed the channel: kill the child and reap it, so it leaves no zombie.
+        // The client closed the channel: kill the shell's whole process group and reap it, so
+        // no grandchild survives and it leaves no zombie.
         () = feed => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
+            kill_tree(&mut child).await;
         }
     }
+}
+
+/// Kills a spawned test shell and every process in its process group, then reaps the child.
+async fn kill_tree(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        // The group id is the child's pid because it was spawned with `process_group(0)`.
+        let _ = Command::new("kill")
+            .arg("-KILL")
+            .arg(format!("-{pid}"))
+            .status()
+            .await;
+    }
+    let _ = child.start_kill();
+    let _ = child.wait().await;
 }
 
 /// A shell on a pretend terminal: says its terminal type and size, echoes what it is sent, says

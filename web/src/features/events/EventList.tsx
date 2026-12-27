@@ -28,6 +28,22 @@ function keysOf(days: readonly EventDay[]): string[] {
 }
 
 /**
+ * A stable view of one event, so a keyed row keeps its DOM and focus across updates: every field
+ * read looks up the latest record of that id, so a folded repeat (same id, new count and
+ * `last_at`) refreshes the row's reactive contents in place.
+ */
+function liveEvent(read: () => EventRecord | undefined): EventRecord {
+  return new Proxy({} as EventRecord, {
+    get(_target, property) {
+      const current = read();
+      if (!current) return undefined;
+      const value = Reflect.get(current, property);
+      return typeof value === "function" ? value.bind(current) : value;
+    },
+  });
+}
+
+/**
  * Long event lists: day headings and event rows as one virtualized list, so a 5,000-event feed
  * keeps only the visible rows in the DOM while each event row keeps its identity.
  */
@@ -120,6 +136,7 @@ export function EventList(props: {
               );
             }
             const event = createMemo(() => events().get(key));
+            const live = liveEvent(event);
             const [row, setRow] = createSignal<HTMLLIElement>();
             const measure = (el: HTMLLIElement | undefined) => setRow(el);
             let measuredIndex: number | undefined;
@@ -132,7 +149,9 @@ export function EventList(props: {
                 virtualizer.measureElement(element);
               },
             );
-            return <Show when={event()}>{(found) => <>{props.row(found(), measure)}</>}</Show>;
+            // Show's callback parameter keeps the row untracked: the stable `live` view
+            // refreshes its reactive contents in place instead of replacing the row.
+            return <Show when={event()}>{(_found) => <>{props.row(live, measure)}</>}</Show>;
           }}
         </For>
       </ul>
