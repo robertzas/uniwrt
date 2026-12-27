@@ -239,14 +239,24 @@ fn safe_to_plug_in(device: &str, line: &str, net: u8, wan: &str) {
         exec(device, "ls -ld /etc/uniwrt | cut -c1-10").as_deref(),
         Some("drwx------")
     );
-    // The script's umask 077 does not leave /etc/config files unreadable by services.
-    for file in ["/etc/config/network", "/etc/config/dhcp"] {
+    // Existing `/etc/config` files keep their stock modes (config_generate and the stock rootfs
+    // create them 0600); the script's umask does not expose or lock them away.
+    for file in [
+        "/etc/config/network",
+        "/etc/config/dhcp",
+        "/etc/config/dropbear",
+    ] {
         assert_eq!(
             exec(device, &format!("ls -l {file} | cut -c1-10")).as_deref(),
-            Some("-rw-r--r--"),
+            Some("-rw-------"),
             "{file}"
         );
     }
+    assert_eq!(
+        exec(device, "ls -l /etc/dropbear/authorized_keys | cut -c1-10").as_deref(),
+        Some("-rw-------"),
+        "the controller's key stays private"
+    );
 
     // Only the controller's key gets in.
     let keys = exec(device, "cat /etc/dropbear/authorized_keys").unwrap();

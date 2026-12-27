@@ -31,6 +31,7 @@ keys=/etc/dropbear/authorized_keys
 if ! grep -qxF "$CONTROLLER_KEY" "$keys" 2>/dev/null; then
 	(umask 077 && printf '%s\n' "$CONTROLLER_KEY" >>"$keys")
 fi
+chmod 600 "$keys" 2>/dev/null || true
 
 # Root gets a random password that never leaves the device, so nobody logs in without the key
 # (SSH or LuCI). Adoption sets one of its own, kept in the controller's vault.
@@ -40,12 +41,28 @@ password=''
 
 # The uci changes below run under umask 077: capture the modes of the existing /etc/config
 # files and restore them after the commit, so secrets stay private and services keep the
-# configuration files they can read; only files this script creates get 0644.
+# configuration files they can read; only files this script creates get 0644. BusyBox has no
+# `stat`, so modes come from `ls -l` and are applied back symbolically.
 config_modes=''
+config_mode() {
+	line=$(ls -lL "$1" 2>/dev/null) || return 1
+	perm=${line%% *}
+	case $perm in
+	?*) ;;
+	*) return 1 ;;
+	esac
+	perm=${perm#?}
+	u=$(printf '%s' "$perm" | cut -c1-3 | tr -d '-')
+	g=$(printf '%s' "$perm" | cut -c4-6 | tr -d '-')
+	o=$(printf '%s' "$perm" | cut -c7-9 | tr -d '-')
+	printf 'u=%s,g=%s,o=%s' "$u" "$g" "$o"
+}
+
 save_config_modes() {
 	config_modes=$(for f in /etc/config/*; do
 		[ -f "$f" ] || continue
-		printf '%s %s\n' "${f##*/}" "$(stat -c %a "$f")"
+		mode=$(config_mode "$f") || continue
+		printf '%s %s\n' "${f##*/}" "$mode"
 	done)
 }
 
@@ -217,7 +234,7 @@ restore_config_modes
 # The call home. Root's alone: the file carries the one-liner's token on Path D.
 mkdir -p /etc/uniwrt
 chmod 700 /etc/uniwrt
-printf "URLS='%s'\nROLE='%s'\nTOKEN='%s'\n" "$URLS" "$ROLE" "$TOKEN" >/etc/uniwrt/ztp.conf
+(umask 077 && printf "URLS='%s'\nROLE='%s'\nTOKEN='%s'\n" "$URLS" "$ROLE" "$TOKEN" >/etc/uniwrt/ztp.conf)
 chmod 600 /etc/uniwrt/ztp.conf
 
 # The controller writes node-agent/ztp/uniwrt-hello in here.

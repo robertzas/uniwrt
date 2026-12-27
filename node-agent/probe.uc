@@ -80,17 +80,85 @@ function ping_result(key, count, out) {
 
 // Starts the pings in the background (the lookups and fetches run meanwhile); `finish` waits
 // for them and reads what they found. Only constants and the agent's own path reach the shell.
-// A value that is a plain command argument, not an option or shell/word text.
-function target_ok(value) {
+// An ICMP host reaches the ping script's hosts file, so it must not look like an option or
+// carry shell-word/control characters; lookups and fetches pass their values as argv.
+function host_ok(value) {
 	return type(value) == "string" && length(value) && substr(value, 0, 1) != "-" &&
-		!match(value, /[[:space:]'"\\]/);
+		index(value, "\0") < 0 && !match(value, /[[:space:][:cntrl:]'"\\]/);
+}
+
+// An argv element that cannot be option-like or break a line (quotes and backslashes are
+// harmless once a command receives argv).
+function argv_ok(value) {
+	return type(value) == "string" && length(value) && substr(value, 0, 1) != "-" &&
+		index(value, "\0") < 0 && !match(value, /[\r\n]/);
+}
+
+// A DNS name as the model's ProbeTarget::validate accepts it (`is_host_name`).
+function dns_name_ok(value) {
+	if (type(value) != "string" || !length(value) || length(value) > 253)
+		return false;
+	let name = value;
+	if (substr(name, length(name) - 1) == ".")
+		name = substr(name, 0, length(name) - 1);
+	if (!length(name) || match(name, /^[0-9.]+$/))
+		return false;
+	for (let label in split(name, ".")) {
+		if (!length(label) || length(label) > 63 ||
+		    substr(label, 0, 1) == "-" || substr(label, length(label) - 1) == "-" ||
+		    !match(label, /^[A-Za-z0-9-]+$/))
+			return false;
+	}
+	return true;
+}
+
+// A DNS server: an address (or a name, as resolv.conf may carry) without argv hazards.
+function dns_server_ok(value) {
+	return argv_ok(value) &&
+		(match(value, /^[0-9A-Fa-f:.%]+$/) != null || dns_name_ok(value));
+}
+
+// An HTTP(S) URL as the model's ProbeTarget::validate accepts it: a host, at most 255 bytes,
+// no whitespace or control characters; an apostrophe or backslash is allowed in the URL
+// because uclient-fetch receives it as one argv element.
+function url_ok(value) {
+	if (type(value) != "string" || !length(value) || length(value) > 255 ||
+	    substr(value, 0, 1) == "-" || index(value, "\0") >= 0 ||
+	    match(value, /[[:space:][:cntrl:]]/))
+		return false;
+	let scheme = match(value, /^https?:\/\//);
+	if (!scheme)
+		return false;
+	let rest = substr(value, length(scheme[0]));
+	let end = length(rest);
+	for (let sep in ["/", "?", "#"]) {
+		let at = index(rest, sep);
+		if (at >= 0 && at < end)
+			end = at;
+	}
+	let authority = substr(rest, 0, end);
+	if (!length(authority))
+		return false;
+	let host = authority;
+	let port = match(authority, /:[0-9]+$/);
+	if (port) {
+		let n = int(substr(port[0], 1));
+		if (n < 0 || n > 65535)
+			return false;
+		host = substr(authority, 0, length(authority) - length(port[0]));
+	}
+	if (!length(host))
+		return false;
+	if (substr(host, 0, 1) == "[")
+		return match(host, /^\[[0-9A-Fa-f:.]+\]$/) != null;
+	return dns_name_ok(host) || match(host, /^[0-9.]+$/) != null;
 }
 
 function start_pings(spec, hop) {
 	let count = spec.count ?? 10, keys = [], hosts = [], early = [];
 	for (let target in spec.icmp ?? []) {
 		let host = target.host ?? hop;
-		if (!target_ok(host)) {
+		if (!host_ok(host)) {
 			push(early, { key: target.key, sent: 0, rtt_ms: [], error: host == null ? "no first hop" : "bad host" });
 			continue;
 		}
@@ -134,7 +202,7 @@ function upstreams() {
 		let servers = [];
 		for (let line in split(text, "\n")) {
 			let m = match(trim(line), /^nameserver\s+(\S+)$/);
-			if (m && target_ok(m[1]) && index(servers, m[1]) < 0) {
+			if (m && dns_server_ok(m[1]) && index(servers, m[1]) < 0) {
 				push(servers, m[1]);
 				if (length(servers) >= MAX_UPSTREAMS)
 					break;
@@ -166,8 +234,9 @@ function looked_up(ok, out) {
 function lookups(spec) {
 	let results = [];
 	for (let target in spec.dns ?? []) {
-		if (!target_ok(target.name) ||
-		    (target.server != null && target.server != "upstreams" && !target_ok(target.server))) {
+		if (!dns_name_ok(target.name) ||
+		    (target.server != null && target.server != "upstreams" &&
+		     !dns_server_ok(target.server))) {
 			push(results, { key: target.key, sent: 0, rtt_ms: [], error: "bad name or server" });
 			continue;
 		}
@@ -185,7 +254,7 @@ function lookups(spec) {
 function fetches(spec) {
 	let results = [];
 	for (let target in spec.http ?? []) {
-		if (!target_ok(target.url)) {
+		if (!url_ok(target.url)) {
 			push(results, { key: target.key, sent: 0, rtt_ms: [], error: "bad url" });
 			continue;
 		}

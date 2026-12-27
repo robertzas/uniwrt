@@ -12,7 +12,7 @@
 
 use uniwrt_model::{
     node::NodeRole,
-    site::blocking::{CONF_DIR, MAIN_INSTANCE, UNFILTERED_INSTANCE, UNFILTERED_PORT},
+    site::blocking::{CONF_DIR_OPTION, MAIN_INSTANCE, UNFILTERED_INSTANCE, UNFILTERED_PORT},
 };
 use uniwrt_uci::{Section, Value};
 
@@ -29,7 +29,7 @@ pub(crate) fn main(plan: &Plan<'_>, dnsmasq: Section) -> Section {
         return dnsmasq;
     }
     dnsmasq
-        .with("confdir", format!("{CONF_DIR},*.conf"))
+        .with("confdir", CONF_DIR_OPTION)
         .maybe("logqueries", blocking.logs_queries().then_some("1"))
 }
 

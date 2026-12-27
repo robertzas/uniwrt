@@ -75,12 +75,13 @@ pub fn staging(current: &BTreeMap<String, Package>) -> Result<Staging, Issue> {
 }
 
 /// Moves the WAN to `br-lan` and drops `wan` and `wan6`, as the first-boot script does: only for
-/// a plain device (not an alias, `@lan`) and a `br-lan` device section. An 802.1Q WAN device
-/// bridges its parent port (`ifname` when declared, else `<parent>.<vid>`'s parent), not the
-/// VLAN subinterface. On a swconfig switch, detected only when a matching `switch_vlan` exists,
-/// the WAN's CPU VLAN device is not bridged: its user port(s) move into the LAN's `switch_vlan`(s)
-/// (the ones bridged by `br-lan`; untagged into an untagged VLAN, tagged into an all-tagged one)
-/// and the WAN VLAN section goes.
+/// a plain device (not an alias, `@lan`) and a `br-lan` device section. On a swconfig switch
+/// (detected by a matching `switch_vlan` of a declared `switch`, checked before any explicit
+/// `config device` for the WAN's CPU VLAN), the WAN's CPU VLAN device is not bridged: its user
+/// port(s) move into the LAN's `switch_vlan`(s) (the ones bridged by `br-lan`; untagged into an
+/// untagged VLAN, tagged into an all-tagged one) and the WAN VLAN section goes. Otherwise a
+/// declared non-bridge device's `ifname` is bridged, else `<parent>.<vid>`'s parent, never the
+/// VLAN subinterface.
 fn bridge_wan(network: &mut Package) {
     let Some(wan) = network
         .section("wan")
@@ -98,12 +99,9 @@ fn bridge_wan(network: &mut Package) {
     else {
         return;
     };
-    let vlan_device = network.sections.iter().any(|s| {
-        s.kind == "device"
-            && s.option("name") == Some(wan.as_str())
-            && s.option("type") == Some("8021q")
-    });
-    if !vlan_device && switch_wan(network, &wan, bridge_index) {
+    // The swconfig check comes before an explicit `config device` for the CPU VLAN device, as
+    // in first-boot.sh: a swconfig board may also declare `eth0.2` as an 8021q device.
+    if switch_wan(network, &wan, bridge_index) {
         drop_wan_interfaces(network);
         return;
     }
@@ -112,31 +110,25 @@ fn bridge_wan(network: &mut Package) {
     drop_wan_interfaces(network);
 }
 
-/// The physical port to bridge for the WAN `device`: an explicit 8021q device's `ifname`, else
-/// an implicit `<parent>.<vid>`'s parent, else the device itself.
+/// The physical port to bridge for the WAN `device`, as first-boot.sh does: a declared
+/// non-bridge device's `ifname` when present, else the device itself or `<parent>.<vid>`'s
+/// parent.
 fn bridge_port(network: &Package, device: &str) -> String {
     let declared = network
         .sections
         .iter()
         .find(|s| s.kind == "device" && s.option("name") == Some(device));
-    let is_vlan = declared.is_none_or(|s| s.option("type") == Some("8021q"));
-    if is_vlan {
-        if let Some(parent) = declared
-            .filter(|s| s.option("type") == Some("8021q"))
-            .and_then(|s| s.option("ifname"))
-            .filter(|parent| !parent.is_empty())
-        {
-            return parent.to_owned();
-        }
-        if let Some((parent, vid)) = device.rsplit_once('.')
-            && !parent.is_empty()
-            && !vid.is_empty()
-            && vid.bytes().all(|b| b.is_ascii_digit())
-        {
-            return parent.to_owned();
-        }
+    let port = declared
+        .filter(|s| s.option("type") != Some("bridge"))
+        .and_then(|s| s.option("ifname"))
+        .filter(|ifname| !ifname.is_empty())
+        .unwrap_or(device);
+    if let Some((parent, _)) = port.rsplit_once('.')
+        && !parent.is_empty()
+    {
+        return parent.to_owned();
     }
-    device.to_owned()
+    port.to_owned()
 }
 
 /// Adds `port` to the bridge's ports, preserving whether they are a list or one option, and
@@ -680,6 +672,113 @@ config switch_vlan
             bridge.get("ports"),
             Some(&Value::List(vec!["eth0.1".to_owned()]))
         );
+        network.validate().unwrap();
+    }
+
+    #[test]
+    fn a_swconfig_wan_wins_over_an_explicit_8021q_device() {
+        let text = "
+config device
+	option name 'br-lan'
+	option type 'bridge'
+	list ports 'eth0.1'
+
+config device 'wan_cpu'
+	option name 'eth0.2'
+	option type '8021q'
+	option ifname 'eth0'
+	option vid '2'
+
+config interface 'lan'
+	option device 'br-lan'
+	option proto 'static'
+
+config interface 'wan'
+	option device 'eth0.2'
+	option proto 'dhcp'
+
+config interface 'wan6'
+	option device 'eth0.2'
+	option proto 'dhcpv6'
+
+config switch
+	option name 'switch0'
+	option reset '1'
+	option enable_vlan '1'
+
+config switch_vlan
+	option device 'switch0'
+	option vlan '1'
+	option ports '2 3 4 5 0t'
+
+config switch_vlan
+	option device 'switch0'
+	option vlan '2'
+	option ports '1 0t'
+";
+        let mut current = BTreeMap::new();
+        current.insert(
+            "network".to_owned(),
+            uniwrt_uci::parse("network", text).unwrap(),
+        );
+        let staged = staging(&current).unwrap().packages;
+        let network = &staged["network"];
+        // The switch VLAN wins: the CPU VLAN device `eth0.2` is not bridged as `eth0`, and its
+        // user port joins the LAN VLAN.
+        let bridge = network.sections_of("device").next().unwrap();
+        assert_eq!(
+            bridge.get("ports"),
+            Some(&Value::List(vec!["eth0.1".to_owned()]))
+        );
+        let vlans: Vec<_> = network.sections_of("switch_vlan").collect();
+        assert_eq!(vlans.len(), 1);
+        assert_eq!(vlans[0].option("vlan"), Some("1"));
+        assert_eq!(vlans[0].option("ports"), Some("2 3 4 5 0t 1"));
+        assert!(network.section("wan").is_none());
+        assert!(network.section("wan6").is_none());
+        network.validate().unwrap();
+    }
+
+    #[test]
+    fn a_declared_non_bridge_device_bridges_its_ifname() {
+        let text = "
+config device
+	option name 'br-lan'
+	option type 'bridge'
+	list ports 'lan1'
+
+config device 'wan_dev'
+	option name 'wan'
+	option type 'macvlan'
+	option ifname 'eth1'
+
+config interface 'lan'
+	option device 'br-lan'
+	option proto 'static'
+
+config interface 'wan'
+	option device 'wan'
+	option proto 'dhcp'
+
+config interface 'wan6'
+	option device 'wan'
+	option proto 'dhcpv6'
+";
+        let mut current = BTreeMap::new();
+        current.insert(
+            "network".to_owned(),
+            uniwrt_uci::parse("network", text).unwrap(),
+        );
+        let staged = staging(&current).unwrap().packages;
+        let network = &staged["network"];
+        let bridge = network.sections_of("device").next().unwrap();
+        assert_eq!(
+            bridge.get("ports").unwrap().items(),
+            ["lan1", "eth1"],
+            "the declared device's ifname is the port, as in first-boot.sh"
+        );
+        assert!(network.section("wan").is_none());
+        assert!(network.section("wan6").is_none());
         network.validate().unwrap();
     }
 
