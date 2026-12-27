@@ -42,7 +42,10 @@ describe("events in words", () => {
     });
     expect(
       describeEvent(
-        event({ kind: "storage_ok", free_percent: 42, low: false }, { node: null, level: "notice" }),
+        event(
+          { kind: "storage_ok", free_percent: 42, low: false },
+          { node: null, level: "notice" },
+        ),
         names,
       ),
     ).toEqual({ title: "The controller has disk space again", detail: "42% free" });

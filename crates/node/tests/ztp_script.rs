@@ -262,7 +262,7 @@ fn config_modes_preserve_existing_files_without_stat_and_make_new_ones_readable(
     // A BusyBox-like PATH: the tools the mode helpers need, and no `stat`.
     let bin = root.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
-    for tool in ["ls", "cut", "tr", "chmod"] {
+    for tool in ["sh", "ls", "cut", "tr", "chmod"] {
         let found = Command::new("sh")
             .args(["-c", &format!("command -v {tool}")])
             .output()
