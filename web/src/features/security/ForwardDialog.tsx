@@ -11,6 +11,7 @@ import { FormField, focusFirstInvalid, INPUT, SELECT } from "../../ui/FormField"
 import { focusOnMount } from "../../ui/focus";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import {
   type ForwardDraft,
   type ForwardErrors,
@@ -268,7 +269,7 @@ function Field(props: {
         class={[
           INPUT,
           props.mono !== false && "font-mono",
-          props.error ? "border-crit" : "border-edge",
+          props.error ? "border-crit" : CONTROL_BORDER,
         ]}
         value={props.value}
         onInput={(event) => props.onInput(event.currentTarget.value)}

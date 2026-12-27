@@ -3,6 +3,7 @@ import { Show } from "solid-js";
 import * as strings from "../lib/strings";
 import { Icon } from "./Icon";
 import { useStaged } from "./staging";
+import { CONTROL_BORDER } from "./tokens";
 
 const t = strings.revision;
 
@@ -28,7 +29,10 @@ export function SavedRevision(props: { revision: number; note?: string | undefin
       <Show when={!staged}>
         <a
           href="/changes"
-          class="inline-flex h-8 items-center rounded-control border border-edge bg-surface px-3 font-medium text-fg text-sm hover:bg-raised"
+          class={[
+            "inline-flex h-8 items-center rounded-control border bg-surface px-3 font-medium text-fg text-sm hover:bg-raised",
+            CONTROL_BORDER,
+          ]}
         >
           {t.review}
         </a>

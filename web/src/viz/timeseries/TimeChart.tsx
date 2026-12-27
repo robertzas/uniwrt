@@ -244,29 +244,31 @@ export function TimeChart(props: TimeChartProps) {
           </p>
         </Show>
       </div>
-      <table class="sr-only" aria-label={strings.chart.summary(props.title)}>
-        <caption>{strings.chart.summary(props.title)}</caption>
-        <thead>
-          <tr>
-            <th scope="col">{strings.chart.series}</th>
-            <th scope="col">{strings.chart.latestValue}</th>
-            <th scope="col">{strings.chart.minimum}</th>
-            <th scope="col">{strings.chart.maximum}</th>
-          </tr>
-        </thead>
-        <tbody>
-          <For each={summaries()}>
-            {(row) => (
-              <tr>
-                <th scope="row">{`${strings.chart.series}: ${row.label}`}</th>
-                <td>{`${strings.chart.latestValue}: ${row.latest}`}</td>
-                <td>{`${strings.chart.minimum}: ${row.min}`}</td>
-                <td>{`${strings.chart.maximum}: ${row.max}`}</td>
-              </tr>
-            )}
-          </For>
-        </tbody>
-      </table>
+      <div class="sr-only">
+        <table aria-label={strings.chart.summary(props.title)}>
+          <caption>{strings.chart.summary(props.title)}</caption>
+          <thead>
+            <tr>
+              <th scope="col">{strings.chart.series}</th>
+              <th scope="col">{strings.chart.latestValue}</th>
+              <th scope="col">{strings.chart.minimum}</th>
+              <th scope="col">{strings.chart.maximum}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <For each={summaries()}>
+              {(row) => (
+                <tr>
+                  <th scope="row">{`${strings.chart.series}: ${row.label}`}</th>
+                  <td>{`${strings.chart.latestValue}: ${row.latest}`}</td>
+                  <td>{`${strings.chart.minimum}: ${row.min}`}</td>
+                  <td>{`${strings.chart.maximum}: ${row.max}`}</td>
+                </tr>
+              )}
+            </For>
+          </tbody>
+        </table>
+      </div>
     </figure>
   );
 }

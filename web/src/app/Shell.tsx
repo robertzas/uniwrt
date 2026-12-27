@@ -33,6 +33,12 @@ import { TopBar } from "./TopBar";
 export function Shell(props: { children?: JSX.Element }) {
   const live = useContext(LiveContext);
   const [menuOpen, setMenuOpen] = createSignal(false);
+  // A route change closes the drawer without returning focus to its opener: the page takes it.
+  const [skipMenuReturnFocus, setSkipMenuReturnFocus] = createSignal(false);
+  const openMenu = () => {
+    setSkipMenuReturnFocus(false);
+    setMenuOpen(true);
+  };
   const [paletteOpen, setPaletteOpen] = createSignal(false);
   const [announcement, setAnnouncement] = createSignal("");
   let main: HTMLElement | undefined;
@@ -73,17 +79,13 @@ export function Shell(props: { children?: JSX.Element }) {
   };
   const rail = () => currentSkin() === "unifi";
 
-  createEffect(
-    () => location.pathname,
-    () => {
-      setMenuOpen(false);
-    },
-    { defer: true },
-  );
-  // A route change moves focus to the page content and announces its title.
+  // A route change moves focus to the page content, announces its title and closes the drawer
+  // without letting its focus return pull focus back to the menu button.
   createEffect(
     () => location.pathname,
     (pathname) => {
+      setSkipMenuReturnFocus(true);
+      setMenuOpen(false);
       const title = pageTitle(pathname) ?? strings.page.notFound.title;
       setAnnouncement(title);
       main?.focus({ preventScroll: true });
@@ -133,6 +135,7 @@ export function Shell(props: { children?: JSX.Element }) {
       <Drawer
         open={menuOpen()}
         onOpenChange={setMenuOpen}
+        returnFocus={!skipMenuReturnFocus()}
         side="left"
         title={strings.nav.label}
         hideTitle
@@ -142,7 +145,7 @@ export function Shell(props: { children?: JSX.Element }) {
       </Drawer>
       <div class="flex min-w-0 flex-1 flex-col">
         <TopBar
-          onOpenMenu={() => setMenuOpen(true)}
+          onOpenMenu={openMenu}
           onOpenPalette={() => openPalette(true)}
           helpOpen={helpOpen()}
           onToggleHelp={() => (helpOpen() ? closeHelp() : openHelp())}

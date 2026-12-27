@@ -1,4 +1,4 @@
-import { render, screen, within } from "@solidjs/testing-library";
+import { render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -123,6 +123,28 @@ describe("HealthBadge", () => {
     expect(within(failed).getByRole("listitem")).toHaveTextContent("storage");
     expect(within(popover).queryByText("store")).toBeNull();
     expect(within(popover).getByText("Low on space.")).toBeVisible();
+  });
+
+  it("announces state transitions in a visually hidden live region", async () => {
+    const fetch = vi.fn(async (): Promise<Response> => {
+      throw new TypeError("Failed to fetch");
+    });
+    vi.stubGlobal("fetch", fetch);
+    const client = renderBadge();
+    const status = await screen.findByRole("status");
+    expect(status).toHaveClass("sr-only");
+    expect(status).toHaveAttribute("aria-live", "polite");
+    await waitFor(() => expect(status).toHaveTextContent("Unreachable"));
+
+    fetch.mockImplementation(async () =>
+      Response.json(health({ status: "degraded", ready: false })),
+    );
+    await client.refetchQueries({ queryKey: ["health"] });
+    await waitFor(() => expect(status).toHaveTextContent("Degraded"));
+
+    fetch.mockImplementation(async () => Response.json(health()));
+    await client.refetchQueries({ queryKey: ["health"] });
+    await waitFor(() => expect(status).toHaveTextContent("Online"));
   });
 
   it("distinguishes a reconnecting live socket from an unreachable controller", async () => {

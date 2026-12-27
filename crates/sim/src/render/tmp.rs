@@ -94,6 +94,9 @@ pub(crate) fn exec(
             }
             Some(ok(Vec::new()))
         }
+        ["chmod", mode, path, ..] if (*mode == "755" || *mode == "0755") && under_tmp(path) => {
+            Some(ok(Vec::new()))
+        }
         ["rm", "-f", paths @ ..] if paths.iter().all(|p| under_tmp(p)) => {
             tmp.since(booted_ms);
             for path in paths {

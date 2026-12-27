@@ -38,6 +38,35 @@ password=$(hexdump -n 18 -e '18/1 "%02x"' /dev/urandom)
 printf '%s\n%s\n' "$password" "$password" | passwd root >/dev/null 2>&1
 password=''
 
+# The uci changes below run under umask 077: capture the modes of the existing /etc/config
+# files and restore them after the commit, so secrets stay private and services keep the
+# configuration files they can read; only files this script creates get 0644.
+config_modes=''
+save_config_modes() {
+	config_modes=$(for f in /etc/config/*; do
+		[ -f "$f" ] || continue
+		printf '%s %s\n' "${f##*/}" "$(stat -c %a "$f")"
+	done)
+}
+
+restore_config_modes() {
+	for f in /etc/config/*; do
+		[ -f "$f" ] || continue
+		name=${f##*/}
+		mode=''
+		while read -r saved_name saved_mode; do
+			if [ "$saved_name" = "$name" ]; then
+				mode=$saved_mode
+				break
+			fi
+		done <<EOF
+$config_modes
+EOF
+		chmod "${mode:-0644}" "$f" 2>/dev/null || true
+	done
+}
+save_config_modes
+
 # The LAN bridge asks for an address and serves none. The device asks the DNS server its lease
 # names, not its own dnsmasq: that one keeps `.lan` local and drops private answers, so it
 # would never find uniwrt.lan.
@@ -180,10 +209,10 @@ mac=$(printf '%s' "$mac" | tr -d ':' | tr 'A-F' 'a-f')
 if [ ${#mac} -eq 12 ]; then
 	uci set "system.@system[0].hostname=uniwrt-${mac#????????}"
 fi
-# The uci batch above and the edits below run under umask 077; restore the usual mode on the
-# configuration files so daemons that drop privileges can read them.
+# The uci batch above and the edits below run under umask 077; restore the original modes of
+# the existing configuration files, and make the ones this script created readable.
 uci commit
-chmod 0644 /etc/config/* 2>/dev/null || true
+restore_config_modes
 
 # The call home. Root's alone: the file carries the one-liner's token on Path D.
 mkdir -p /etc/uniwrt

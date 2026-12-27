@@ -27,7 +27,11 @@ test("pings, reads the tables, opens a terminal and the UCI explorer on the obse
   const errors = watchErrors(page);
   await signIn(page);
   await gatewayTab(page, "Tools");
-  await expect(region(page, "Optional tools")).toContainText("Read-only in observe mode");
+  const optional = region(page, "Optional tools");
+  await expect(optional.getByRole("listitem").first()).toBeVisible();
+  // A serial retry may find the gateway already managed by the second test.
+  const observed = await optional.getByText(/Read-only in observe mode/).isVisible();
+  if (observed) await expect(optional).toContainText("Read-only in observe mode");
 
   // A run streams its output, then joins the recent runs.
   const form = region(page, "Run a test");
@@ -80,23 +84,27 @@ test("pings, reads the tables, opens a terminal and the UCI explorer on the obse
   await expect(terminal.getByRole("status")).toHaveText("The shell ended");
   await expect(terminal.getByRole("button", { name: "Reconnect" })).toBeVisible();
 
-  // The explorer reads every package, read-only in observe mode.
+  // The explorer reads every package: read-only in observe mode, editable on a retry's managed gateway.
   await page.getByRole("tab", { name: "UCI" }).click();
   const uci = region(page, "UCI explorer of gateway");
-  await expect(uci).toContainText("This device is in observe mode");
+  if (observed) await expect(uci).toContainText("This device is in observe mode");
   await uci
     .getByRole("navigation", { name: "Packages" })
     .getByRole("button", { name: /^system/ })
     .click();
   const section = uci.getByRole("article", { name: "system.@system[0]" });
   await expect(section.locator('dt:text-is("hostname") + dd')).toHaveText("gateway");
-  await expect(section.getByRole("button", { name: "Edit" })).toHaveCount(0);
+  if (observed) {
+    await expect(section.getByRole("button", { name: "Edit" })).toHaveCount(0);
+  } else {
+    await expect(section.getByRole("button", { name: "Edit" })).toBeVisible();
+  }
   expect(errors).toEqual([]);
 });
 
 test("installs tools, captures, tests throughput and applies a UCI override on the managed gateway", async ({
   page,
-}) => {
+}, info) => {
   test.setTimeout(180_000);
   const errors = watchErrors(page);
   await signIn(page);
@@ -131,7 +139,7 @@ test("installs tools, captures, tests throughput and applies a UCI override on t
 
   // A throughput test against the controller, its rate beside the output.
   const form = region(page, "Run a test");
-  await form.getByRole("button", { name: "Throughput test (iperf3)" }).click();
+  await form.getByRole("button", { name: "Throughput", exact: true }).click();
   await expect(form.getByRole("combobox", { name: "Far end" })).toContainText("This controller");
   await form.getByRole("spinbutton", { name: "Seconds" }).fill("3");
   await form.getByRole("button", { name: "Run" }).click();
@@ -140,7 +148,9 @@ test("installs tools, captures, tests throughput and applies a UCI override on t
   await expect(run).toContainText(/Sent [\d.]+ [MG]b\/s/);
   await expect(run.getByRole("img", { name: "Throughput each second" })).toBeVisible();
 
-  // A UCI edit becomes the site's override of the device's own file, applied.
+  // A UCI edit becomes the site's override of the device's own file, applied. A retry saves a
+  // different value so it has a new revision to apply.
+  const logSize = String(64 + info.retry);
   await page.getByRole("tab", { name: "UCI" }).click();
   let uci = region(page, "UCI explorer of gateway");
   await uci
@@ -150,11 +160,11 @@ test("installs tools, captures, tests throughput and applies a UCI override on t
   let section = uci.getByRole("article", { name: "system.@system[0]" });
   await section.getByRole("button", { name: "Edit" }).click();
   const editor = section.getByRole("form", { name: "Edit system.@system[0]" });
-  await editor.getByRole("textbox", { name: "Value of log_size" }).fill("64");
+  await editor.getByRole("textbox", { name: "Value of log_size" }).fill(logSize);
   await editor.getByRole("button", { name: "Save to the site" }).click();
   await expect(
     section.getByRole("region", { name: "The site's overrides of this section" }),
-  ).toContainText("log_size=64");
+  ).toContainText(`log_size=${logSize}`);
   await page.goto("/changes");
   await page.getByRole("button", { name: /^Apply revision \d+$/ }).click();
   await expect(page.getByText(/^Revision \d+ is applied and confirmed\.$/)).toBeVisible({
@@ -167,6 +177,6 @@ test("installs tools, captures, tests throughput and applies a UCI override on t
     .getByRole("button", { name: /^system/ })
     .click();
   section = uci.getByRole("article", { name: "system.@system[0]" });
-  await expect(section.locator('dt:text-is("log_size") + dd')).toHaveText("64");
+  await expect(section.locator('dt:text-is("log_size") + dd')).toHaveText(logSize);
   expect(errors).toEqual([]);
 });

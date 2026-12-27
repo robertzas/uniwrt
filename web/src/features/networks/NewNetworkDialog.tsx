@@ -10,6 +10,7 @@ import { Dialog, DialogFooter } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 import { TextField } from "../../ui/TextField";
+import { CONTROL_BORDER } from "../../ui/tokens";
 
 const t = strings.networks;
 
@@ -80,7 +81,7 @@ export function NewNetworkDialog(props: {
                   "flex items-start gap-3 rounded-control border p-3 text-left transition-colors",
                   purpose() === value
                     ? "border-accent bg-accent/10"
-                    : "border-edge hover:bg-raised",
+                    : `${CONTROL_BORDER} hover:bg-raised`,
                 ]}
               >
                 <Icon icon={icon} class="mt-0.5 size-4 shrink-0 text-fg-muted" />

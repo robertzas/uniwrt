@@ -11,6 +11,7 @@ import { INPUT } from "../../ui/FormField";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { useHeldEdit } from "../../ui/staging";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import {
   type RecordDraft,
   type RecordErrors,
@@ -128,7 +129,7 @@ export function DnsCard(props: { view: SiteView; admin: boolean }) {
                   <div class="grid gap-2 sm:grid-cols-[10rem_1fr_1fr_auto]">
                     <select
                       aria-label={t.kindLabel}
-                      class={[INPUT, "border-edge"]}
+                      class={[INPUT, CONTROL_BORDER]}
                       value={row().kind}
                       onChange={(event) =>
                         update(i, { kind: event.currentTarget.value as RecordDraft["kind"] })
@@ -202,7 +203,7 @@ function Input(props: {
         aria-label={props.label}
         placeholder={props.label}
         aria-invalid={props.error ? "true" : undefined}
-        class={[INPUT, "font-mono", props.error ? "border-crit" : "border-edge"]}
+        class={[INPUT, "font-mono", props.error ? "border-crit" : CONTROL_BORDER]}
         value={props.value}
         onInput={(event) => props.onInput(event.currentTarget.value)}
       />

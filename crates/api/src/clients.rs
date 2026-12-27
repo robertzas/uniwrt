@@ -103,15 +103,21 @@ pub(crate) async fn patch(
     }
     let alias = alias(body.alias.as_deref().unwrap_or_default())
         .map_err(|err| ApiError::BadRequest(err.to_string()))?;
-    let previous = api.fleet().client(mac).ok_or_else(|| unknown(mac))?;
-    let old_alias = previous.client.alias.clone();
+    let old_alias = api
+        .fleet()
+        .client_own_alias(mac)
+        .ok_or_else(|| unknown(mac))?;
     let record = api
         .fleet()
         .rename_client(mac, alias.clone())
         .ok_or_else(|| unknown(mac))?;
     if let Err(err) = api.store().save_choices(record.clone()).await {
-        // Keep the live book and the stored choices in step when persistence fails.
-        let _ = api.fleet().rename_client(mac, old_alias);
+        // Keep the live book and the stored choices in step when persistence fails. Roll back
+        // only if this request's alias is still the live one, restoring the client's own
+        // previous alias so an inherited group alias is not materialized on it.
+        let _ = api
+            .fleet()
+            .restore_client_alias(mac, alias.as_deref(), old_alias.clone());
         return Err(err.into());
     }
     if let Err(err) = api
@@ -135,7 +141,9 @@ pub(crate) async fn patch(
         if let Err(rollback) = api.store().save_choices(previous_record).await {
             warn!(%rollback, %mac, "cannot roll back a client alias after an audit failure");
         }
-        let _ = api.fleet().rename_client(mac, old_alias);
+        let _ = api
+            .fleet()
+            .restore_client_alias(mac, alias.as_deref(), old_alias);
         return Err(err.into());
     }
     let view = api.fleet().client(mac).ok_or_else(|| unknown(mac))?;
@@ -188,15 +196,28 @@ mod tests {
     use std::time::Duration;
 
     use axum::{
+        Json,
         body::Body,
-        extract::Request,
+        extract::{Request, State},
         http::{Method, StatusCode},
     };
     use serde_json::{Value, json};
     use tokio::time::Instant;
-    use uniwrt_store::AuditRepo as _;
+    use uniwrt_core::UserId;
+    use uniwrt_engine::{ClientRecorder, Fleet as _, RecorderConfig};
+    use uniwrt_model::{
+        client::{ClientRecord, ClientWifi},
+        user::{Role, User},
+    };
+    use uniwrt_store::{AuditRepo as _, ClientRepo as _};
 
-    use crate::testing::{Demo, json, request};
+    use crate::{
+        Client, CurrentUser,
+        extract::ApiPath,
+        testing::{Demo, json, request},
+    };
+
+    use super::{ClientPatch, patch as api_patch};
 
     /// The demo's clients, once the fleet placed most of them.
     async fn clients(demo: &Demo) -> Vec<Value> {
@@ -279,5 +300,72 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let sessions = json(res).await;
         assert_eq!(sessions.as_array().unwrap().last().unwrap()["mac"], mac);
+    }
+
+    #[tokio::test]
+    async fn a_failed_rename_rolls_back_a_grouped_client_without_materializing_the_group_alias() {
+        let demo = Demo::start_with(false).await;
+        let now = demo.api.now();
+        let first = "02:00:00:00:00:01".parse().unwrap();
+        let second = "02:00:00:00:00:02".parse().unwrap();
+        let record = |mac| ClientRecord {
+            mac,
+            alias: None,
+            hostname: Some("Pixel-9".to_owned()),
+            first_seen: now,
+            last_seen: now,
+            blocked: None,
+            wifi: ClientWifi::default(),
+        };
+        demo.store
+            .save_clients(vec![record(first), record(second)])
+            .await
+            .unwrap();
+        let recorder =
+            ClientRecorder::start(&demo.engine, demo.store.clone(), RecorderConfig::default())
+                .await;
+        recorder.stop().await;
+        assert!(
+            demo.engine
+                .rename_client(first, Some("Anna's Pixel".to_owned()))
+                .is_some()
+        );
+        let view = demo.engine.client(second).unwrap().client;
+        assert_eq!(view.alias.as_deref(), Some("Anna's Pixel"));
+        assert_eq!(view.group.as_deref(), Some("name:pixel-9"));
+        assert_eq!(demo.engine.client_own_alias(second), Some(None));
+
+        // Persisting the rename fails while the store is closed; the live book must roll back
+        // to the client's own (empty) alias, not materialize the alias inherited from its group.
+        demo.store.close().await;
+        let user = User {
+            id: UserId::new(1),
+            username: "admin".to_owned(),
+            role: Role::Admin,
+            created_at: now,
+            updated_at: now,
+        };
+        let result = api_patch(
+            State(demo.api.clone()),
+            CurrentUser { user },
+            Client {
+                ip: "127.0.0.1".parse().unwrap(),
+                secure: true,
+                host: None,
+            },
+            ApiPath(second.to_string()),
+            Ok(Json(ClientPatch {
+                alias: Some("New name".to_owned()),
+            })),
+        )
+        .await;
+        assert!(result.is_err(), "the store refuses the write");
+        let view = demo.engine.client(second).unwrap().client;
+        assert_eq!(view.alias.as_deref(), Some("Anna's Pixel"));
+        assert_eq!(
+            demo.engine.client_own_alias(second),
+            Some(None),
+            "the rollback did not materialize the inherited group alias"
+        );
     }
 }

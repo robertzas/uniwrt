@@ -92,6 +92,18 @@ export function useSite(options?: { enabled?: () => boolean }) {
         if (property === "isFetching") return false;
         if (property === "refetch") return () => Promise.resolve();
       }
+      // solid-query reports the new key as pending while the previous revision's data is still
+      // displayed (its keepPreviousData placeholder is not seen by the Solid adapter's status
+      // check). Keep the previous view successful so consumers stay mounted across a head change.
+      if (property === "isSuccess") {
+        if (target.isError) return false;
+        return target.isSuccess || target.data !== undefined;
+      }
+      if (property === "isPending" || property === "isLoading") {
+        if (!Reflect.get(target, property, target ?? receiver)) return false;
+        if (target.isError) return true;
+        return target.data === undefined;
+      }
       return Reflect.get(target, property, target ?? receiver);
     },
   });

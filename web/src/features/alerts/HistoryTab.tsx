@@ -9,6 +9,7 @@ import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { Segmented } from "../../ui/Segmented";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { AlertRow } from "./AlertRow";
 import {
   createAlertHistory,
@@ -56,7 +57,7 @@ export function HistoryTab(props: {
           }}
           class={[
             TOOL_SELECT,
-            props.query.min ? "border-accent/50 text-fg" : "border-edge text-fg-muted",
+            props.query.min ? "border-accent/50 text-fg" : `${CONTROL_BORDER} text-fg-muted`,
           ]}
         >
           <option value="">{t.anyLevel}</option>
@@ -80,7 +81,7 @@ export function HistoryTab(props: {
           }}
           class={[
             TOOL_SELECT,
-            props.query.node ? "border-accent/50 text-fg" : "border-edge text-fg-muted",
+            props.query.node ? "border-accent/50 text-fg" : `${CONTROL_BORDER} text-fg-muted`,
           ]}
         >
           <option value="">{t.anyDevice}</option>

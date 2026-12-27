@@ -3,6 +3,7 @@ import { ChevronDown, Search } from "lucide";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Checkbox } from "../../ui/Checkbox";
 import { Icon, type IconNode } from "../../ui/Icon";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import * as strings from "./strings";
 
 const t = strings.logs.picker;
@@ -78,7 +79,9 @@ export function Picker(props: {
         aria-label={`${props.label}: ${summary()}`}
         class={[
           "inline-flex h-8 max-w-[14rem] items-center gap-2 rounded-control border px-2.5 text-sm transition-colors hover:bg-raised data-expanded:bg-raised focus-visible:outline-2 focus-visible:outline-accent",
-          props.selected.length > 0 ? "border-accent/50 text-fg" : "border-edge text-fg-muted",
+          props.selected.length > 0
+            ? "border-accent/50 text-fg"
+            : `${CONTROL_BORDER} text-fg-muted`,
         ]}
       >
         <Icon icon={props.icon} class="size-4 shrink-0 text-fg-subtle" />

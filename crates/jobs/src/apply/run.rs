@@ -375,21 +375,18 @@ impl<'a> Run<'a> {
             }
             let id = live.node.id;
             match live.tool(&txn::confirm(&self.txn)).await {
-                Ok(_) => {
-                    let live = &mut self.lives[i];
-                    live.confirmed = true;
-                    live.holds = if live.part.next.is_empty() {
-                        Holds::Revision
-                    } else {
-                        Holds::Part
-                    };
-                    live.held = live.part.held.clone();
-                    live.reading.confirmed(&live.part);
-                    progress
-                        .node(id, JobNodeState::Confirmed, "Confirmed")
-                        .await;
-                }
+                Ok(_) => self.mark_confirmed(i, progress).await,
                 Err(err) => {
+                    // The node may have recorded the confirmation and only failed to report
+                    // or finish its journal. Confirmed is terminal there and must never be
+                    // rolled back: ask its status before treating the confirm as failed.
+                    let status = live.tool(&txn::status()).await;
+                    if node_confirmed(&status, self.txn.as_str()) {
+                        // Best effort: an idempotent confirm finishes the node's journal.
+                        let _ = live.tool(&txn::confirm(&self.txn)).await;
+                        self.mark_confirmed(i, progress).await;
+                        continue;
+                    }
                     let why = match &err {
                         uniwrt_node::Error::Txn { code: c, .. } if c == code::EXPIRED => {
                             "It rolled back by itself before the confirm".to_owned()
@@ -535,6 +532,38 @@ impl<'a> Run<'a> {
             live.close().await;
         }
     }
+
+    /// Records that node `i`'s current transaction is confirmed.
+    async fn mark_confirmed(&mut self, i: usize, progress: &mut Progress) {
+        let live = &mut self.lives[i];
+        live.confirmed = true;
+        live.holds = if live.part.next.is_empty() {
+            Holds::Revision
+        } else {
+            Holds::Part
+        };
+        live.held = live.part.held.clone();
+        live.reading.confirmed(&live.part);
+        progress
+            .node(live.node.id, JobNodeState::Confirmed, "Confirmed")
+            .await;
+    }
+}
+
+/// Whether the node's status says transaction `id` is confirmed, even if its confirm command
+/// failed to report the result or finish its journal.
+fn node_confirmed(status: &uniwrt_node::Result<Option<txn::Status>>, id: &str) -> bool {
+    let Ok(Some(status)) = status else {
+        return false;
+    };
+    status
+        .last
+        .as_ref()
+        .is_some_and(|last| last.id == id && last.outcome == txn::Outcome::Confirmed)
+        || status
+            .open
+            .as_ref()
+            .is_some_and(|open| open.id == id && open.state == txn::OpenState::Confirmed)
 }
 
 impl Live {

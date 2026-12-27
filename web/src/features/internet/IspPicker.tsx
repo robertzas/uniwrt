@@ -5,6 +5,7 @@ import * as strings from "../../lib/strings";
 import { Badge, type Tone } from "../../ui/Badge";
 import { FormField, INPUT } from "../../ui/FormField";
 import { Icon } from "../../ui/Icon";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { countriesOf, offered } from "./summary";
 
 const w = strings.internet.wizard;
@@ -42,7 +43,7 @@ export function IspPicker(props: {
             id={countryId}
             value={country() ?? ""}
             onChange={(event) => setCountry(event.currentTarget.value || null)}
-            class={[INPUT, "border-edge"]}
+            class={[INPUT, CONTROL_BORDER]}
           >
             <option value="">{w.anyCountry}</option>
             <For each={countries()}>{(c) => <option value={c.code}>{c.name}</option>}</For>
@@ -60,7 +61,7 @@ export function IspPicker(props: {
               value={search()}
               onInput={(event) => setSearch(event.currentTarget.value)}
               autocomplete="off"
-              class={[INPUT, "border-edge pl-8"]}
+              class={[INPUT, `${CONTROL_BORDER} pl-8`]}
             />
           </div>
         </FormField>

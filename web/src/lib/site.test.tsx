@@ -62,6 +62,7 @@ describe("the shared site query", () => {
 
     ws.receive({ type: "config", topic: "config", head: revisionMeta(2), applied: [] });
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId("state")).toHaveTextContent("ready");
     expect(screen.getByTestId("revision")).toHaveTextContent("1");
     resolveSecond?.(Response.json(siteView(2)));
     await waitFor(() => expect(screen.getByTestId("revision")).toHaveTextContent("2"));

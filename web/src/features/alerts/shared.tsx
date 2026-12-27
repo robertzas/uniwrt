@@ -8,6 +8,7 @@ import { clientName } from "../../lib/clients";
 import type { Live } from "../../lib/live";
 import * as strings from "../../lib/strings";
 import { showToast } from "../../ui/Toast";
+import { CONTROL_BORDER } from "../../ui/tokens";
 
 /** The tile behind an alert's icon, tinted by its level. */
 export const TILES = {
@@ -18,8 +19,10 @@ export const TILES = {
 } as const;
 
 /** A small outlined link that looks like a button, for row actions. */
-export const ACTION =
-  "inline-flex h-7 items-center gap-1.5 rounded-control border border-edge bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised";
+export const ACTION = [
+  "inline-flex h-7 items-center gap-1.5 rounded-control border bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised",
+  CONTROL_BORDER,
+].join(" ");
 
 export const full = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",

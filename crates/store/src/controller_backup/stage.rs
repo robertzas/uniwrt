@@ -30,12 +30,12 @@ const SEALED_KEY: &str = "master.key.sealed";
 const SEALED_KEY_AAD: &str = "controller_backup/staged_key/v1";
 const HOST_KEY_ENV: &str = "UNIWRT_MASTER_KEY";
 /// The most the database may unpack to per byte of the backup read so far, plus
-/// [`UNPACK_ALLOWANCE`]: gzip packs SQLite a few times over, so any real backup fits, while a
-/// crafted one (a gzip bomb packs zeros ~1,000×) can't fill the disk; while setup is open its
-/// upload needs no session (threat-model.md §1). The API preflights the same bound
-/// ([`unpacked_bound`]).
-pub const UNPACK_RATIO: u64 = 3;
-pub const UNPACK_ALLOWANCE: u64 = 16 << 20;
+/// [`UNPACK_ALLOWANCE`]: gzip packs SQLite several times over (real backups can reach about
+/// 7×), so any real backup fits, while a crafted one (a gzip bomb packs zeros ~1,000×) can't
+/// fill the disk; while setup is open its upload needs no session (threat-model.md §1). The
+/// API preflights the same bound ([`unpacked_bound`]).
+pub const UNPACK_RATIO: u64 = 32;
+pub const UNPACK_ALLOWANCE: u64 = 64 << 20;
 /// The most zero padding read after the last entry (tar pads to 10 KiB records).
 const MAX_PADDING: u64 = 1 << 20;
 

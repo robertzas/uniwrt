@@ -13,16 +13,17 @@ use std::{
 };
 
 use tokio::{sync::watch, task};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use uniwrt_api::HealthState;
 use uniwrt_core::{Clock, Timestamp};
 use uniwrt_engine::Engine;
 use uniwrt_model::{
-    controller_backup::{AT_MIN, BackupOutcome},
+    controller_backup::{AT_MIN, BackupOutcome, PASSPHRASE_SECRET},
     events::{EventKind, NewEvent},
 };
 use uniwrt_store::{
-    Error, EventRepo as _, SettingsRepo as _, Store, Vault, controller_backup::ControllerBackups,
+    Error, EventRepo as _, SettingsRepo as _, Store, Vault, VaultRepo as _,
+    controller_backup::ControllerBackups,
 };
 
 use crate::{
@@ -103,9 +104,34 @@ async fn run(ctx: Arc<Ctx>, health: HealthState, mut stopped: watch::Receiver<bo
     let mut pulse = supervisor::pulse();
     loop {
         tokio::select! {
-            _ = look.tick() => ctx.look(&mut state).await,
+            _ = look.tick() => {
+                if !beating(ctx.look(&mut state), &health, &mut pulse, &mut stopped).await {
+                    return;
+                }
+            }
             _ = pulse.tick() => health.beat("nightly-backups"),
             () = supervisor::wait_stopped(&mut stopped) => return,
+        }
+    }
+}
+
+/// Runs `look` to completion while keeping the heartbeat alive (a legitimate backup can take
+/// longer than the supervisor's hung-task window), and returns false when stopped first.
+async fn beating<F>(
+    look: F,
+    health: &HealthState,
+    pulse: &mut tokio::time::Interval,
+    stopped: &mut watch::Receiver<bool>,
+) -> bool
+where
+    F: std::future::Future<Output = ()>,
+{
+    tokio::pin!(look);
+    loop {
+        tokio::select! {
+            () = &mut look => return true,
+            _ = pulse.tick() => health.beat("nightly-backups"),
+            () = supervisor::wait_stopped(stopped) => return false,
         }
     }
 }
@@ -148,6 +174,12 @@ impl Ctx {
         if state.done == Some(night) {
             return;
         }
+        if let Ok(None) = self.vault.secret(PASSPHRASE_SECRET).await {
+            // Without a passphrase no backup is due: skip quietly without recording a failed
+            // outcome (which would surface as an alert in Settings).
+            debug!("controller backup skipped: no backup passphrase is set");
+            return;
+        }
         if let Err(why) = self.preflight().await {
             state.done = Some(night);
             self.record_outcome(now, Some(why.clone())).await;
@@ -175,10 +207,8 @@ impl Ctx {
             }
             Err(Error::Conflict { .. }) => info!("controller backup: waiting for the one running"),
             Err(Error::NotFound { .. }) => {
-                state.done = Some(night);
-                let why = "no controller backup tonight: no backup passphrase is set (Settings → Backups)";
-                self.record_outcome(now, Some(why.to_owned())).await;
-                warn!("{why}");
+                // The passphrase was removed after the check: still not a failed backup.
+                debug!("controller backup skipped: no backup passphrase is set");
             }
             Err(err) => {
                 state.done = Some(night);
@@ -206,13 +236,14 @@ impl Ctx {
         state.condition_raised = false;
     }
 
-    /// Whether the backup condition is still raised in the stored events (for a restart).
+    /// Whether the backup condition is still raised in the stored events (for a restart); if
+    /// that cannot be read, assume it may be raised so a healthy backup clears it.
     async fn persisted_raised(&self) -> bool {
         match self.store.raised_conditions().await {
             Ok(conditions) => conditions.iter().any(|(key, _)| key == "controller-backup"),
             Err(err) => {
                 warn!(%err, "cannot read whether the backup condition is raised");
-                false
+                true
             }
         }
     }
@@ -310,8 +341,7 @@ pub(crate) fn free_bytes(dir: &Path) -> std::io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use uniwrt_core::ManualClock;
-    use uniwrt_model::controller_backup::PASSPHRASE_SECRET;
-    use uniwrt_store::{MasterKey, VaultRepo as _};
+    use uniwrt_store::MasterKey;
     use zeroize::Zeroizing;
 
     use super::*;
@@ -547,5 +577,91 @@ mod tests {
         assert_eq!(events[0].what.name(), "controller_backup_failed");
         assert_eq!(events[0].condition.as_ref().map(|c| c.raised), Some(true));
         store.close().await;
+    }
+
+    #[tokio::test]
+    async fn no_passphrase_skips_the_look_without_recording_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(at("2026-11-15T08:00:00Z")));
+        let store = Store::open(dir.path().join("uniwrt.db"), Arc::clone(&clock))
+            .await
+            .unwrap();
+        let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+            .await
+            .unwrap();
+        let backups = ControllerBackups::new(dir.path().join("backups"), None).with_work_factor(4);
+        let noted = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ctx = noting_ctx(
+            &dir,
+            &store,
+            vault,
+            backups.clone(),
+            clock,
+            Arc::clone(&noted),
+        );
+        let mut state = LookState::default();
+        ctx.look(&mut state).await;
+        assert_eq!(backups.list().await.unwrap().len(), 0);
+        assert!(
+            store.setting(BackupOutcome::KEY).await.unwrap().is_none(),
+            "no failure outcome is recorded without a passphrase"
+        );
+        assert!(noted.lock().unwrap().is_empty());
+        store.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_backup_condition_is_assumed_raised() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(at("2026-11-15T08:00:00Z")));
+        let store = Store::open(dir.path().join("uniwrt.db"), Arc::clone(&clock))
+            .await
+            .unwrap();
+        let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+            .await
+            .unwrap();
+        let backups = ControllerBackups::new(dir.path().join("backups"), None).with_work_factor(4);
+        let noted = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ctx = noting_ctx(&dir, &store, vault, backups, clock, noted);
+        assert!(!ctx.persisted_raised().await);
+        store.close().await;
+        assert!(ctx.persisted_raised().await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_look_keeps_beating_and_responds_to_stop() {
+        use crate::supervisor::{HUNG_AFTER, pulse};
+
+        let health = HealthState::default();
+        health.task_started("nightly-backups");
+        let (stop, mut stopped) = tokio::sync::watch::channel(false);
+        let (_go, waited) = tokio::sync::oneshot::channel::<()>();
+        let task_health = health.clone();
+        let mut pulse = pulse();
+        let task = tokio::spawn(async move {
+            beating(
+                async move {
+                    let _ = waited.await;
+                },
+                &task_health,
+                &mut pulse,
+                &mut stopped,
+            )
+            .await
+        });
+        tokio::time::sleep(HUNG_AFTER * 3).await;
+        assert!(
+            health
+                .task_beat_age("nightly-backups")
+                .is_some_and(|age| age < HUNG_AFTER),
+            "the heartbeat kept beating while the look was in flight"
+        );
+        assert!(!task.is_finished());
+        let _ = stop.send(true);
+        let finished = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("beating stops promptly")
+            .unwrap();
+        assert!(!finished);
     }
 }

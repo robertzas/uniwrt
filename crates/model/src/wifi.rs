@@ -21,17 +21,23 @@ pub enum Band {
 }
 
 impl Band {
-    /// Whether `channel` is a 20 MHz channel number of this band.
+    /// Whether `channel` is a 20 MHz channel number of this band, matching the channels the UI
+    /// offers (`web/src/lib/radio.ts`, `BAND_CHANNELS`).
     pub fn has_channel(self, channel: u16) -> bool {
         match self {
-            Self::G2 => (1..=14).contains(&channel),
-            Self::G5 => (32..=177).contains(&channel),
+            Self::G2 => (1..=13).contains(&channel),
+            Self::G5 => {
+                ((36..=64).contains(&channel) || (100..=144).contains(&channel))
+                    && channel.is_multiple_of(4)
+                    || (149..=177).contains(&channel) && channel % 4 == 1
+            }
             Self::G6 => (1..=233).contains(&channel) && channel % 4 == 1,
             Self::G60 => (1..=6).contains(&channel),
         }
     }
 
-    /// Whether this band has channels `width` wide.
+    /// Whether this band has channels `width` wide, matching the widths the UI offers
+    /// (`web/src/lib/radio.ts`, `BAND_WIDTHS`).
     pub fn has_width(self, width: ChannelWidth) -> bool {
         match self {
             Self::G2 => width <= ChannelWidth::Mhz40,
@@ -40,19 +46,15 @@ impl Band {
         }
     }
 
-    /// Whether `channel` and `width` form one of this band's standard blocks (the layout the RF
-    /// planner and render follow: 2.4 GHz only 20 MHz on its non-overlapping channels, 5 GHz runs
-    /// from 36 and 149, 6 GHz from 1 with two 320 MHz layouts).
+    /// Whether `channel` and `width` form a configuration this band supports: one of its channels
+    /// at a width it has. The site's validation accepts every such combination the UI offers;
+    /// the RF planner's non-overlapping layouts ([`channel_blocks`]) may be narrower.
     pub fn has_block(self, channel: u16, width: ChannelWidth) -> bool {
-        self.has_channel(channel)
-            && self.has_width(width)
-            && self
-                .channel_blocks(width)
-                .iter()
-                .any(|block| block.contains(&channel))
+        self.has_channel(channel) && self.has_width(width)
     }
 
-    /// The band's standard blocks of 20 MHz channels at `width`, each in ascending order.
+    /// The band's standard blocks of 20 MHz channels at `width`, each in ascending order. These
+    /// are the RF planner's layouts, not every combination [`has_block`] accepts.
     pub fn channel_blocks(self, width: ChannelWidth) -> Vec<Vec<u16>> {
         let n = usize::from(width.mhz() / 20);
         let runs: Vec<Vec<u16>> = match self {
@@ -65,9 +67,10 @@ impl Band {
                 all.dedup();
                 return all.into_iter().map(|channel| vec![channel]).collect();
             }
-            // Two runs, each bonded from its first channel: 36–144 and 149–177.
+            // Two runs, each bonded from its first channel: 36–64 and 100–144, then 149–177.
             Self::G5 => vec![
-                (36..=144).step_by(4).collect(),
+                (36..=64).step_by(4).collect(),
+                (100..=144).step_by(4).collect(),
                 (149..=177).step_by(4).collect(),
             ],
             Self::G6 => vec![(1..=233).step_by(4).collect()],
@@ -250,5 +253,118 @@ mod tests {
         assert!(WifiStandard::Legacy < WifiStandard::Ht && WifiStandard::He < WifiStandard::Eht);
         assert_eq!(WifiStandard::He.generation(), Some(6));
         assert_eq!(WifiStandard::Legacy.generation(), None);
+    }
+
+    /// The channels and widths the UI offers (`web/src/lib/radio.ts`: `BAND_CHANNELS`, `BAND_WIDTHS`).
+    const ALL_WIDTHS: [ChannelWidth; 5] = [
+        ChannelWidth::Mhz20,
+        ChannelWidth::Mhz40,
+        ChannelWidth::Mhz80,
+        ChannelWidth::Mhz160,
+        ChannelWidth::Mhz320,
+    ];
+
+    fn ui_channels(band: Band) -> Vec<u16> {
+        match band {
+            Band::G2 => (1..=13).collect(),
+            Band::G5 => (36..=64)
+                .step_by(4)
+                .chain((100..=144).step_by(4))
+                .chain((149..=177).step_by(4))
+                .collect(),
+            Band::G6 => (1..=233).step_by(4).collect(),
+            Band::G60 => Vec::new(),
+        }
+    }
+
+    fn ui_widths(band: Band) -> &'static [ChannelWidth] {
+        const W2: &[ChannelWidth] = &[ChannelWidth::Mhz20, ChannelWidth::Mhz40];
+        const W5: &[ChannelWidth] = &[
+            ChannelWidth::Mhz20,
+            ChannelWidth::Mhz40,
+            ChannelWidth::Mhz80,
+            ChannelWidth::Mhz160,
+        ];
+        const W6: &[ChannelWidth] = &[
+            ChannelWidth::Mhz20,
+            ChannelWidth::Mhz40,
+            ChannelWidth::Mhz80,
+            ChannelWidth::Mhz160,
+            ChannelWidth::Mhz320,
+        ];
+        match band {
+            Band::G2 => W2,
+            Band::G5 => W5,
+            Band::G6 => W6,
+            Band::G60 => &[],
+        }
+    }
+
+    #[test]
+    fn every_ui_offered_channel_and_width_combination_is_valid() {
+        for band in [Band::G2, Band::G5, Band::G6] {
+            let widths = ui_widths(band);
+            for channel in ui_channels(band) {
+                assert!(band.has_channel(channel), "{band:?} {channel}");
+                for width in ALL_WIDTHS {
+                    assert_eq!(
+                        band.has_block(channel, width),
+                        widths.contains(&width),
+                        "{band:?} {channel} @ {} MHz",
+                        width.mhz()
+                    );
+                }
+            }
+            for width in ALL_WIDTHS {
+                assert_eq!(
+                    band.has_width(width),
+                    widths.contains(&width),
+                    "{band:?} @ {} MHz",
+                    width.mhz()
+                );
+            }
+        }
+        // The UI choices that used to be refused.
+        for (band, channel, width) in [
+            (Band::G2, 2, ChannelWidth::Mhz40),
+            (Band::G2, 12, ChannelWidth::Mhz40),
+            (Band::G5, 132, ChannelWidth::Mhz160),
+            (Band::G5, 144, ChannelWidth::Mhz160),
+            (Band::G6, 233, ChannelWidth::Mhz320),
+        ] {
+            assert!(
+                band.has_block(channel, width),
+                "{band:?} {channel} @ {} MHz",
+                width.mhz()
+            );
+        }
+    }
+
+    #[test]
+    fn non_ui_channels_and_unsupported_widths_are_rejected() {
+        for (band, channel, width) in [
+            (Band::G2, 0, ChannelWidth::Mhz20),
+            (Band::G2, 14, ChannelWidth::Mhz20),
+            (Band::G2, 6, ChannelWidth::Mhz80),
+            (Band::G2, 6, ChannelWidth::Mhz320),
+            (Band::G5, 0, ChannelWidth::Mhz20),
+            (Band::G5, 32, ChannelWidth::Mhz20),
+            (Band::G5, 37, ChannelWidth::Mhz20),
+            (Band::G5, 68, ChannelWidth::Mhz20),
+            (Band::G5, 96, ChannelWidth::Mhz80),
+            (Band::G5, 98, ChannelWidth::Mhz20),
+            (Band::G5, 179, ChannelWidth::Mhz20),
+            (Band::G5, 36, ChannelWidth::Mhz320),
+            (Band::G6, 0, ChannelWidth::Mhz20),
+            (Band::G6, 2, ChannelWidth::Mhz20),
+            (Band::G6, 3, ChannelWidth::Mhz20),
+            (Band::G6, 235, ChannelWidth::Mhz20),
+        ] {
+            assert!(
+                !band.has_block(channel, width),
+                "{band:?} {channel} @ {} MHz should be rejected",
+                width.mhz()
+            );
+        }
     }
 }

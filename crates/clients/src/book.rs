@@ -249,6 +249,35 @@ impl Book {
         Some((record, changes))
     }
 
+    /// The alias on the client's own record, without one inherited from its randomized group;
+    /// `None` for an unknown client.
+    pub fn explicit_alias(&self, mac: MacAddr) -> Option<Option<String>> {
+        self.entries
+            .get(&mac)
+            .map(|entry| entry.record.alias.clone())
+    }
+
+    /// Changes the explicit alias only while it is still `expected` (a compare-and-swap), so a
+    /// rollback cannot overwrite a newer rename; `None` for an unknown client or one whose
+    /// alias changed meanwhile.
+    pub fn restore_alias(
+        &mut self,
+        mac: MacAddr,
+        expected: Option<&str>,
+        alias: Option<String>,
+    ) -> Option<(ClientRecord, Changes)> {
+        let entry = self.entries.get_mut(&mac)?;
+        if entry.record.alias.as_deref() != expected {
+            return None;
+        }
+        entry.record.alias = alias;
+        let record = entry.record.clone();
+        self.aliases_dirty = true;
+        let mut changes = Changes::default();
+        self.refresh(&BTreeSet::from([mac]), &mut changes);
+        Some((record, changes))
+    }
+
     /// Blocks a client from `at`, or unblocks it (`None`); `None` for an unknown client. A
     /// block is the address's alone: a randomized address's group doesn't share it.
     pub fn block(

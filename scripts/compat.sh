@@ -15,11 +15,29 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=robertzas/uniwrt
 
-# FILE TAG: checks the release asset's provenance attestation from this repository's CI on main.
+# FILE: checks the release asset's provenance attestation from this repository's CI on main.
+# Returns 0 when verified, 2 when no attestation exists for the file (a historical release before
+# SHA256SUMS was attested), and 1 for any other failure.
+attestation_status() {
+  local output
+  if output=$(gh attestation verify "$1" --repo "$repo" \
+    --signer-workflow "$repo/.github/workflows/ci.yml" --source-ref refs/heads/main 2>&1); then
+    return 0
+  fi
+  if [[ $output == *"HTTP 404"* || $output == *"no attestations"* ]]; then
+    return 2
+  fi
+  return 1
+}
+
+# FILE TAG: requires the release asset's provenance attestation; refuses on any failure.
 verify_attestation() {
-  gh attestation verify "$1" --repo "$repo" \
-    --signer-workflow "$repo/.github/workflows/ci.yml" --source-ref refs/heads/main >/dev/null ||
-    { echo "compat.sh: $2: ${1##*/} has no valid release provenance attestation" >&2; return 1; }
+  local status=0
+  attestation_status "$1" || status=$?
+  if ((status != 0)); then
+    echo "compat.sh: $2: ${1##*/} has no valid release provenance attestation" >&2
+    return 1
+  fi
 }
 
 versions() {
@@ -49,7 +67,15 @@ check() {
     return 1
   fi
   verify_attestation "$out/release/uniwrt-$version-$target.tar.gz" "$tag"
-  verify_attestation "$out/release/SHA256SUMS" "$tag"
+  # Historical releases (before SHA256SUMS was attested) have no attestation for SHA256SUMS;
+  # the tarball's own attestation above still proves the artifact, and SHA256SUMS was checked
+  # against it. Any attestation that exists for SHA256SUMS must verify.
+  local sums_status=0
+  attestation_status "$out/release/SHA256SUMS" || sums_status=$?
+  if ((sums_status == 1)); then
+    echo "compat.sh: $tag: SHA256SUMS has no valid release provenance attestation" >&2
+    return 1
+  fi
   tar -xzf "$out/release/uniwrt-$version-$target.tar.gz" -C "$out/release"
   if git cat-file -e "$tag:scripts/compat/write.sh" 2>/dev/null; then
     mkdir -p "$out/scripts"

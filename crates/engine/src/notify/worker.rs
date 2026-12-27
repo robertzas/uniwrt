@@ -16,7 +16,11 @@ use std::{
     },
 };
 
-use tokio::{sync::Notify, task::JoinHandle, time::Instant};
+use tokio::{
+    sync::{Notify, mpsc},
+    task::JoinHandle,
+    time::Instant,
+};
 use tracing::{debug, warn};
 use uniwrt_core::{Clock, NotifierId};
 use uniwrt_model::notify::NotifierSpec;
@@ -65,6 +69,15 @@ pub(super) struct Shared<R> {
     pub(super) clock: Arc<dyn Clock>,
     pub(super) config: NotifyConfig,
     pub(super) stats: Arc<Stats>,
+    /// How many restored deliveries finished, so the task can clear the persisted list once.
+    pub(super) restored_done: mpsc::UnboundedSender<usize>,
+}
+
+/// A waiting delivery and whether it was restored from the persisted pending list.
+#[derive(Debug, Clone)]
+pub(super) struct Pending {
+    pub(super) item: Item,
+    pub(super) restored: bool,
 }
 
 /// What waits for one notifier.
@@ -73,21 +86,22 @@ struct Queue {
     wake: Notify,
     stats: Arc<Stats>,
     capacity: usize,
+    restored_done: mpsc::UnboundedSender<usize>,
 }
 
 #[derive(Default)]
 struct State {
     /// Items waiting for their turn, in arrival order.
-    items: VecDeque<Item>,
+    items: VecDeque<Pending>,
     /// A batch waiting for its next try after a retryable failure. Later items wait behind it.
     retry: Option<Retry>,
     /// The batch being gathered or delivered now; kept here too so stopping the worker can
     /// migrate or persist it instead of losing it.
-    inflight: Option<Vec<Item>>,
+    inflight: Option<Vec<Pending>>,
 }
 
 struct Retry {
-    items: Vec<Item>,
+    items: Vec<Pending>,
     due: Instant,
     next: usize,
 }
@@ -108,27 +122,31 @@ impl Queue {
         // One alert queued several times before its turn goes out once, in its latest form,
         // unless replacing it would hide a more urgent notification (an opening before its
         // resolution, say).
-        if let Some(index) = state
-            .items
-            .iter()
-            .position(|queued| queued.alert.id == item.alert.id && can_coalesce(queued, &item))
-        {
-            state.items[index] = item;
+        if let Some(index) = state.items.iter().position(|queued| {
+            queued.item.alert.id == item.alert.id && can_coalesce(&queued.item, &item)
+        }) {
+            let restored = state.items[index].restored;
+            state.items[index] = Pending { item, restored };
             self.stats.coalesced.fetch_add(1, Ordering::Relaxed);
             self.wake.notify_one();
             return;
         }
         if state.items.len() >= self.capacity.max(1) {
             let urgency = priority(&item);
-            if let Some((index, worst)) = state
+            let worst = state
                 .items
                 .iter()
                 .enumerate()
-                .map(|(index, queued)| (index, priority(queued)))
-                .min_by_key(|&(_, priority)| priority)
+                .map(|(index, queued)| (index, priority(&queued.item)))
+                .min_by_key(|&(_, priority)| priority);
+            if let Some((index, worst)) = worst
                 && urgency > worst
             {
-                state.items.remove(index);
+                if let Some(removed) = state.items.remove(index)
+                    && removed.restored
+                {
+                    let _ = self.restored_done.send(1);
+                }
                 self.stats.dropped.fetch_add(1, Ordering::Relaxed);
                 debug!(%id, "the notifier's queue is full: a lower-priority notification was dropped");
             } else {
@@ -137,8 +155,31 @@ impl Queue {
                 return;
             }
         }
-        state.items.push_back(item);
+        state.items.push_back(Pending {
+            item,
+            restored: false,
+        });
         self.wake.notify_one();
+    }
+
+    /// Seeds deliveries directly, in order, without the capacity or coalescing limits live
+    /// pushes have: restored and migrated pending notifications must all be delivered.
+    fn push_restored(&self, items: impl IntoIterator<Item = Pending>) {
+        let mut state = self.lock();
+        let mut added = false;
+        for pending in items {
+            state.items.push_back(pending);
+            added = true;
+        }
+        if added {
+            self.wake.notify_one();
+        }
+    }
+
+    fn finish_restored(&self, count: usize) {
+        if count > 0 {
+            let _ = self.restored_done.send(count);
+        }
     }
 
     fn has_items(&self) -> bool {
@@ -149,7 +190,7 @@ impl Queue {
         self.lock().retry.as_ref().map(|retry| retry.due)
     }
 
-    fn begin_retry(&self, now: Instant) -> Option<(Vec<Item>, usize)> {
+    fn begin_retry(&self, now: Instant) -> Option<(Vec<Pending>, usize)> {
         let mut state = self.lock();
         if state.retry.as_ref()?.due > now {
             return None;
@@ -189,7 +230,7 @@ impl Queue {
         Gathered::Added
     }
 
-    fn inflight_clone(&self) -> Option<Vec<Item>> {
+    fn inflight_clone(&self) -> Option<Vec<Pending>> {
         self.lock().inflight.clone()
     }
 
@@ -205,7 +246,7 @@ impl Queue {
 
     /// Everything not delivered yet, oldest first: the batch in flight, a pending retry, then
     /// the items still queued.
-    fn drain(&self) -> Vec<Item> {
+    fn drain(&self) -> Vec<Pending> {
         let mut state = self.lock();
         let mut pending = Vec::new();
         if let Some(inflight) = state.inflight.take() {
@@ -242,8 +283,8 @@ fn priority(item: &Item) -> (u8, u8) {
     (level, kind)
 }
 
-fn sort_items(items: &mut [Item]) {
-    items.sort_by_key(|item| Reverse(priority(item)));
+fn sort_items(items: &mut [Pending]) {
+    items.sort_by_key(|pending| Reverse(priority(&pending.item)));
 }
 
 impl Worker {
@@ -254,12 +295,26 @@ impl Worker {
         link_url: Option<String>,
         shared: Arc<Shared<R>>,
     ) -> Self {
+        Self::start_with_pending(id, spec, secrets, link_url, shared, Vec::new())
+    }
+
+    /// Starts a worker with `pending` already in its queue, seeded before the task runs.
+    pub(super) fn start_with_pending<R: NotifierRepo + 'static>(
+        id: NotifierId,
+        spec: NotifierSpec,
+        secrets: Secrets,
+        link_url: Option<String>,
+        shared: Arc<Shared<R>>,
+        pending: Vec<Pending>,
+    ) -> Self {
         let queue = Arc::new(Queue {
             state: Mutex::new(State::default()),
             wake: Notify::new(),
             stats: Arc::clone(&shared.stats),
             capacity: shared.config.queue,
+            restored_done: shared.restored_done.clone(),
         });
+        queue.push_restored(pending);
         let task = tokio::spawn(run(id, spec, secrets, link_url, shared, Arc::clone(&queue)));
         Self {
             queue,
@@ -272,8 +327,13 @@ impl Worker {
         self.queue.push(id, item);
     }
 
+    /// Seeds restored pending alerts directly, in order, without drops or coalescing.
+    pub(super) fn restore_pending(&self, pending: Vec<Pending>) {
+        self.queue.push_restored(pending);
+    }
+
     /// Stops the worker and takes everything it has not delivered yet, oldest first.
-    pub(super) async fn stop_and_take(mut self) -> Vec<Item> {
+    pub(super) async fn stop_and_take(mut self) -> Vec<Pending> {
         if let Some(task) = self.task.take() {
             task.abort();
             let _ = task.await;
@@ -294,9 +354,15 @@ struct Delivery<'a, R> {
 
 impl<R: NotifierRepo> Delivery<'_, R> {
     /// One try at delivering `items`; a retryable failure leaves it waiting for its next try.
-    async fn attempt(&self, mut items: Vec<Item>, retry_index: usize) {
-        sort_items(&mut items);
-        let message = Message::new(items, self.link_url, self.shared.clock.now());
+    async fn attempt(&self, mut pending: Vec<Pending>, retry_index: usize) {
+        sort_items(&mut pending);
+        let restored = pending.iter().filter(|pending| pending.restored).count();
+        let restored_flags: Vec<bool> = pending.iter().map(|pending| pending.restored).collect();
+        let message = Message::new(
+            pending.into_iter().map(|pending| pending.item).collect(),
+            self.link_url,
+            self.shared.clock.now(),
+        );
         match self
             .shared
             .sender
@@ -305,6 +371,7 @@ impl<R: NotifierRepo> Delivery<'_, R> {
         {
             Ok(()) => {
                 self.queue.finish_inflight();
+                self.queue.finish_restored(restored);
                 debug!(kind = self.spec.kind(), title = %message.title, "notified");
                 record(self.id, self.shared, None).await;
             }
@@ -314,13 +381,19 @@ impl<R: NotifierRepo> Delivery<'_, R> {
                 {
                     warn!(kind = self.spec.kind(), %err, ?wait, "a notification failed: trying again later");
                     self.queue.put_retry(Retry {
-                        items: message.items,
+                        items: message
+                            .items
+                            .into_iter()
+                            .zip(restored_flags)
+                            .map(|(item, restored)| Pending { item, restored })
+                            .collect(),
                         due: Instant::now() + wait,
                         next: retry_index + 1,
                     });
                 } else {
                     warn!(kind = self.spec.kind(), %err, "a notification failed");
                     self.queue.finish_inflight();
+                    self.queue.finish_restored(restored);
                     record(self.id, self.shared, Some(err.recorded())).await;
                 }
             }
@@ -439,11 +512,13 @@ mod tests {
     }
 
     fn queue(capacity: usize) -> Queue {
+        let (restored_done, _) = tokio::sync::mpsc::unbounded_channel();
         Queue {
             state: std::sync::Mutex::new(State::default()),
             wake: tokio::sync::Notify::new(),
             stats: Arc::new(Stats::default()),
             capacity,
+            restored_done,
         }
     }
 
@@ -470,7 +545,7 @@ mod tests {
             .load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!(dropped, 1);
         let items: Vec<_> = queue.drain();
-        let ids: Vec<_> = items.iter().map(|item| item.alert.id.get()).collect();
+        let ids: Vec<_> = items.iter().map(|item| item.item.alert.id.get()).collect();
         assert_eq!(ids, [1, 3]);
     }
 
@@ -489,8 +564,8 @@ mod tests {
         );
         let items: Vec<_> = queue.drain();
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].kind, Kind::Opened);
-        assert_eq!(items[1].kind, Kind::Resolved);
+        assert_eq!(items[0].item.kind, Kind::Opened);
+        assert_eq!(items[1].item.kind, Kind::Resolved);
     }
 
     #[test]
@@ -501,7 +576,7 @@ mod tests {
         queue.push(id, item(2, EventLevel::Info, Kind::Opened));
         let items = queue.drain();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].alert.id.get(), 1);
+        assert_eq!(items[0].item.alert.id.get(), 1);
         assert_eq!(
             queue
                 .stats
@@ -513,5 +588,42 @@ mod tests {
             priority(&item(1, EventLevel::Critical, Kind::Opened))
                 > priority(&item(1, EventLevel::Info, Kind::Opened))
         );
+    }
+
+    #[test]
+    fn restored_items_are_seeded_in_order_beyond_capacity_without_drops() {
+        use super::Pending;
+
+        let queue = queue(2);
+        queue.push_restored([
+            Pending {
+                item: item(1, EventLevel::Info, Kind::Opened),
+                restored: true,
+            },
+            Pending {
+                item: item(2, EventLevel::Info, Kind::Opened),
+                restored: true,
+            },
+            Pending {
+                item: item(3, EventLevel::Info, Kind::Opened),
+                restored: true,
+            },
+        ]);
+        let items = queue.drain();
+        let ids: Vec<_> = items
+            .iter()
+            .map(|pending| pending.item.alert.id.get())
+            .collect();
+        assert_eq!(ids, [1, 2, 3]);
+        assert!(items.iter().all(|pending| pending.restored));
+        let dropped = queue
+            .stats
+            .dropped
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let coalesced = queue
+            .stats
+            .coalesced
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!((dropped, coalesced), (0, 0));
     }
 }

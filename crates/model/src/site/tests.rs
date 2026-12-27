@@ -726,53 +726,69 @@ fn wireless_rules() {
 }
 
 #[test]
-fn radio_channels_and_widths_must_form_a_legal_block() {
-    // Each alone fits the band, but 2.4 GHz has only its non-overlapping 20 MHz channels.
+fn radio_channels_and_widths_must_fit_their_band() {
+    // Every UI-offered choice passes: 2.4 GHz channels 1–13 at 20 or 40 MHz, 5 GHz 132–144 at
+    // 160 MHz, and 6 GHz's trailing channels at 320 MHz.
+    let issues = issues_after(|c| {
+        let two = &mut c.radio.bands[0];
+        two.channel = Channel::Fixed(2);
+        two.width = ChannelWidth::Mhz40;
+        let five = &mut c.radio.bands[1];
+        five.channel = Channel::Fixed(144);
+        five.width = ChannelWidth::Mhz160;
+        c.radio.bands.push(BandPolicy {
+            band: Band::G6,
+            channel: Channel::Fixed(233),
+            width: ChannelWidth::Mhz320,
+            tx_power: super::wireless::TxPower::Auto,
+        });
+    });
+    assert!(
+        !issues
+            .iter()
+            .any(|(path, severity)| path.starts_with("radio/bands") && *severity == Severity::Error),
+        "{issues:?}"
+    );
+    // 2.4 GHz has no 80 MHz channels.
     let issues = issues_after(|c| {
         let policy = &mut c.radio.bands[0];
         policy.channel = Channel::Fixed(6);
-        policy.width = ChannelWidth::Mhz40;
+        policy.width = ChannelWidth::Mhz80;
     });
     assert!(
         has(&issues, "radio/bands/2.4 GHz/width", Severity::Error),
         "{issues:?}"
     );
-    // 5 GHz channel 32 is a valid number but starts no standard block.
+    // 5 GHz channel 32 is not one of its channels, and 320 MHz is wider than it has.
     let issues = issues_after(|c| {
         let policy = &mut c.radio.bands[1];
         policy.channel = Channel::Fixed(32);
         policy.width = ChannelWidth::Mhz20;
     });
     assert!(
+        has(&issues, "radio/bands/5 GHz/channel", Severity::Error),
+        "{issues:?}"
+    );
+    let issues = issues_after(|c| {
+        let policy = &mut c.radio.bands[1];
+        policy.channel = Channel::Fixed(36);
+        policy.width = ChannelWidth::Mhz320;
+    });
+    assert!(
         has(&issues, "radio/bands/5 GHz/width", Severity::Error),
         "{issues:?}"
     );
-    // 6 GHz 320 MHz has only its two layouts: 229 fits no block.
+    // 6 GHz channels step by 4 from 1: 230 isn't one.
     let issues = issues_after(|c| {
         c.radio.bands.push(BandPolicy {
             band: Band::G6,
-            channel: Channel::Fixed(229),
+            channel: Channel::Fixed(230),
             width: ChannelWidth::Mhz320,
             tx_power: super::wireless::TxPower::Auto,
         });
     });
     assert!(
-        has(&issues, "radio/bands/6 GHz/width", Severity::Error),
-        "{issues:?}"
-    );
-    // Legal combinations pass.
-    let issues = issues_after(|c| {
-        let two = &mut c.radio.bands[0];
-        two.channel = Channel::Fixed(11);
-        two.width = ChannelWidth::Mhz20;
-        let five = &mut c.radio.bands[1];
-        five.channel = Channel::Fixed(36);
-        five.width = ChannelWidth::Mhz80;
-    });
-    assert!(
-        !issues
-            .iter()
-            .any(|(path, severity)| path.starts_with("radio/bands") && *severity == Severity::Error),
+        has(&issues, "radio/bands/6 GHz/channel", Severity::Error),
         "{issues:?}"
     );
     // The RF plan is checked the same way.
@@ -782,7 +798,7 @@ fn radio_channels_and_widths_must_form_a_legal_block() {
             radio: "radio0".to_owned(),
             band: Band::G2,
             channel: 6,
-            width: ChannelWidth::Mhz40,
+            width: ChannelWidth::Mhz80,
             tx_power: super::wireless::TxPower::Auto,
         });
     });

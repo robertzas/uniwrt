@@ -6,6 +6,7 @@ import { categoryIcons, type Described, levelTones, logsAround } from "../../lib
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
+import { CONTROL_BORDER } from "../../ui/tokens";
 
 const t = strings.events;
 
@@ -157,7 +158,10 @@ function Details(props: EventRowProps) {
       <div class="flex flex-wrap gap-2">
         <a
           href={logsAround(e())}
-          class="inline-flex h-7 items-center gap-1.5 rounded-control border border-edge bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised"
+          class={[
+            "inline-flex h-7 items-center gap-1.5 rounded-control border bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised",
+            CONTROL_BORDER,
+          ]}
         >
           <Icon icon={ScrollText} class="size-3.5 text-fg-subtle" />
           {t.actions.logs}
@@ -166,7 +170,10 @@ function Details(props: EventRowProps) {
           {(device) => (
             <a
               href={device().href}
-              class="inline-flex h-7 items-center gap-1.5 rounded-control border border-edge bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised"
+              class={[
+                "inline-flex h-7 items-center gap-1.5 rounded-control border bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised",
+                CONTROL_BORDER,
+              ]}
             >
               <Icon icon={ArrowUpRight} class="size-3.5 text-fg-subtle" />
               {t.actions.device}
@@ -177,7 +184,10 @@ function Details(props: EventRowProps) {
           {(client) => (
             <a
               href={client().href}
-              class="inline-flex h-7 items-center gap-1.5 rounded-control border border-edge bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised"
+              class={[
+                "inline-flex h-7 items-center gap-1.5 rounded-control border bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised",
+                CONTROL_BORDER,
+              ]}
             >
               <Icon icon={ArrowUpRight} class="size-3.5 text-fg-subtle" />
               {t.actions.client}

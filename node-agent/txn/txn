@@ -199,6 +199,26 @@ finished() {
 	put_file "$JOURNAL/last" "{\"id\":\"$1\",\"outcome\":\"$2\",\"reason\":$3,\"at\":$(date +%s)}"
 }
 
+# Ends transaction $1 whose state is already `confirmed`: terminal, never rolled back. Writes
+# its outcome (retrying a failing write), removes the open marker and its snapshot, and returns
+# 1 (leaving the confirmed journal in place for the timer or boot) when the flash still can't
+# take the outcome.
+finish_confirmed() {
+	attempt=0
+	while [ "$attempt" -lt 3 ]; do
+		if finished "$1" confirmed null; then
+			rm -f "$JOURNAL/current"
+			sync
+			rm -rf "${JOURNAL:?}/$1"
+			return 0
+		fi
+		attempt=$((attempt + 1))
+		[ "$attempt" -ge 3 ] || sleep 1
+	done
+	logger -t uniwrt-txn "transaction $1 is confirmed but its outcome cannot be written yet"
+	return 1
+}
+
 reload_all() {
 	reload_config 9>&-
 	sleep $TRIGGER_S
@@ -254,6 +274,11 @@ restore_snapshot() {
 roll_back() {
 	j=$JOURNAL/$1
 	was=$(state_of "$1")
+	if [ "$was" = confirmed ]; then
+		# Confirmed is terminal: never restore its snapshot or mark it rolled back.
+		finish_confirmed "$1" || true
+		return 0
+	fi
 	if [ "$was" != rolling_back ]; then
 		for name in $(services_in "$j/before" off); do
 			service "$name" stop
@@ -514,15 +539,16 @@ cmd_confirm() {
 	lock
 	require_open "$1"
 	state=$(state_of "$1")
-	[ "$state" = applied ] || fail busy "transaction $1 is $state"
-	put_file "$JOURNAL/$1/state" confirmed ||
-		fail failed "cannot write the journal in $JOURNAL (is the flash full?)"
-	finished "$1" confirmed null ||
-		fail failed "cannot write the transaction's outcome in $JOURNAL (is the flash full?)"
-	rm -f "$JOURNAL/current"
-	sync
-	rm -rf "${JOURNAL:?}/$1"
-	guard
+	if [ "$state" != confirmed ]; then
+		[ "$state" = applied ] || fail busy "transaction $1 is $state"
+		put_file "$JOURNAL/$1/state" confirmed ||
+			fail failed "cannot write the journal in $JOURNAL (is the flash full?)"
+	fi
+	# Confirmed is terminal: never fail this command after recording it (a controller seeing an
+	# error could try to roll the node back). The timer or boot finishes a failing outcome write.
+	if finish_confirmed "$1"; then
+		guard
+	fi
 	ok
 }
 
@@ -566,10 +592,26 @@ cmd_wait() {
 	valid "${1:-}" || exit 1
 	retry=$RETRY_S
 	while [ "$(open_id)" = "$1" ]; do
+		# Confirmed is terminal: finish its journal, never roll it back.
+		if [ "$(state_of "$1")" = confirmed ]; then
+			lock
+			if [ "$(open_id)" = "$1" ] && [ "$(state_of "$1")" = confirmed ] &&
+				finish_confirmed "$1"; then
+				guard
+			fi
+			exit 0
+		fi
 		deadline=$(deadline_in "$JOURNAL/$1/deadline")
 		left=$((deadline - $(uptime_s)))
 		if [ $left -le 0 ]; then
 			lock
+			# Confirm may have won the race for the lock: never roll back a confirmed one.
+			if [ "$(open_id)" = "$1" ] && [ "$(state_of "$1")" = confirmed ]; then
+				if finish_confirmed "$1"; then
+					guard
+				fi
+				exit 0
+			fi
 			deadline=$(deadline_in "$JOURNAL/$1/deadline")
 			if [ "$(open_id)" = "$1" ] && [ "$(uptime_s)" -ge "$deadline" ]; then
 				# A rollback that failed before keeps its reason.
@@ -622,7 +664,7 @@ cmd_boot() {
 	lock
 	id=$(open_id)
 	if [ -n "$id" ] && [ "$(state_of "$id")" = confirmed ]; then
-		finished "$id" confirmed null && rm -f "$JOURNAL/current"
+		finish_confirmed "$id" || true
 	elif [ -n "$id" ]; then
 		logger -t uniwrt-txn "transaction $id was open at boot: rolling back"
 		roll_back "$id" boot at_boot

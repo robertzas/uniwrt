@@ -9,6 +9,7 @@ import { Card, CardHeader } from "../../ui/Card";
 import { focusOnMount } from "../../ui/focus";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
+import { CONTROL_BORDER } from "../../ui/tokens";
 
 const t = strings.firmware.uploads;
 
@@ -61,7 +62,7 @@ export function UploadsCard(props: {
           <Show when={props.admin}>
             <label
               class={[
-                "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-control border border-edge bg-surface px-3 font-medium text-fg text-sm hover:bg-raised focus-within:ring-2 focus-within:ring-accent/40",
+                `inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-control border ${CONTROL_BORDER} bg-surface px-3 font-medium text-fg text-sm hover:bg-raised focus-within:ring-2 focus-within:ring-accent/40`,
                 uploading() && "pointer-events-none opacity-60",
               ]}
             >

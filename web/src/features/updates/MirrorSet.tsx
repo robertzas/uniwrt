@@ -7,6 +7,7 @@ import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Icon } from "../../ui/Icon";
 import { type Column, Table } from "../../ui/Table";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { failingFeeds, feedName, feedPath, setLabel } from "./mirror";
 
 const t = strings.firmware.mirror;
@@ -70,7 +71,7 @@ export function MirrorSet(props: { status: SetStatus }) {
   const troubled = () =>
     failing() > 0 || props.status.missing.length > 0 || props.status.failed.length > 0;
   return (
-    <details class="group rounded-control border border-edge" open={troubled()}>
+    <details class={["group rounded-control border", CONTROL_BORDER]} open={troubled()}>
       <summary class="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 [&::-webkit-details-marker]:hidden">
         <Icon
           icon={ChevronRight}

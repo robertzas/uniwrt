@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from "@solidjs/testing-library";
-import { describe, expect, it } from "vitest";
+import { createSignal } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
 import type { EventRecord } from "../../api/gen/EventRecord";
 import { EventList, VIRTUALIZE_ABOVE } from "./EventList";
 
@@ -18,31 +19,88 @@ function event(id: number): EventRecord {
   };
 }
 
+function withHeight(run: () => Promise<void> | void) {
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  const offset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get: () => 600,
+  });
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get: () => 52,
+  });
+  return Promise.resolve()
+    .then(run)
+    .finally(() => {
+      if (height) Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
+      else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+      if (offset) Object.defineProperty(HTMLElement.prototype, "offsetHeight", offset);
+      else Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+    });
+}
+
 describe("the virtualized event list", () => {
-  it("renders only the visible rows of a list above the threshold", async () => {
+  it("renders only the visible rows of a list above the threshold, all measured with data-index", async () => {
     const total = VIRTUALIZE_ABOVE + 100;
     const events = Array.from({ length: total }, (_, i) => event(total - i));
-    const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
-    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
-      configurable: true,
-      get: () => 600,
-    });
-    try {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await withHeight(async () => {
       render(() => (
         <EventList
           days={[{ day: "2026-12-27", label: "Today", events }]}
-          row={(item) => <li data-testid="event-row">{item.id}</li>}
+          row={(item, ref) => (
+            <li ref={ref} data-testid="event-row">
+              {item.id}
+            </li>
+          )}
         />
       ));
       const list = await screen.findByRole("list", { name: "Events" });
       expect(list).toBeVisible();
       await waitFor(() => expect(screen.getAllByTestId("event-row").length).toBeGreaterThan(0));
       // The day heading is part of the virtualized list and only a window of the rows is mounted.
-      expect(screen.getByRole("heading", { name: "Today" })).toBeVisible();
+      const heading = screen.getByRole("heading", { name: "Today" });
+      expect(heading).toBeVisible();
+      const day = heading.closest("li");
+      expect(day).toHaveAttribute("data-index", "0");
       expect(screen.getAllByTestId("event-row").length).toBeLessThan(total);
-    } finally {
-      if (height) Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
-      else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
-    }
+      for (const row of screen.getAllByTestId("event-row")) {
+        expect(row).toHaveAttribute("data-index");
+      }
+      expect(warn.mock.calls.some((call) => String(call[0]).includes("data-index"))).toBe(false);
+    });
+    warn.mockRestore();
+  });
+
+  it("keeps a row's DOM and focus when a live event arrives above it", async () => {
+    const total = VIRTUALIZE_ABOVE + 100;
+    const initial = Array.from({ length: total }, (_, i) => event(total - i));
+    const [days, setDays] = createSignal([{ day: "2026-12-27", label: "Today", events: initial }]);
+    await withHeight(async () => {
+      render(() => (
+        <EventList
+          days={days()}
+          row={(item, ref) => (
+            <li ref={ref}>
+              <button type="button" data-testid={`event-${item.id}`}>
+                {item.id}
+              </button>
+            </li>
+          )}
+        />
+      ));
+      const existing = await screen.findByTestId(`event-${total}`);
+      const row = existing.closest("li");
+      existing.focus();
+      expect(existing).toHaveFocus();
+
+      const newest = event(total + 1);
+      setDays([{ day: "2026-12-27", label: "Today", events: [newest, ...initial] }]);
+      await screen.findByTestId(`event-${total + 1}`);
+      expect(screen.getByTestId(`event-${total}`)).toBe(existing);
+      expect(existing.closest("li")).toBe(row);
+      expect(existing).toHaveFocus();
+    });
   });
 });

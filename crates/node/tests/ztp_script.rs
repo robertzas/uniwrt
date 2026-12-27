@@ -232,6 +232,73 @@ fn a_dsa_8021q_wan_bridges_its_underlying_port_not_the_vlan_device() {
 }
 
 #[test]
+fn config_modes_preserve_existing_files_and_make_new_ones_readable() {
+    let script = first_boot(
+        KEY,
+        &[Endpoint {
+            host: "uniwrt.lan".to_owned(),
+            port: 443,
+        }],
+        NodeRole::Ap,
+        None,
+    )
+    .unwrap();
+    let start = script.find("config_modes=''").expect("the mode helpers");
+    let end = script.find("\nsave_config_modes\n").expect("their call");
+    let helper = script[start..end].replace("/etc/config", "\"$CONFIG_DIR\"");
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    fs::create_dir_all(&config).unwrap();
+    let file = |name: &str, mode: u32| {
+        let path = config.join(name);
+        fs::write(&path, "config test\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    file("network", 0o600);
+    file("dhcp", 0o644);
+    file("wireless", 0o640);
+    let helper_file = root.path().join("helper.sh");
+    fs::write(
+        &helper_file,
+        format!(
+            "CONFIG_DIR='{}'\n{helper}\nsave_config_modes\n\
+             chmod 0600 \"$CONFIG_DIR\"/*\n\
+             printf 'config new\\n' >\"$CONFIG_DIR/created\"\n\
+             chmod 0600 \"$CONFIG_DIR/created\"\n\
+             restore_config_modes\n",
+            config.display()
+        ),
+    )
+    .unwrap();
+    let output = Command::new("sh")
+        .arg(&helper_file)
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mode = |name: &str| {
+        fs::metadata(config.join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(
+        mode("network"),
+        0o600,
+        "an existing private file stays private"
+    );
+    assert_eq!(mode("dhcp"), 0o644, "an existing readable file is restored");
+    assert_eq!(mode("wireless"), 0o640, "an existing mode is kept exactly");
+    assert_eq!(mode("created"), 0o644, "a new config file is readable");
+}
+
+#[test]
 fn a_dotted_wan_without_a_device_section_bridges_its_parent() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path().join("state");

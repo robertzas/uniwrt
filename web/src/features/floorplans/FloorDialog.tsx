@@ -196,7 +196,7 @@ export function FloorDialog(props: {
             id="floor-plan"
             type="file"
             accept="image/*"
-            class="text-sm file:mr-3 file:h-9 file:cursor-pointer file:rounded-control file:border file:border-edge file:bg-surface file:px-3 file:font-medium file:text-fg file:text-sm hover:file:bg-raised"
+            class="text-sm file:mr-3 file:h-9 file:cursor-pointer file:rounded-control file:border file:border-edge-strong file:bg-surface file:px-3 file:font-medium file:text-fg file:text-sm hover:file:bg-raised"
             onChange={(event) => setPlan(event.currentTarget.files?.[0])}
           />
         </FormField>

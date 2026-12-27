@@ -41,7 +41,7 @@ These apply to humans and agents alike. Read only the section you need.
 
 ## Feature recipe (the cheap, repeatable path)
 
-`just new-feature <area> [--path /page] [--telemetry]` scaffolds steps 2, 5 and 6 (and 4 with `--telemetry`): a placeholder type, route, DTO, page and their tests, wired in and compiling, with `TODO(new-feature)` markers where the real work goes. It writes nothing if any target exists already, and lists the steps it leaves. `just test-new-feature` (CI) runs it in a throwaway worktree, so the templates keep up with the code.
+`just new-feature <area> [--path /page] [--telemetry]` scaffolds steps 2, 5 and 6 (and 4 with `--telemetry`): a placeholder type, route, DTO, page and their tests, wired in and compiling, with `TODO(new-feature)` markers where the real work goes. It writes nothing if any target exists already, and lists the steps it leaves. `just test-new-feature` (CI and `just check`) runs it in a throwaway worktree, so the templates keep up with the code.
 
 1. **Spec:** add or extend the section in `docs/features/<area>.md`. Record any decision in DECISIONS.md.
 2. **Model:** types in `crates/model/src/<area>.rs` (desired state and/or facts), plus validation, plus a migration if the schema changes.

@@ -114,6 +114,26 @@ impl Progress {
     /// terminal save is retried so a transient store error cannot leave a finished job `running`
     /// in the database (where a restart might resume it), and the target is always released.
     pub(crate) async fn finish(mut self, error: Option<JobError>) {
+        self.complete(error).await;
+    }
+
+    /// Finishes a job whose own work panicked, failing it with the panic so a claimed job cannot
+    /// be left `running` when it runs inside another job's task; returns the panic to resume.
+    pub(crate) async fn finish_panicked(
+        mut self,
+        panic: Box<dyn std::any::Any + Send>,
+    ) -> Box<dyn std::any::Any + Send> {
+        let error = crate::runner::panic_error(panic.as_ref());
+        warn!(
+            job_id = %self.job.id,
+            panic = %error.message,
+            "a job's work panicked"
+        );
+        self.complete(Some(error)).await;
+        panic
+    }
+
+    async fn complete(&mut self, error: Option<JobError>) {
         self.job.state = if error.is_some() {
             JobState::Failed
         } else {
@@ -261,6 +281,49 @@ mod tests {
             .unwrap();
         setup.store.close().await;
         progress.finish(None).await;
+        assert!(!setup.jobs.shared.busy("test"));
+    }
+
+    #[tokio::test]
+    async fn a_panicking_claimed_job_is_marked_failed_announced_and_releases_its_target() {
+        let setup = setup(false).await;
+        let new = NewJob {
+            kind: JobKind::Manage,
+            target: "test".to_owned(),
+            node: Some(NodeId::new(1)),
+            revision: None,
+            created_by: None,
+            steps: vec![StepName::Connect],
+            nodes: Vec::new(),
+        };
+        let mut updates = setup.jobs.subscribe();
+        let (progress, _release) = setup
+            .jobs
+            .shared
+            .claim(vec!["test".to_owned()], new)
+            .await
+            .unwrap();
+        let job = progress.job_id();
+        let panicked = crate::runner::catch_panic(async {
+            panic!("the claimed work panicked");
+        })
+        .await;
+        let panic = panicked.expect_err("the claimed work panicked");
+        let _ = progress.finish_panicked(panic).await;
+        let failed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let update = updates.recv().await.unwrap();
+                if update.id == job && update.state == JobState::Failed {
+                    return update;
+                }
+            }
+        })
+        .await
+        .expect("the panicked claimed job is failed");
+        let error = failed.error.as_ref().unwrap();
+        assert_eq!(error.code, JobErrorCode::Internal);
+        assert!(error.message.contains("panicked"), "{}", error.message);
+        assert_eq!(setup.store.job(job).await.unwrap().as_ref(), Some(&*failed));
         assert!(!setup.jobs.shared.busy("test"));
     }
 }

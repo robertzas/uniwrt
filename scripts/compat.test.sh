@@ -60,32 +60,111 @@ git checkout -q -b side v1.0.1
 commit 'fix: side'
 expect 'v1.0.1 v1.0.0' 'only tags reachable from HEAD'
 
-# compat.sh run refuses a release asset without a valid provenance attestation before writing.
-mkdir -p "$tmp/bin" "$tmp/rel/v1.0.0"
+# compat.sh run checks release attestations before writing: the tarball's attestation is
+# mandatory; an old release's unattested SHA256SUMS falls back to the tarball's attestation,
+# while an invalid SHA256SUMS attestation and a tampered checksum are refused.
+
+# A throwaway repository whose tag ships a stub scripts/compat/write.sh; the real check.sh runs
+# after it, so a marker in the written directory proves the write started.
+rm -rf "$tmp/runrepo"
+git init -q "$tmp/runrepo"
+(
+  cd "$tmp/runrepo" || exit 1
+  git config user.name test
+  git config user.email test@example.invalid
+  git config commit.gpgsign false
+  mkdir -p scripts/compat
+  cat >scripts/compat/write.sh <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "$3"
+echo ran >"$3/marker"
+EOF
+  chmod +x scripts/compat/write.sh
+  git add scripts/compat/write.sh
+  git commit -q -m 'chore: compat write stub'
+  git tag v1.0.0
+)
+
+mkdir -p "$tmp/bin" "$tmp/rel/v1.0.0" "$tmp/tar/uniwrt-1.0.0-x86_64-unknown-linux-musl"
 printf '#!/bin/sh\n' >"$tmp/bin/dummy"
-chmod +x "$tmp/bin/dummy"
-printf 'binary\n' >"$tmp/rel/v1.0.0/uniwrt-1.0.0-x86_64-unknown-linux-musl.tar.gz"
-printf 'x' >"$tmp/rel/v1.0.0/uniwrt-1.0.0-x86_64-unknown-linux-musl.tar.gz.keep"
-(cd "$tmp/rel/v1.0.0" && sha256sum uniwrt-1.0.0-x86_64-unknown-linux-musl.tar.gz >SHA256SUMS &&
-  rm uniwrt-1.0.0-x86_64-unknown-linux-musl.tar.gz.keep)
+printf '#!/bin/sh\n' >"$tmp/tar/uniwrt-1.0.0-x86_64-unknown-linux-musl/uniwrt"
+chmod +x "$tmp/bin/dummy" "$tmp/tar/uniwrt-1.0.0-x86_64-unknown-linux-musl/uniwrt"
+tar -czf "$tmp/rel/v1.0.0/uniwrt-1.0.0-x86_64-unknown-linux-musl.tar.gz" \
+  -C "$tmp/tar" uniwrt-1.0.0-x86_64-unknown-linux-musl
+(cd "$tmp/rel/v1.0.0" && sha256sum uniwrt-1.0.0-x86_64-unknown-linux-musl.tar.gz >SHA256SUMS)
 export published=$tmp/rel
 cat >"$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
-case $1 in
+case ${1-} in
 release)
   dir=''
   while (($#)); do
     case $1 in --dir) dir=$2; shift 2 ;; *) shift ;; esac
   done
   cp "$published/v1.0.0/"* "$dir/" ;;
-attestation) exit 1 ;;
+attestation)
+  file=$3 name=${file##*/} mode=${ATTEST_MODE:-ok}
+  case $mode:$name in
+    old:SHA256SUMS|tarball-missing:*)
+      echo "Error: HTTP 404: Not Found (https://api.github.com/repos/robertzas/uniwrt/attestations/sha256:0000)" >&2
+      exit 1 ;;
+    sums-invalid:SHA256SUMS)
+      echo "Error: verification failed: certificate identity mismatch" >&2
+      exit 1 ;;
+    ok:*|old:*|sums-invalid:*) exit 0 ;;
+    *) exit 1 ;;
+  esac ;;
 esac
 EOF
 chmod +x "$tmp/bin/gh"
-err=$( (cd "$tmp/repo" && PATH="$tmp/bin:$PATH" COMPAT_OUT="$tmp/compat-out" "$script" run "$tmp/bin/dummy" v1.0.0) 2>&1 || true)
-[[ $err == *"compat.sh: v1.0.0: uniwrt-1.0.0-x86_64-unknown-linux-musl.tar.gz has no valid release provenance attestation"* ]] ||
-  { printf 'FAIL  compat.sh did not refuse a missing attestation: %s\n' "$err"; failures=$((failures + 1)); }
-[[ ! -e $tmp/compat-out/v1.0.0/data ]] || { printf 'FAIL  compat.sh wrote data despite a missing attestation\n'; failures=$((failures + 1)); }
+
+run_case() {
+  local mode=$1 out="$tmp/compat-$1"
+  rm -rf "$out"
+  (cd "$tmp/runrepo" && PATH="$tmp/bin:$PATH" ATTEST_MODE="$mode" COMPAT_OUT="$out" \
+    "$script" run "$tmp/bin/dummy" v1.0.0) 2>&1
+}
+expect_written() {
+  local mode=$1 msg=$2 out="$tmp/compat-$1" err
+  err=$(run_case "$mode" || true)
+  if [[ -e $out/v1.0.0/written/marker && $err != *"has no valid release provenance attestation"* ]]; then
+    printf 'ok    %s\n' "$msg"
+  else
+    printf 'FAIL  %s: %s\n' "$msg" "$err"
+    failures=$((failures + 1))
+  fi
+}
+expect_refused() {
+  local mode=$1 asset=$2 msg=$3 out="$tmp/compat-$1" err
+  err=$(run_case "$mode" || true)
+  if [[ ! -e $out/v1.0.0/written/marker &&
+    $err == *"compat.sh: v1.0.0: $asset has no valid release provenance attestation"* ]]; then
+    printf 'ok    %s\n' "$msg"
+  else
+    printf 'FAIL  %s: %s\n' "$msg" "$err"
+    failures=$((failures + 1))
+  fi
+}
+
+expect_written old 'an old release without a SHA256SUMS attestation falls back to the tarball attestation'
+expect_written ok 'a release with tarball and SHA256SUMS attestations passes'
+expect_refused tarball-missing uniwrt-1.0.0-x86_64-unknown-linux-musl.tar.gz \
+  'a tarball without an attestation is refused before writing'
+expect_refused sums-invalid SHA256SUMS \
+  'an invalid SHA256SUMS attestation is refused before writing'
+
+# A tarball that doesn't match SHA256SUMS is refused before writing even with attestations.
+cp "$tmp/rel/v1.0.0/SHA256SUMS" "$tmp/SHA256SUMS.good"
+printf '%064d  uniwrt-1.0.0-x86_64-unknown-linux-musl.tar.gz\n' 0 >"$tmp/rel/v1.0.0/SHA256SUMS"
+err=$(run_case ok || true)
+cp "$tmp/SHA256SUMS.good" "$tmp/rel/v1.0.0/SHA256SUMS"
+if [[ ! -e $tmp/compat-ok/v1.0.0/written/marker && -n $err ]]; then
+  printf 'ok    %s\n' 'a tarball that differs from SHA256SUMS is refused before writing'
+else
+  printf 'FAIL  a tampered tarball passed: %s\n' "$err"
+  failures=$((failures + 1))
+fi
 
 if ((failures > 0)); then
   echo "$failures failed"

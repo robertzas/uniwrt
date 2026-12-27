@@ -304,7 +304,11 @@ async fn a_gateway_without_the_list_gets_it_then_a_changed_list_is_signalled() {
     h.script.set_state(running(hello(true)));
     assert_eq!(
         argv(&h.next().await),
-        ["mkdir", "-p", "/var/run/uniwrt/dnsmasq.d"]
+        ["mkdir", "-p", "/var/run/uniwrt-dnsmasq.d"]
+    );
+    assert_eq!(
+        argv(&h.next().await),
+        ["chmod", "0755", "/var/run/uniwrt-dnsmasq.d"]
     );
     let (path, list) = uploaded(&h.next().await);
     assert_eq!(path, BLOCKLIST_FILE);
@@ -336,6 +340,7 @@ async fn a_gateway_without_the_list_gets_it_then_a_changed_list_is_signalled() {
     );
     h.sync.as_ref().unwrap().handle().refresh().await.unwrap();
     assert_eq!(argv(&h.next().await)[0], "mkdir");
+    assert_eq!(argv(&h.next().await)[0], "chmod");
     let (path, list) = uploaded(&h.next().await);
     assert_eq!(path, BLOCKLIST_FILE);
     assert!(list.contains("server=/more.example/"), "{list}");
@@ -355,6 +360,7 @@ async fn a_gateway_without_the_list_gets_it_then_a_changed_list_is_signalled() {
     h.gateway.lock().unwrap().fail = Some(("ubus".to_owned(), 4));
     h.sync.as_ref().unwrap().handle().refresh().await.unwrap();
     assert_eq!(argv(&h.next().await)[0], "mkdir");
+    assert_eq!(argv(&h.next().await)[0], "chmod");
     assert_eq!(uploaded(&h.next().await).0, BLOCKLIST_FILE);
     assert_eq!(argv(&h.next().await)[0], "ubus");
     assert_eq!(argv(&h.next().await), ["/etc/init.d/dnsmasq", "restart"]);
@@ -377,7 +383,7 @@ async fn a_failed_push_is_reported_and_tried_again() {
     };
     let mut h = Harness::start(true, true, gateway).await;
     h.script.set_state(running(hello(true)));
-    for _ in 0..4 {
+    for _ in 0..5 {
         h.next().await;
     }
     let state = h
@@ -392,6 +398,7 @@ async fn a_failed_push_is_reported_and_tried_again() {
     h.clock.advance(Duration::from_secs(61));
     // Tried again whole: the gateway hasn't reported the files it took.
     assert_eq!(argv(&h.next().await)[0], "mkdir");
+    assert_eq!(argv(&h.next().await)[0], "chmod");
     assert_eq!(uploaded(&h.next().await).0, BLOCKLIST_FILE);
     assert_eq!(uploaded(&h.next().await).0, BLOCKLIST_CONF);
     assert_eq!(argv(&h.next().await), ["/etc/init.d/dnsmasq", "restart"]);

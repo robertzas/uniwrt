@@ -336,15 +336,18 @@ async fn sh(channel: Channel<Msg>, command: &str) {
     };
     let run = async {
         let _ = tokio::join!(write.data(stdout), write.extended_data(1, stderr));
-        child.wait().await
     };
     tokio::select! {
-        status = run => {
+        () = run => {
+            let status = child.wait().await;
             let code = status.ok().and_then(|status| status.code()).unwrap_or(255);
             finish(&write, u32::try_from(code).unwrap_or(255)).await;
         }
-        // The client closed the channel: the child is killed as it drops.
-        () = feed => {}
+        // The client closed the channel: kill the child and reap it, so it leaves no zombie.
+        () = feed => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+        }
     }
 }
 

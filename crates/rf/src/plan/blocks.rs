@@ -111,16 +111,23 @@ mod tests {
         let eighty = firsts(Band::G5, ChannelWidth::Mhz80);
         assert_eq!(
             eighty.iter().map(|f| f.0).collect::<Vec<_>>(),
-            [36, 52, 68, 84, 100, 116, 132, 149, 165]
+            [36, 52, 100, 116, 132, 149, 165]
         );
         let wide = blocks(Band::G5, ChannelWidth::Mhz160);
         assert_eq!(wide[0].channels[0], 36);
         assert_eq!(wide[0].span(Band::G5).low, 5170);
         assert_eq!(wide[0].span(Band::G5).high, 5330);
-        assert_eq!(wide[2].channels[0], 100);
+        assert_eq!(wide[1].channels[0], 100);
         assert_eq!(
-            blocks(Band::G5, ChannelWidth::Mhz80)[7].span(Band::G5).low,
+            blocks(Band::G5, ChannelWidth::Mhz80)[5].span(Band::G5).low,
             5735
+        );
+        // 5 GHz leaves the 68–96 channel gap unplanned and only uses channels validation takes.
+        assert!(
+            blocks(Band::G5, ChannelWidth::Mhz80)
+                .iter()
+                .flat_map(|b| &b.channels)
+                .all(|c| Band::G5.has_channel(*c))
         );
     }
 
@@ -136,5 +143,20 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1, 5, 6, 9, 11, 13]
         );
+        // The planner's blocks stay within the UI's channels and widths; validation accepts
+        // every UI combination (Band::has_block), including 2.4 GHz 40 MHz and 6 GHz trailing
+        // 320 MHz channels.
+        for (band, width) in [
+            (Band::G2, ChannelWidth::Mhz20),
+            (Band::G5, ChannelWidth::Mhz160),
+            (Band::G6, ChannelWidth::Mhz320),
+        ] {
+            assert!(
+                blocks(band, width)
+                    .iter()
+                    .flat_map(|b| &b.channels)
+                    .all(|c| band.has_channel(*c))
+            );
+        }
     }
 }

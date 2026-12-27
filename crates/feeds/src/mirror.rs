@@ -3,7 +3,7 @@
 //! serving in [`crate::serve`].
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
@@ -95,8 +95,9 @@ pub(crate) struct Inner {
     /// When each served package was last used (a monotonic tick), for LRU eviction.
     pub access: Mutex<HashMap<PathBuf, u64>>,
     pub access_tick: AtomicU64,
-    /// Files a request is fetching or has just opened; eviction leaves them alone.
-    pub active: Mutex<HashSet<PathBuf>>,
+    /// Files a request is fetching or has just opened, with how many requests hold each;
+    /// eviction leaves them alone.
+    pub active: Mutex<HashMap<PathBuf, usize>>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -172,13 +173,27 @@ impl Inner {
         lock(&self.access).insert(path.to_path_buf(), tick);
     }
 
-    /// Protects `path` from eviction while a request fetches and opens it.
+    /// Protects `path` from eviction while a request fetches and opens it. The protection is
+    /// refcounted: concurrent same-path requests each hold it until they have opened it.
     pub(crate) fn protect(&self, path: &Path) {
-        lock(&self.active).insert(path.to_path_buf());
+        *lock(&self.active).entry(path.to_path_buf()).or_insert(0) += 1;
     }
 
     pub(crate) fn unprotect(&self, path: &Path) {
-        lock(&self.active).remove(path);
+        let mut active = lock(&self.active);
+        if let Some(count) = active.get_mut(path) {
+            if *count <= 1 {
+                active.remove(path);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+
+    /// Whether any request currently protects `path`.
+    #[cfg(test)]
+    pub(crate) fn is_protected(&self, path: &Path) -> bool {
+        lock(&self.active).contains_key(path)
     }
 
     /// Forgets access ticks of files removed from the cache.

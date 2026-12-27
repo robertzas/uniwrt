@@ -33,6 +33,7 @@ import { Card } from "../../ui/Card";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 import { createStaging, StagingContext } from "../../ui/staging";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { Wordmark } from "../../ui/Wordmark";
 import { SecurityStep, ServicesStep, SystemStep } from "./CardSteps";
 import { DevicesStep } from "./DevicesStep";
@@ -238,12 +239,43 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
       if (id !== undefined) void refresh();
     },
   );
-  const { staging, saveHeld } = createStaging();
+  const { staging, saveHeld, hasHeld } = createStaging();
   /** The edits the step's cards hold, saved; throws when one is refused (the card says why). */
   const saveCards = async () => {
     if (!(await saveHeld())) throw new Error(t.held);
     // The next step reads what they saved, the socket's word on it or not.
     setLatest(await api.site.get());
+  };
+  /** Steps whose wizard-level draft differs from what was last saved. */
+  const [dirtySteps, setDirtySteps] = createSignal<ReadonlySet<Step>>(new Set());
+  const markDirty = (which: Step) =>
+    setDirtySteps((now) => (now.has(which) ? now : new Set([...now, which])));
+  const markClean = (which: Step) =>
+    setDirtySteps((now) => {
+      if (!now.has(which)) return now;
+      const next = new Set(now);
+      next.delete(which);
+      return next;
+    });
+  const [wanSaved, setWanSaved] = createSignal(untrack(() => JSON.stringify(form.draft())));
+  const internetDirty = () => JSON.stringify(form.draft()) !== wanSaved();
+  /** Whether a step not currently shown has unsaved edits worth saving on a forward jump. */
+  const stepDirty = (which: Step): boolean => {
+    switch (which) {
+      case "internet":
+        return internetDirty();
+      case "networks":
+      case "wifi":
+        return dirtySteps().has(which);
+      case "security":
+      case "services":
+      case "system":
+        return which === step() && hasHeld();
+      case "router":
+      case "devices":
+      case "review":
+        return false;
+    }
   };
   const [networks, setNetworks] = createSignal<NetworksDraft>(networksDraftOf(config));
   /** The Networks step's errors show once it was saved; the server's until the next change. */
@@ -326,11 +358,11 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
   };
 
   /**
-   * Saves what the current step holds, validating first: nothing advances on a jump past a step
-   * while its drafts are unsaved or refused. Resolves false when the step stays where it is.
+   * Saves what one step holds, validating first: nothing advances on a jump past a step while its
+   * drafts are unsaved or refused. Resolves false when that step refuses to save.
    */
-  const saveStep = async (): Promise<boolean> => {
-    switch (step()) {
+  const saveStepAt = async (which: Step): Promise<boolean> => {
+    switch (which) {
       case "router":
         await saveRouter();
         return true;
@@ -338,26 +370,33 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
         const wan = form.outcome(true);
         if (!wan) return false;
         await persist((c) => withWan(c, wan), form.secrets());
+        setWanSaved(JSON.stringify(form.draft()));
         return true;
       }
-      case "networks":
-        return (await saveNetworks()) !== undefined;
+      case "networks": {
+        const saved = (await saveNetworks()) !== undefined;
+        if (saved) markClean("networks");
+        return saved;
+      }
       case "wifi": {
         setWifiTried(true);
         if (bands().length > 0 && Object.keys(checkWifi(wifi(), storedWifi)).length > 0) {
           return false;
         }
-        await saveCards();
+        // The cards live only while their step is shown; the wizard's own draft saves either way.
+        if (which === step()) await saveCards();
         // A router without radios leaves its WLAN as the site has it.
         if (bands().length > 0) {
           await persist((c) => withWifi(c, chosenWifi(), bands()), wifiSecrets(chosenWifi()));
         }
+        markClean("wifi");
         return true;
       }
       case "security":
       case "services":
       case "system":
         await saveCards();
+        markClean(which);
         return true;
       case "devices":
       case "review":
@@ -403,16 +442,27 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
   };
 
   /**
-   * A step link or Continue: going forward saves and validates the current step first, so the
-   * review always shows (and applies) what is saved; going back leaves the drafts in memory.
+   * A step link or Continue: going forward saves and validates the current step, then every
+   * unsaved step it jumps over, in order, so the review always shows (and applies) what is saved;
+   * going back leaves the drafts in memory.
    */
   const goTo = async (to: Step) => {
     if (saving() || to === step()) return;
-    if (STEPS.indexOf(to) < index()) {
+    const from = index();
+    const target = STEPS.indexOf(to);
+    if (target < from) {
       setStep(to);
       return;
     }
-    const saved = await attempt(async () => (await saveStep()) === true);
+    const saved = await attempt(async () => {
+      for (let i = from; i < target; i++) {
+        const next = STEPS[i];
+        if (!next) continue;
+        if (i !== from && !stepDirty(next)) continue;
+        if (!(await saveStepAt(next))) return false;
+      }
+      return true;
+    });
     if (saved) setStep(to);
   };
 
@@ -426,7 +476,9 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
     const { network } = checkNetworks(draft, view().config);
     if (!network) return undefined;
     try {
-      return await persist((c) => withNetworks(c, draft.space, network));
+      const saved = await persist((c) => withNetworks(c, draft.space, network));
+      markClean("networks");
+      return saved;
     } catch (err) {
       if (err instanceof ApiError && err.issues.length > 0) {
         const refused = err.issues.filter((issue) => issue.severity === "error");
@@ -495,7 +547,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
                       ? "border-accent bg-accent/15 text-accent"
                       : s === step()
                         ? "border-accent text-fg"
-                        : "border-edge",
+                        : CONTROL_BORDER,
                   ]}
                   aria-hidden="true"
                 >
@@ -550,10 +602,12 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
                     live.fleet.nodes.find((node) => node.id === id)?.name ?? `#${id}`
                   }
                   onSpace={(space) => {
+                    markDirty("networks");
                     setNetworks((now) => withSpace(now, space));
                     setNetworkIssues({});
                   }}
                   onMain={(next) => {
+                    markDirty("networks");
                     setNetworks((now) => withMain(now, next));
                     setNetworkIssues({});
                   }}
@@ -574,7 +628,10 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
                   view={view()}
                   nodes={live.fleet.nodes}
                   onEdited={() => void refresh()}
-                  onChange={(next) => setWifi((now) => ({ ...now, ...next }))}
+                  onChange={(next) => {
+                    markDirty("wifi");
+                    setWifi((now) => ({ ...now, ...next }));
+                  }}
                   onBack={() => void goTo("networks")}
                   onNext={() => void goTo("security")}
                 />

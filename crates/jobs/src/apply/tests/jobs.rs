@@ -1,6 +1,9 @@
 //! Applies over the scripted fleet: the two-phase commit, its failures and rollbacks.
 
-use std::sync::atomic::Ordering;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use uniwrt_model::{
     apply::PlanAction,
@@ -285,6 +288,61 @@ async fn a_lost_first_confirm_rolls_the_rest_back() {
         (Outcome::RolledBack, Some(Reason::Requested))
     );
     assert_eq!(fleet.store.applied_revisions().await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_confirm_error_on_a_node_that_is_confirmed_does_not_roll_it_back() {
+    let fleet = fleet(&[GW, AP1]).await;
+    let fake = Arc::clone(&fleet.nodes[1].1);
+    let confirmed_id = Arc::new(Mutex::new(None::<String>));
+    let failed_outcome = Arc::new(AtomicBool::new(false));
+    let id = Arc::clone(&confirmed_id);
+    let failed = Arc::clone(&failed_outcome);
+    *fleet.fake(1).exec_hook.lock().unwrap() = Some(Box::new(move |tool, argv| {
+        let arg = |n: usize| argv.get(n).map(String::as_str);
+        if arg(0) == Some(txn::TOOL) && arg(1) == Some("confirm") {
+            // The node records `confirmed`, then fails to write (or report) its outcome.
+            let now = Now {
+                uptime_s: fake.uptime.load(Ordering::SeqCst),
+                unix_s: 0,
+                booted_ms: 1,
+            };
+            let _ = tool.exec(argv, None, now);
+            *id.lock().unwrap() = arg(2).map(str::to_owned);
+            failed.store(true, Ordering::SeqCst);
+            return Some(super::fleet::output(
+                1,
+                r#"{"err":{"code":"failed","msg":"cannot write the transaction's outcome in /etc/uniwrt/journal (is the flash full?)"}}"#,
+            ));
+        }
+        // Its status still shows the transaction terminal: confirmed, outcome pending.
+        if failed.load(Ordering::SeqCst)
+            && arg(0) == Some("sh")
+            && arg(1) == Some("-c")
+            && arg(2).is_some_and(|script| script.contains("exec /etc/uniwrt/txn status"))
+        {
+            let id = id.lock().unwrap().clone().unwrap_or_default();
+            let version = tool.footprint.clone().unwrap_or_default();
+            let status = serde_json::json!({
+                "ok": {
+                    "version": version,
+                    "open": { "id": id, "state": "confirmed", "remaining_s": 100 },
+                    "last": null
+                }
+            });
+            return Some(super::fleet::output(0, &format!("{status}\n")));
+        }
+        None
+    }));
+    let job = fleet.apply().await;
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    assert_eq!(node_states(&job), [JobNodeState::Confirmed; 2]);
+    assert_eq!(last(&fleet, 1), (Outcome::Confirmed, None));
+    let journal = fleet.journal();
+    assert!(
+        journal.iter().all(|line| !line.ends_with(" rollback")),
+        "{journal:#?}"
+    );
 }
 
 #[tokio::test]

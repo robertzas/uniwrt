@@ -5,6 +5,7 @@ import { clockText, nightlyTimes } from "../../lib/format";
 import * as strings from "../../lib/strings";
 import { Checkbox } from "../../ui/Checkbox";
 import { showToast } from "../../ui/Toast";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import type { SaveRfSettings } from "./settings";
 
 const t = strings.rf.plan.nightly;
@@ -45,7 +46,10 @@ export function Nightly(props: { settings: RfSettings; admin: boolean; save: Sav
           <label class="flex items-center gap-1.5">
             <span class="sr-only">{t.time}</span>
             <select
-              class="h-7 rounded-control border border-edge bg-surface px-1.5 text-fg text-xs tabular-nums"
+              class={[
+                "h-7 rounded-control border bg-surface px-1.5 text-fg text-xs tabular-nums",
+                CONTROL_BORDER,
+              ]}
               value={String(props.settings.nightly_at_min)}
               disabled={saving()}
               onChange={(event) => save({ nightly_at_min: Number(event.currentTarget.value) })}

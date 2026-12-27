@@ -478,6 +478,7 @@ pub(crate) async fn unlock(
     let RestoreState::Uploaded { size_bytes } = staging.state().await else {
         return Err(ApiError::Conflict("Upload a backup first".to_owned()));
     };
+    // The restore unpacks to at most this shared bound (32x the compressed size + 64 MiB).
     let need = unpacked_bound(size_bytes);
     let upload_path = staging.upload_path()?;
     preflight(

@@ -106,8 +106,9 @@ impl Ctx {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut pulse = supervisor::pulse();
         // Seed from the persisted condition so a storage-low raised before a restart clears on
-        // the first healthy sample instead of sticking forever.
-        let mut last_low = Some(self.persisted_low().await);
+        // the first healthy sample instead of sticking forever. `None` means it could not be
+        // read: the first sample then decides, and a real low space still raises the event.
+        let mut last_low = self.persisted_low().await;
         let mut last_store_ok = true;
         loop {
             tokio::select! {
@@ -118,14 +119,14 @@ impl Ctx {
         }
     }
 
-    /// Whether the stored events say the `storage` condition is still raised.
-    async fn persisted_low(&self) -> bool {
+    /// Whether the stored events say the `storage` condition is still raised; `None` when it
+    /// could not be read.
+    async fn persisted_low(&self) -> Option<bool> {
         match self.store.raised_conditions().await {
-            Ok(conditions) => conditions.iter().any(|(key, _)| key == STORAGE_CONDITION),
+            Ok(conditions) => Some(conditions.iter().any(|(key, _)| key == STORAGE_CONDITION)),
             Err(err) => {
                 warn!(%err, "cannot read the storage condition raised before the restart");
-                // Unknown: treat it as raised so a healthy sample clears anything left over.
-                true
+                None
             }
         }
     }
@@ -276,7 +277,7 @@ mod tests {
             health: health.clone(),
             clock,
         };
-        assert!(!ctx.persisted_low().await);
+        assert_eq!(ctx.persisted_low().await, Some(false));
         let now = Timestamp::from_unix_secs(1_800_000_000);
         store
             .record_events(vec![EventWrite::Insert(
@@ -291,9 +292,9 @@ mod tests {
             )])
             .await
             .unwrap();
-        assert!(ctx.persisted_low().await);
+        assert_eq!(ctx.persisted_low().await, Some(true));
         let mut bus = engine.subscribe();
-        let mut low = Some(ctx.persisted_low().await);
+        let mut low = ctx.persisted_low().await;
         let mut store_ok = true;
         ctx.check(&mut low, &mut store_ok).await;
         assert_eq!(low, Some(false));
@@ -308,5 +309,25 @@ mod tests {
         }
         assert!(cleared, "a healthy sample cleared the persisted condition");
         store.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_storage_condition_is_unknown_not_raised() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let store = Store::open(dir.path().join("uniwrt.db"), clock.clone())
+            .await
+            .unwrap();
+        let engine = Engine::<FleetLink>::new(EngineConfig::default(), clock.clone());
+        let ctx = Ctx {
+            data_dir: dir.path().to_path_buf(),
+            db: store.path().to_path_buf(),
+            store: store.clone(),
+            engine,
+            health: uniwrt_api::HealthState::default(),
+            clock,
+        };
+        store.close().await;
+        assert_eq!(ctx.persisted_low().await, None);
     }
 }

@@ -274,14 +274,14 @@ async fn a_database_that_unpacks_far_past_the_backup_s_size_is_refused() {
     let snapshot = dir.path().join("big-zeros.db");
     fs::File::create(&snapshot)
         .unwrap()
-        .set_len(32 << 20)
+        .set_len(128 << 20)
         .unwrap();
     let big = dir.path().join("big-bomb");
     write_backup(&big, &snapshot, &manifest, &key.to_text(), PASS, 4).unwrap();
     let size = fs::metadata(&big).unwrap().len();
     assert!(
-        unpacked_bound(size) < 32 << 20,
-        "bound {}",
+        unpacked_bound(size) < 128 << 20,
+        "bound {} for {size} bytes",
         unpacked_bound(size)
     );
     let out = tempfile::tempdir().unwrap();
@@ -292,6 +292,63 @@ async fn a_database_that_unpacks_far_past_the_backup_s_size_is_refused() {
         ),
         "the bound refuses an oversized unpack"
     );
+}
+
+#[tokio::test]
+async fn a_realistically_compressed_backup_unpacks_under_the_bound() {
+    // SQLite compresses a few times over: 36 MiB of repeated config lines with a few varied
+    // bytes per 64-byte record compresses about 6–7×, which the old 3× + 16 MiB bound refused.
+    const SIZE: usize = 36 << 20;
+    let (dir, _store, _) = testing::open().await;
+    let key = MasterKey::generate().unwrap();
+    let manifest = BackupManifest {
+        format: 1,
+        version: "9".into(),
+        schema: 1,
+        taken_at: testing::START,
+    };
+    let words = [
+        "network", "option", "wireless", "firewall", "dhcp", "value", "192.168", "10.0.0.",
+    ];
+    let mut data = Vec::with_capacity(SIZE);
+    let mut state = 0x1234_5678_9abc_def0_u64;
+    let mut i = 0usize;
+    while data.len() + 64 <= SIZE {
+        let line = format!("config {} '{:06}'\n", words[i % words.len()], i);
+        let mut record = [b'x'; 64];
+        record[..line.len()].copy_from_slice(line.as_bytes());
+        for byte in &mut record[59..64] {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            *byte = (state >> 56) as u8;
+        }
+        data.extend_from_slice(&record);
+        i += 1;
+    }
+    let snapshot = dir.path().join("realistic.db");
+    fs::write(&snapshot, &data).unwrap();
+    let backup = dir.path().join("realistic.age");
+    write_backup(&backup, &snapshot, &manifest, &key.to_text(), PASS, 4).unwrap();
+    let compressed = fs::metadata(&backup).unwrap().len();
+    let len = u64::try_from(data.len()).unwrap();
+    assert!(
+        len >= compressed.saturating_mul(4) && len <= compressed.saturating_mul(10),
+        "expected a realistic ~7x compression ratio, got {len} bytes from {compressed}"
+    );
+    let old_bound = compressed.saturating_mul(3).saturating_add(16 << 20);
+    assert!(
+        old_bound < len,
+        "the old bound ({old_bound}) would refuse the realistic backup ({len})"
+    );
+    assert!(
+        unpacked_bound(compressed) >= len,
+        "the new bound ({}) accepts it",
+        unpacked_bound(compressed)
+    );
+    let out = tempfile::tempdir().unwrap();
+    unpack(fs::File::open(&backup).unwrap(), PASS, out.path()).unwrap();
+    assert_eq!(fs::metadata(out.path().join(DATABASE)).unwrap().len(), len);
 }
 
 #[tokio::test]

@@ -281,7 +281,7 @@ On a managed device, **Drift** lists packages someone changed on the device afte
 
 The **Tools** tab runs diagnostics on the device itself, with live output:
 
-- **Run a test**: **Ping**, **Traceroute**, **DNS lookup**, **HTTP check**, **Throughput test (iperf3)** and **Cable test**. **Recent runs** keeps them for 15 minutes.
+- **Run a test**: **Ping**, **Traceroute**, **DNS**, **HTTP**, **Throughput** (iperf3) and **Cable**; their longer names show as tooltips and are read by screen readers. **Recent runs** keeps them for 15 minutes.
 - **Packet capture**: captures with tcpdump into a `.pcap` file for Wireshark.
 - **Optional tools**: installs tcpdump, iperf3 or ethtool when a test needs them (managed devices only).
 - **Tables**: the device's **Neighbors**, **Routes** and **Connections**.

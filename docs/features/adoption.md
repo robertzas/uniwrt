@@ -70,11 +70,10 @@ Limitation: one factory-default device at a time, because they all answer at 192
 For a device already running OpenWrt (M5.4 b2, D-103). Devices › Set up a device › One-liner (`POST /api/v1/ztp/one-liners` with a role, access point or bridge, and an optional name; admins, audited) shows a command to paste into the device's shell:
 
 ```sh
-uclient-fetch -4 --no-check-certificate -qO /var/run/uniwrt.sh 'https://<controller>:<port>/b/<token>' \
-  && echo '<sha256>  /var/run/uniwrt.sh' | sha256sum -cs && sh /var/run/uniwrt.sh
+(umask 077; f=$(mktemp /var/run/uniwrt.XXXXXX) || exit 1; trap 'rm -f "$f"' 0; trap 'exit 1' 1 2 15; uclient-fetch -4 --no-check-certificate -qO "$f" 'https://<controller>:<port>/b/<token>' && echo '<sha256>  '"$f" | sha256sum -cs && sh "$f")
 ```
 
-The generated command downloads into a private `mktemp` file under `/var/run` with `umask 077`, verifies its SHA-256, removes it on every exit path, and the script removes its own token-bearing file as soon as it starts.
+The generated command downloads into a private `mktemp` file in root-owned `/var/run` with `umask 077`, verifies its SHA-256, removes it on every exit path (exit and signals), and the script removes its own token-bearing file as soon as it starts. `uclient-fetch` uses `-6` for an IPv6 controller.
 
 - **Integrity (D-103, the owner's choice):** OpenWrt can't check the controller's certificate (D-102), so the command runs the script only if its SHA-256 matches the one written in it: nobody on the network can swap what root runs. The token stays hidden from passive listeners (HTTPS).
 - **The token** (128 random bits) is single-use: `GET /b/<token>` (public, outside `/api` to keep the command short) serves the script once, within 15 minutes; the device's hello must then carry it within 15 minutes of the fetch. A hello with a fetched token starts the adoption with the one-liner's name and role (audited as `adopt`, "a one-liner by <admin>"); another hello with it lands in the inbox as usual. One-liners live in memory with the script they serve (at most 16, readable for an hour; a restart withdraws them); `GET` and `DELETE /api/v1/ztp/one-liners/{token}` follow and withdraw one. The dialog follows it: waiting, fetched (from which address), used (by which MAC), expired.

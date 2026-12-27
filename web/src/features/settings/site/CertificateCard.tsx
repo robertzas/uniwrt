@@ -10,6 +10,7 @@ import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
 import { showToast } from "../../../ui/Toast";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 
 const t = strings.settings.certificate;
 
@@ -45,7 +46,10 @@ export function CertificateCard() {
           <a
             href={CA_URL}
             download="uniwrt-ca.crt"
-            class="inline-flex h-8 items-center gap-1.5 rounded-control border border-edge bg-surface px-3 font-medium text-fg text-sm hover:bg-raised"
+            class={[
+              "inline-flex h-8 items-center gap-1.5 rounded-control border bg-surface px-3 font-medium text-fg text-sm hover:bg-raised",
+              CONTROL_BORDER,
+            ]}
           >
             <Icon icon={Download} class="size-4" />
             {t.download}

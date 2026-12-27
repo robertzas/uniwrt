@@ -8,6 +8,7 @@ import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Sparkline } from "../../../ui/Sparkline";
 import { showToast } from "../../../ui/Toast";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import * as strings from "../strings";
 import { describeTool } from "./draft";
 import { type Flow, iperf3Flows } from "./iperf3";
@@ -183,7 +184,10 @@ function Lines(props: { run: DiagRun }) {
           const el = event.currentTarget;
           pinned = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
         }}
-        class="max-h-[28rem] min-h-24 overflow-auto rounded-control border border-edge bg-canvas p-3 font-mono text-fg text-xs leading-5 focus-visible:outline-2 focus-visible:outline-accent"
+        class={[
+          "max-h-[28rem] min-h-24 overflow-auto rounded-control border bg-canvas p-3 font-mono text-fg text-xs leading-5 focus-visible:outline-2 focus-visible:outline-accent",
+          CONTROL_BORDER,
+        ]}
       >
         <Show
           when={props.run.lines.length > 0}

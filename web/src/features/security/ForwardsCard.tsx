@@ -14,6 +14,7 @@ import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { useHeldEdit } from "../../ui/staging";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { ForwardDialog, type HostChoice } from "./ForwardDialog";
 import { hostError, hostPorts, networkOfHost, portsText } from "./forwards";
 import * as strings from "./strings";
@@ -223,7 +224,7 @@ function Dmz(props: {
               aria-label={t.dmzHost}
               placeholder={t.dmzHost}
               aria-invalid={error() ? "true" : undefined}
-              class={[INPUT, "font-mono", error() ? "border-crit" : "border-edge"]}
+              class={[INPUT, "font-mono", error() ? "border-crit" : CONTROL_BORDER]}
               value={draft() ?? ""}
               onInput={(event) => {
                 setDraft(event.currentTarget.value);

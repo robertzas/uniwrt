@@ -413,6 +413,36 @@ describe("the first-run wizard", () => {
     expect(screen.getByText("Maple Street on 2.4 GHz and 5 GHz · US")).toBeInTheDocument();
   });
 
+  it("saves dirty intermediate drafts in order when jumping forward after going back", async () => {
+    secrets = [{ path: "wlans/home/passphrase", set: true }] as SiteView["secrets"];
+    const user = userEvent.setup();
+    const { ws } = await renderSetup("admin", "/setup?step=wifi");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+    const ssid = screen.getByLabelText("Network name (SSID)");
+    await user.clear(ssid);
+    await user.type(ssid, "Maple Street");
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 5000 });
+    expect(screen.getByLabelText("Address space")).toHaveValue("192.168.0.0/16");
+    const space = screen.getByLabelText("Address space");
+    await user.clear(space);
+    await user.type(space, "10.0.0.0/16");
+    const main = within(screen.getByRole("region", { name: "Main network" }));
+    const address = main.getByLabelText("Gateway address");
+    await user.clear(address);
+    await user.type(address, "10.0.0.1/22");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 5000 });
+    const saved = saves();
+    expect(saved).toHaveLength(2);
+    expect(saved[0]?.config.addressing.ipv4).toBe("10.0.0.0/16");
+    expect(saved[0]?.config.networks[0]?.ipv4?.address).toBe("10.0.0.1/22");
+    expect(saved[1]?.config.wlans.find((wlan) => wlan.id === "home")?.ssid).toBe("Maple Street");
+    expect(screen.getByText("Maple Street on 2.4 GHz and 5 GHz · US")).toBeInTheDocument();
+    expect(screen.getByText("10.0.0.0/22, router at 10.0.0.1")).toBeInTheDocument();
+  });
+
   it("disables step links while a save is in flight", async () => {
     secrets = [{ path: "wlans/home/passphrase", set: true }] as SiteView["secrets"];
     let release: (() => void) | undefined;

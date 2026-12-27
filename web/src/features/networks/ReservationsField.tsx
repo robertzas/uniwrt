@@ -3,6 +3,7 @@ import { For, Show } from "solid-js";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { INPUT } from "../../ui/FormField";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import type { DraftErrors, ReservationDraft } from "./draft";
 
 const t = strings.networks.editor;
@@ -86,7 +87,7 @@ function Cell(props: {
       <input
         aria-label={props.label}
         aria-invalid={props.error ? "true" : undefined}
-        class={[INPUT, "font-mono", props.error ? "border-crit" : "border-edge"]}
+        class={[INPUT, "font-mono", props.error ? "border-crit" : CONTROL_BORDER]}
         value={props.value}
         onInput={(event) => props.onInput(event.currentTarget.value)}
       />

@@ -167,12 +167,22 @@ async fn the_histogram_counts_by_severity() {
         .send(demo.get(&format!("/v1/logs/histogram?from={from}&to={to}")))
         .await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    // A very large span up to the 14-day cap steps safely.
+    // A very large span up to the cap steps safely.
     let from = 0;
     let to = 14 * 86_400 * 1_000;
     let uri = format!("/v1/logs/histogram?from={from}&to={to}&buckets=500");
     let body = json(demo.send(demo.get(&uri)).await).await;
     assert_eq!(body["step_ms"], 2_420_000);
+    // Up to the longest configurable log retention (3650 days) is accepted; a 30-day range
+    // works and steps without overflow.
+    let from: i64 = 0;
+    let to: i64 = 30 * 86_400 * 1_000;
+    let uri = format!("/v1/logs/histogram?from={from}&to={to}&buckets=500");
+    let res = demo.send(demo.get(&uri)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json(res).await;
+    assert_eq!(body["step_ms"], 5_184_000);
+    assert_eq!(body["buckets"].as_array().unwrap().len(), 500);
     // The last hour by default; a filter applies.
     let body = json(demo.send(demo.get("/v1/logs/histogram?min=error")).await).await;
     assert_eq!(body["buckets"].as_array().unwrap().len(), 60);
@@ -232,7 +242,7 @@ async fn malformed_queries_are_refused() {
         format!("/v1/logs?nodes={many}"),
         "/v1/logs/histogram?from=10&to=10".to_owned(),
         "/v1/logs/histogram?from=-9000000000000000000&to=9000000000000000000".to_owned(),
-        "/v1/logs/histogram?from=0&to=1209600001".to_owned(),
+        "/v1/logs/histogram?from=0&to=315360000001".to_owned(),
         "/v1/logs/histogram?buckets=0".to_owned(),
         "/v1/logs/histogram?buckets=501".to_owned(),
         "/v1/logs/1/context?around=1000".to_owned(),

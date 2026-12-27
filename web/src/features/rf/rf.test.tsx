@@ -104,14 +104,19 @@ describe("the RF page", () => {
     view.report.bands[1]?.channels.push(channel(165));
     await renderAt("/insights/rf", view);
     const spectrum = await region("Spectrum");
-    // The chart is decorative to assistive tech; the hidden network/DFS lists carry the controls.
+    // The chart is decorative to assistive tech; the visible network/DFS lists carry the controls.
     expect(within(spectrum).queryByRole("img")).toBeNull();
     const networksList = within(spectrum).getByRole("list", { name: "Networks heard" });
+    expect(networksList).toBeVisible();
     const neighborHill = within(networksList).getByRole("button", {
       name: "Neighbor-5G · 36 · -58 dBm",
     });
+    expect(neighborHill).toBeVisible();
     expect(neighborHill).toHaveAttribute("aria-pressed", "false");
-    await userEvent.setup().click(neighborHill);
+    const user = userEvent.setup();
+    neighborHill.focus();
+    expect(neighborHill).toHaveFocus();
+    await user.keyboard("{Enter}");
     expect(neighborHill).toHaveAttribute("aria-pressed", "true");
     await waitFor(() => expect(spectrum).toHaveTextContent(/Neighbor-5G · Channel 36/));
     const dfs = within(spectrum).getByRole("list", { name: "DFS channels" });

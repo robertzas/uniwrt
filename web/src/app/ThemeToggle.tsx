@@ -4,6 +4,7 @@ import { For } from "solid-js";
 import { isThemePreference, setThemePreference, themePreference } from "../lib/appearance";
 import * as strings from "../lib/strings";
 import { Icon } from "../ui/Icon";
+import { CONTROL_BORDER } from "../ui/tokens";
 
 const options = [
   { value: "system", label: strings.theme.system, icon: Monitor },
@@ -24,7 +25,10 @@ export function ThemeToggle() {
       <SegmentedControl.Label class="text-fg-subtle text-xs">
         {strings.theme.label}
       </SegmentedControl.Label>
-      <div role="presentation" class="relative flex rounded-lg border border-edge bg-canvas p-0.5">
+      <div
+        role="presentation"
+        class={["relative flex rounded-lg border bg-canvas p-0.5", CONTROL_BORDER]}
+      >
         <SegmentedControl.Indicator class="absolute rounded-md bg-raised shadow-sm transition-transform duration-200" />
         <For each={options}>
           {(option) => (

@@ -1,5 +1,6 @@
 /// <reference types="node" />
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CONTROL_BORDER, STATUS_BADGE } from "./tokens";
 
@@ -11,6 +12,76 @@ import { CONTROL_BORDER, STATUS_BADGE } from "./tokens";
 
 // Read from disk: Vitest blanks CSS imports, `?raw` included.
 const css = readFileSync(`${import.meta.dirname}/tokens.css`, "utf8");
+
+/** Every non-test TSX file under web/src, for checking the classes components actually use. */
+function tsxFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...tsxFiles(path));
+    else if (entry.name.endsWith(".tsx") && !entry.name.endsWith(".test.tsx")) out.push(path);
+  }
+  return out;
+}
+
+/** The end of a JSX opening tag, skipping braces, quotes and arrow expressions. */
+function tagEnd(source: string, start: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i];
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+    else if (ch === "{") depth++;
+    else if (ch === "}") depth--;
+    else if (ch === ">" && depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+/** Every `class` value in a JSX tag: its string literal or its `{…}` expression. */
+function classValues(tag: string): string[] {
+  const out: string[] = [];
+  let at = tag.indexOf("class=");
+  while (at !== -1) {
+    const start = at + "class=".length;
+    if (tag[start] === '"') {
+      const end = tag.indexOf('"', start + 1);
+      if (end === -1) break;
+      out.push(tag.slice(start + 1, end));
+      at = tag.indexOf("class=", end + 1);
+    } else if (tag[start] === "{") {
+      let depth = 0;
+      let quote: string | null = null;
+      let end = start;
+      for (; end < tag.length; end++) {
+        const ch = tag[end];
+        if (quote) {
+          if (ch === "\\") end++;
+          else if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+        else if (ch === "{") depth++;
+        else if (ch === "}" && --depth === 0) break;
+      }
+      if (end >= tag.length) break;
+      out.push(tag.slice(start + 1, end));
+      at = tag.indexOf("class=", end + 1);
+    } else {
+      at = tag.indexOf("class=", start);
+    }
+  }
+  return out;
+}
+
+const INTERACTIVE =
+  /^(button|a|input|select|textarea|summary|details|label|Popover\.Trigger|RadioGroup\.ItemLabel)$/;
+const BARE_EDGE = /(?<![\w-])border-edge(?![\w/-])/;
 
 type Rgba = [number, number, number, number];
 type Theme = "light" | "dark";
@@ -175,6 +246,45 @@ function statusGrounds(tokens: Map<string, string>, theme: Theme): Map<string, R
   }
   return out;
 }
+
+describe("the shared control tokens", () => {
+  it("name the strong edge and status fill utilities", () => {
+    expect(CONTROL_BORDER).toBe("border-edge-strong");
+    expect(STATUS_BADGE).toEqual({
+      crit: "bg-crit text-on-crit",
+      warn: "bg-warn text-on-warn",
+      info: "bg-info text-on-info",
+      neutral: "bg-fg-subtle text-canvas",
+    });
+    expect(css).toMatch(/--color-edge-strong:/);
+  });
+
+  it("are what interactive controls and links use instead of the weaker edge", () => {
+    const violations: string[] = [];
+    for (const file of tsxFiles(join(import.meta.dirname, ".."))) {
+      const source = readFileSync(file, "utf8");
+      for (let i = 0; i < source.length; i++) {
+        if (source[i] !== "<") continue;
+        const name = /^<([A-Za-z][\w.]*)/.exec(source.slice(i))?.[1];
+        if (!name) continue;
+        const end = tagEnd(source, i);
+        if (end === -1) continue;
+        const tag = source.slice(i, end);
+        for (const value of classValues(tag)) {
+          if (!BARE_EDGE.test(value)) continue;
+          // The input/select class constants already carry CONTROL_BORDER; overriding them with
+          // the weaker edge on any tag weakens that control.
+          if (INTERACTIVE.test(name) || /\b(?:INPUT|SELECT)\b/.test(value)) {
+            const line = source.slice(0, i).split("\n").length;
+            violations.push(`${relative(join(import.meta.dirname, ".."), file)}:${line} <${name}>`);
+          }
+        }
+        if (INTERACTIVE.test(name)) i = end - 1;
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+});
 
 describe.each(Object.entries(skins))("%s skin", (_, tokens) => {
   describe.each(["light", "dark"] as const)("%s theme", (theme) => {

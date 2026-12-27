@@ -17,6 +17,7 @@ import { FormField, INPUT } from "../../../ui/FormField";
 import { RequestError } from "../../../ui/JobOutcome";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { TextField } from "../../../ui/TextField";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import {
   type BlockingDraft,
   type BlockingErrors,
@@ -292,7 +293,7 @@ function Domains(props: {
         rows={5}
         spellcheck={false}
         autocapitalize="off"
-        class={[INPUT, "h-auto py-2 font-mono", props.error ? "border-crit" : "border-edge"]}
+        class={[INPUT, "h-auto py-2 font-mono", props.error ? "border-crit" : CONTROL_BORDER]}
         value={props.value}
         onInput={(event) => props.onInput(event.currentTarget.value)}
       />
@@ -374,7 +375,7 @@ function Bypass(props: {
               list={`${id}-clients`}
               autocomplete="off"
               placeholder={t.bypassPlaceholder}
-              class={[INPUT, invalid() ? "border-crit" : "border-edge"]}
+              class={[INPUT, invalid() ? "border-crit" : CONTROL_BORDER]}
               value={text()}
               onInput={(event) => {
                 setText(event.currentTarget.value);

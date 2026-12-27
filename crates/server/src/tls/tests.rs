@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use uniwrt_api::Certificate as _;
+use uniwrt_api::{Certificate as _, HealthState};
 use uniwrt_core::{ManualClock, Timestamp};
 use uniwrt_store::{MasterKey, Store, Vault, VaultRepo as _};
 
@@ -154,5 +154,55 @@ async fn a_backward_clock_jump_reissues_a_leaf_not_yet_valid_at_the_new_time() {
     let renewed = tls.info();
     assert_ne!(renewed.not_after, first.not_after);
     assert_eq!(renewed.ca_sha256, first.ca_sha256);
+    setup.store.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_renewer_checks_after_its_interval_and_on_a_clock_jump() {
+    let setup = setup().await;
+    let (tls, renewer) = start_with(&setup, &[]).await;
+    let first = tls.info();
+    let health = HealthState::default();
+    health.task_started("tls-renewer");
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(renewer.run_until(stopped, health.clone()));
+    // Nothing is due at the start; the first check waits for CHECK_EVERY.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(tls.info().not_after, first.not_after);
+
+    // A wall-clock step makes the leaf due at once, but the check still waits for its tick.
+    setup.clock.advance(Duration::from_hours(400 * 24));
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(tls.info().not_after, first.not_after);
+
+    // The health pulse every 30 s must not keep cancelling the 5-minute sleep.
+    tokio::time::advance(CHECK_EVERY).await;
+    let latest = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let info = tls.info();
+            if info.not_after != first.not_after {
+                return info;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the renewer checked after CHECK_EVERY on a clock jump");
+    assert_eq!(latest.ca_sha256, first.ca_sha256);
+    assert!(
+        health
+            .task_beat_age("tls-renewer")
+            .is_some_and(|age| age <= CHECK_EVERY)
+    );
+
+    let _ = stop.send(true);
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the renewer stops promptly")
+        .unwrap();
     setup.store.close().await;
 }

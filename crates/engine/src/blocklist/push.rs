@@ -43,6 +43,8 @@ pub(super) async fn push<L: NodeLink>(
     timeout: Duration,
 ) -> Result<(), String> {
     run(link, &["mkdir", "-p", CONF_DIR], timeout).await?;
+    // dnsmasq drops privileges: it must be able to traverse the directory and read the files.
+    run(link, &["chmod", "0755", CONF_DIR], timeout).await?;
     upload(link, BLOCKLIST_FILE, text, timeout).await?;
     let restart_dnsmasq = ["/etc/init.d/dnsmasq", "restart"];
     if restart {

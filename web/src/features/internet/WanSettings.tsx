@@ -2,6 +2,7 @@ import { ExternalLink } from "lucide";
 import { For, Show } from "solid-js";
 import * as strings from "../../lib/strings";
 import { Icon } from "../../ui/Icon";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { comboError } from "./check";
 import { AdvancedFields, FieldGrid } from "./WanFields";
 import type { WanForm } from "./wanForm";
@@ -61,7 +62,7 @@ export function WanSettings(props: { form: WanForm; storedPassword: boolean }) {
       <details
         open={form().advanced()}
         onToggle={(event) => form().setAdvanced(event.currentTarget.open)}
-        class="rounded-control border border-edge"
+        class={["rounded-control border", CONTROL_BORDER]}
       >
         <summary class="cursor-pointer select-none px-3 py-2 font-medium text-sm">
           {w.advanced} <span class="font-normal text-fg-subtle">· {w.advancedHint}</span>

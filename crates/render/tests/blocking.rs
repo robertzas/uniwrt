@@ -79,7 +79,7 @@ fn on_the_main_dnsmasq_reads_the_controller_s_conf_files() {
     assert_eq!(main.name, None);
     assert_eq!(
         main.option("confdir"),
-        Some("/var/run/uniwrt/dnsmasq.d,*.conf")
+        Some("/var/run/uniwrt-dnsmasq.d,*.conf")
     );
     assert!(
         dhcp.sections_of("dhcp")

@@ -330,6 +330,39 @@ describe("Wi-Fi", () => {
     expect(screen.queryByText(/This device runs the basic wpad, so its/)).toBeNull();
   });
 
+  it("keeps the mesh card's saved note and draft through site revision changes", async () => {
+    const user = userEvent.setup();
+    const { ws } = await renderWifi();
+    const card = await screen.findByRole("region", { name: "Mesh backhaul" });
+    const meshId = within(card).getByLabelText("Mesh ID");
+    expect(meshId).toHaveValue("uniwrt-demo-mesh");
+    await user.clear(meshId);
+    await user.type(meshId, "attic-mesh");
+    await user.click(within(card).getByRole("button", { name: "Save" }));
+    expect(await within(card).findByText(/Saved as revision 3/)).toBeVisible();
+
+    // The config head catches up with the save: the mounted card keeps its saved note.
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(head), applied: [] });
+    expect(await within(card).findByText(/Saved as revision 3/)).toBeVisible();
+    await waitFor(() => expect(meshId).toHaveValue("attic-mesh"));
+    expect(screen.getByRole("region", { name: "Mesh backhaul" })).toBe(card);
+
+    // Another revision becomes head while a draft is open: the card and its draft stay mounted.
+    await user.clear(meshId);
+    await user.type(meshId, "draft-mesh");
+    head += 1;
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(head), applied: [] });
+    await waitFor(() =>
+      expect(
+        calls.filter((call) => call.method === "GET" && call.url === "/api/v1/site"),
+      ).toHaveLength(3),
+    );
+    expect(screen.getByRole("region", { name: "Mesh backhaul" })).toBe(card);
+    expect(within(card).getByLabelText("Mesh ID")).toBe(meshId);
+    expect(meshId).toHaveValue("draft-mesh");
+    expect(within(card).getByRole("button", { name: "Save" })).toBeVisible();
+  });
+
   it("shows the steering profile read-only to viewers", async () => {
     config.steering = { profile: "conservative" };
     await renderWifi("viewer");

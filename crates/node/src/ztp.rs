@@ -221,7 +221,11 @@ mod tests {
         assert!(script.contains("chmod 600 /etc/uniwrt/ztp.conf\n"));
         assert!(script.contains("command -v setsid"));
         assert!(script.contains("rm -f \"$0\" /var/run/uniwrt.sh"));
-        assert!(script.contains("chmod 0644 /etc/config/*"));
+        // The original modes are saved before the uci edits and restored after the commit;
+        // there is no blanket chmod over /etc/config.
+        assert!(script.contains("save_config_modes\n"));
+        assert!(script.contains("uci commit\nrestore_config_modes\n"));
+        assert!(!script.contains("chmod 0644 /etc/config/*"));
         let path = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(path.path(), &script).unwrap();
         let status = std::process::Command::new("sh")

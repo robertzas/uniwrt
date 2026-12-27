@@ -16,6 +16,7 @@ import { RequestError } from "../../../ui/JobOutcome";
 import { QueryError } from "../../../ui/QueryError";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { Segmented } from "../../../ui/Segmented";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import * as strings from "../strings";
 import { AdoptionPortCard } from "./AdoptionPortCard";
 import {
@@ -203,7 +204,7 @@ export function PortsTab(props: { node: Node; facts: NodeFacts | null }) {
                             <td class="py-2 pr-3">
                               <select
                                 aria-label={`${t.native} ${row().port}`}
-                                class={[INPUT, "max-w-52 border-edge"]}
+                                class={[INPUT, `max-w-52 ${CONTROL_BORDER}`]}
                                 value={draftOf(row().port).native}
                                 onChange={(event) =>
                                   update(row().port, { native: event.currentTarget.value })

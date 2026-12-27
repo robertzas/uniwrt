@@ -33,6 +33,7 @@ import { Icon } from "../../ui/Icon";
 import { Sparkline } from "../../ui/Sparkline";
 import { Stat } from "../../ui/Stat";
 import { Tab, TabList, TabPanel, Tabs } from "../../ui/Tabs";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { ClientsCard, clientRows } from "./ClientsCard";
 import { DeviceCharts } from "./DeviceCharts";
 import { AwaitingCard } from "./lifecycle/AwaitingCard";
@@ -181,14 +182,20 @@ function Overview(props: {
         <div class="flex flex-wrap gap-2">
           <a
             href={`/insights/events?nodes=${node().id}`}
-            class="inline-flex h-8 items-center gap-2 rounded-control border border-edge bg-surface px-3 font-medium text-fg text-sm hover:bg-raised"
+            class={[
+              "inline-flex h-8 items-center gap-2 rounded-control border bg-surface px-3 font-medium text-fg text-sm hover:bg-raised",
+              CONTROL_BORDER,
+            ]}
           >
             <Icon icon={BellRing} class="size-4" />
             {d.events}
           </a>
           <a
             href={`/insights/logs?nodes=${node().id}`}
-            class="inline-flex h-8 items-center gap-2 rounded-control border border-edge bg-surface px-3 font-medium text-fg text-sm hover:bg-raised"
+            class={[
+              "inline-flex h-8 items-center gap-2 rounded-control border bg-surface px-3 font-medium text-fg text-sm hover:bg-raised",
+              CONTROL_BORDER,
+            ]}
           >
             <Icon icon={ScrollText} class="size-4" />
             {d.logs}

@@ -41,22 +41,34 @@ export function HealthBadge(props: { socket?: SocketState }) {
   const badge = (state: State, data: Health | undefined) => <Badge state={state} data={data} />;
   const degraded = () =>
     health.data !== undefined && (health.data.ready === false || health.data.status !== "ok");
+  const state = (): State => {
+    if (health.isError) return "offline";
+    if (!health.isSuccess) return "checking";
+    if (degraded()) return "degraded";
+    if (props.socket === "reconnecting") return "reconnecting";
+    return "online";
+  };
   return (
-    <Switch fallback={<Badge state="checking" />}>
-      <Match when={health.isError}>
-        <Badge state="offline" />
-      </Match>
-      <Match when={health.isSuccess}>
-        <Loading fallback={<Badge state="checking" />}>
-          <Switch fallback={badge("online", health.data)}>
-            <Match when={degraded()}>{badge("degraded", health.data)}</Match>
-            <Match when={props.socket === "reconnecting"}>
-              {badge("reconnecting", health.data)}
-            </Match>
-          </Switch>
-        </Loading>
-      </Match>
-    </Switch>
+    <>
+      <span role="status" aria-live="polite" class="sr-only">
+        {t[state()]}
+      </span>
+      <Switch fallback={<Badge state="checking" />}>
+        <Match when={health.isError}>
+          <Badge state="offline" />
+        </Match>
+        <Match when={health.isSuccess}>
+          <Loading fallback={<Badge state="checking" />}>
+            <Switch fallback={badge("online", health.data)}>
+              <Match when={degraded()}>{badge("degraded", health.data)}</Match>
+              <Match when={props.socket === "reconnecting"}>
+                {badge("reconnecting", health.data)}
+              </Match>
+            </Switch>
+          </Loading>
+        </Match>
+      </Switch>
+    </>
   );
 }
 

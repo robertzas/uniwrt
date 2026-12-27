@@ -12,6 +12,7 @@ import { EmptyState } from "../../ui/EmptyState";
 import { FormField, INPUT } from "../../ui/FormField";
 import { Segmented } from "../../ui/Segmented";
 import { showToast } from "../../ui/Toast";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import {
   checkWindow,
   emptyDraft,
@@ -199,7 +200,7 @@ function ScheduleForm(props: {
           <input
             id={`${id}-starts`}
             type="datetime-local"
-            class={[INPUT, errors().starts ? "border-crit" : "border-edge"]}
+            class={[INPUT, errors().starts ? "border-crit" : CONTROL_BORDER]}
             value={draft().starts}
             onInput={(event) => change({ starts: event.currentTarget.value })}
           />
@@ -208,7 +209,7 @@ function ScheduleForm(props: {
           <input
             id={`${id}-ends`}
             type="datetime-local"
-            class={[INPUT, errors().ends ? "border-crit" : "border-edge"]}
+            class={[INPUT, errors().ends ? "border-crit" : CONTROL_BORDER]}
             value={draft().ends}
             onInput={(event) => change({ ends: event.currentTarget.value })}
           />
@@ -251,7 +252,7 @@ function ScheduleForm(props: {
         <FormField label={t.note} for={`${id}-note`}>
           <input
             id={`${id}-note`}
-            class={[INPUT, "border-edge"]}
+            class={[INPUT, CONTROL_BORDER]}
             maxlength={200}
             value={draft().note}
             placeholder={t.notePlaceholder}

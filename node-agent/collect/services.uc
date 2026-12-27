@@ -17,10 +17,10 @@ import * as exec from "../exec.uc";
 import { read, budget_check, budget_left, budget_seconds } from "../util.uc";
 
 const RUNDIR = "/var/run/ddns";
-// The controller's blocklist directory under the root-owned /var/run/uniwrt tree
-// (uniwrt_model::site::blocking::CONF_DIR).
-const BLOCKLIST = "/var/run/uniwrt/dnsmasq.d/blocklist.servers";
-const BLOCKLIST_CONF = "/var/run/uniwrt/dnsmasq.d/blocklist.conf";
+// The controller's blocklist directory beside the private /var/run/uniwrt, root-owned and
+// traversable by dnsmasq (uniwrt_model::site::blocking::CONF_DIR, mode 0755, files 0644).
+const BLOCKLIST = "/var/run/uniwrt-dnsmasq.d/blocklist.servers";
+const BLOCKLIST_CONF = "/var/run/uniwrt-dnsmasq.d/blocklist.conf";
 const WG = "/usr/bin/wg";
 // netifd names the tunnel's device after its interface (render's `interface vpn`). The command is
 // a constant and is read through a pipe rather than `exec`, whose output files would hold the

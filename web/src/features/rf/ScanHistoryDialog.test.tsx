@@ -1,5 +1,6 @@
-import { render, screen } from "@solidjs/testing-library";
+import { render, screen, waitFor, within } from "@solidjs/testing-library";
 import userEvent from "@testing-library/user-event";
+import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bss } from "../../api/gen/Bss";
 import type { Scan } from "../../api/gen/Scan";
@@ -73,6 +74,49 @@ describe("the scan history dialog", () => {
     await Promise.resolve();
     expect(screen.queryByText("Stale")).toBeNull();
     expect(screen.getByText("Fast")).toBeVisible();
+  });
+
+  it("aborts the scan list on unmount and a pending detail when the dialog closes", async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        signals.push(init?.signal ?? undefined);
+        if (url.startsWith("/api/v1/rf/scans?")) {
+          return Promise.resolve(Response.json([summary(7, "radio1")]));
+        }
+        return new Promise<Response>(() => {});
+      }),
+    );
+    const user = userEvent.setup();
+    const [open, setOpen] = createSignal(true);
+    const { unmount } = render(() => (
+      <ScanHistoryDialog open={open()} onOpenChange={setOpen} nodeName={() => "Gateway"} />
+    ));
+    await user.click(await screen.findByRole("button", { name: /Gateway · radio1/ }));
+    await waitFor(() => expect(signals).toHaveLength(2));
+    expect(signals[1]?.aborted).toBe(false);
+    const dialog = screen.getByRole("dialog");
+    const close = within(dialog).getAllByRole("button", { name: "Close" }).at(-1);
+    if (!close) throw new Error("no close button");
+    await user.click(close);
+    await waitFor(() => expect(signals[1]?.aborted).toBe(true));
+    unmount();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    const pending = render(() => (
+      <ScanHistoryDialog open onOpenChange={() => {}} nodeName={() => "Gateway"} />
+    ));
+    await waitFor(() =>
+      expect(vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.signal).toBeDefined(),
+    );
+    const request = vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.signal as AbortSignal;
+    expect(request.aborted).toBe(false);
+    pending.unmount();
+    expect(request.aborted).toBe(true);
   });
 
   it("shows a failed detail without leaving the loading line", async () => {

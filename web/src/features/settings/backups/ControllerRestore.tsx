@@ -157,7 +157,7 @@ export function ControllerRestore(props: ControllerRestoreProps) {
                 type="file"
                 accept=".age"
                 disabled={busy()}
-                class="text-sm file:mr-3 file:h-9 file:cursor-pointer file:rounded-control file:border file:border-edge file:bg-surface file:px-3 file:font-medium file:text-fg file:text-sm hover:file:bg-raised"
+                class="text-sm file:mr-3 file:h-9 file:cursor-pointer file:rounded-control file:border file:border-edge-strong file:bg-surface file:px-3 file:font-medium file:text-fg file:text-sm hover:file:bg-raised"
                 onChange={(event) => setFile(event.currentTarget.files?.[0])}
               />
             </FormField>

@@ -9,6 +9,7 @@ import { formatTime, NONE } from "../../../lib/format";
 import { Button } from "../../../ui/Button";
 import { Icon } from "../../../ui/Icon";
 import { Segmented } from "../../../ui/Segmented";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import * as strings from "../strings";
 import type { FamilyFilter } from "./tables";
 
@@ -53,7 +54,10 @@ export function TableView<D>(props: {
             value={props.search}
             onInput={(event) => props.onSearch(event.currentTarget.value)}
             placeholder={t.searchPlaceholder}
-            class="h-8 w-56 rounded-control border border-edge bg-canvas pr-3 pl-8 text-sm outline-none placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30"
+            class={[
+              "h-8 w-56 rounded-control border bg-canvas pr-3 pl-8 text-sm outline-none placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30",
+              CONTROL_BORDER,
+            ]}
           />
         </label>
         <Segmented

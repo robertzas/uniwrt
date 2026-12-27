@@ -19,13 +19,16 @@ import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
 import { RequestError } from "../../ui/JobOutcome";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { type PlanState, planKey, RolloutDevice } from "./RolloutDevice";
 
 const t = strings.firmware.rollouts;
 const r = t.dialog;
 
-const SELECT =
-  "h-8 rounded-control border border-edge bg-surface px-2 text-fg text-sm tabular-nums disabled:opacity-60";
+const SELECT = [
+  "h-8 rounded-control border bg-surface px-2 text-fg text-sm tabular-nums disabled:opacity-60",
+  CONTROL_BORDER,
+].join(" ");
 
 /**
  * Starts a rolling upgrade (D-125): the managed devices with an upgrade on offer, those that can

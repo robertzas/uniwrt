@@ -251,6 +251,43 @@ async fn a_timed_out_command_closes_its_channel_and_kills_the_remote_process() {
 }
 
 #[tokio::test]
+async fn a_cancelled_command_closes_its_channel_and_kills_the_remote_process() {
+    let (server, key) = server_with_key(1).await;
+    let session = connect(&server, &key).await;
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("pid");
+    let command = format!("echo $$ >'{}'; exec sleep 30", pidfile.display());
+    let stream = session.stream(&["sh", "-c", &command]).await.unwrap();
+    let start = std::time::Instant::now();
+    let pid = loop {
+        if let Ok(text) = std::fs::read_to_string(&pidfile)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "the remote process never started"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    // Dropping the stream cancels the command: the channel closes and the process is killed.
+    let pid = pid.to_string();
+    drop(stream);
+    let start = std::time::Instant::now();
+    while std::path::Path::new(&format!("/proc/{pid}")).exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "process {pid} lingers after cancellation"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The session survives dropping a stream.
+    let output = session.exec(&ExecRequest::new(["true"])).await.unwrap();
+    assert!(output.status.success());
+}
+
+#[tokio::test]
 async fn opening_a_channel_is_bounded_when_the_node_wedges() {
     let (server, key) = server_with_key(1).await;
     let session = connect(&server, &key).await;

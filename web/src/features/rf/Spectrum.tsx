@@ -3,6 +3,7 @@ import type { BandReport } from "../../api/gen/BandReport";
 import type { Neighbor } from "../../api/gen/Neighbor";
 import { formatDbm } from "../../lib/format";
 import * as strings from "../../lib/strings";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { GRID_DBM, HEIGHT, hill, labelled, PAD, scale, span, WIDTH } from "./spectrum";
 
 const t = strings.rf.spectrum;
@@ -31,7 +32,8 @@ export function networkName(network: Neighbor, nodeName: (id: number) => string)
 /**
  * The band's networks as hills over the channels they occupy, as high as they are heard; the
  * site's own in the accent color, lookalikes in warning, neighbors muted. Under the axis, DFS
- * channels are marked and radar hits flagged. Hovering or focusing a hill selects its network.
+ * channels are marked and radar hits flagged. Hovering or clicking a hill selects its network;
+ * the visible list below carries the keyboard controls, and the chart stays decorative to AT.
  */
 export function Spectrum(props: {
   band: BandReport;
@@ -113,7 +115,7 @@ export function Spectrum(props: {
           </For>
           <For each={drawn()}>
             {(n) => (
-              // biome-ignore lint/a11y/noStaticElementInteractions: the chart is decorative to AT; the hidden network list carries the buttons, and mouse clicks pick a network.
+              // biome-ignore lint/a11y/noStaticElementInteractions: the chart is decorative to AT; the visible network list carries the keyboard controls, and mouse clicks pick a network.
               <path
                 d={hill(n, s())}
                 class={[
@@ -203,8 +205,8 @@ export function Spectrum(props: {
           </For>
         </svg>
       </div>
-      <fieldset class="sr-only" aria-label={t.label(strings.bands[props.band.band])}>
-        <ul aria-label={t.networksList}>
+      <fieldset class="flex flex-col gap-2" aria-label={t.label(strings.bands[props.band.band])}>
+        <ul aria-label={t.networksList} class="flex flex-wrap gap-1.5">
           <For each={drawn()}>
             {(n) => (
               <li>
@@ -216,6 +218,12 @@ export function Spectrum(props: {
                   onKeyDown={(event) => {
                     if (event.key === "Escape") props.onSelect(undefined);
                   }}
+                  class={[
+                    "inline-flex items-center rounded-full border px-2.5 py-1 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+                    props.selected === n.bss.bssid
+                      ? "border-accent bg-accent/10 text-fg"
+                      : [CONTROL_BORDER, "bg-surface text-fg-muted hover:bg-raised hover:text-fg"],
+                  ]}
                 >
                   {`${networkName(n, props.nodeName)} · ${n.bss.channel} · ${formatDbm(n.bss.signal_dbm)}`}
                 </button>
@@ -224,7 +232,7 @@ export function Spectrum(props: {
           </For>
         </ul>
         <Show when={dfsChannels().length > 0}>
-          <ul aria-label={t.dfsList}>
+          <ul aria-label={t.dfsList} class="flex flex-wrap gap-x-3 gap-y-1 text-fg-subtle text-xs">
             <For each={dfsChannels()}>
               {(c) => (
                 <li>

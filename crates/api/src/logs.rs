@@ -40,8 +40,8 @@ const MAX_AROUND: usize = 200;
 const DEFAULT_BUCKETS: usize = 60;
 const MAX_BUCKETS: usize = 500;
 const DEFAULT_SPAN: Duration = Duration::from_hours(1);
-/// The longest span a histogram may ask for.
-const MAX_HISTOGRAM_SPAN: Duration = Duration::from_hours(14 * 24);
+/// The longest span a histogram may ask for: the longest log retention the CLI allows.
+const MAX_HISTOGRAM_SPAN: Duration = Duration::from_hours(3650 * 24);
 /// How far back the sources go: the default retention.
 const SOURCES_SPAN: Duration = Duration::from_hours(14 * 24);
 const MAX_NAME: usize = 64;

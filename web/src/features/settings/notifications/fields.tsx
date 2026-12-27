@@ -4,6 +4,7 @@ import * as strings from "../../../lib/strings";
 import { Checkbox } from "../../../ui/Checkbox";
 import { FormField, INPUT } from "../../../ui/FormField";
 import { Segmented } from "../../../ui/Segmented";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import type { Draft, DraftErrors } from "./draft";
 import { MAX_RECIPIENTS, withSecurity } from "./draft";
 import { SecretField } from "./SecretField";
@@ -43,7 +44,7 @@ export function Input(props: {
         autocapitalize="none"
         spellcheck={false}
         aria-invalid={props.error ? "true" : undefined}
-        class={[INPUT, { "font-mono": props.mono }, props.error ? "border-crit" : "border-edge"]}
+        class={[INPUT, { "font-mono": props.mono }, props.error ? "border-crit" : CONTROL_BORDER]}
       />
     </FormField>
   );

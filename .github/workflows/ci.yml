@@ -763,7 +763,7 @@ jobs:
           retention-days: 7
 
   image:
-    needs: [version, web, rust, audit, fuzz, transport, agent, wifi, system, build, e2e, shots, perf, compat, package]
+    needs: [version, web, rust, audit, fuzz, transport, agent, wifi, system, build, docker, e2e, shots, perf, compat, package]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -853,8 +853,9 @@ jobs:
           done
 
   # The OpenWrt packages (`package`), SBOMs and provenance-attested assets, published with the
-  # signed image's digest in the notes. The image's release tags are promoted by `promote` only
-  # after this succeeds.
+  # signed image's digest in the notes. The release pushes its git tag before creating the draft
+  # (so a repair dispatch finds the tag at HEAD); the image's release tags are promoted by
+  # `promote` only after this succeeds.
   release:
     needs: [version, image]
     if: needs.version.outputs.release == 'true'
@@ -907,11 +908,22 @@ jobs:
         run: |
           tag="v$VERSION"
           notes="Container image: \`ghcr.io/$GITHUB_REPOSITORY@$DIGEST\` (tags promoted after this release)."
+          # A draft release has no git tag, so push the tag at this commit explicitly: a repair
+          # dispatch (`next-version.sh --repair`) requires the tag at HEAD even when a run stops
+          # with a leftover draft. Keep an existing tag, refusing one that points elsewhere.
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha 2>/dev/null || true)
+          if [[ -z $existing ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+          elif [[ $existing != "$GITHUB_SHA" ]]; then
+            echo "tag $tag points at $existing, not $GITHUB_SHA" >&2
+            exit 1
+          fi
           state=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null || echo missing)
           if [[ $state == missing ]]; then
             # Create a draft first, upload every asset, then publish: a failure before the last
             # step leaves no public half-release, and a rerun finds the draft and finishes it.
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "$tag" --generate-notes --notes "$notes" --draft
             gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY"
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
@@ -932,8 +944,8 @@ jobs:
           fi
 
   # Promote the signed multi-arch digest to the user-facing tags only once the release job has
-  # succeeded. Nothing was tagged before: a failed build, signature, smoke test or release leaves
-  # no broken or unsigned tag behind.
+  # succeeded. Nothing was tagged in GHCR before: a failed build, signature, smoke test or release
+  # leaves no broken or unsigned image tag behind.
   promote:
     needs: [version, image, release]
     if: needs.version.outputs.release == 'true' && needs.release.result == 'success'

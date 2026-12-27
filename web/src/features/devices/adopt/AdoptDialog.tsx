@@ -15,6 +15,7 @@ import { Dialog, DialogFooter } from "../../../ui/Dialog";
 import { JobErrorNote, JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
 import { JobSteps } from "../../../ui/JobSteps";
 import { TextField } from "../../../ui/TextField";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import * as strings from "../strings";
 import { formatAddress, parseAddress } from "./address";
 import { HostKey } from "./HostKey";
@@ -299,7 +300,7 @@ function Confirm(props: {
       />
       <fieldset>
         <legend class="font-medium text-fg text-sm">{s.confirm.role}</legend>
-        <div class="mt-1.5 inline-flex rounded-control border border-edge bg-canvas p-0.5">
+        <div class={["mt-1.5 inline-flex rounded-control border bg-canvas p-0.5", CONTROL_BORDER]}>
           <For each={roles}>
             {(option) => (
               <label

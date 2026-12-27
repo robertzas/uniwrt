@@ -17,6 +17,7 @@ import { StatusDot } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { FormField, INPUT, SELECT } from "../../../ui/FormField";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import * as strings from "../strings";
 import {
   ANY,
@@ -114,7 +115,7 @@ export function CaptureCard(props: {
         type="number"
         min={min}
         max={max}
-        class={[INPUT, error(field) ? "border-crit" : "border-edge"]}
+        class={[INPUT, error(field) ? "border-crit" : CONTROL_BORDER]}
         value={draft()[field]}
         aria-invalid={error(field) ? "true" : undefined}
         onInput={(event) => update({ [field]: event.currentTarget.value })}
@@ -148,7 +149,7 @@ export function CaptureCard(props: {
           >
             <input
               id={`${id}-filter`}
-              class={[INPUT, "font-mono", error("filter") ? "border-crit" : "border-edge"]}
+              class={[INPUT, "font-mono", error("filter") ? "border-crit" : CONTROL_BORDER]}
               value={draft().filter}
               autocapitalize="none"
               spellcheck={false}

@@ -20,8 +20,8 @@ test("follows the connection's quality and adds a probe target", async ({ page }
   // A row charts its target; the range reaches back further.
   await round.getByRole("row", { name: /^Google Ping 8\.8\.8\.8 / }).click();
   await expect(monitor.getByRole("combobox", { name: "Target" })).toHaveValue(/google/i);
-  await monitor.getByRole("button", { name: "Last 7 days" }).click();
-  await expect(monitor.getByRole("button", { name: "Last 7 days" })).toHaveAttribute(
+  await monitor.getByRole("button", { name: "7d", exact: true }).click();
+  await expect(monitor.getByRole("button", { name: "7d", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );

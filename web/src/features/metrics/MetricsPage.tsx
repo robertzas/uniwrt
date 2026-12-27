@@ -13,6 +13,7 @@ import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { Icon } from "../../ui/Icon";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { ChartToolbar } from "../../viz/timeseries/ChartToolbar";
 import { createMetricsFeed, createSeriesListing } from "../../viz/timeseries/feed";
 import { MetricChart } from "../../viz/timeseries/MetricChart";
@@ -185,7 +186,7 @@ export function MetricsPage() {
                             "h-7 rounded-full border px-3 font-medium text-xs transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50",
                             on()
                               ? "border-accent/50 bg-accent/10 text-fg"
-                              : "border-edge text-fg-subtle hover:text-fg",
+                              : `${CONTROL_BORDER} text-fg-subtle hover:text-fg`,
                           ]}
                         >
                           {metricLabel(metric)}

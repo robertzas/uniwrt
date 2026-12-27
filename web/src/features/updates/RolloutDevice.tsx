@@ -9,6 +9,7 @@ import * as strings from "../../lib/strings";
 import { Checkbox } from "../../ui/Checkbox";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { PlanView } from "./PlanView";
 
 const r = strings.firmware.rollouts.dialog;
@@ -94,7 +95,10 @@ export function RolloutDevice(props: {
         <Show when={props.selected && managed()}>
           <select
             aria-label={r.image(name())}
-            class="h-8 max-w-full rounded-control border border-edge bg-surface px-2 text-fg text-sm"
+            class={[
+              "h-8 max-w-full rounded-control border bg-surface px-2 text-fg text-sm",
+              CONTROL_BORDER,
+            ]}
             value={choiceValue(props.choice)}
             disabled={props.disabled}
             onChange={(event) => {

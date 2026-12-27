@@ -33,7 +33,7 @@ use uniwrt_node::NodeLink;
 use uniwrt_notify::{Item, Kind, Message, Names, Policy, Secrets, Send, SendError, Sender};
 use uniwrt_store::{AlertRepo, NodeRepo, NotifierRepo, SettingsRepo, VaultRepo};
 
-use self::worker::{Shared, Stats, Worker};
+use self::worker::{Pending, Shared, Stats, Worker};
 use crate::{Engine, Event, engine::Context};
 
 /// Where pending deliveries are kept across a stop, until the next start takes them over.
@@ -155,6 +155,7 @@ impl Notifications {
         let clock = Arc::clone(&ctx.clock);
         let tick_every = config.tick_every;
         let stats = Arc::new(Stats::default());
+        let (restored_done, restored_done_rx) = mpsc::unbounded_channel();
         let mut task = Task {
             ctx,
             vault,
@@ -164,11 +165,14 @@ impl Notifications {
                 clock: Arc::clone(&clock),
                 config,
                 stats: Arc::clone(&stats),
+                restored_done,
             }),
             repo,
             policy: Policy::new(),
             workers: HashMap::new(),
             link_url: None,
+            restored_remaining: 0,
+            pending_key_held: false,
         };
         task.reload().await;
         task.restore_pending().await;
@@ -182,7 +186,7 @@ impl Notifications {
         }
         let (commands, received) = mpsc::channel(8);
         let (stop, stopped) = oneshot::channel();
-        let task = tokio::spawn(task.run(bus, received, tick_every, stopped));
+        let task = tokio::spawn(task.run(bus, received, tick_every, stopped, restored_done_rx));
         Self {
             stop,
             task,
@@ -221,6 +225,10 @@ struct Task<R, V> {
     policy: Policy,
     workers: HashMap<NotifierId, (Started, Worker)>,
     link_url: Option<String>,
+    /// Restored deliveries still waiting to finish (delivered, failed, or dropped).
+    restored_remaining: usize,
+    /// Whether `PENDING_KEY` still holds the restored list to clear once all are resolved.
+    pending_key_held: bool,
 }
 
 impl<R, V> Task<R, V>
@@ -234,6 +242,7 @@ where
         mut commands: mpsc::Receiver<Command>,
         tick_every: Duration,
         mut stopped: oneshot::Receiver<()>,
+        mut restored_done: mpsc::UnboundedReceiver<usize>,
     ) {
         let mut tick = tokio::time::interval(tick_every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -262,26 +271,48 @@ where
                     let now = self.ctx.clock.now();
                     self.policy.tick(now)
                 }
+                Some(resolved) = restored_done.recv() => {
+                    self.restored_resolved(resolved).await;
+                    Vec::new()
+                }
                 _ = &mut stopped => break,
             };
             self.dispatch(sends).await;
         }
-        self.shutdown().await;
+        self.shutdown(restored_done).await;
+    }
+
+    /// Accounts for finished restored deliveries, clearing the persisted list once none remain.
+    async fn restored_resolved(&mut self, count: usize) {
+        self.restored_remaining = self.restored_remaining.saturating_sub(count);
+        if self.restored_remaining == 0 && self.pending_key_held {
+            self.clear_pending_key().await;
+        }
+    }
+
+    async fn clear_pending_key(&mut self) {
+        self.pending_key_held = false;
+        if let Err(err) = self
+            .repo
+            .put_setting(PENDING_KEY, serde_json::Value::Null)
+            .await
+        {
+            warn!(%err, "cannot clear the restored pending notifications");
+        }
     }
 
     /// Stops all workers and either delivers what was pending or saves it for the next start.
-    async fn shutdown(self) {
-        let mut pending = Vec::new();
-        for (id, (started, worker)) in self.workers {
-            let items = worker.stop_and_take().await;
-            if items.is_empty() {
+    async fn shutdown(mut self, mut restored_done: mpsc::UnboundedReceiver<usize>) {
+        let mut pending: Vec<(NotifierId, Pending)> = Vec::new();
+        let workers = std::mem::take(&mut self.workers);
+        for (id, (started, worker)) in workers {
+            let taken = worker.stop_and_take().await;
+            if taken.is_empty() {
                 continue;
             }
-            let message = Message::new(
-                items.clone(),
-                started.link_url.as_deref(),
-                self.ctx.clock.now(),
-            );
+            let restored = taken.iter().filter(|pending| pending.restored).count();
+            let items: Vec<Item> = taken.iter().map(|pending| pending.item.clone()).collect();
+            let message = Message::new(items, started.link_url.as_deref(), self.ctx.clock.now());
             let sent = tokio::time::timeout(
                 SHUTDOWN_DRAIN,
                 self.shared
@@ -291,6 +322,7 @@ where
             .await;
             match sent {
                 Ok(Ok(())) => {
+                    self.restored_resolved(restored).await;
                     if let Err(err) = self
                         .shared
                         .repo
@@ -300,18 +332,29 @@ where
                         warn!(%id, %err, "cannot record how a notification went");
                     }
                 }
-                _ => pending.extend(items.into_iter().map(|item| (id, item))),
+                _ => pending.extend(taken.into_iter().map(|pending| (id, pending))),
             }
         }
+        while let Ok(resolved) = restored_done.try_recv() {
+            self.restored_resolved(resolved).await;
+        }
         if !pending.is_empty() {
-            let value = encode_pending(&pending);
+            let items: Vec<(NotifierId, Item)> = pending
+                .into_iter()
+                .map(|(id, pending)| (id, pending.item))
+                .collect();
+            let value = encode_pending(&items);
             if let Err(err) = self.shared.repo.put_setting(PENDING_KEY, value).await {
                 warn!(%err, "cannot save pending notifications");
             }
+        } else if self.pending_key_held {
+            self.clear_pending_key().await;
         }
     }
 
-    /// Takes over the pending deliveries a previous stop saved, if any.
+    /// Takes over the pending deliveries a previous stop saved, if any. The persisted list is
+    /// cleared only once every restored delivery has finished, so a crash before then does not
+    /// lose them.
     async fn restore_pending(&mut self) {
         let value = match self.repo.setting(PENDING_KEY).await {
             Ok(Some(value)) if !value.is_null() => value,
@@ -322,11 +365,22 @@ where
             }
         };
         let mut dropped = 0usize;
+        let mut by_notifier: HashMap<NotifierId, Vec<Pending>> = HashMap::new();
         for (id, item) in decode_pending(&value) {
-            if let Some((_, worker)) = self.workers.get(&id) {
-                worker.push(id, item);
+            if self.workers.contains_key(&id) {
+                by_notifier.entry(id).or_default().push(Pending {
+                    item,
+                    restored: true,
+                });
             } else {
                 dropped += 1;
+            }
+        }
+        let mut queued = 0usize;
+        for (id, pending) in by_notifier {
+            if let Some((_, worker)) = self.workers.get(&id) {
+                queued += pending.len();
+                worker.restore_pending(pending);
             }
         }
         if dropped > 0 {
@@ -335,12 +389,11 @@ where
                 "dropped pending notifications of removed notifiers"
             );
         }
-        if let Err(err) = self
-            .repo
-            .put_setting(PENDING_KEY, serde_json::Value::Null)
-            .await
-        {
-            warn!(%err, "cannot clear the restored pending notifications");
+        if queued > 0 {
+            self.restored_remaining = queued;
+            self.pending_key_held = true;
+        } else {
+            self.clear_pending_key().await;
         }
     }
 
@@ -380,22 +433,20 @@ where
                 Some((before, worker)) if before == started => worker,
                 Some((_, worker)) => {
                     // The notifier changed: keep its queued and retrying deliveries and hand
-                    // them to its new worker, in their original order.
+                    // them to its new worker, in their original order and without capacity or
+                    // coalescing drops.
                     let pending = worker.stop_and_take().await;
                     if !pending.is_empty() {
                         debug!(%id, pending = pending.len(), "migrating pending notifications");
                     }
-                    let worker = Worker::start(
+                    Worker::start_with_pending(
                         id,
                         started.config.spec.clone(),
                         started.secrets.clone(),
                         link_url.clone(),
                         Arc::clone(&self.shared),
-                    );
-                    for item in pending {
-                        worker.push(id, item);
-                    }
-                    worker
+                        pending,
+                    )
                 }
                 None => Worker::start(
                     id,
@@ -413,6 +464,8 @@ where
             let pending = worker.stop_and_take().await;
             if !pending.is_empty() {
                 warn!(%id, pending = pending.len(), "dropping pending notifications of a disabled or deleted notifier");
+                let dropped_restored = pending.iter().filter(|pending| pending.restored).count();
+                self.restored_resolved(dropped_restored).await;
             }
         }
         self.workers = workers;

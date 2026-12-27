@@ -11,6 +11,7 @@ import type { JobsState } from "../../lib/jobs";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { RequestError } from "../../ui/JobOutcome";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { Note } from "./RouterStep";
 
 const t = strings.setup.review;
@@ -158,7 +159,7 @@ export function ReviewStep(props: {
                         </ul>
                       </Note>
                     </Show>
-                    <details class="rounded-control border border-edge">
+                    <details class={["rounded-control border", CONTROL_BORDER]}>
                       <summary class="cursor-pointer select-none px-3 py-2 font-medium text-sm">
                         {t.details}
                       </summary>

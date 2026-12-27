@@ -122,10 +122,16 @@ test("sets the backups' passphrase and backs up now", async ({ page }) => {
     await expect(change).toBeVisible();
   }
   const backups = region(page, "Controller backups");
+  const backUp = backups.getByRole("button", { name: "Back up now" });
+  await expect(backUp).toBeVisible();
   await expect(backups.getByRole("alert")).toBeHidden();
-  await backups.getByRole("button", { name: "Back up now" }).click();
-  await expect(backups.getByText("No backups yet.")).toBeHidden({ timeout: 90_000 });
-  await expect(backups.getByRole("button", { name: "Back up now" })).toBeEnabled();
+  // A retry meets the backup its first attempt took: wait for a new row, not just for the
+  // empty-state line to hide.
+  const rows = backups.getByRole("listitem");
+  const before = await rows.count();
+  await backUp.click();
+  await expect(rows).toHaveCount(before + 1, { timeout: 90_000 });
+  await expect(backUp).toBeEnabled();
   expect(errors).toEqual([]);
 });
 

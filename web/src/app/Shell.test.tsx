@@ -90,8 +90,30 @@ describe("Shell", () => {
     const drawer = await screen.findByRole("dialog");
     await user.click(within(drawer).getByRole("link", { name: "Clients" }));
     await waitFor(() => expect(history.get()).toBe("/clients"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     await waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
     expect(screen.getByRole("main")).toHaveAttribute("id", "main");
+    expect(screen.getByRole("button", { name: "Open navigation" })).not.toHaveFocus();
+  });
+
+  it("returns focus to the menu button when the drawer closes without navigating", async () => {
+    stubShellApi();
+    const user = userEvent.setup();
+    const Router = createAppRouter(memoryHistory("/updates"));
+    const { socket } = openTestSocket();
+    render(() => (
+      <QueryClientProvider client={new QueryClient()}>
+        <SignedInProviders socket={socket}>
+          <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
+        </SignedInProviders>
+      </QueryClientProvider>
+    ));
+    const opener = await screen.findByRole("button", { name: "Open navigation" });
+    await user.click(opener);
+    await screen.findByRole("dialog");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(opener).toHaveFocus());
   });
 
   it("shows a live reconnect banner, and not the palette from inside a dialog", async () => {

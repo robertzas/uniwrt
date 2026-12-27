@@ -62,7 +62,16 @@ pub(crate) async fn adopted(
         }
     })?;
     let job = progress.job_id();
-    let result = super::apply(shared, revision, nodes, None, &mut progress).await;
+    let panicked =
+        crate::runner::catch_panic(super::apply(shared, revision, nodes, None, &mut progress))
+            .await;
+    let result = match panicked {
+        Ok(result) => result,
+        Err(panic) => {
+            let panic = progress.finish_panicked(panic).await;
+            std::panic::resume_unwind(panic);
+        }
+    };
     match &result {
         Ok(()) => info!(%job, revision = %revision.meta.id, "applied to the adopted node"),
         Err(err) => warn!(%job, code = ?err.code, "{}", err.message),

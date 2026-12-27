@@ -38,20 +38,36 @@ function usePhoneSheet() {
 export function HelpPanel(props: HelpPanelProps) {
   const [trail, setTrail] = createSignal<readonly HelpTopic[]>([]);
   const [announcement, setAnnouncement] = createSignal("");
+  /** Incremented only by navigation inside the panel, never by an external topic change. */
+  const [focusRequest, setFocusRequest] = createSignal(0);
+  /** The chapter key whose HTML is currently loaded; waits out a stale chapter on navigation. */
+  const [loadedTopic, setLoadedTopic] = createSignal<string>();
+  const topicKey = (topic: HelpTopic) => topic.chapter;
   const current = () => trail().at(-1) ?? props.topic;
   const guide = createGuide(() => current().chapter);
   const sheet = usePhoneSheet();
   let panel: HTMLElement | undefined;
   let body: HTMLDivElement | undefined;
-  let firstTopic = true;
+  let handledRequest = 0;
+  let lastState: string | undefined;
 
-  // Another page (or a palette entry) starts the panel over at its section.
+  // Another page (or a palette entry) starts the panel over at its section, without stealing focus.
   createEffect(
     () => props.topic,
     () => {
       setTrail([]);
     },
     { defer: true },
+  );
+
+  // Remember which topic's HTML the guide has ready, so an in-panel move never focuses the old one.
+  createEffect(
+    () => ({ state: guide.chapter().state, key: topicKey(current()) }),
+    ({ state, key }) => {
+      if (state !== "ready") setLoadedTopic(undefined);
+      else if (lastState !== "ready") setLoadedTopic(key);
+      lastState = state;
+    },
   );
 
   // On phones the sheet is modal: everything else in the shell is inert while it is open.
@@ -74,16 +90,17 @@ export function HelpPanel(props: HelpPanelProps) {
   // chapter and announce its title so it is not lost to the body.
   createEffect(
     () => {
+      const request = focusRequest();
       const topic = current();
+      if (request === 0 || request === handledRequest) return undefined;
       if (guide.chapter().state !== "ready") return undefined;
-      if (firstTopic) {
-        firstTopic = false;
-        return undefined;
-      }
-      return topic;
+      if (loadedTopic() !== topicKey(topic)) return undefined;
+      return { request, topic };
     },
-    (topic) => {
-      if (!topic) return;
+    (pending) => {
+      if (!pending) return;
+      handledRequest = pending.request;
+      const { topic } = pending;
       const anchored = topic.anchor
         ? body?.querySelector<HTMLElement>(`[data-anchor="${CSS.escape(topic.anchor)}"]`)
         : null;
@@ -98,6 +115,11 @@ export function HelpPanel(props: HelpPanelProps) {
       });
     },
   );
+
+  const visit = (next: readonly HelpTopic[]) => {
+    setTrail(next);
+    setFocusRequest((request) => request + 1);
+  };
 
   onSettled(() => {
     panel?.focus({ preventScroll: true });
@@ -125,10 +147,11 @@ export function HelpPanel(props: HelpPanelProps) {
         return;
       }
       const active = document.activeElement;
-      if (event.shiftKey && (active === first || !panel.contains(active))) {
+      const inside = active instanceof Node && panel.contains(active);
+      if (event.shiftKey && (active === first || active === panel || !inside)) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && (active === last || !panel.contains(active))) {
+      } else if (!event.shiftKey && (active === last || active === panel || !inside)) {
         event.preventDefault();
         first.focus();
       }
@@ -160,7 +183,7 @@ export function HelpPanel(props: HelpPanelProps) {
             aria-label={t.back}
             title={t.back}
             class={button}
-            onClick={() => setTrail((list) => list.slice(0, -1))}
+            onClick={() => visit(trail().slice(0, -1))}
           >
             <Icon icon={ArrowLeft} class="size-4" />
           </button>
@@ -195,7 +218,7 @@ export function HelpPanel(props: HelpPanelProps) {
               html={html()}
               anchor={current().anchor}
               scroller={() => body}
-              onNavigate={(topic) => setTrail((list) => [...list, topic])}
+              onNavigate={(topic) => visit([...trail(), topic])}
             />
           )}
         </ChapterStatus>

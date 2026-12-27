@@ -2,6 +2,7 @@ import { createUniqueId, For, Show } from "solid-js";
 import * as strings from "../../lib/strings";
 import { FormField, INPUT } from "../../ui/FormField";
 import { Segmented } from "../../ui/Segmented";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import type { DraftErrors } from "./check";
 import type { Draft, Field, Ipv6Mode, Proto } from "./draft";
 
@@ -56,7 +57,7 @@ function WanField(props: {
         class={[
           INPUT,
           { "font-mono": MONO.has(props.field) },
-          props.errors[props.field] ? "border-crit" : "border-edge",
+          props.errors[props.field] ? "border-crit" : CONTROL_BORDER,
         ]}
       />
     </FormField>

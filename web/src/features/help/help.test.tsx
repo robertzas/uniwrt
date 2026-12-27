@@ -107,14 +107,36 @@ describe("in-app help", () => {
     await within(panel).findByRole("heading", { name: "Controller" });
     expect(panel).toContainElement(document.activeElement as HTMLElement);
 
-    // Tab stays within the modal sheet.
+    // Tab stays within the modal sheet, including backwards from the panel itself.
     const close = within(panel).getByRole("button", { name: "Close help" });
     close.focus();
     await user.tab();
     expect(panel).toContainElement(document.activeElement as HTMLElement);
+    panel.focus();
+    await user.tab({ shift: true });
+    expect(panel).toContainElement(document.activeElement as HTMLElement);
+    expect(document.activeElement).not.toBe(panel);
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Help" })).toBeNull());
     expect(document.querySelector("[inert]")).toBeNull();
+  });
+
+  it("does not steal focus or announce when the page changes topic outside the panel", async () => {
+    const user = userEvent.setup();
+    const history = renderAt("/updates");
+    const button = await screen.findByRole("button", { name: "Help" }, { timeout: 2000 });
+    await user.click(button);
+    const panel = await screen.findByRole("complementary", { name: "Help" });
+    await within(panel).findByRole("heading", { level: 1, name: "Updates" });
+    expect(within(panel).getByRole("status")).toBeEmptyDOMElement();
+
+    await user.click(screen.getByRole("link", { name: "Clients" }));
+    await waitFor(() => expect(history.get()).toBe("/clients"));
+    await within(panel).findByText("Clients", { selector: "p" });
+    expect(await within(panel).findByRole("heading", { level: 1, name: "Clients" })).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
+    expect(panel).not.toContainElement(document.activeElement as HTMLElement);
+    expect(within(panel).getByRole("status")).toBeEmptyDOMElement();
   });
 
   it("toggles with ?, but not while typing", async () => {

@@ -37,9 +37,26 @@ pub(crate) async fn open(state_dir: &Path, demo: bool) -> anyhow::Result<Mirror>
     Ok(mirror)
 }
 
-/// Parses a requested package-cache budget in bytes; zero or malformed values keep the default.
+/// Parses a requested package-cache budget in bytes, with an optional binary size suffix as the
+/// CLI accepts (`1048576`, `512KiB`, `512MiB`, `1GiB`); zero or malformed values keep the default.
 fn parse_budget(value: Option<&str>) -> Option<u64> {
-    value?.trim().parse::<u64>().ok().filter(|bytes| *bytes > 0)
+    let text = value?.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (digits, unit) = text.split_at(split);
+    if digits.is_empty() {
+        return None;
+    }
+    let bytes: u64 = digits.parse().ok()?;
+    let multiplier: u64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "ki" | "kib" => 1 << 10,
+        "m" | "mb" | "mi" | "mib" => 1 << 20,
+        "g" | "gb" | "gi" | "gib" => 1 << 30,
+        _ => return None,
+    };
+    bytes.checked_mul(multiplier).filter(|bytes| *bytes > 0)
 }
 
 #[cfg(test)]
@@ -50,9 +67,18 @@ mod config_tests {
     fn a_configured_budget_is_positive_bytes() {
         assert_eq!(parse_budget(Some("1048576")), Some(1_048_576));
         assert_eq!(parse_budget(Some(" 42 ")), Some(42));
+        assert_eq!(parse_budget(Some("512MiB")), Some(512 << 20));
+        assert_eq!(parse_budget(Some("1GiB")), Some(1 << 30));
+        assert_eq!(parse_budget(Some("64k")), Some(64 << 10));
+        assert_eq!(parse_budget(Some("1 MiB")), Some(1 << 20));
         assert_eq!(parse_budget(Some("0")), None);
+        assert_eq!(parse_budget(Some("0MiB")), None);
         assert_eq!(parse_budget(Some("-1")), None);
+        assert_eq!(parse_budget(Some("1.5GiB")), None);
+        assert_eq!(parse_budget(Some("1XB")), None);
+        assert_eq!(parse_budget(Some("GiB")), None);
         assert_eq!(parse_budget(Some("many")), None);
+        assert_eq!(parse_budget(Some("18446744073709551615GiB")), None);
         assert_eq!(parse_budget(None), None);
     }
 }

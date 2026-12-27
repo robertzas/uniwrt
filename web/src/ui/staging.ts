@@ -34,7 +34,12 @@ export function useHeldEdit(edit: HeldEdit): void {
  * and resolves `false` at the first one still held after its save (refused, or invalid: the card
  * shows why).
  */
-export function createStaging(): { staging: Staging; saveHeld: () => Promise<boolean> } {
+export function createStaging(): {
+  staging: Staging;
+  saveHeld: () => Promise<boolean>;
+  /** A mounted card still holds unsaved edits. */
+  hasHeld: () => boolean;
+} {
   const edits = new Set<HeldEdit>();
   return {
     staging: {
@@ -51,5 +56,6 @@ export function createStaging(): { staging: Staging; saveHeld: () => Promise<boo
       }
       return true;
     },
+    hasHeld: () => [...edits].some((edit) => edit.held()),
   };
 }

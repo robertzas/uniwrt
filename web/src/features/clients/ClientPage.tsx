@@ -11,6 +11,7 @@ import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
 import { Icon } from "../../ui/Icon";
 import { Tab, TabList, TabPanel, Tabs } from "../../ui/Tabs";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { BlockDialog, KickDialog, unblock, WakeDialog } from "./ClientActions";
 import { ClientOverview } from "./ClientOverview";
 import { ClientTimeline } from "./ClientTimeline";
@@ -133,7 +134,10 @@ function Client(props: { detail: ClientDetail }) {
         <div class="flex flex-wrap gap-2">
           <a
             href={`/insights/events?clients=${encodeURIComponent(client().mac)}`}
-            class="inline-flex h-8 items-center gap-2 rounded-control border border-edge bg-surface px-3 font-medium text-fg text-sm hover:bg-raised"
+            class={[
+              "inline-flex h-8 items-center gap-2 rounded-control border bg-surface px-3 font-medium text-fg text-sm hover:bg-raised",
+              CONTROL_BORDER,
+            ]}
           >
             <Icon icon={BellRing} class="size-4" />
             {d.events}

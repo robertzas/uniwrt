@@ -4,6 +4,7 @@ import type { UciTreeSection } from "../../../api/gen/UciTreeSection";
 import { Button } from "../../../ui/Button";
 import { RequestError } from "../../../ui/JobOutcome";
 import { TextField } from "../../../ui/TextField";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import * as strings from "../strings";
 import { deltaOf, draftOf, isEmpty, newOption, type OptionDraft } from "./draft";
 import type { SectionDelta } from "./edits";
@@ -137,7 +138,7 @@ export function SectionEditor(props: {
                 }
               >
                 <input
-                  class={[INPUT, errors()[i] ? "border-crit" : "border-edge"]}
+                  class={[INPUT, errors()[i] ? "border-crit" : CONTROL_BORDER]}
                   aria-label={t.editor.option}
                   placeholder={t.editor.option}
                   value={draft().name}
@@ -151,7 +152,7 @@ export function SectionEditor(props: {
                   when={draft().list && !secret(draft())}
                   fallback={
                     <input
-                      class={[INPUT, errors()[i] ? "border-crit" : "border-edge"]}
+                      class={[INPUT, errors()[i] ? "border-crit" : CONTROL_BORDER]}
                       type={secret(draft()) ? "password" : "text"}
                       aria-label={t.editor.valueOf(draft().name)}
                       placeholder={
@@ -171,7 +172,7 @@ export function SectionEditor(props: {
                   }
                 >
                   <textarea
-                    class={[INPUT, "min-h-16", errors()[i] ? "border-crit" : "border-edge"]}
+                    class={[INPUT, "min-h-16", errors()[i] ? "border-crit" : CONTROL_BORDER]}
                     aria-label={t.editor.valueOf(draft().name)}
                     placeholder={t.editor.listHint}
                     value={draft().text}

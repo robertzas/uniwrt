@@ -55,6 +55,10 @@ async fn the_gateway_holds_the_pushed_list_until_it_is_removed() {
         run(&link, &["mkdir", "-p", CONF_DIR]).await,
         ExitStatus::Code(0)
     );
+    assert_eq!(
+        run(&link, &["chmod", "0755", CONF_DIR]).await,
+        ExitStatus::Code(0)
+    );
     link.upload(BLOCKLIST_FILE, list, 0o644).await.unwrap();
     let conf = Bytes::from(format!("servers-file={BLOCKLIST_FILE}\n"));
     link.upload(BLOCKLIST_CONF, conf, 0o644).await.unwrap();

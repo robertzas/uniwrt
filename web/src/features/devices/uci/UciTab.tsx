@@ -17,6 +17,7 @@ import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
 import { SavedRevision } from "../../../ui/SavedRevision";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import { entryOf } from "../config/schedules";
 import * as strings from "../strings";
 import { addSection, dropRaw, type RawEdit, secretPaths, withRaw } from "./edits";
@@ -210,7 +211,10 @@ function Browser(props: { node: Node; read: NodeUci; site: SiteView | undefined;
               value={query()}
               onInput={(event) => setQuery(event.currentTarget.value)}
               placeholder={t.searchPlaceholder}
-              class="h-8 w-full rounded-control border border-edge bg-canvas pr-2 pl-8 text-sm outline-none focus:border-accent focus:ring-2 focus:ring-accent/30"
+              class={[
+                "h-8 w-full rounded-control border bg-canvas pr-2 pl-8 text-sm outline-none focus:border-accent focus:ring-2 focus:ring-accent/30",
+                CONTROL_BORDER,
+              ]}
             />
           </label>
           <Show

@@ -12,6 +12,7 @@ import { FormField, INPUT } from "../../ui/FormField";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { TextField } from "../../ui/TextField";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { OVERHEADS, type OverheadKey, type SqmDraft, saveWan, sqmDraft, sqmOf } from "./uplink";
 
 const t = strings.internet;
@@ -152,7 +153,7 @@ export function SqmCard(props: {
                   <FormField label={t.sqm.overhead} for="sqm-overhead">
                     <select
                       id="sqm-overhead"
-                      class={[INPUT, "border-edge"]}
+                      class={[INPUT, CONTROL_BORDER]}
                       value={form().overhead}
                       onChange={(event) =>
                         change({ overhead: event.currentTarget.value as OverheadKey })

@@ -279,14 +279,22 @@ fn an_oversized_put_leaves_no_partial_package() {
 }
 
 #[test]
-fn a_confirm_that_cannot_write_its_outcome_keeps_the_transaction_for_boot() {
+fn a_confirm_that_cannot_write_its_outcome_still_succeeds_and_keeps_the_transaction_for_boot() {
     let root = Root::new();
     root.write("etc/uniwrt/journal/j5/state", "applied\n");
     root.write("etc/uniwrt/journal/current", "j5\n");
     // A directory where the outcome is written fails it, as full flash would.
     fs::create_dir_all(root.path("etc/uniwrt/journal/last.tmp")).unwrap();
-    let failed = root.run(&["confirm", "j5"]);
-    assert_failed(&failed);
+    let confirm = root.run(&["confirm", "j5"]);
+    // Confirmed is terminal: the confirm succeeds, so the controller never tries to roll it
+    // back; the journal stays for boot (or the timer) to finish when the flash works again.
+    assert!(
+        confirm.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&confirm.stdout),
+        String::from_utf8_lossy(&confirm.stderr)
+    );
+    assert!(String::from_utf8_lossy(&confirm.stdout).contains("\"ok\""));
     assert_eq!(root.read("etc/uniwrt/journal/j5/state"), "confirmed\n");
     assert_eq!(root.read("etc/uniwrt/journal/current"), "j5\n");
     assert!(!root.path("etc/uniwrt/journal/last").exists());
@@ -305,6 +313,75 @@ fn a_confirm_that_cannot_write_its_outcome_keeps_the_transaction_for_boot() {
             .contains("\"outcome\":\"confirmed\"")
     );
     assert!(!root.path("etc/uniwrt/journal/j5").exists());
+}
+
+#[test]
+fn a_confirmed_transaction_is_never_rolled_back_by_its_timer_or_a_rollback_request() {
+    let root = Root::new();
+    root.service("dnsmasq");
+    root.service("uniwrt-guard");
+    root.write("etc/config/system", "applied\n");
+    root.write("etc/uniwrt/journal/j6/config/system", "snapshot\n");
+    root.write("etc/uniwrt/journal/j6/state", "applied\n");
+    root.write("etc/uniwrt/journal/j6/deadline", "0\n");
+    root.write("etc/uniwrt/journal/j6/before", "dnsmasq on\n");
+    root.write("etc/uniwrt/journal/j6/services", "dnsmasq off\n");
+    root.write("etc/uniwrt/journal/current", "j6\n");
+    fs::create_dir_all(root.path("etc/uniwrt/journal/last.tmp")).unwrap();
+    let confirmed = root.run(&["confirm", "j6"]);
+    assert!(
+        confirmed.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&confirmed.stdout),
+        String::from_utf8_lossy(&confirmed.stderr)
+    );
+    assert_eq!(root.read("etc/uniwrt/journal/j6/state"), "confirmed\n");
+    assert_eq!(root.read("etc/uniwrt/journal/current"), "j6\n");
+
+    // The timer at the deadline must not restore the snapshot or reload a confirmed one.
+    let timer = root.run(&["wait", "j6"]);
+    assert!(
+        timer.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&timer.stdout),
+        String::from_utf8_lossy(&timer.stderr)
+    );
+    assert_eq!(root.read("etc/config/system"), "applied\n");
+    assert_eq!(root.read("etc/uniwrt/journal/j6/state"), "confirmed\n");
+    assert_eq!(root.read("etc/uniwrt/journal/current"), "j6\n");
+    assert!(root.path("etc/uniwrt/journal/j6/config/system").is_file());
+
+    // Nor may an explicit rollback undo it.
+    let rollback = root.run(&["rollback", "j6"]);
+    assert!(
+        rollback.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&rollback.stdout),
+        String::from_utf8_lossy(&rollback.stderr)
+    );
+    assert_eq!(root.read("etc/config/system"), "applied\n");
+    assert_eq!(root.read("etc/uniwrt/journal/j6/state"), "confirmed\n");
+    assert_eq!(root.read("etc/uniwrt/journal/current"), "j6\n");
+    let log = root.log();
+    assert!(!log.contains("reload\n"), "{log}");
+    assert!(!log.contains("service dnsmasq"), "{log}");
+
+    // Once the flash works again, the timer finishes and cleans the confirmed journal.
+    fs::remove_dir_all(root.path("etc/uniwrt/journal/last.tmp")).unwrap();
+    let wait = root.run(&["wait", "j6"]);
+    assert!(
+        wait.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&wait.stdout),
+        String::from_utf8_lossy(&wait.stderr)
+    );
+    assert_eq!(root.read("etc/config/system"), "applied\n");
+    assert!(!root.path("etc/uniwrt/journal/current").exists());
+    assert!(!root.path("etc/uniwrt/journal/j6").exists());
+    assert!(
+        root.read("etc/uniwrt/journal/last")
+            .contains("\"outcome\":\"confirmed\"")
+    );
 }
 
 #[test]

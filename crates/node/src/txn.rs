@@ -208,6 +208,8 @@ pub enum OpenState {
     Applied,
     /// Restoring its snapshot: the timer expired or the controller asked.
     RollingBack,
+    /// Confirmed: terminal; its outcome write or cleanup is still pending (never rolled back).
+    Confirmed,
     #[serde(other)]
     Unknown,
 }

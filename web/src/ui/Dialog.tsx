@@ -23,6 +23,8 @@ export interface DialogProps {
    * false to keep it open, e.g. while a form has unsaved edits; retrying asks again.
    */
   confirmClose?: () => boolean;
+  /** Whether closing returns focus to what had focus when it opened (default true). */
+  returnFocus?: boolean;
 }
 
 /**
@@ -48,7 +50,7 @@ const overlay =
  * stays on top, and a `DialogFooter` keeps the actions at the bottom, in reach of a thumb.
  */
 export function Dialog(props: DialogProps) {
-  const focus = createFocusReturn();
+  const focus = createFocusReturn(() => props.returnFocus !== false);
   const requestChange = (open: boolean) => {
     if (!open && props.confirmClose && !props.confirmClose()) return;
     props.onOpenChange(open);
@@ -85,7 +87,7 @@ export interface DrawerProps extends DialogProps {
 /** A modal panel that slides in from a side of the screen. */
 export function Drawer(props: DrawerProps) {
   const left = () => props.side === "left";
-  const focus = createFocusReturn();
+  const focus = createFocusReturn(() => props.returnFocus !== false);
   const requestChange = (open: boolean) => {
     if (!open && props.confirmClose && !props.confirmClose()) return;
     props.onOpenChange(open);
@@ -118,7 +120,7 @@ export function Drawer(props: DrawerProps) {
  * none: this remembers what had focus when the dialog opened and returns focus there, if it is
  * still in the page (an opener that unmounted, such as the ⌘K palette, leaves focus to the body).
  */
-function createFocusReturn() {
+function createFocusReturn(shouldReturn: () => boolean = () => true) {
   let opener: HTMLElement | undefined;
   return {
     open(event: Event, target: DialogProps["initialFocus"]) {
@@ -130,7 +132,7 @@ function createFocusReturn() {
       focusInitial(event, target);
     },
     close() {
-      if (opener?.isConnected) opener.focus({ preventScroll: true });
+      if (shouldReturn() && opener?.isConnected) opener.focus({ preventScroll: true });
       opener = undefined;
     },
   };

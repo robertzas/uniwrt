@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import type { Bss } from "../../api/gen/Bss";
 import type { Scan } from "../../api/gen/Scan";
 import type { ScanSummary } from "../../api/gen/ScanSummary";
@@ -71,10 +71,10 @@ export function ScanHistoryDialog(props: {
       setScan(undefined);
       setDetailFailed(undefined);
       load();
-      onCleanup(() => {
+      return () => {
         controller?.abort();
         detailController?.abort();
-      });
+      };
     },
   );
 

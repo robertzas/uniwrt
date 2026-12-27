@@ -209,11 +209,19 @@ impl Renewer {
     pub(crate) async fn run_until(self, mut stopped: watch::Receiver<bool>, health: HealthState) {
         let mut watch = ClockWatch::new(self.clock.now());
         let mut pulse = crate::supervisor::pulse();
+        // A persistent interval, so a health pulse never cancels the wait for the next check.
+        let mut check =
+            tokio::time::interval_at(tokio::time::Instant::now() + CHECK_EVERY, CHECK_EVERY);
+        check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last_tick = tokio::time::Instant::now();
         loop {
             tokio::select! {
-                () = tokio::time::sleep(CHECK_EVERY) => {
+                _ = check.tick() => {
+                    let now_tick = tokio::time::Instant::now();
+                    let elapsed = now_tick.duration_since(last_tick);
+                    last_tick = now_tick;
                     let now = self.clock.now();
-                    if watch.due(now, CHECK_EVERY)
+                    if watch.due(now, elapsed)
                         && let Err(err) = self.check().await
                     {
                         warn!("cannot renew the HTTPS certificate: {err:#}");

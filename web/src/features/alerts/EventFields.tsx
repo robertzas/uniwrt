@@ -6,6 +6,7 @@ import { formatDuration } from "../../lib/format";
 import * as strings from "../../lib/strings";
 import { Checkbox } from "../../ui/Checkbox";
 import { FormField, INPUT, SELECT } from "../../ui/FormField";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { type Draft, type DraftErrors, KIND_GROUPS, WINDOW_CHOICES, withChoice } from "./rules";
 
 const t = strings.alerts.editor;
@@ -116,7 +117,7 @@ export function EventFields(props: {
                     "h-7 rounded-full border px-2.5 font-medium text-xs transition-colors focus-visible:outline-2 focus-visible:outline-accent",
                     on()
                       ? "border-accent/50 bg-accent/10 text-fg"
-                      : "border-edge text-fg-subtle hover:text-fg",
+                      : `${CONTROL_BORDER} text-fg-subtle hover:text-fg`,
                   ]}
                 >
                   {strings.events.category[category]}
@@ -152,7 +153,7 @@ export function EventFields(props: {
             <input
               id={`${id}-count`}
               inputmode="numeric"
-              class={[INPUT, "tabular-nums", props.errors.count ? "border-crit" : "border-edge"]}
+              class={[INPUT, "tabular-nums", props.errors.count ? "border-crit" : CONTROL_BORDER]}
               value={d().count}
               onInput={(event) => props.onChange({ count: event.currentTarget.value })}
             />

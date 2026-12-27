@@ -5,6 +5,7 @@ import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { FormField, INPUT, SELECT } from "../../../ui/FormField";
 import { Icon } from "../../../ui/Icon";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import { type Draft, type DraftErrors, FORMATS, MAX_HEADERS, newHeader, withFormat } from "./draft";
 import { SecretField } from "./SecretField";
 import { TemplateEditor } from "./TemplateEditor";
@@ -12,7 +13,7 @@ import { TemplateEditor } from "./TemplateEditor";
 const t = strings.settings.notifications.editor;
 const formats = strings.settings.notifications.formats;
 /** A header's name: a full row on phones, a fixed column beside its value from `sm`. */
-const NAME_INPUT = `${INPUT.replace("w-full", "")} w-full border-edge font-mono sm:w-40 sm:shrink-0`;
+const NAME_INPUT = `${INPUT.replace("w-full", "")} w-full font-mono sm:w-40 sm:shrink-0`;
 
 /**
  * A webhook: its format (a preset or a custom template), its URL and headers, which are secrets
@@ -109,7 +110,7 @@ export function WebhookFields(props: {
                   aria-label={t.headerValueOf(h.name)}
                   autocomplete="new-password"
                   spellcheck={false}
-                  class={[INPUT, "min-w-0 flex-1 basis-40 border-edge font-mono"]}
+                  class={[INPUT, `min-w-0 flex-1 basis-40 ${CONTROL_BORDER} font-mono`]}
                 />
               </Show>
               <Button

@@ -320,7 +320,7 @@ Every flag of `uniwrt serve` has an environment variable. Lists are comma-separa
 | `--demo-clients` | `UNIWRT_DEMO_CLIENTS` | 30 | Clients in the demo (0 to 10,000; 12 with `--demo-factory`). |
 | `--demo-factory` | `UNIWRT_DEMO_FACTORY` | off | The demo as a brand-new network. |
 
-`UNIWRT_FEEDS_BUDGET_BYTES` sets the package mirror's cache budget (3 GiB by default). When running the binary or container, `UNIWRT_DB_CHECK` chooses the startup database check (`quick` by default, `full`, or `off`). `UNIWRT_BACKUP_PASSPHRASE` gives `uniwrt restore` its passphrase. `TOKIO_WORKER_THREADS` overrides the number of worker threads (one per core, at most 4).
+`UNIWRT_FEEDS_BUDGET_BYTES` sets the package mirror's cache budget (3 GiB by default; a byte count or a binary suffix such as `512MiB` or `2GiB`). When running the binary or container, `UNIWRT_DB_CHECK` chooses the startup database check (`quick` by default, `full`, or `off`). `UNIWRT_BACKUP_PASSPHRASE` gives `uniwrt restore` its passphrase. `TOKIO_WORKER_THREADS` overrides the number of worker threads (one per core, at most 4).
 
 On a small gateway (such as a 128 MB OpenWrt router), keep less history with, for example:
 

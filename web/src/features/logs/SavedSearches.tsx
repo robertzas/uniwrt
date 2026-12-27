@@ -8,6 +8,7 @@ import { Dialog, DialogFooter } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";
 import { TextField } from "../../ui/TextField";
 import { showToast } from "../../ui/Toast";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { type Filter, isFiltered, sameFilter, savedFilter } from "./query";
 import * as strings from "./strings";
 
@@ -51,7 +52,10 @@ export function SavedSearches(props: { filter: Filter; onApply: (filter: Filter)
         gutter={6}
       >
         <Popover.Trigger
-          class="inline-flex h-8 items-center gap-2 rounded-control border border-edge px-2.5 text-fg-muted text-sm transition-colors hover:bg-raised hover:text-fg data-expanded:bg-raised focus-visible:outline-2 focus-visible:outline-accent"
+          class={[
+            "inline-flex h-8 items-center gap-2 rounded-control border px-2.5 text-fg-muted text-sm transition-colors hover:bg-raised hover:text-fg data-expanded:bg-raised focus-visible:outline-2 focus-visible:outline-accent",
+            CONTROL_BORDER,
+          ]}
           aria-label={active() ? `${t.label}: ${active()?.name}` : t.label}
         >
           <Icon icon={Bookmark} class="size-4 shrink-0 text-fg-subtle" />

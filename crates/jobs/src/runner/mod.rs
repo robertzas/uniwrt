@@ -347,12 +347,8 @@ impl Jobs {
                             snapshot
                         }
                     };
-                    let error = JobError {
-                        code: JobErrorCode::Internal,
-                        message: format!("The controller failed: a job task panicked ({message})"),
-                    };
                     Progress::new(job, Arc::clone(&shared))
-                        .finish(Some(error))
+                        .finish(Some(panic_error(panic.as_ref())))
                         .await;
                 }
             }
@@ -412,6 +408,23 @@ pub(crate) struct Release(Arc<Shared>, JobId);
 impl Drop for Release {
     fn drop(&mut self) {
         self.0.finished(self.1);
+    }
+}
+
+/// Runs `future`, ending with its panic if it panics, so a claimed job's work can fail its
+/// record before the panic continues to the parent job.
+pub(crate) async fn catch_panic<F: Future>(future: F) -> Result<F::Output, Box<dyn Any + Send>> {
+    CatchUnwind(Box::pin(future)).await
+}
+
+/// The failure a panicked job is finished with.
+pub(crate) fn panic_error(panic: &(dyn Any + Send)) -> JobError {
+    JobError {
+        code: JobErrorCode::Internal,
+        message: format!(
+            "The controller failed: a job task panicked ({})",
+            panic_message(panic)
+        ),
     }
 }
 

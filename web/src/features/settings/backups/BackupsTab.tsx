@@ -10,6 +10,7 @@ import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
 import { showToast } from "../../../ui/Toast";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import { ControllerRestore } from "./ControllerRestore";
 import { PassphraseCard } from "./PassphraseCard";
 
@@ -134,7 +135,10 @@ export function BackupsTab(props: { admin: boolean }) {
                                 href={api.controller.backups.fileUrl(backup.name)}
                                 download={backup.name}
                                 aria-label={t.downloadLabel(when())}
-                                class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-control border border-edge bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                                class={[
+                                  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-control border bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                                  CONTROL_BORDER,
+                                ]}
                               >
                                 <Icon icon={Download} class="size-3.5" />
                                 {t.download}

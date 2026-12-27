@@ -32,6 +32,10 @@ describe("TimeChart accessibility", () => {
       />
     ));
     const table = screen.getByRole("table", { name: "Throughput: latest, minimum and maximum" });
+    // The summary table is clipped inside a one-pixel sr-only wrapper, not left to widen the page.
+    expect(table).not.toHaveClass("sr-only");
+    expect(table.parentElement).toHaveClass("sr-only");
+    expect(table.parentElement?.parentElement).toBe(screen.getByRole("figure"));
     expect(table).toHaveTextContent("Series: Down");
     expect(table).toHaveTextContent("Latest: 30 Mbps");
     expect(table).toHaveTextContent("Minimum: 10 Mbps");

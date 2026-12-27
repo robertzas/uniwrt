@@ -74,13 +74,15 @@ test("the pages", async ({ page }) => {
   await expect(page).toHaveURL(/\/clients\/./);
   await shoot(page, "client", heading(page, "Connection", 2));
 
-  // RF: a scan fills the spectrum.
+  // RF: a scan fills the spectrum and its visible network list.
   await page.goto("/insights/rf");
   await page.getByRole("button", { name: "Scan now" }).click();
   await shoot(
     page,
     "rf",
-    page.getByRole("img", { name: "Networks heard on 5 GHz, by channel and signal" }),
+    region(page, "Spectrum")
+      .getByRole("list", { name: "Networks heard" })
+      .getByRole("button", { name: /^HOME-4F21 · 44 · / }),
   );
 
   await page.goto("/topology");
@@ -89,7 +91,7 @@ test("the pages", async ({ page }) => {
   // The gateway's page, its charts drawn once the demo's first windows are stored.
   await page.goto("/devices");
   await devices.locator("tbody tr").first().click();
-  await page.getByRole("button", { name: "Last hour" }).click();
+  await page.getByRole("button", { name: "1h", exact: true }).click();
   await expect(page.getByRole("img", { name: "CPU and memory" }).locator("canvas")).toBeVisible({
     timeout: 90_000,
   });
@@ -109,7 +111,7 @@ test("the pages", async ({ page }) => {
   // The dashboard, once its throughput chart has stored windows to draw (it reads again 15 s
   // after an empty answer).
   await page.goto("/");
-  await region(page, "Internet").getByRole("button", { name: "Last hour" }).click();
+  await region(page, "Internet").getByRole("button", { name: "1h", exact: true }).click();
   await expect(page.getByText("No throughput stored yet.")).toBeHidden({ timeout: 120_000 });
   await shoot(page, "dashboard", region(page, "Network health"));
 });

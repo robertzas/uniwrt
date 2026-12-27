@@ -34,6 +34,25 @@ pub trait Fleet: Send + Sync + 'static {
     fn client(&self, mac: MacAddr) -> Option<Detail>;
     /// See [`Engine::rename_client`].
     fn rename_client(&self, mac: MacAddr, alias: Option<String>) -> Option<ClientRecord>;
+    /// The alias on the client's own record, not one inherited from its randomized group; `None`
+    /// for an unknown client. See [`uniwrt_clients::Book::explicit_alias`].
+    fn client_own_alias(&self, mac: MacAddr) -> Option<Option<String>> {
+        self.client(mac).map(|detail| detail.client.alias.clone())
+    }
+    /// Changes a client's alias if its own alias is still `expected` (a rollback CAS); `None`
+    /// for an unknown client or one whose alias changed meanwhile. See
+    /// [`uniwrt_clients::Book::restore_alias`].
+    fn restore_client_alias(
+        &self,
+        mac: MacAddr,
+        expected: Option<&str>,
+        alias: Option<String>,
+    ) -> Option<ClientRecord> {
+        if self.client(mac)?.client.alias.as_deref() != expected {
+            return None;
+        }
+        self.rename_client(mac, alias)
+    }
     /// See [`Engine::block_client`].
     fn block_client(&self, mac: MacAddr, blocked: bool, by: Option<String>)
     -> Option<ClientRecord>;
@@ -98,6 +117,22 @@ impl<L: NodeLink> Fleet for Engine<L> {
 
     fn rename_client(&self, mac: MacAddr, alias: Option<String>) -> Option<ClientRecord> {
         Self::rename_client(self, mac, alias)
+    }
+
+    fn client_own_alias(&self, mac: MacAddr) -> Option<Option<String>> {
+        self.context().clients().explicit_alias(mac)
+    }
+
+    fn restore_client_alias(
+        &self,
+        mac: MacAddr,
+        expected: Option<&str>,
+        alias: Option<String>,
+    ) -> Option<ClientRecord> {
+        let ctx = self.context();
+        let (record, changes) = ctx.clients().restore_alias(mac, expected, alias)?;
+        ctx.publish_clients(changes);
+        Some(record)
     }
 
     fn block_client(

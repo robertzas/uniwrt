@@ -53,7 +53,7 @@ export function FilePick(props: {
             type="file"
             accept=".json,application/json"
             disabled={props.busy}
-            class="text-sm file:mr-3 file:h-9 file:cursor-pointer file:rounded-control file:border file:border-edge file:bg-surface file:px-3 file:font-medium file:text-fg file:text-sm hover:file:bg-raised"
+            class="text-sm file:mr-3 file:h-9 file:cursor-pointer file:rounded-control file:border file:border-edge-strong file:bg-surface file:px-3 file:font-medium file:text-fg file:text-sm hover:file:bg-raised"
             onChange={(event) => choose(event.currentTarget.files?.[0])}
           />
         </FormField>

@@ -7,6 +7,7 @@ import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Segmented } from "../../ui/Segmented";
 import { showToast } from "../../ui/Toast";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { ScanHistoryDialog } from "./ScanHistoryDialog";
 import type { SaveRfSettings } from "./settings";
 
@@ -87,7 +88,10 @@ export function Scanning(props: {
             <label class="flex items-center gap-1.5">
               <span class="sr-only">{t.interval}</span>
               <select
-                class="h-7 rounded-control border border-edge bg-surface px-1.5 text-fg text-xs"
+                class={[
+                  "h-7 rounded-control border bg-surface px-1.5 text-fg text-xs",
+                  CONTROL_BORDER,
+                ]}
                 value={String(props.view.settings.interval_h)}
                 disabled={saving()}
                 onChange={(event) => save({ interval_h: Number(event.currentTarget.value) })}

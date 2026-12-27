@@ -19,16 +19,11 @@ export interface EventDay {
   events: EventRecord[];
 }
 
-interface Item {
-  key: string;
-  day?: string;
-  event?: EventRecord;
-}
-
-function flatten(days: readonly EventDay[]): Item[] {
+/** The keyed list of one day heading and its events, in order. */
+function keysOf(days: readonly EventDay[]): string[] {
   return days.flatMap((group) => [
-    { key: `day:${group.day}`, day: group.label },
-    ...group.events.map((event) => ({ key: `event:${event.id}`, event })),
+    `day:${group.day}`,
+    ...group.events.map((event) => `event:${event.id}`),
   ]);
 }
 
@@ -40,12 +35,23 @@ export function EventList(props: {
   days: readonly EventDay[];
   row: (event: EventRecord, ref?: (el: HTMLLIElement) => void) => JSX.Element;
 }) {
-  const items = createMemo(() => flatten(props.days));
+  const itemKeys = createMemo(() => keysOf(props.days));
+  const dayLabels = createMemo<Map<string, string>>(
+    () => new Map(props.days.map((group) => [`day:${group.day}`, group.label] as const)),
+  );
+  const events = createMemo<Map<string, EventRecord>>(
+    () =>
+      new Map(
+        props.days.flatMap((group) =>
+          group.events.map((event) => [`event:${event.id}`, event] as const),
+        ),
+      ),
+  );
   const [scroller, setScroller] = createSignal<HTMLDivElement>();
   const [virtualItems, setVirtualItems] = createSignal<VirtualItem[]>([]);
   const [total, setTotal] = createSignal(0);
   let scrollElement: HTMLDivElement | undefined;
-  let keys: readonly string[] = untrack(() => items().map((item) => item.key));
+  let keys: readonly string[] = untrack(() => itemKeys());
   const sync = (instance: Virtualizer<HTMLDivElement, Element>) => {
     setVirtualItems(instance.getVirtualItems());
     setTotal(instance.getTotalSize());
@@ -73,7 +79,7 @@ export function EventList(props: {
     };
   });
   createEffect(
-    () => items().map((item) => item.key),
+    () => itemKeys(),
     (next) => {
       if (next.length === keys.length && next.every((key, i) => key === keys[i])) return;
       keys = next;
@@ -96,31 +102,37 @@ export function EventList(props: {
       >
         <For each={virtualItems()} keyed={(item) => item.key}>
           {(item) => {
-            const current = createMemo(() => items()[item().index]);
-            return (
-              <Show when={current()} keyed>
-                {(row) => (
-                  <Show
-                    when={row.day}
-                    keyed
-                    fallback={
-                      <Show when={row.event} keyed>
-                        {(event) => props.row(event, (el) => virtualizer.measureElement(el))}
-                      </Show>
-                    }
-                  >
-                    {(label) => (
-                      <li
-                        ref={(el) => virtualizer.measureElement(el)}
-                        class="list-none border-edge/60 border-b bg-surface/95 px-4 py-1.5 font-medium text-fg-subtle text-xs uppercase tracking-wide"
-                      >
-                        <h2>{label}</h2>
-                      </li>
-                    )}
-                  </Show>
-                )}
-              </Show>
+            const key = untrack(() => String(item().key));
+            if (key.startsWith("day:")) {
+              const label = createMemo(() => dayLabels().get(key));
+              return (
+                <Show when={label()}>
+                  {(text) => (
+                    <li
+                      data-index={item().index}
+                      ref={(el) => virtualizer.measureElement(el)}
+                      class="list-none border-edge/60 border-b bg-surface/95 px-4 py-1.5 font-medium text-fg-subtle text-xs uppercase tracking-wide"
+                    >
+                      <h2>{text()}</h2>
+                    </li>
+                  )}
+                </Show>
+              );
+            }
+            const event = createMemo(() => events().get(key));
+            const [row, setRow] = createSignal<HTMLLIElement>();
+            const measure = (el: HTMLLIElement | undefined) => setRow(el);
+            let measuredIndex: number | undefined;
+            createEffect(
+              () => [row(), item().index] as const,
+              ([element, index]) => {
+                if (!element || measuredIndex === index) return;
+                measuredIndex = index;
+                element.dataset.index = String(index);
+                virtualizer.measureElement(element);
+              },
             );
+            return <Show when={event()}>{(found) => <>{props.row(found(), measure)}</>}</Show>;
           }}
         </For>
       </ul>

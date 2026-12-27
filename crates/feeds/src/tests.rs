@@ -534,3 +534,80 @@ async fn active_files_are_protected_from_eviction() {
     );
     assert!(!crate::mirror::lock(&h.mirror.inner.access).contains_key(&b));
 }
+
+#[tokio::test]
+async fn eviction_protection_is_refcounted_and_prunes_access_ticks() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    let dir = h.root.join(PATH);
+    let a = dir.join("a_1_x86_64.ipk");
+    let b = dir.join("b_1_x86_64.ipk");
+    body(&h.mirror, "b_1_x86_64.ipk").await.unwrap();
+    body(&h.mirror, "a_1_x86_64.ipk").await.unwrap();
+    h.mirror.set_budget(9);
+    h.mirror.inner.protect(&a);
+    h.mirror.inner.protect(&a);
+    assert_eq!(
+        crate::mirror::lock(&h.mirror.inner.active).get(&a),
+        Some(&2),
+        "two requests protect the same path"
+    );
+    h.mirror.inner.unprotect(&a);
+    assert!(h.mirror.inner.is_protected(&a));
+    // Only b's direct protection guards it; a must still be protected by its second count.
+    crate::cache::enforce(&h.mirror.inner, Some(&b)).await;
+    assert!(
+        a.exists() && b.exists(),
+        "a second holder keeps a protected"
+    );
+    h.mirror.inner.unprotect(&a);
+    assert!(!h.mirror.inner.is_protected(&a));
+    h.mirror.set_budget(1);
+    crate::cache::enforce(&h.mirror.inner, None).await;
+    assert!(!a.exists() && !b.exists());
+    let access = crate::mirror::lock(&h.mirror.inner.access);
+    assert!(!access.contains_key(&a), "eviction prunes a's access tick");
+    assert!(!access.contains_key(&b), "eviction prunes b's access tick");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_same_path_serves_survive_eviction_under_a_tight_budget() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.set_budget(1_000);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    // One 9-byte package fits; every fetch's enforce evicts the other path if it isn't held.
+    h.mirror.set_budget(9);
+    let dir = h.root.join(PATH);
+    let files = [
+        ("a_1_x86_64.ipk", b"package a".to_vec()),
+        ("c_1_x86_64.ipk", b"package c".to_vec()),
+    ];
+    for _ in 0..10 {
+        for (file, _) in &files {
+            let path = dir.join(file);
+            let _ = std::fs::remove_file(&path);
+        }
+        h.mirror.inner.forget_access(
+            &files
+                .iter()
+                .map(|(file, _)| dir.join(file))
+                .collect::<Vec<_>>(),
+        );
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(12));
+        let mut tasks = tokio::task::JoinSet::new();
+        for i in 0..12 {
+            let mirror = h.mirror.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            let (file, expect) = files[i % files.len()].clone();
+            tasks.spawn(async move {
+                barrier.wait().await;
+                assert_eq!(body(&mirror, file).await.unwrap(), expect, "{file}");
+            });
+        }
+        while let Some(task) = tasks.join_next().await {
+            task.unwrap();
+        }
+    }
+}

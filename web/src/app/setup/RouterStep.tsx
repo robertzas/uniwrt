@@ -17,6 +17,7 @@ import { Icon } from "../../ui/Icon";
 import { JobErrorNote, RequestError } from "../../ui/JobOutcome";
 import { JobSteps } from "../../ui/JobSteps";
 import { TextField } from "../../ui/TextField";
+import { CONTROL_BORDER } from "../../ui/tokens";
 
 const t = strings.setup.router;
 
@@ -351,7 +352,7 @@ export function RouterStep(props: {
       </Switch>
 
       <Show when={!props.gateway && !progress() && !searching()}>
-        <details open={!candidate()} class="rounded-control border border-edge">
+        <details open={!candidate()} class={["rounded-control border", CONTROL_BORDER]}>
           <summary class="cursor-pointer select-none px-3 py-2 font-medium text-sm">
             {t.elsewhere}
           </summary>
@@ -491,7 +492,12 @@ function Choice(props: {
   hint: string;
 }) {
   return (
-    <label class="flex cursor-pointer items-start gap-2.5 rounded-control border border-edge px-3 py-2.5 has-[:checked]:border-accent">
+    <label
+      class={[
+        "flex cursor-pointer items-start gap-2.5 rounded-control border px-3 py-2.5 has-[:checked]:border-accent",
+        CONTROL_BORDER,
+      ]}
+    >
       <input
         type="radio"
         name={props.name}

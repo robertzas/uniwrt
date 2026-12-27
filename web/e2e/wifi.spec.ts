@@ -8,7 +8,7 @@ import { expectSaved, region, saveDialog, signIn, watchErrors } from "./support"
  */
 test("adds a guest WLAN, edits roaming, shows the join code and saves steering", async ({
   page,
-}) => {
+}, info) => {
   const errors = watchErrors(page);
   await signIn(page);
   await page.goto("/wifi");
@@ -16,6 +16,7 @@ test("adds a guest WLAN, edits roaming, shows the join code and saves steering",
   await expect(wlans.getByRole("listitem", { name: "uniwrt-demo" })).toBeVisible();
 
   // A guest WLAN: the template picks open, encrypted where possible, with isolated clients.
+  const guestSsid = `e2e-guests-${info.retry}`;
   await wlans.getByRole("button", { name: "New WLAN" }).click();
   const dialog = page.getByRole("dialog", { name: "New WLAN" });
   await dialog.getByRole("button", { name: "Guest" }).click();
@@ -27,19 +28,20 @@ test("adds a guest WLAN, edits roaming, shows the join code and saves steering",
   await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height, 300) / 2);
   await page.mouse.wheel(0, 600);
   await expect.poll(() => dialog.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-  await dialog.getByLabel("Name (SSID)").fill("e2e-guests");
+  await dialog.getByLabel("Name (SSID)").fill(guestSsid);
   await saveDialog(page);
-  const guests = wlans.getByRole("listitem", { name: "e2e-guests" });
+  const guests = wlans.getByRole("listitem", { name: guestSsid });
   await expect(guests).toContainText("Open, encrypted where possible");
   await expect(guests).toContainText("Clients isolated");
 
-  // Fast roaming off on the WPA2/WPA3 WLAN takes its warning away.
+  // Fast roaming off on the WPA2/WPA3 WLAN takes its warning away; a retry finds it already off.
   const demo = wlans.getByRole("listitem", { name: "uniwrt-demo" });
-  await expect(demo).toContainText("fast roaming (802.11r)");
-  await demo.getByRole("button", { name: "Edit uniwrt-demo" }).click();
-  const roaming = page.getByRole("dialog").getByRole("region", { name: "Roaming" });
-  await roaming.getByRole("button", { name: "Off", exact: true }).click();
-  await saveDialog(page);
+  if ((await demo.textContent())?.includes("fast roaming (802.11r)")) {
+    await demo.getByRole("button", { name: "Edit uniwrt-demo" }).click();
+    const roaming = page.getByRole("dialog").getByRole("region", { name: "Roaming" });
+    await roaming.getByRole("button", { name: "Off", exact: true }).click();
+    await saveDialog(page);
+  }
   await expect(demo).not.toContainText("fast roaming (802.11r)");
 
   // The join code, with the passphrase beside it.
@@ -50,13 +52,15 @@ test("adds a guest WLAN, edits roaming, shows the join code and saves steering",
   await join.getByRole("button", { name: "Close" }).last().click();
   await expect(join).toBeHidden();
 
-  // The site's steering profile.
+  // The site's steering profile: a retry picks the other profile so it has a change to save.
   const steering = region(page, "Steering");
-  await steering.getByRole("radio", { name: "Balanced" }).check();
+  const balanced = await steering.getByRole("radio", { name: "Balanced" }).isChecked();
+  const profile = balanced ? "Conservative" : "Balanced";
+  await steering.getByRole("radio", { name: profile }).check();
   await steering.getByRole("button", { name: "Save" }).click();
   await expectSaved(steering);
   await page.reload();
-  await expect(region(page, "Steering").getByRole("radio", { name: "Balanced" })).toBeChecked();
+  await expect(region(page, "Steering").getByRole("radio", { name: profile })).toBeChecked();
   expect(errors).toEqual([]);
 });
 
@@ -66,12 +70,15 @@ test("moves the mesh to another band", async ({ page }) => {
   await page.goto("/wifi");
   const mesh = region(page, "Mesh backhaul");
   await expect(mesh.getByLabel("Mesh ID")).toHaveValue("uniwrt-demo-mesh");
-  await mesh.getByRole("button", { name: "Auto", exact: true }).click();
+  // A retry meets its first attempt's save: pick the band that isn't selected now.
+  const auto = mesh.getByRole("button", { name: "Auto", exact: true });
+  const band = (await auto.getAttribute("aria-pressed")) === "true" ? "5 GHz" : "Auto";
+  await mesh.getByRole("button", { name: band, exact: true }).click();
   await mesh.getByRole("button", { name: "Save" }).click();
   await expectSaved(mesh);
   await page.reload();
   await expect(
-    region(page, "Mesh backhaul").getByRole("button", { name: "Auto", exact: true }),
+    region(page, "Mesh backhaul").getByRole("button", { name: band, exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
   expect(errors).toEqual([]);
 });

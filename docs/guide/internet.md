@@ -148,7 +148,7 @@ Every 30 seconds the gateway pings, looks up and fetches a few targets. The card
 - **Checked at** gives the time of the latest round, with the ISP's first hop (or **No default route**).
 - During an outage, a line says where the fault is: the gateway's WAN, the line (the ONT, the modem or the cable), the ISP's network, somewhere past the gateway, or DNS alone.
 - **Latest round** lists each target with its **Latency**, **Fastest – slowest** and **Loss**. **No answer** means it lost every probe.
-- Select a row to chart that target's latency and loss. Pick a range above the chart (**Last 24 hours** by default).
+- Select a row to chart that target's latency and loss. Pick a range above the chart (**24h** by default).
 - **Outages** lists the outages of the last 30 days, newest first, with where each lay and how long it lasted.
 
 The default targets are the ISP's first hop (**ISP gateway**), **Cloudflare** (1.1.1.1), **Google** (8.8.8.8), **Quad9** (9.9.9.9), lookups through the **Gateway resolver** and the **ISP DNS**, and a **Web** check.

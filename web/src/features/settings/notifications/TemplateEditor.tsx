@@ -4,6 +4,7 @@ import type { Placeholder } from "../../../api/gen/Placeholder";
 import * as strings from "../../../lib/strings";
 import { Icon } from "../../../ui/Icon";
 import { Segmented } from "../../../ui/Segmented";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import { insertAt, MAX_TEMPLATE, renderTemplate, sampleAlert, sampleTest } from "./template";
 
 const t = strings.settings.notifications.template;
@@ -85,7 +86,7 @@ export function TemplateEditor(props: {
           aria-describedby={`${id}-help`}
           class={[
             "w-full resize-y rounded-control border bg-canvas px-2.5 py-2 font-mono text-fg text-xs leading-relaxed outline-none transition-[border-color,box-shadow] focus:border-accent focus:ring-2 focus:ring-accent/30",
-            props.error ? "border-crit" : "border-edge",
+            props.error ? "border-crit" : CONTROL_BORDER,
           ]}
         />
         <p id={`${id}-help`} class="text-fg-subtle text-xs">
@@ -101,7 +102,7 @@ export function TemplateEditor(props: {
               onClick={() => insert(p)}
               class={[
                 "rounded-full border px-2 py-0.5 font-mono text-[0.6875rem] transition-colors hover:bg-raised",
-                p.number ? "border-info/40 text-info-text" : "border-edge text-fg-muted",
+                p.number ? "border-info/40 text-info-text" : `${CONTROL_BORDER} text-fg-muted`,
               ]}
             >
               {`{{${p.name}}}`}

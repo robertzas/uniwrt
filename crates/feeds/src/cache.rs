@@ -33,7 +33,7 @@ pub(crate) async fn enforce(inner: &Arc<Inner>, protect: Option<&Path>) {
     if feeds.is_empty() {
         return;
     }
-    let mut protected = lock(&inner.active).clone();
+    let mut protected: HashSet<PathBuf> = lock(&inner.active).keys().cloned().collect();
     for image in &inner.plan().images {
         if let Some(path) = crate::images::place(&inner.root, &image.url) {
             protected.insert(path);
@@ -41,26 +41,51 @@ pub(crate) async fn enforce(inner: &Arc<Inner>, protect: Option<&Path>) {
     }
     let access = lock(&inner.access).clone();
     let scanned = tokio::task::spawn_blocking(move || scan(&feeds, &access, &protected)).await;
-    let Ok(candidates) = scanned else {
+    let Ok(mut candidates) = scanned else {
         tracing::warn!("the feed mirror cannot scan its cache to enforce the budget");
         return;
     };
-    let mut total: u64 = candidates.iter().map(|candidate| candidate.size).sum();
+    let total: u64 = candidates.iter().map(|candidate| candidate.size).sum();
     if total <= budget {
         return;
     }
-    let mut candidates = candidates;
     candidates.sort_by(|a, b| (a.tick, a.mtime, &a.path).cmp(&(b.tick, b.mtime, &b.path)));
+    let protect = protect.map(Path::to_path_buf);
+    let inner = Arc::clone(inner);
+    let evicted = tokio::task::spawn_blocking(move || {
+        evict(&inner, candidates, total, budget, protect.as_deref());
+    })
+    .await;
+    if evicted.is_err() {
+        tracing::warn!("the feed mirror cannot evict from its cache to enforce the budget");
+    }
+}
+
+/// Evicts candidates oldest first until `total` fits `budget`. The active check and the file
+/// removal happen under the active map's lock, so a concurrent `protect` either happens before
+/// this check (and the file is kept) or after the removal (and the request fetches it again).
+fn evict(
+    inner: &Arc<Inner>,
+    candidates: Vec<Candidate>,
+    mut total: u64,
+    budget: u64,
+    protect: Option<&Path>,
+) {
     for candidate in candidates {
         if total <= budget {
             break;
         }
-        if protect.is_some_and(|protect| protect == candidate.path)
-            || lock(&inner.active).contains(&candidate.path)
-        {
+        if protect == Some(candidate.path.as_path()) {
             continue;
         }
-        match tokio::fs::remove_file(&candidate.path).await {
+        let removed = {
+            let active = lock(&inner.active);
+            if active.contains_key(&candidate.path) {
+                continue;
+            }
+            std::fs::remove_file(&candidate.path)
+        };
+        match removed {
             Ok(()) => {
                 total = total.saturating_sub(candidate.size);
                 lock(&inner.access).remove(&candidate.path);
@@ -121,4 +146,75 @@ fn scan(
         }
     }
     candidates
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::Arc,
+    };
+
+    use super::{Candidate, evict};
+    use crate::{BoxFuture, Error, Fetched, Mirror, Source, Validators, mirror::lock};
+
+    struct NoSource;
+
+    impl Source for NoSource {
+        fn fetch<'a>(
+            &'a self,
+            url: &'a str,
+            _: &'a Validators,
+            _: &'a Path,
+            _: u64,
+        ) -> BoxFuture<'a, Result<Fetched, Error>> {
+            Box::pin(async move {
+                Err(Error::Status {
+                    url: url.to_owned(),
+                    status: 404,
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn eviction_prunes_access_ticks_of_removed_and_missing_candidates() {
+        let root = tempfile::tempdir().unwrap();
+        let mirror = Mirror::open(
+            root.path().join("feeds"),
+            Arc::new(NoSource),
+            Arc::new(uniwrt_core::SystemClock),
+        )
+        .await
+        .unwrap();
+        let inner = &mirror.inner;
+        let dir = root.path().join("feeds").join("feed");
+        fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join("kept.ipk");
+        fs::write(&kept, b"123456789").unwrap();
+        let missing = dir.join("missing.ipk");
+        inner.touch(&kept);
+        inner.touch(&missing);
+        let candidate = |path: PathBuf, tick: u64| Candidate {
+            path,
+            feed: "feed".to_owned(),
+            size: 9,
+            tick,
+            mtime: None,
+        };
+        // The missing candidate is tried first: its NotFound removal still forgets its access
+        // tick, then the kept file is evicted to satisfy the budget.
+        evict(
+            inner,
+            vec![candidate(missing.clone(), 1), candidate(kept.clone(), 2)],
+            18,
+            0,
+            None,
+        );
+        assert!(!kept.exists());
+        let access = lock(&inner.access);
+        assert!(!access.contains_key(&kept));
+        assert!(!access.contains_key(&missing));
+    }
 }
