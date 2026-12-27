@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -206,7 +206,11 @@ describe("Internet", () => {
     await user.click(await screen.findByRole("button", { name: "Set up" }));
     const dialog = await screen.findByRole("dialog", { name: "Internet connection" });
     // The site's country (US) lists its ISPs before the generic presets.
-    await user.click(within(dialog).getByRole("button", { name: /Lumen/ }));
+    const lumen = within(dialog).getByRole("button", { name: /Lumen/ });
+    expect(lumen.className).toContain("focus-visible:outline-2");
+    expect(lumen.className).toContain("focus-visible:outline-accent");
+    expect(lumen.className).not.toContain("focus-visible:outline-none");
+    await user.click(lumen);
     expect(within(dialog).getByText(/tries native IPv6 first/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Test the connection" }));
     await waitFor(() => expect(calls.some((c) => c.url === "/api/v1/wan/test")).toBe(true));
@@ -457,6 +461,29 @@ describe("the WAN monitor", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("guards Cancel, Escape and a click outside on dirty probe targets", async () => {
+    const user = userEvent.setup();
+    await renderInternet();
+    const card = await screen.findByLabelText("Connection quality");
+    await user.click(await within(card).findByRole("button", { name: "Targets" }));
+    const dialog = await screen.findByRole("dialog", { name: "Probe targets" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await user.click(within(dialog).getByRole("checkbox", { name: "Probe the connection" }));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Probe targets" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog", { name: "Probe targets" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    confirm.mockRestore();
   });
 
   it("lets an admin add a target, checked before it is saved", async () => {

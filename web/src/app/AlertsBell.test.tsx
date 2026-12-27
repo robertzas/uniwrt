@@ -83,6 +83,8 @@ describe("the alerts bell", () => {
     expect(items[0]).toContain("Garden AP");
     expect(items[1]).toContain("CPU 93 %, above 90 %");
     expect(items[2]).toContain("Silenced");
+    const silenced = within(popover).getAllByRole("listitem")[2] as HTMLElement;
+    expect(silenced.className).not.toContain("opacity-60");
     expect(within(popover).getAllByRole("link")[0]).toHaveAttribute(
       "href",
       "/insights/alerts?alert=2",

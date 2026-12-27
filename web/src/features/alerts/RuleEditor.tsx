@@ -10,7 +10,7 @@ import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
 import { confirmDiscard, Dialog } from "../../ui/Dialog";
-import { FormField, SELECT } from "../../ui/FormField";
+import { FormField, focusFirstInvalid, SELECT } from "../../ui/FormField";
 import { Icon } from "../../ui/Icon";
 import { Segmented } from "../../ui/Segmented";
 import { TextField } from "../../ui/TextField";
@@ -53,9 +53,11 @@ export function RuleEditor(props: {
 
   const save = (event: SubmitEvent) => {
     event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
     const checked = checkDraft(draft());
     if ("errors" in checked) {
       setErrors(checked.errors);
+      focusFirstInvalid(form);
       return;
     }
     setErrors({});

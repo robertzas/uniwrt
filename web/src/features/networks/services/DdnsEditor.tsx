@@ -7,7 +7,7 @@ import { saveSite } from "../../../lib/site";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../../ui/Dialog";
 import { FormField, focusFirstInvalid, SELECT } from "../../../ui/FormField";
 import { focusOnMount } from "../../../ui/focus";
 import { RequestError } from "../../../ui/JobOutcome";
@@ -42,7 +42,10 @@ export function DdnsEditor(props: {
   onClose: () => void;
 }) {
   const isNew = untrack(() => props.ddns === undefined);
-  const [draft, setDraft] = createSignal<DdnsDraft>(untrack(() => ddnsDraft(props.ddns)));
+  const initial = untrack(() => ddnsDraft(props.ddns));
+  const [draft, setDraft] = createSignal<DdnsDraft>(initial);
+  const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
+  let form: HTMLFormElement | undefined;
   const [errors, setErrors] = createSignal<DdnsErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();
@@ -87,6 +90,7 @@ export function DdnsEditor(props: {
         setErrors(mapped.errors);
         setOther(mapped.other);
         setFailure(err.message);
+        focusFirstInvalid(form);
       } else {
         setFailure(errorText(err));
       }
@@ -105,10 +109,20 @@ export function DdnsEditor(props: {
     void store(ddns, message, secrets);
   };
 
+  const canClose = () =>
+    confirmDiscard({
+      busy: busy(),
+      dirty: saved() === undefined && dirty(),
+      message: strings.networks.editor.discard,
+    });
+
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && !busy() && props.onClose()}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      confirmClose={canClose}
       title={isNew ? t.titleNew : t.title(props.ddns?.hostname ?? "")}
       size="lg"
     >
@@ -118,18 +132,27 @@ export function DdnsEditor(props: {
           <div class="flex flex-col gap-4 px-5 pb-5">
             <SavedRevision revision={saved() ?? 0} />
             <DialogFooter>
-              <Button onClick={() => props.onClose()}>{t.close}</Button>
+              <Button
+                onClick={() => {
+                  if (canClose()) props.onClose();
+                }}
+              >
+                {t.close}
+              </Button>
             </DialogFooter>
           </div>
         }
       >
         <form
+          ref={(el) => {
+            form = el;
+          }}
           class="flex flex-col gap-5 px-5 pt-1 pb-5"
           onSubmit={(event) => {
             event.preventDefault();
-            const form = event.currentTarget;
+            const element = event.currentTarget;
             save();
-            focusFirstInvalid(form);
+            focusFirstInvalid(element);
           }}
         >
           <div class="grid gap-3 sm:grid-cols-2">
@@ -277,7 +300,13 @@ export function DdnsEditor(props: {
               </Button>
             </Show>
             <span class="flex-1" />
-            <Button variant="ghost" onClick={() => props.onClose()} disabled={busy()}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (canClose()) props.onClose();
+              }}
+              disabled={busy()}
+            >
               {t.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={busy()}>

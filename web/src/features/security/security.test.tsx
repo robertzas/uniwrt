@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -201,6 +201,28 @@ describe("Security", () => {
       source: null,
       reflection: true,
     });
+  });
+
+  it("guards Cancel, Escape and a click outside on a dirty forward draft", async () => {
+    const user = userEvent.setup();
+    await renderSecurity();
+    await user.click(await screen.findByRole("button", { name: "New forward" }));
+    const dialog = await screen.findByRole("dialog", { name: "New port forward" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await user.type(within(dialog).getByLabelText("Name"), "Game");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "New port forward" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog", { name: "New port forward" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    confirm.mockRestore();
   });
 
   it("deletes a forward, sets the DMZ host and removes it", async () => {

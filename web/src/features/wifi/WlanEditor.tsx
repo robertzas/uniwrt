@@ -1,4 +1,4 @@
-import { createSignal, For, Show, untrack } from "solid-js";
+import { createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { NodeScope } from "../../api/gen/NodeScope";
 import type { SiteView } from "../../api/gen/SiteView";
 import type { Wlan } from "../../api/gen/Wlan";
@@ -71,6 +71,8 @@ export function WlanEditor(props: {
   const [current, setCurrent] = createSignal<Wlan>(opened);
   const [draft, setDraft] = createSignal<WlanDraft>(initial);
   const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
+  const errorIds = { bands: createUniqueId(), nodes: createUniqueId() };
+  let form: HTMLFormElement | undefined;
   const [errors, setErrors] = createSignal<DraftErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();
@@ -114,6 +116,7 @@ export function WlanEditor(props: {
         setErrors(mapped.errors);
         setOther(mapped.other);
         setFailure(err.message);
+        focusFirstInvalid(form);
       } else {
         setFailure(errorText(err));
       }
@@ -166,12 +169,14 @@ export function WlanEditor(props: {
         }
       >
         <form
+          ref={(el) => {
+            form = el;
+          }}
           class="flex flex-col gap-6 px-5 pt-1 pb-5"
           onSubmit={(event) => {
             event.preventDefault();
-            const form = event.currentTarget;
             save();
-            focusFirstInvalid(form);
+            focusFirstInvalid(event.currentTarget);
           }}
         >
           <Show when={isNew}>
@@ -256,7 +261,11 @@ export function WlanEditor(props: {
               </Show>
             </div>
           </section>
-          <section class="flex flex-col gap-3" aria-label={t.bands}>
+          <section
+            class="flex flex-col gap-3"
+            aria-label={t.bands}
+            aria-describedby={errors().bands ? errorIds.bands : undefined}
+          >
             <h3 class="font-semibold text-sm">{t.bands}</h3>
             <div class="flex flex-wrap gap-2">
               <For each={BANDS}>
@@ -264,6 +273,8 @@ export function WlanEditor(props: {
                   <button
                     type="button"
                     aria-pressed={draft().bands.includes(band) ? "true" : "false"}
+                    aria-invalid={errors().bands ? "true" : undefined}
+                    aria-describedby={errors().bands ? errorIds.bands : undefined}
                     class={[TOGGLE, toggled(draft().bands.includes(band))]}
                     onClick={() => change({ bands: flip(draft().bands, band) })}
                   >
@@ -273,7 +284,11 @@ export function WlanEditor(props: {
                 )}
               </For>
             </div>
-            <p class={["text-xs", errors().bands ? "text-crit-text" : "text-fg-muted"]}>
+            <p
+              id={errorIds.bands}
+              role={errors().bands ? "alert" : undefined}
+              class={["text-xs", errors().bands ? "text-crit-text" : "text-fg-muted"]}
+            >
               {errors().bands ?? t.bandsHint}
             </p>
             <BandSecurity
@@ -283,7 +298,11 @@ export function WlanEditor(props: {
               onChange={(bandSecurity) => change({ bandSecurity })}
             />
           </section>
-          <section class="flex flex-col gap-3" aria-label={t.devices}>
+          <section
+            class="flex flex-col gap-3"
+            aria-label={t.devices}
+            aria-describedby={errors().nodes ? errorIds.nodes : undefined}
+          >
             <h3 class="font-semibold text-sm">{t.devices}</h3>
             <Segmented
               class="self-start"
@@ -303,12 +322,18 @@ export function WlanEditor(props: {
                       checked={draft().nodes.includes(node.id)}
                       onChange={() => change({ nodes: flip(draft().nodes, node.id) })}
                       label={node.name}
+                      invalid={Boolean(errors().nodes)}
+                      describedby={errors().nodes ? errorIds.nodes : undefined}
                     />
                   )}
                 </For>
               </div>
               <Show when={errors().nodes}>
-                <p class="text-crit-text text-xs">{errors().nodes}</p>
+                {(error) => (
+                  <p id={errorIds.nodes} class="text-crit-text text-xs" role="alert">
+                    {error()}
+                  </p>
+                )}
               </Show>
             </Show>
           </section>

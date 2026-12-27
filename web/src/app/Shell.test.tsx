@@ -41,6 +41,7 @@ describe("Shell", () => {
       await screen.findByRole("button", { name: "Open navigation" }, { timeout: 2000 }),
     );
     const drawer = await screen.findByRole("dialog");
+    expect(drawer).toHaveAttribute("aria-modal", "true");
     await user.click(within(drawer).getByRole("link", { name: "Clients" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -68,6 +69,24 @@ describe("Shell", () => {
     await user.type(input, "clients{Enter}");
     await waitFor(() => expect(history.get()).toBe("/clients"));
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
+  });
+
+  it("focuses the page and announces its title on first render", async () => {
+    stubShellApi();
+    const Router = createAppRouter(memoryHistory("/updates"));
+    const { socket } = openTestSocket();
+    render(() => (
+      <QueryClientProvider client={new QueryClient()}>
+        <SignedInProviders socket={socket}>
+          <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
+        </SignedInProviders>
+      </QueryClientProvider>
+    ));
+    await screen.findByRole("button", { name: "Open navigation" }, { timeout: 2000 });
+    await waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
+    const announcement = document.querySelector('[role="status"].sr-only');
+    expect(announcement).toHaveTextContent("Updates");
   });
 
   it("moves focus to the page after navigating, and offers a skip link", async () => {

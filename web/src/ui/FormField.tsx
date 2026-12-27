@@ -11,7 +11,7 @@ export const SELECT = [
 
 /** A text or number input in the forms' style. */
 export const INPUT = [
-  "h-9 w-full rounded-control border bg-canvas px-2.5 text-fg text-sm outline-none transition-[border-color,box-shadow] placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30 disabled:opacity-60 aria-invalid:border-crit",
+  "h-9 w-full rounded-control border bg-canvas px-2.5 text-fg text-sm focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60 aria-invalid:border-crit",
   CONTROL_BORDER,
 ].join(" ");
 

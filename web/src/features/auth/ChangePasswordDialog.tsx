@@ -4,6 +4,7 @@ import { MIN_PASSWORD_CHARS, newPasswordError } from "../../lib/session";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
+import { focusFirstInvalid } from "../../ui/FormField";
 import { RequestError } from "../../ui/JobOutcome";
 import { TextField } from "../../ui/TextField";
 import { showToast } from "../../ui/Toast";
@@ -28,12 +29,16 @@ export function ChangePasswordDialog(props: { onClose: () => void }) {
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
     if (pending()) return;
+    const form = event.currentTarget as HTMLFormElement;
     setError(undefined);
     const short = newPasswordError(next(), t.tooShort);
     const mismatch = !short && again() !== next() ? t.mismatch : undefined;
     setNextError(short);
     setAgainError(mismatch);
-    if (short || mismatch) return;
+    if (short || mismatch) {
+      focusFirstInvalid(form);
+      return;
+    }
     setPending(true);
     try {
       await api.auth.password({ current: current(), new: next() });

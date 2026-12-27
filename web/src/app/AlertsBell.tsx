@@ -154,7 +154,6 @@ function BellRow(props: {
 }) {
   const [busy, setBusy] = createSignal(false);
   const a = () => props.alert;
-  const dim = () => a().acknowledged !== null || a().silenced;
   const acknowledge = () => {
     setBusy(true);
     api.alerts
@@ -169,12 +168,7 @@ function BellRow(props: {
       .finally(() => setBusy(false));
   };
   return (
-    <li
-      class={[
-        "group flex items-start gap-1 rounded-control hover:bg-raised",
-        { "opacity-60": dim() },
-      ]}
-    >
+    <li class="group flex items-start gap-1 rounded-control hover:bg-raised">
       <a
         href={`/insights/alerts?alert=${a().id}`}
         onClick={() => props.onOpen()}

@@ -165,6 +165,10 @@ describe("the alerts page", () => {
     const list = await screen.findByRole("region", { name: "Active alerts" });
     await within(list).findByText("2 firing");
     expect(within(list).getByText(/1 needs attention/)).toBeVisible();
+    // Acknowledged and silenced alerts keep their text at full contrast.
+    const silenced = document.getElementById("alert-2") as HTMLElement;
+    expect(silenced).toHaveTextContent("Silenced");
+    expect(silenced.querySelector(".opacity-60, .opacity-70")).toBeNull();
     // The bell's alert is open: its details and actions show.
     expect(within(list).getByRole("link", { name: "Open device" })).toHaveAttribute(
       "href",
@@ -221,12 +225,19 @@ describe("the alerts page", () => {
       name: "Device CPU busy",
     });
     expect(await within(builtIn).findByText("Modified")).toBeVisible();
+    const disabledRule = document.getElementById("rule-6") as HTMLElement;
+    expect(within(disabledRule).getByText("Off")).toBeVisible();
+    expect(disabledRule.querySelector(".opacity-60")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "New rule" }));
     const dialog = await screen.findByRole("dialog", { name: "New alert rule" });
     await user.click(within(dialog).getByRole("button", { name: "Save rule" }));
     expect(within(dialog).getByText("Give the rule a name (at most 80 characters).")).toBeVisible();
-    await user.type(within(dialog).getByLabelText("Name"), "Radios busy");
+    const name = within(dialog).getByLabelText("Name");
+    await waitFor(() => expect(name).toHaveFocus());
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    expect(name).toHaveAccessibleDescription("Give the rule a name (at most 80 characters).");
+    await user.type(name, "Radios busy");
     await user.selectOptions(within(dialog).getByLabelText("Watch"), "radio");
     await user.clear(within(dialog).getByLabelText("Threshold"));
     await user.type(within(dialog).getByLabelText("Threshold"), "70");

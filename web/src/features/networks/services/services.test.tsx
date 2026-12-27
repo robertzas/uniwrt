@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -148,7 +148,9 @@ describe("Network services", () => {
     expect(within(upstream).getByText("dns.google · 8.8.8.8")).toBeInTheDocument();
     expect(within(upstream).getByText("Stubby (DoT) running on the gateway")).toBeInTheDocument();
     expect(within(upstream).getByText("Encrypted only")).toBeInTheDocument();
-    expect(within(upstream).getByText("Not asked: encrypted only")).toBeInTheDocument();
+    const leftOut = within(upstream).getByText("Not asked: encrypted only").closest("li");
+    expect(leftOut).not.toBeNull();
+    expect(leftOut?.className).not.toContain("opacity-60");
     expect(within(upstream).queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
 
     const ddns = screen.getByRole("region", { name: "Dynamic DNS" });
@@ -295,6 +297,67 @@ describe("Network services", () => {
     expect(put().secrets).toEqual({ "services/ddns/home/secret": "cf-token" });
     expect(put().config.services.ddns).toEqual([{ ...CF, ipv6: true, secret: null }]);
     expect(await within(dialog).findByText(/Saved as revision 3/)).toBeInTheDocument();
+  });
+
+  it("guards Cancel, Escape and a click outside on a dirty DDNS draft", async () => {
+    const user = userEvent.setup();
+    await renderNetworks();
+    const card = await screen.findByRole("region", { name: "Dynamic DNS" });
+    await user.click(within(card).getByRole("button", { name: "Add a name" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a DDNS name" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await user.type(within(dialog).getByLabelText("Hostname"), "draft.example.com");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Add a DDNS name" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog", { name: "Add a DDNS name" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    confirm.mockRestore();
+  });
+
+  it("blocks closing a DDNS editor while its save is in flight", async () => {
+    const user = userEvent.setup();
+    await renderNetworks();
+    const card = await screen.findByRole("region", { name: "Dynamic DNS" });
+    await user.click(within(card).getByRole("button", { name: "Add a name" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a DDNS name" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await user.type(within(dialog).getByLabelText("Hostname"), "home.example.com");
+    await user.type(within(dialog).getByLabelText("Zone"), "example.com");
+    await user.type(within(dialog).getByLabelText("API token"), "cf-token");
+    let release: (() => void) | undefined;
+    const base = vi.mocked(fetch).getMockImplementation();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "/api/v1/site" && init?.method === "PUT") {
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          return Response.json(siteView(3, config));
+        }
+        return base ? base(url, init) : new Response(null, { status: 404 });
+      }),
+    );
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled(),
+    );
+    await waitFor(() => expect(release).toBeDefined());
+    await user.keyboard("{Escape}");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Add a DDNS name" })).toBeInTheDocument();
+    release?.();
+    expect(await within(dialog).findByText(/Saved as revision 3/)).toBeInTheDocument();
+    confirm.mockRestore();
   });
 
   it("deletes a name", async () => {

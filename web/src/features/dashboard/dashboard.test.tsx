@@ -390,6 +390,7 @@ describe("the dashboard", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveTextContent(/Device CPU busy.*CPU 93 %, above 90 %.*Firing/);
     expect(rows[1]).toHaveTextContent("Acknowledged");
+    expect(rows[1]?.querySelector(".opacity-60")).toBeNull();
     expect(within(firing).getByRole("link", { name: "2 alerts" })).toHaveAttribute(
       "href",
       "/insights/alerts",

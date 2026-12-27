@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -559,6 +559,31 @@ describe("Updates", () => {
       { kind: "github", repo: "owner/ap-builds" },
     ]);
     expect(calls.filter(([key]) => key === "GET /api/v1/firmware").length).toBeGreaterThan(1);
+  });
+
+  it("guards Cancel, Escape and a click outside on a dirty source draft", async () => {
+    const user = userEvent.setup();
+    stubApi({ "GET /api/v1/firmware": () => catalog });
+    renderUpdates();
+    await user.click(
+      await screen.findByRole("button", { name: "Change: Office" }, { timeout: 2000 }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Image source of Office" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await user.click(within(dialog).getByRole("radio", { name: /Another GitHub repo/ }));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Image source of Office" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog", { name: "Image source of Office" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    confirm.mockRestore();
   });
 
   it("saves the site's repo with a token, then removes the token", async () => {

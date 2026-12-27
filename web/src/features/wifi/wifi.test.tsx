@@ -241,7 +241,12 @@ describe("Wi-Fi", () => {
     // 6 GHz needs WPA3: the form says so before the server does.
     await user.click(within(editor).getByRole("button", { name: "6 GHz" }));
     await user.click(within(editor).getByRole("button", { name: "Save" }));
-    expect(await within(editor).findByText(/6 GHz requires WPA3 or OWE/)).toBeInTheDocument();
+    const sixGhz = await within(editor).findByText(/6 GHz requires WPA3 or OWE/);
+    expect(sixGhz).toHaveAttribute("role", "alert");
+    const band24 = within(editor).getByRole("button", { name: "2.4 GHz" });
+    await waitFor(() => expect(band24).toHaveFocus());
+    expect(band24).toHaveAttribute("aria-invalid", "true");
+    expect(band24).toHaveAttribute("aria-describedby", sixGhz.id);
     await user.selectOptions(within(editor).getByLabelText("Security mode"), "wpa3");
     await user.click(within(editor).getByRole("button", { name: "All but these" }));
     await user.click(within(editor).getByLabelText("attic"));
@@ -400,6 +405,35 @@ describe("Wi-Fi", () => {
     });
   });
 
+  it("focuses and associates WLAN band and device group errors", async () => {
+    const user = userEvent.setup();
+    await renderWifi();
+    await user.click(await screen.findByRole("button", { name: "New WLAN" }));
+    const editor = await screen.findByRole("dialog", { name: "New WLAN" });
+    await user.click(within(editor).getByRole("button", { name: "Guest" }));
+    await user.type(within(editor).getByLabelText("Name (SSID)"), "Visitors");
+    await user.click(within(editor).getByRole("button", { name: "2.4 GHz" }));
+    await user.click(within(editor).getByRole("button", { name: "5 GHz" }));
+    await user.click(within(editor).getByRole("button", { name: "Save" }));
+    const bandsError = await within(editor).findByText("Pick one band at least.");
+    expect(bandsError).toHaveAttribute("role", "alert");
+    const band = within(editor).getByRole("button", { name: "2.4 GHz" });
+    await waitFor(() => expect(band).toHaveFocus());
+    expect(band).toHaveAttribute("aria-invalid", "true");
+    expect(band).toHaveAttribute("aria-describedby", bandsError.id);
+
+    await user.click(band);
+    await user.click(within(editor).getByRole("button", { name: "5 GHz" }));
+    await user.click(within(editor).getByRole("button", { name: "Only these" }));
+    await user.click(within(editor).getByRole("button", { name: "Save" }));
+    const nodesError = await within(editor).findByText("Pick one device at least.");
+    expect(nodesError).toHaveAttribute("role", "alert");
+    const node = within(editor).getByRole("checkbox", { name: "gw" });
+    await waitFor(() => expect(node).toHaveFocus());
+    expect(node).toHaveAttribute("aria-invalid", "true");
+    expect(node).toHaveAttribute("aria-describedby", expect.stringContaining(nodesError.id));
+  });
+
   it("shows the server's refusal on its field, and deletes a WLAN", async () => {
     const user = userEvent.setup();
     await renderWifi();
@@ -409,6 +443,10 @@ describe("Wi-Fi", () => {
     refusal = { path: "wlans/home/network", message: "There is no network lan" };
     await user.click(within(editor).getByRole("button", { name: "Save" }));
     expect(await within(editor).findByText("There is no network lan")).toBeInTheDocument();
+    const network = within(editor).getByLabelText("Network");
+    await waitFor(() => expect(network).toHaveFocus());
+    expect(network).toHaveAttribute("aria-invalid", "true");
+    expect(network).toHaveAccessibleDescription("There is no network lan");
     await user.click(within(editor).getByRole("button", { name: "Delete" }));
     const confirm = within(editor)
       .getByText(/Delete uniwrt-demo\?/)

@@ -1,7 +1,7 @@
 import * as KDialog from "@kobalte/core/dialog";
 import type { JSX } from "@solidjs/web";
 import { X } from "lucide";
-import { createEffect, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import * as strings from "../lib/strings";
 import { Icon } from "./Icon";
 
@@ -43,6 +43,26 @@ export function confirmDiscard(options: {
 const overlay =
   "fixed inset-0 z-40 bg-canvas/70 backdrop-blur-sm data-expanded:animate-fade-in data-closed:animate-fade-out";
 
+let dialogSeq = 0;
+const [openDialogs, setOpenDialogs] = createSignal<number[]>([]);
+
+/**
+ * Tracks which modal dialog is on top of the stack, so only the topmost one claims
+ * `aria-modal="true"` while a nested dialog covers the one below it.
+ */
+function useTopModal(isOpen: () => boolean) {
+  const id = ++dialogSeq;
+  createEffect(isOpen, (open) => {
+    if (open) {
+      setOpenDialogs((stack) => (stack.includes(id) ? stack : [...stack, id]));
+    } else {
+      setOpenDialogs((stack) => stack.filter((other) => other !== id));
+    }
+  });
+  onCleanup(() => setOpenDialogs((stack) => stack.filter((other) => other !== id)));
+  return () => openDialogs().at(-1) === id;
+}
+
 /**
  * A modal dialog: focus is trapped inside, and Escape or a click outside closes it. Below `md` it
  * is a sheet from the bottom edge (D-148). A body taller than the screen scrolls inside the dialog
@@ -50,6 +70,7 @@ const overlay =
  * stays on top, and a `DialogFooter` keeps the actions at the bottom, in reach of a thumb.
  */
 export function Dialog(props: DialogProps) {
+  const top = useTopModal(() => props.open);
   const focus = createFocusReturn(
     () => props.returnFocus !== false,
     () => props.open,
@@ -64,6 +85,7 @@ export function Dialog(props: DialogProps) {
         <KDialog.Overlay class={overlay} />
         <div class="fixed inset-0 z-50 flex items-start justify-center overflow-hidden px-4 pt-[12vh] pb-[6vh] max-md:items-end max-md:px-0 max-md:pt-3 max-md:pb-0">
           <KDialog.Content
+            aria-modal={top() ? "true" : undefined}
             onOpenAutoFocus={(event) => focus.open(event, props.initialFocus)}
             onCloseAutoFocus={focus.close}
             class={[
@@ -89,6 +111,7 @@ export interface DrawerProps extends DialogProps {
 
 /** A modal panel that slides in from a side of the screen. */
 export function Drawer(props: DrawerProps) {
+  const top = useTopModal(() => props.open);
   const left = () => props.side === "left";
   const focus = createFocusReturn(
     () => props.returnFocus !== false,
@@ -103,6 +126,7 @@ export function Drawer(props: DrawerProps) {
       <KDialog.Portal>
         <KDialog.Overlay class={overlay} />
         <KDialog.Content
+          aria-modal={top() ? "true" : undefined}
           onOpenAutoFocus={(event) => focus.open(event, props.initialFocus)}
           onCloseAutoFocus={focus.close}
           class={[
@@ -161,7 +185,17 @@ function createFocusReturn(
       // to what was focused before the dialog opened, undoing a route change's focus or
       // returning focus when the dialog asked not to.
       event.preventDefault();
-      if (shouldReturn() && opener?.isConnected) opener.focus({ preventScroll: true });
+      // A command run from a dialog (a route change, the help panel) may have moved focus to the
+      // page already: restore the opener only when focus is still on the dialog or on the body.
+      const active = document.activeElement;
+      const content = event.currentTarget instanceof Element ? event.currentTarget : null;
+      const movedElsewhere =
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        !(content?.contains(active) ?? false);
+      if (shouldReturn() && !movedElsewhere && opener?.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
       opener = undefined;
     },
   };

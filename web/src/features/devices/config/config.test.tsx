@@ -351,7 +351,7 @@ describe("Device › Config", () => {
     const item = await screen.findByRole("region", { name: "Drift of system" });
     expect(item).toHaveTextContent("Drifted");
     expect(item).toHaveTextContent("after revision 2 confirmed it");
-    expect(within(item).getByRole("button", { name: "The system package" })).toBeVisible();
+    expect(within(item).getByRole("button", { name: /\/etc\/config\/system/ })).toBeVisible();
     expect(item).toHaveTextContent("log_size");
     expect(screen.getByText(/^dhcp, muted by ada/)).toBeVisible();
     expect(screen.getByRole("button", { name: /^Drift: 1 package changed/ })).toBeVisible();

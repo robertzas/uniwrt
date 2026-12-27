@@ -3,13 +3,15 @@ import { api, errorText } from "../../../lib/api";
 import { saveFile } from "../../../lib/download";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
-import { Dialog, DialogFooter } from "../../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../../ui/Dialog";
+import { focusFirstInvalid } from "../../../ui/FormField";
 import { JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
 import { RadioCards } from "../../../ui/RadioCards";
 import { TextField } from "../../../ui/TextField";
 import { MIN_PASSPHRASE } from "../backups/PassphraseCard";
 
 const t = strings.settings.revisions.export;
+const DISCARD = "Discard your unsaved changes?";
 
 type Kind = "plain" | "secret";
 
@@ -30,9 +32,17 @@ export function ExportDialog(props: {
   const [sending, setSending] = createSignal(false);
   const [error, setError] = createSignal<string>();
   const [saved, setSaved] = createSignal<string>();
+  let form: HTMLFormElement | undefined;
   // Counted as the server counts: characters, not UTF-16 units.
   const short = () => [...passphrase()].length < MIN_PASSPHRASE;
   const secret = () => props.admin && kind() === "secret";
+  const dirty = () => kind() !== "plain" || passphrase() !== "" || confirm() !== "";
+  const canClose = () =>
+    confirmDiscard({
+      busy: sending(),
+      dirty: saved() === undefined && dirty(),
+      message: DISCARD,
+    });
 
   const close = (open: boolean) => {
     if (!open) {
@@ -50,7 +60,10 @@ export function ExportDialog(props: {
     event.preventDefault();
     if (secret()) {
       setTouched(true);
-      if (short() || confirm() !== passphrase()) return;
+      if (short() || confirm() !== passphrase()) {
+        focusFirstInvalid(form);
+        return;
+      }
     }
     setSending(true);
     setError(undefined);
@@ -71,8 +84,20 @@ export function ExportDialog(props: {
   };
 
   return (
-    <Dialog open={props.open} onOpenChange={close} title={t.title} description={t.body}>
-      <form class="flex flex-col gap-4 px-5 pt-2 pb-5" onSubmit={submit}>
+    <Dialog
+      open={props.open}
+      onOpenChange={close}
+      confirmClose={canClose}
+      title={t.title}
+      description={t.body}
+    >
+      <form
+        ref={(el) => {
+          form = el;
+        }}
+        class="flex flex-col gap-4 px-5 pt-2 pb-5"
+        onSubmit={submit}
+      >
         <Show when={props.admin}>
           <RadioCards
             label={t.kind}
@@ -119,7 +144,13 @@ export function ExportDialog(props: {
         <RequestError text={error()} />
         <Show when={saved()}>{(name) => <JobSuccessNote text={t.done(name())} />}</Show>
         <DialogFooter>
-          <Button variant="ghost" onClick={() => close(false)}>
+          <Button
+            variant="ghost"
+            disabled={sending()}
+            onClick={() => {
+              if (canClose()) close(false);
+            }}
+          >
             {saved() ? strings.common.close : t.cancel}
           </Button>
           <Button type="submit" variant="primary" disabled={sending()}>

@@ -126,6 +126,9 @@ describe("Settings › Notifications", () => {
       filter: phone.filter,
       secrets: {},
     });
+    const phoneRow = within(list).getAllByRole("listitem")[0] as HTMLElement;
+    expect(await within(phoneRow).findByText("Off")).toBeVisible();
+    expect(phoneRow.querySelector(".opacity-60")).toBeNull();
     await user.click(within(list).getByRole("button", { name: "Remove: Discord #net" }));
     const dialog = await screen.findByRole("dialog", { name: "Remove Discord #net?" });
     await user.click(within(dialog).getByRole("button", { name: "Remove" }));

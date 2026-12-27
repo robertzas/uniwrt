@@ -100,13 +100,22 @@ describe("Settings › Import", () => {
     expect(gateway).toHaveTextContent("93% in the model");
     expect(gateway).toHaveTextContent("2 mapped · 1 kept raw");
     expect(gateway).not.toHaveTextContent("batwired");
-    await user.click(within(gateway).getByRole("button", { name: "Gateway's sections" }));
+    const sections = within(gateway).getByRole("button", { name: /Sections.*2 mapped/ });
+    expect(sections).toHaveAccessibleName(/Sections 2 mapped · 1 kept raw/);
+    expect(sections).toHaveAttribute("aria-expanded", "false");
+    await user.click(sections);
+    expect(sections).toHaveAttribute("aria-expanded", "true");
     expect(gateway).toHaveTextContent("config interface 'batwired'Kept raw");
     expect(gateway).toHaveTextContent("config zone @zone → 'lan'Mapped· keeps log, mtu_fix");
     expect(gateway).toHaveTextContent("What the first apply would still change");
-    expect(gateway).toHaveTextContent("/etc/config/dhcp1 changed");
+    expect(gateway).toHaveTextContent("/etc/config/dhcp 1 changed");
     expect(gateway).not.toHaveTextContent("force");
-    await user.click(within(gateway).getByRole("button", { name: "The dhcp package" }));
+    const dhcp = within(gateway).getByRole("button", { name: /\/etc\/config\/dhcp/ });
+    expect(dhcp).toHaveAccessibleName(/\/etc\/config\/dhcp/);
+    expect(dhcp).toHaveAccessibleName(/1 changed/);
+    expect(dhcp).toHaveAttribute("aria-expanded", "false");
+    await user.click(dhcp);
+    expect(dhcp).toHaveAttribute("aria-expanded", "true");
     expect(gateway).toHaveTextContent("option force '1'");
 
     // Its warnings, once per message with their count.

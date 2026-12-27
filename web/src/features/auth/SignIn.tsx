@@ -1,7 +1,15 @@
 import type { JSX } from "@solidjs/web";
 import { Dynamic } from "@solidjs/web";
 import { Info, LockKeyhole } from "lucide";
-import { type Component, createSignal, Match, onSettled, Show, Switch } from "solid-js";
+import {
+  type Component,
+  createEffect,
+  createSignal,
+  Match,
+  onSettled,
+  Show,
+  Switch,
+} from "solid-js";
 import type { AuthState } from "../../api/gen/AuthState";
 import type { UserInfo } from "../../api/gen/UserInfo";
 import { ApiError, api } from "../../lib/api";
@@ -28,6 +36,15 @@ export interface SignInProps {
  * and the login form otherwise (security.md, D-040).
  */
 export function SignIn(props: SignInProps) {
+  const title = () =>
+    props.state.setup === "open"
+      ? strings.auth.setup.title
+      : props.state.setup === "closed"
+        ? strings.auth.closed.title
+        : strings.auth.signIn.title;
+  createEffect(title, (value) => {
+    document.title = `${value} · ${strings.appName}`;
+  });
   // Loaded once the form shows, out of the initial JS (D-149).
   const [TrustCa, setTrustCa] = createSignal<Component>();
   onSettled(() => {

@@ -1,11 +1,12 @@
-import { render, screen, waitFor } from "@solidjs/testing-library";
+import { toaster } from "@kobalte/core/toast";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import userEvent from "@testing-library/user-event";
 import { Plus } from "lucide";
 import { createSignal } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Badge } from "./Badge";
 import { Button } from "./Button";
-import { Dialog, DialogFooter } from "./Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "./Dialog";
 import { Segmented } from "./Segmented";
 import { Sparkline } from "./Sparkline";
 import { Stat } from "./Stat";
@@ -140,6 +141,83 @@ describe("Dialog", () => {
     expect(target).toHaveFocus();
   });
 
+  it("keeps focus where it moved when closing, without returnFocus false", async () => {
+    const user = userEvent.setup();
+    const [open, setOpen] = createSignal(false);
+    let target: HTMLButtonElement | undefined;
+    render(() => (
+      <>
+        <Button onClick={() => setOpen(true)}>Open</Button>
+        <button
+          type="button"
+          ref={(el) => {
+            target = el;
+          }}
+        >
+          Target
+        </button>
+        <Dialog
+          open={open()}
+          onOpenChange={(next) => {
+            setOpen(next);
+            if (!next) target?.focus();
+          }}
+          title="Rename"
+        >
+          <p>Draft</p>
+        </Dialog>
+      </>
+    ));
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    const dialog = await screen.findByRole("dialog", { name: "Rename" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    while (frames.length > 0) frames.shift()?.(performance.now());
+    expect(target).toHaveFocus();
+    vi.unstubAllGlobals();
+  });
+
+  it("marks a dialog modal, and only the topmost of nested dialogs", async () => {
+    const user = userEvent.setup();
+    const [outer, setOuter] = createSignal(false);
+    const [inner, setInner] = createSignal(false);
+    render(() => (
+      <>
+        <Button onClick={() => setOuter(true)}>Open outer</Button>
+        <Dialog open={outer()} onOpenChange={setOuter} title="Outer">
+          <Button onClick={() => setInner(true)}>Open inner</Button>
+        </Dialog>
+        <Dialog open={inner()} onOpenChange={setInner} title="Inner">
+          <p>Inside</p>
+        </Dialog>
+      </>
+    ));
+    await user.click(screen.getByRole("button", { name: "Open outer" }));
+    const outerDialog = await screen.findByRole("dialog", { name: "Outer" });
+    await waitFor(() => expect(outerDialog).toHaveAttribute("aria-modal", "true"));
+    await waitFor(() =>
+      expect(outerDialog).toContainElement(document.activeElement as HTMLElement),
+    );
+    await user.click(screen.getByRole("button", { name: "Open inner" }));
+    const innerDialog = await screen.findByRole("dialog", { name: "Inner" });
+    await waitFor(() => expect(innerDialog).toHaveAttribute("aria-modal", "true"));
+    expect(outerDialog).not.toHaveAttribute("aria-modal");
+    await waitFor(() =>
+      expect(innerDialog).toContainElement(document.activeElement as HTMLElement),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Inner" })).not.toBeInTheDocument(),
+    );
+    await waitFor(() => expect(outerDialog).toHaveAttribute("aria-modal", "true"));
+  });
+
   it("is a sheet below md, with its description and a footer that stays in reach", async () => {
     render(() => (
       <Dialog open onOpenChange={() => {}} title="Rename" description="Shown on every page.">
@@ -182,9 +260,25 @@ describe("Dialog", () => {
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
 
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
     spy.mockReturnValue(true);
     await user.keyboard("{Escape}");
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    spy.mockRestore();
+  });
+
+  it("confirmDiscard blocks while busy and asks only when dirty", () => {
+    const spy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    expect(confirmDiscard({ busy: true, dirty: true, message: "Discard?" })).toBe(false);
+    expect(spy).not.toHaveBeenCalled();
+    expect(confirmDiscard({ dirty: false, message: "Discard?" })).toBe(true);
+    expect(spy).not.toHaveBeenCalled();
+    expect(confirmDiscard({ dirty: true, message: "Discard?" })).toBe(false);
+    expect(spy).toHaveBeenCalledWith("Discard?");
     spy.mockRestore();
   });
 });
@@ -236,11 +330,38 @@ describe("Tabs", () => {
 });
 
 describe("Toast", () => {
+  afterEach(() => {
+    toaster.clear();
+    vi.useRealTimers();
+  });
+
   it("announces a toast in the notifications region", async () => {
     render(() => <Toaster />);
     showToast({ title: "Adopted ap-upstairs", description: "Watching it live.", tone: "ok" });
     expect(await screen.findByText("Adopted ap-upstairs")).toBeInTheDocument();
     expect(screen.getByText("Watching it live.")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: /Notifications/ })).toBeInTheDocument();
+  });
+
+  it("makes errors assertive and longer-lived than informational toasts", async () => {
+    render(() => <Toaster />);
+    showToast({ title: "Saved", tone: "ok" });
+    showToast({ title: "Disk full", tone: "crit" });
+    const info = (await screen.findByText("Saved")).closest("li") as HTMLElement;
+    const error = (await screen.findByText("Disk full")).closest("li") as HTMLElement;
+    expect(info).toHaveAttribute("aria-live", "polite");
+    expect(error).toHaveAttribute("aria-live", "assertive");
+  });
+
+  it("keeps a critical toast past the informational lifetime", async () => {
+    vi.useFakeTimers();
+    render(() => <Toaster />);
+    showToast({ title: "Saved notice", tone: "ok" });
+    showToast({ title: "Apply failed", tone: "crit" });
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(screen.queryByText("Saved notice")).not.toBeInTheDocument();
+    expect(screen.getByText("Apply failed")).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(screen.queryByText("Apply failed")).not.toBeInTheDocument();
   });
 });

@@ -4,7 +4,7 @@ import type { LengthUnit } from "../../api/gen/LengthUnit";
 import { api, errorText } from "../../lib/api";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
 import { FormField, focusFirstInvalid, INPUT, SELECT } from "../../ui/FormField";
 import { focusOnMount } from "../../ui/focus";
 import { RequestError } from "../../ui/JobOutcome";
@@ -15,6 +15,7 @@ import { fromMeters, toMeters } from "./units";
 import { normalizePlan, PlanError } from "./upload";
 
 const t = strings.floors.dialog;
+const DISCARD = "Discard your unsaved changes?";
 
 type Errors = Partial<Record<"name" | "level" | "height" | "plan", string>>;
 
@@ -39,6 +40,20 @@ export function FloorDialog(props: {
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const [confirming, setConfirming] = createSignal(false);
+  let initial = {
+    name: "",
+    level: "0",
+    height: "3",
+    unit: "m" as LengthUnit,
+    plan: undefined as File | undefined,
+  };
+  const dirty = () =>
+    name() !== initial.name ||
+    level() !== initial.level ||
+    height() !== initial.height ||
+    unit() !== initial.unit ||
+    plan() !== initial.plan;
+  const canClose = () => confirmDiscard({ busy: busy(), dirty: dirty(), message: DISCARD });
 
   // Each opening starts from the floor edited, or a new floor above the highest.
   createEffect(
@@ -46,10 +61,20 @@ export function FloorDialog(props: {
     (floor) => {
       if (floor === undefined) return;
       const shown = floor?.scale?.unit ?? "m";
-      setName(floor?.name ?? "");
-      setLevel(String(floor?.level ?? untrack(() => nextLevel(props.floors))));
+      const nextName = floor?.name ?? "";
+      const levelText = String(floor?.level ?? untrack(() => nextLevel(props.floors)));
+      const nextHeight = String(Math.round(fromMeters(floor?.height_m ?? 3, shown) * 10) / 10);
+      initial = {
+        name: nextName,
+        level: levelText,
+        height: nextHeight,
+        unit: shown,
+        plan: undefined,
+      };
+      setName(nextName);
+      setLevel(levelText);
       setUnit(shown);
-      setHeight(String(Math.round(fromMeters(floor?.height_m ?? 3, shown) * 10) / 10));
+      setHeight(nextHeight);
       setPlan(undefined);
       setErrors({});
       setFailure(undefined);
@@ -131,6 +156,7 @@ export function FloorDialog(props: {
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
+      confirmClose={canClose}
       title={props.floor ? t.editTitle : t.addTitle}
       description={props.floor ? t.editDescription : t.addDescription}
     >
@@ -229,7 +255,14 @@ export function FloorDialog(props: {
               </Button>
             </Show>
           </Show>
-          <Button type="button" variant="ghost" onClick={() => props.onOpenChange(false)}>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={busy()}
+            onClick={() => {
+              if (canClose()) props.onOpenChange(false);
+            }}
+          >
             {t.cancel}
           </Button>
           <Button type="submit" variant="primary" disabled={busy()}>
