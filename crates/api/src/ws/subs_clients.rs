@@ -23,17 +23,28 @@ use crate::{Api, clients};
 /// The `clients` topic's changes since the last flush.
 #[derive(Default)]
 pub(super) struct ClientsPending {
+    /// The views the client has (the snapshot, then each accepted change), to ignore stale ones.
+    known: BTreeMap<MacAddr, Arc<Client>>,
     changed: BTreeMap<MacAddr, Arc<Client>>,
     removed: BTreeSet<MacAddr>,
 }
 
 impl ClientsPending {
     pub(super) fn subscribe(api: &Api, topic: String) -> (Self, ServerMessage) {
-        let snapshot = ServerMessage::ClientsSnapshot {
-            topic,
-            clients: api.fleet().clients(),
-        };
-        (Self::default(), snapshot)
+        let clients = api.fleet().clients();
+        let known = clients
+            .iter()
+            .map(|client| (client.mac, Arc::clone(client)))
+            .collect();
+        let snapshot = ServerMessage::ClientsSnapshot { topic, clients };
+        (
+            Self {
+                known,
+                changed: BTreeMap::new(),
+                removed: BTreeSet::new(),
+            },
+            snapshot,
+        )
     }
 
     pub(super) fn apply(&mut self, event: &Event) {
@@ -41,10 +52,19 @@ impl ClientsPending {
             return;
         };
         for client in &changes.clients {
+            if self
+                .known
+                .get(&client.mac)
+                .is_some_and(|known| client.last_seen < known.last_seen)
+            {
+                continue;
+            }
+            self.known.insert(client.mac, Arc::clone(client));
             self.removed.remove(&client.mac);
             self.changed.insert(client.mac, Arc::clone(client));
         }
         for mac in &changes.removed {
+            self.known.remove(mac);
             self.changed.remove(mac);
             self.removed.insert(*mac);
         }
@@ -65,18 +85,20 @@ impl ClientsPending {
 pub(super) struct ClientSummariesPending {
     /// The summaries the client has, so unchanged projections are not sent again.
     sent: BTreeMap<MacAddr, ClientSummary>,
+    /// Each client's latest `last_seen`, to ignore stale views.
+    last_seen: BTreeMap<MacAddr, Timestamp>,
     changed: BTreeMap<MacAddr, ClientSummary>,
     removed: BTreeSet<MacAddr>,
 }
 
 impl ClientSummariesPending {
     pub(super) fn subscribe(api: &Api, topic: String) -> (Self, ServerMessage) {
-        let clients: Vec<ClientSummary> = api
-            .fleet()
-            .clients()
+        let views = api.fleet().clients();
+        let last_seen = views
             .iter()
-            .map(|client| summarize(client))
+            .map(|client| (client.mac, client.last_seen))
             .collect();
+        let clients: Vec<ClientSummary> = views.iter().map(|client| summarize(client)).collect();
         let sent = clients
             .iter()
             .map(|summary| (summary.mac, summary.clone()))
@@ -85,6 +107,7 @@ impl ClientSummariesPending {
         (
             Self {
                 sent,
+                last_seen,
                 changed: BTreeMap::new(),
                 removed: BTreeSet::new(),
             },
@@ -97,6 +120,14 @@ impl ClientSummariesPending {
             return;
         };
         for client in &changes.clients {
+            if self
+                .last_seen
+                .get(&client.mac)
+                .is_some_and(|seen| client.last_seen < *seen)
+            {
+                continue;
+            }
+            self.last_seen.insert(client.mac, client.last_seen);
             let summary = summarize(client);
             if self.sent.get(&summary.mac) != Some(&summary) {
                 self.removed.remove(&summary.mac);
@@ -105,6 +136,7 @@ impl ClientSummariesPending {
             }
         }
         for mac in &changes.removed {
+            self.last_seen.remove(mac);
             self.sent.remove(mac);
             self.changed.remove(mac);
             self.removed.insert(*mac);
@@ -145,6 +177,8 @@ fn summarize(client: &Client) -> ClientSummary {
 /// The `client:<mac>` topic's changes since the last flush.
 pub(super) struct ClientPending {
     mac: MacAddr,
+    /// The newest view the client has, to ignore stale changes.
+    seen: Option<Arc<Client>>,
     client: Option<Arc<Client>>,
     samples: VecDeque<ClientSample>,
     /// By start.
@@ -172,6 +206,7 @@ impl ClientPending {
             .ok_or_else(|| BadTopic(format!("There is no client {mac}")))?;
         let pending = Self {
             mac,
+            seen: Some(Arc::clone(&detail.client)),
             client: None,
             samples: VecDeque::new(),
             sessions: BTreeMap::new(),
@@ -190,7 +225,15 @@ impl ClientPending {
             return;
         };
         let mac = self.mac;
-        if let Some(view) = changes.clients.iter().find(|view| view.mac == mac) {
+        if let Some(view) = changes.clients.iter().find(|view| view.mac == mac)
+            && self
+                .seen
+                .as_ref()
+                .is_none_or(|seen| view.last_seen >= seen.last_seen)
+        {
+            self.seen = Some(Arc::clone(view));
+            // A re-added client is present again, not removed.
+            self.removed = false;
             if self.focus.as_ref().map(|(node, _)| *node) != node_of(view) {
                 self.focus = focus(api, view);
             }

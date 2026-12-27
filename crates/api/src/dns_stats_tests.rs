@@ -187,4 +187,16 @@ async fn pages_filter_and_follow() {
         let (status, body) = get(&demo, &page(bad)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
     }
+    // Inputs are bounded: a DNS name, a client text and a cursor.
+    let too_long = [
+        format!("domain={}", "d".repeat(254)),
+        format!("client={}", "c".repeat(65)),
+        format!("before=1:{}", "9".repeat(64)),
+    ];
+    for query in &too_long {
+        let (status, body) = get(&demo, &page(query)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+    }
+    let (status, _) = get(&demo, &page(&format!("domain={}", "d".repeat(253)))).await;
+    assert_eq!(status, StatusCode::OK);
 }

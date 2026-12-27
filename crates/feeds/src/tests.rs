@@ -7,7 +7,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -32,6 +32,10 @@ struct Upstream {
     files: Mutex<HashMap<String, (Vec<u8>, String)>>,
     down: AtomicBool,
     asked: Mutex<Vec<String>>,
+    /// Delay each fetch by this many milliseconds, for concurrency tests.
+    delay: AtomicU64,
+    active: AtomicUsize,
+    max_active: AtomicUsize,
 }
 
 impl Upstream {
@@ -90,6 +94,13 @@ impl Source for Upstream {
     ) -> BoxFuture<'a, Result<Fetched, Error>> {
         Box::pin(async move {
             self.asked.lock().unwrap().push(url.to_owned());
+            let delay = self.delay.load(Ordering::Relaxed);
+            if delay > 0 {
+                let active = self.active.fetch_add(1, Ordering::AcqRel) + 1;
+                self.max_active.fetch_max(active, Ordering::AcqRel);
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                self.active.fetch_sub(1, Ordering::AcqRel);
+            }
             if self.down.load(Ordering::Relaxed) {
                 return Err(Error::Unreachable {
                     url: url.to_owned(),
@@ -569,6 +580,72 @@ async fn eviction_protection_is_refcounted_and_prunes_access_ticks() {
     let access = crate::mirror::lock(&h.mirror.inner.access);
     assert!(!access.contains_key(&a), "eviction prunes a's access tick");
     assert!(!access.contains_key(&b), "eviction prunes b's access tick");
+}
+
+#[tokio::test]
+async fn free_space_clamps_the_budget_reserves_downloads_and_evicts() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    let free = Arc::new(AtomicU64::new(crate::RESERVE_BYTES + 5));
+    let probe = Arc::clone(&free);
+    h.mirror
+        .set_free_space(move |_| Some(probe.load(Ordering::Relaxed)));
+    // Five bytes beyond the reserve: no nine-byte package fits.
+    assert!(matches!(
+        body(&h.mirror, "c_1_x86_64.ipk").await,
+        Err(ServeError::Unavailable(why)) if why.contains("budget")
+    ));
+    // Enforcement clamps the effective budget to the five bytes and evicts both kept packages.
+    crate::cache::enforce(&h.mirror.inner, None).await;
+    assert_eq!(h.mirror.status().sets[0].kept, 0);
+    assert_eq!(h.mirror.status().bytes, 0);
+    assert!(!kept(&h.root).contains("a_1_x86_64.ipk"));
+
+    // Nine usable bytes: one nine-byte reservation fits, a second does not, and dropping it
+    // releases the accounting.
+    free.store(crate::RESERVE_BYTES + 9, Ordering::Relaxed);
+    let reservation = h.mirror.inner.reserve_download(9).unwrap();
+    assert!(h.mirror.inner.reserve_download(1).is_err());
+    assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 9);
+    drop(reservation);
+    assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 0);
+    assert!(h.mirror.inner.reserve_download(9).is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_global_fetch_limit_bounds_concurrent_downloads() {
+    let h = harness().await;
+    let packages: Vec<(String, String, String, Vec<u8>)> = (0..6)
+        .map(|i| {
+            (
+                format!("p{i}"),
+                "1".to_owned(),
+                "libc".to_owned(),
+                format!("package {i:04}").into_bytes(),
+            )
+        })
+        .collect();
+    let refs: Vec<(&str, &str, &str, &[u8])> = packages
+        .iter()
+        .map(|(n, v, d, b)| (n.as_str(), v.as_str(), d.as_str(), b.as_slice()))
+        .collect();
+    h.upstream.publish(&refs, None);
+    h.mirror.sync(plan(&[]), true).await.unwrap();
+    h.mirror.set_budget(1_000_000);
+    h.mirror.set_fetch_limit(2);
+    h.upstream.delay.store(80, Ordering::Relaxed);
+    let mut tasks = tokio::task::JoinSet::new();
+    for i in 0..6 {
+        let mirror = h.mirror.clone();
+        let file = format!("p{i}_1_x86_64.ipk");
+        tasks.spawn(async move { body(&mirror, &file).await.unwrap() });
+    }
+    while let Some(done) = tasks.join_next().await {
+        assert_eq!(done.unwrap().len(), "package 0000".len());
+    }
+    let max = h.upstream.max_active.load(Ordering::Acquire);
+    assert!((1..=2).contains(&max), "max concurrent downloads {max}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

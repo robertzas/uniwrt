@@ -74,8 +74,16 @@ async fn fetch(inner: &Inner, image: &FirmwareImage, dest: &Path) -> Result<(), 
         return Ok(());
     }
     let expected = unhex32(&image.sha256).ok_or("its release lists no valid SHA-256")?;
-    let temp = inner.partial();
     let max = image.size_bytes.unwrap_or(MAX_IMAGE).min(MAX_IMAGE);
+    let _reservation = match image.size_bytes {
+        Some(size) => Some(
+            inner
+                .reserve_space(size.min(MAX_IMAGE))
+                .map_err(|why| format!("{}: {why}", image.name))?,
+        ),
+        None => None,
+    };
+    let temp = inner.partial();
     let result = async {
         match inner
             .source

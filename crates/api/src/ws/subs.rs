@@ -99,13 +99,30 @@ enum Pending {
     Events(EventsPending),
     Alerts(AlertsPending),
     /// The newest view announced since the last flush.
-    Rf(Option<Arc<RfView>>),
+    Rf {
+        sent: Arc<RfView>,
+        latest: Option<Arc<RfView>>,
+    },
     /// Read fresh on each change ([`Subscriptions::config`]).
     Config,
     Diag(Box<DiagPending>),
 }
 
 impl Subscriptions {
+    /// Notes events buffered by the connection's bus before a snapshot is read, applying them to
+    /// the topics already held; topics about to subscribe then snapshot the state that already
+    /// includes them, so they never replay a pre-snapshot delta over a newer snapshot.
+    pub(crate) async fn set_after(
+        &mut self,
+        api: &Api,
+        names: Vec<String>,
+        buffered: impl IntoIterator<Item = Event>,
+    ) -> Vec<ServerMessage> {
+        let mut out = self.apply_events(api, buffered).await;
+        out.extend(self.set(api, names).await);
+        out
+    }
+
     /// Makes `names` the subscribed topics; returns the new topics' snapshots and the errors.
     pub(crate) async fn set(&mut self, api: &Api, names: Vec<String>) -> Vec<ServerMessage> {
         let names: BTreeSet<String> = names.into_iter().collect();
@@ -135,12 +152,42 @@ impl Subscriptions {
         out
     }
 
+    /// Snapshots every topic again, as after missing events, after applying any events buffered
+    /// before the resync to the old topics (their snapshots replace them).
+    #[cfg(test)]
+    pub(crate) async fn resync_after(
+        &mut self,
+        api: &Api,
+        buffered: impl IntoIterator<Item = Event>,
+    ) -> Vec<ServerMessage> {
+        let mut out = self.apply_events(api, buffered).await;
+        out.extend(self.resync(api).await);
+        out
+    }
+
     /// Snapshots every topic again, as after missing events. A topic that fails (its node
     /// went) is dropped with an error.
     pub(crate) async fn resync(&mut self, api: &Api) -> Vec<ServerMessage> {
         let mut out = Vec::new();
         for name in self.topics.keys().cloned().collect::<Vec<_>>() {
             self.renew(api, name, &mut out).await;
+        }
+        out
+    }
+
+    /// Applies bus events that were buffered before a snapshot, including drift's fresh config.
+    pub(crate) async fn apply_events(
+        &mut self,
+        api: &Api,
+        buffered: impl IntoIterator<Item = Event>,
+    ) -> Vec<ServerMessage> {
+        let mut out = Vec::new();
+        for event in buffered {
+            if matches!(event, Event::Drift { .. }) {
+                out.extend(self.config(api).await);
+            } else {
+                self.apply(api, &event).await;
+            }
         }
         out
     }
@@ -443,8 +490,9 @@ async fn subscribe(api: &Api, name: &str) -> Result<(Sub, ServerMessage), BadTop
                 .rf()
                 .map_err(|_| BadTopic("RF insight is not running".to_owned()))?;
             let view = rf.view();
+            let sent = Arc::clone(&view);
             (
-                sub(Pending::Rf(None), None),
+                sub(Pending::Rf { sent, latest: None }, None),
                 ServerMessage::Rf { topic, view },
             )
         }
@@ -553,9 +601,13 @@ impl Pending {
                     *dropped += excess as u64;
                 }
             }
-            Self::Topology { latest, .. } => {
+            Self::Topology { sent, latest } => {
                 if let Event::Topology { topology } = event {
-                    *latest = Some(Arc::clone(topology));
+                    // Never let an older build roll the client back over a newer snapshot/delta.
+                    let newest = latest.as_deref().unwrap_or(sent.as_ref());
+                    if topology.at >= newest.at {
+                        *latest = Some(Arc::clone(topology));
+                    }
                 }
             }
             Self::Clients(pending) => pending.apply(event),
@@ -564,9 +616,15 @@ impl Pending {
             Self::Dashboard(pending) => pending.apply(event),
             Self::Events(pending) => pending.apply(event),
             Self::Alerts(pending) => pending.apply(event),
-            Self::Rf(latest) => {
+            Self::Rf { sent, latest } => {
                 if let Event::Rf { view } = event {
-                    *latest = Some(Arc::clone(view));
+                    if **view == **sent {
+                        // The client already has this view; cancelling any pending change that
+                        // returned to it avoids replaying a stale duplicate.
+                        *latest = None;
+                    } else {
+                        *latest = Some(Arc::clone(view));
+                    }
                 }
             }
             Self::Jobs { .. } | Self::Config | Self::Diag(_) => {}
@@ -659,9 +717,12 @@ impl Pending {
             Self::Dashboard(pending) => pending.flush(api, topic),
             Self::Events(pending) => pending.flush(topic),
             Self::Alerts(pending) => pending.flush(topic),
-            Self::Rf(latest) => latest.take().map(|view| ServerMessage::Rf {
-                topic: topic.to_owned(),
-                view,
+            Self::Rf { sent, latest } => latest.take().map(|view| {
+                *sent = Arc::clone(&view);
+                ServerMessage::Rf {
+                    topic: topic.to_owned(),
+                    view,
+                }
             }),
             Self::Config => None,
             Self::Diag(pending) => pending.flush(topic),

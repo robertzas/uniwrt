@@ -109,6 +109,12 @@ const DOMAINS_SPAN: Duration = Duration::from_hours(24);
 const TOP: usize = 20;
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1_000;
+/// The longest `domain` filter: one DNS name.
+const MAX_DOMAIN: usize = 253;
+/// The longest `client` text: a MAC or an address.
+const MAX_CLIENT: usize = 64;
+/// The longest `before` cursor.
+const MAX_CURSOR: usize = 64;
 
 pub(crate) async fn stats(
     State(api): State<Api>,
@@ -158,11 +164,27 @@ pub(crate) async fn queries(
     ApiQuery(query): ApiQuery<QueriesQuery>,
 ) -> ApiResult<Json<DnsQueryPage>> {
     let limit = pagination::limit(query.limit, DEFAULT_LIMIT, MAX_LIMIT)?;
+    let domain = match query
+        .domain
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        Some(text) => {
+            if text.len() > MAX_DOMAIN {
+                return Err(ApiError::BadRequest(format!(
+                    "`domain` is at most {MAX_DOMAIN} bytes"
+                )));
+            }
+            Some(text.to_ascii_lowercase())
+        }
+        None => None,
+    };
     let filter = DnsQueryFilter {
         since: None,
         client: query.client.as_deref().map(client).transpose()?,
         outcome: query.outcome,
-        domain: query.domain.map(|text| text.trim().to_ascii_lowercase()),
+        domain,
     };
     let before = query.before.as_deref().map(cursor).transpose()?;
     let rows = api
@@ -178,6 +200,11 @@ pub(crate) async fn queries(
 
 /// A MAC, or an address.
 fn client(text: &str) -> ApiResult<DnsClient> {
+    if text.len() > MAX_CLIENT {
+        return Err(ApiError::BadRequest(format!(
+            "{text:?} is neither a MAC nor an address"
+        )));
+    }
     text.parse::<MacAddr>()
         .map(DnsClient::Mac)
         .or_else(|_| text.parse::<IpAddr>().map(DnsClient::Address))
@@ -186,6 +213,11 @@ fn client(text: &str) -> ApiResult<DnsClient> {
 
 /// `<time>:<id>`, as a page's `next` gives it.
 fn cursor(text: &str) -> ApiResult<(Timestamp, i64)> {
+    if text.len() > MAX_CURSOR {
+        return Err(ApiError::BadRequest(format!(
+            "{text:?} is not a page cursor"
+        )));
+    }
     text.split_once(':')
         .and_then(|(time, id)| {
             Some((

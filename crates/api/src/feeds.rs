@@ -146,6 +146,8 @@ const RATE_TRACKED: usize = 1024;
 /// How long the adopted nodes' addresses (with loopback) are cached before the store is read
 /// again.
 const ADDRESS_TTL: Duration = Duration::from_secs(10);
+/// How long resolving all adopted nodes' hostnames may take, together.
+const RESOLVE_TIMEOUT: Duration = Duration::from_millis(500);
 /// The longest `/feeds/…` path served; a real feed file path is far shorter.
 const MAX_PATH: usize = 1024;
 
@@ -155,10 +157,27 @@ struct FeedState {
     gate: Arc<FeedGate>,
 }
 
-#[derive(Default)]
 struct FeedGate {
     rate: Mutex<RateState>,
-    nodes: tokio::sync::Mutex<Option<(Instant, HashSet<IpAddr>)>>,
+    addresses: tokio::sync::RwLock<Option<CachedAddresses>>,
+    /// Serializes refreshing the address set; a stale set is served while it runs.
+    refresh: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Default for FeedGate {
+    fn default() -> Self {
+        Self {
+            rate: Mutex::default(),
+            addresses: tokio::sync::RwLock::new(None),
+            refresh: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CachedAddresses {
+    at: Instant,
+    addresses: Arc<HashSet<IpAddr>>,
 }
 
 #[derive(Default)]
@@ -199,48 +218,110 @@ impl FeedGate {
         Ok(())
     }
 
-    /// The addresses of the adopted nodes and loopback, cached for [`ADDRESS_TTL`].
-    async fn node_addresses(&self, api: &Api) -> Result<HashSet<IpAddr>, uniwrt_store::Error> {
-        let mut cached = self.nodes.lock().await;
-        if let Some((at, addresses)) = cached.as_ref()
-            && at.elapsed() < ADDRESS_TTL
-        {
-            return Ok(addresses.clone());
+    /// The addresses of the adopted nodes and loopback, cached for [`ADDRESS_TTL`]. A stale
+    /// set is served while a refresh runs in the background; the store/DNS work never holds the
+    /// cache lock, and only one refresh runs at a time.
+    async fn node_addresses(
+        self: &Arc<Self>,
+        api: &Api,
+    ) -> Result<Arc<HashSet<IpAddr>>, uniwrt_store::Error> {
+        let cached = self.addresses.read().await.clone();
+        if let Some(cached) = cached {
+            if cached.at.elapsed() < ADDRESS_TTL {
+                return Ok(cached.addresses);
+            }
+            if let Ok(guard) = Arc::clone(&self.refresh).try_lock_owned() {
+                let gate = Arc::clone(self);
+                let api = api.clone();
+                tokio::spawn(async move {
+                    let _guard = guard;
+                    match load_node_addresses(&api).await {
+                        Ok(addresses) => {
+                            *gate.addresses.write().await = Some(CachedAddresses {
+                                at: Instant::now(),
+                                addresses: Arc::new(addresses),
+                            });
+                        }
+                        Err(err) => tracing::warn!(
+                            %err,
+                            "cannot refresh the adopted nodes' addresses for the feed mirror"
+                        ),
+                    }
+                });
+            }
+            return Ok(cached.addresses);
         }
-        let addresses = load_node_addresses(api).await?;
-        *cached = Some((Instant::now(), addresses.clone()));
+        let guard = Arc::clone(&self.refresh).lock_owned().await;
+        if let Some(cached) = self.addresses.read().await.clone()
+            && cached.at.elapsed() < ADDRESS_TTL
+        {
+            return Ok(cached.addresses);
+        }
+        let addresses = Arc::new(load_node_addresses(api).await?);
+        *self.addresses.write().await = Some(CachedAddresses {
+            at: Instant::now(),
+            addresses: Arc::clone(&addresses),
+        });
+        drop(guard);
         Ok(addresses)
     }
 }
 
-/// Loopback, plus every adopted node's address: its management address (resolved briefly when it
-/// is a hostname) and the addresses of its interfaces.
+type Resolver = Arc<dyn Fn(&str) -> std::io::Result<Vec<IpAddr>> + Send + Sync>;
+
+fn system_resolver() -> Resolver {
+    Arc::new(|host: &str| {
+        (host, 0u16).to_socket_addrs().map(|addresses| {
+            addresses
+                .map(|address| address.ip().to_canonical())
+                .collect()
+        })
+    })
+}
+
+/// Resolves every hostname at once and waits at most `timeout` for all of them together.
+async fn resolve_hosts(hosts: Vec<String>, timeout: Duration, resolver: Resolver) -> Vec<IpAddr> {
+    if hosts.is_empty() {
+        return Vec::new();
+    }
+    let mut tasks = tokio::task::JoinSet::new();
+    for host in hosts {
+        let resolver = Arc::clone(&resolver);
+        tasks.spawn_blocking(move || resolver(&host));
+    }
+    let collect = async {
+        let mut found = Vec::new();
+        while let Some(result) = tasks.join_next().await {
+            if let Ok(Ok(addresses)) = result {
+                found.extend(addresses);
+            }
+        }
+        found
+    };
+    tokio::time::timeout(timeout, collect)
+        .await
+        .unwrap_or_default()
+}
+
+/// Loopback, plus every adopted node's address: its management address (hostnames resolved
+/// concurrently under one shared timeout) and the addresses of its interfaces.
 async fn load_node_addresses(api: &Api) -> Result<HashSet<IpAddr>, uniwrt_store::Error> {
     let store = api.store();
     let mut addresses = HashSet::new();
     addresses.insert(IpAddr::V4(Ipv4Addr::LOCALHOST));
     addresses.insert(IpAddr::V6(Ipv6Addr::LOCALHOST));
-    for node in store.nodes().await? {
+    let nodes = store.nodes().await?;
+    let facts =
+        futures_util::future::join_all(nodes.iter().map(|node| store.latest_facts(node.id))).await;
+    let mut hostnames = Vec::new();
+    for (node, facts) in nodes.iter().zip(facts) {
         let host = node.host.trim();
         if let Ok(ip) = host.parse::<IpAddr>() {
             addresses.insert(ip.to_canonical());
         } else if !host.is_empty() {
-            // A node adopted by hostname: resolve it briefly when the cache is refreshed.
-            let host = host.to_owned();
-            let resolve = tokio::task::spawn_blocking(move || {
-                (host.as_str(), 0u16)
-                    .to_socket_addrs()
-                    .map(Iterator::collect::<Vec<_>>)
-            });
-            if let Ok(Ok(Ok(found))) =
-                tokio::time::timeout(Duration::from_millis(500), resolve).await
-            {
-                for address in found {
-                    addresses.insert(address.ip().to_canonical());
-                }
-            }
+            hostnames.push(host.to_owned());
         }
-        if let Some(facts) = store.latest_facts(node.id).await? {
+        if let Some(facts) = facts? {
             for interface in &facts.interfaces {
                 for net in &interface.ipv4 {
                     addresses.insert(IpAddr::V4(net.addr()).to_canonical());
@@ -250,6 +331,11 @@ async fn load_node_addresses(api: &Api) -> Result<HashSet<IpAddr>, uniwrt_store:
                 }
             }
         }
+    }
+    hostnames.sort();
+    hostnames.dedup();
+    for address in resolve_hosts(hostnames, RESOLVE_TIMEOUT, system_resolver()).await {
+        addresses.insert(address);
     }
     Ok(addresses)
 }
@@ -320,9 +406,16 @@ mod tests;
 
 #[cfg(test)]
 mod gate_tests {
-    use std::{net::IpAddr, time::Duration};
+    use std::{
+        net::{IpAddr, Ipv4Addr},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
-    use super::{FEED_RATE_LIMIT, FeedGate};
+    use super::{ADDRESS_TTL, CachedAddresses, FEED_RATE_LIMIT, FeedGate, Resolver, resolve_hosts};
 
     #[tokio::test(start_paused = true)]
     async fn a_client_is_rate_limited_and_recovers_after_the_window() {
@@ -338,5 +431,66 @@ mod gate_tests {
         );
         tokio::time::advance(Duration::from_mins(1) + Duration::from_secs(1)).await;
         assert!(gate.allow_request(ip).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_stale_address_cache_is_served_while_refreshing_in_the_background() {
+        let demo = crate::testing::Demo::start_with(false).await;
+        let gate = Arc::new(FeedGate::default());
+        let fresh = gate.node_addresses(&demo.api).await.unwrap();
+        assert!(fresh.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        let marker: IpAddr = "192.0.2.55".parse().unwrap();
+        let mut previous = (*fresh).clone();
+        previous.insert(marker);
+        *gate.addresses.write().await = Some(CachedAddresses {
+            at: tokio::time::Instant::now() - ADDRESS_TTL - Duration::from_secs(1),
+            addresses: Arc::new(previous),
+        });
+        let served = gate.node_addresses(&demo.api).await.unwrap();
+        assert!(
+            served.contains(&marker),
+            "the previous set is served while a refresh runs"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn hostnames_resolve_concurrently_under_one_shared_timeout() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let resolver: Resolver = Arc::new(move |host| {
+            let n = counter.fetch_add(1, Ordering::AcqRel);
+            std::thread::sleep(Duration::from_millis(100));
+            let last = u8::try_from(n + 1).unwrap();
+            let _ = host;
+            Ok(vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, last))])
+        });
+        let started = std::time::Instant::now();
+        let found = resolve_hosts(
+            ["a", "b", "c", "d"].map(String::from).to_vec(),
+            Duration::from_secs(2),
+            Arc::clone(&resolver),
+        )
+        .await;
+        assert_eq!(found.len(), 4);
+        assert!(
+            started.elapsed() < Duration::from_millis(350),
+            "four 100 ms lookups ran together, not serially: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(calls.load(Ordering::Acquire), 4);
+
+        let slow: Resolver = Arc::new(|_| {
+            std::thread::sleep(Duration::from_millis(150));
+            Ok(Vec::new())
+        });
+        let started = std::time::Instant::now();
+        let found = resolve_hosts(
+            ["a", "b", "c"].map(String::from).to_vec(),
+            Duration::from_millis(30),
+            slow,
+        )
+        .await;
+        assert_eq!(found, Vec::<IpAddr>::new());
+        assert!(started.elapsed() < Duration::from_millis(120));
     }
 }

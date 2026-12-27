@@ -247,7 +247,7 @@ async fn pump(
                     return End::Left;
                 }
             }
-            _ = check.tick() => match session::current(api, session_sha256).await {
+            _ = check.tick() => match session::validate(api, session_sha256).await {
                 Ok(Some(_)) => {}
                 Ok(None) => return End::SessionEnded,
                 Err(err) => warn!(%err, "cannot check a terminal's session"),

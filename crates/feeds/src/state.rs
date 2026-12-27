@@ -92,15 +92,31 @@ pub(crate) fn load(root: &Path) -> State {
     }
 }
 
-/// Writes `state` whole (a temporary file renamed over the old one).
+/// Writes `state` whole through a unique temporary file renamed over the old one.
 pub(crate) async fn save(root: &Path, state: &State) -> Result<(), Error> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
     let bytes = serde_json::to_vec(state).map_err(|err| Error::Storage(err.to_string()))?;
-    let temp = root.join(PARTIAL).join("state.json");
-    let storage = |err: std::io::Error| Error::Storage(format!("{}: {err}", root.display()));
-    tokio::fs::write(&temp, bytes).await.map_err(storage)?;
-    tokio::fs::rename(&temp, root.join(STATE))
+    let partial = root.join(PARTIAL);
+    tokio::fs::create_dir_all(&partial)
         .await
-        .map_err(storage)
+        .map_err(|err| Error::Storage(format!("{}: {err}", partial.display())))?;
+    let temp = partial.join(format!(
+        "state-{}-{}.json",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let storage = |err: std::io::Error| Error::Storage(format!("{}: {err}", root.display()));
+    if let Err(err) = tokio::fs::write(&temp, bytes).await {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(storage(err));
+    }
+    if let Err(err) = tokio::fs::rename(&temp, root.join(STATE)).await {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(storage(err));
+    }
+    Ok(())
 }
 
 /// A feed's directory.
@@ -112,7 +128,76 @@ pub(crate) fn feed_dir(root: &Path, mirror_path: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_REQUESTED_PER_SET, State, remember_requested};
+    use std::{path::Path, sync::Arc};
+
+    use super::{MAX_REQUESTED_PER_SET, State, load, remember_requested};
+    use crate::{BoxFuture, Error, Fetched, Mirror, Source, Validators};
+
+    struct NoSource;
+
+    impl Source for NoSource {
+        fn fetch<'a>(
+            &'a self,
+            url: &'a str,
+            _: &'a Validators,
+            _: &'a Path,
+            _: u64,
+        ) -> BoxFuture<'a, Result<Fetched, Error>> {
+            Box::pin(async move {
+                Err(Error::Status {
+                    url: url.to_owned(),
+                    status: 404,
+                })
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_saves_keep_every_update_and_write_whole_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("feeds");
+        let mirror = Mirror::open(
+            root.clone(),
+            Arc::new(NoSource),
+            Arc::new(uniwrt_core::SystemClock),
+        )
+        .await
+        .unwrap();
+        let mut tasks = Vec::new();
+        for i in 0..32 {
+            let mirror = mirror.clone();
+            tasks.push(tokio::spawn(async move {
+                mirror.inner.with_state(|state| {
+                    state
+                        .requested
+                        .entry("set".to_owned())
+                        .or_default()
+                        .insert(format!("p{i}"));
+                });
+                mirror.inner.save_state().await.unwrap();
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        let loaded = load(&root);
+        let names = loaded.requested.get("set").unwrap();
+        for i in 0..32 {
+            assert!(names.contains(&format!("p{i}")), "p{i} was lost");
+        }
+        assert_eq!(names.len(), 32);
+        // No temporary state file was left behind.
+        let leftovers: Vec<_> = std::fs::read_dir(root.join(super::PARTIAL))
+            .unwrap()
+            .flatten()
+            .filter(|item| {
+                item.file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("state"))
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
 
     #[test]
     fn requested_names_are_capped_per_set_and_in_total() {

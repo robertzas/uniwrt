@@ -229,6 +229,13 @@ fn writes_default_to_admins_and_the_threat_model_s_reads_are_theirs() {
     assert_eq!(access(&Method::GET, "/v1/nodes"), Access::Viewer);
     assert_eq!(access(&Method::CONNECT, "/v1/ws"), Access::Viewer);
     assert_eq!(access(&Method::POST, "/v1/auth/login"), Access::Public);
+    for path in ["/v1/health", "/v1/tls", "/v1/tls/ca.crt", "/v1/auth"] {
+        assert_eq!(access(&Method::HEAD, path), Access::Public, "HEAD {path}");
+    }
+    // HEAD does not open the admin-only reads.
+    for path in ["/v1/users", "/v1/adopt/local", "/v1/support/bundle"] {
+        assert_eq!(access(&Method::HEAD, path), Access::Admin, "HEAD {path}");
+    }
     assert_eq!(
         access(&Method::POST, "/v1/controller/restore/apply"),
         Access::AdminOrSetup
@@ -315,6 +322,25 @@ async fn call(
         .unwrap_or_default()
         .to_vec();
     Some((status, content_type, bytes))
+}
+
+#[tokio::test]
+async fn head_on_public_routes_needs_no_session_but_admin_reads_do() {
+    let harness = harness().await;
+    for path in ["/v1/health", "/v1/tls", "/v1/tls/ca.crt", "/v1/auth"] {
+        let (status, _, _) = call(&harness, "HEAD", path, "", false)
+            .await
+            .unwrap_or_else(|| panic!("HEAD {path} did not answer"));
+        assert_eq!(status, StatusCode::OK, "HEAD {path}");
+    }
+    for path in ["/v1/users", "/v1/adopt/local", "/v1/logs"] {
+        let (status, _, _) = call(&harness, "HEAD", path, "", false)
+            .await
+            .unwrap_or_else(|| panic!("HEAD {path} did not answer"));
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "HEAD {path}");
+    }
+    let (status, _, _) = call(&harness, "HEAD", "/v1/users", "", true).await.unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN, "a viewer's HEAD on users");
 }
 
 #[tokio::test]

@@ -34,6 +34,7 @@ pub(crate) async fn open(state_dir: &Path, demo: bool) -> anyhow::Result<Mirror>
     if let Some(budget) = parse_budget(std::env::var("UNIWRT_FEEDS_BUDGET_BYTES").ok().as_deref()) {
         mirror.set_budget(budget);
     }
+    mirror.set_free_space(|path| crate::controller_backups::free_bytes(path).ok());
     Ok(mirror)
 }
 

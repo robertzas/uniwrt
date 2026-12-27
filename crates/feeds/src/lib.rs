@@ -47,7 +47,7 @@ pub mod verify;
 
 pub use cache::DEFAULT_BUDGET_BYTES;
 pub use feed::Feed;
-pub use mirror::{Mirror, Plan, SetPlan};
+pub use mirror::{Mirror, Plan, RESERVE_BYTES, SetPlan};
 pub use serve::{ServeError, Served};
 pub use source::{BoxFuture, Fetched, HttpSource, Source, Validators};
 
