@@ -164,6 +164,7 @@ test("maps the network, details a device and pins it", async ({ page }) => {
   await page.getByRole("button", { name: "Devices and clients on the map" }).click();
   const list = page.getByRole("dialog", { name: "Devices and clients on the map" });
   await list.getByRole("button", { name: /, Gateway$/ }).click();
+  await expect(list).toBeHidden();
   const details = page.getByRole("region", { name: "Details" });
   await expect(details.getByText("Online")).toBeVisible();
   await expect(details.getByRole("link", { name: "Open device" })).toBeVisible();
