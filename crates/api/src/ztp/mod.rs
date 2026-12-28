@@ -170,7 +170,7 @@ pub(crate) async fn adopt(
         .ztp_pending_device(mac)
         .await?
         .ok_or_else(|| not_pending(mac))?;
-    let password = body.password.filter(|password| !password.is_empty());
+    let password = crate::adopt::password(body.password)?.filter(|password| !password.is_empty());
     let job = start(&api, &device, name, body.role, password, Some(user.id)).await?;
     api.store()
         .record(AuditEntry {
@@ -278,7 +278,7 @@ pub(crate) async fn start(
     device: &PendingDevice,
     name: Option<String>,
     role: Option<NodeRole>,
-    password: Option<String>,
+    password: Option<Zeroizing<String>>,
     by: Option<UserId>,
 ) -> ApiResult<Job> {
     let host_key = HostKey::parse(&device.host_key)
@@ -301,7 +301,7 @@ pub(crate) async fn start(
                 host_key,
                 remember_password: password.is_some(),
                 allow_unsupported_release: false,
-                password: password.map(Zeroizing::new),
+                password,
                 name,
                 role,
                 // A locked device showed neither its board nor its identity.

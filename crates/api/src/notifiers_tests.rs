@@ -179,6 +179,62 @@ async fn webhooks_keep_their_url_and_headers() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn a_failed_deletion_writes_no_deletion_audit_row() {
+    let demo = Demo::start_with(false).await;
+    let (status, created) = send(
+        &demo,
+        Method::POST,
+        "/v1/notifiers",
+        Some(&ntfy(&json!({ "token": "tk_secret" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_i64().unwrap();
+    let uri = format!("/v1/notifiers/{id}");
+
+    // Inject a store failure after the vault secret is removed: the row cannot be deleted.
+    let conn = rusqlite::Connection::open(demo.store.path()).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_notifier_delete BEFORE DELETE ON notifiers
+         BEGIN SELECT RAISE(ABORT, 'injected deletion failure'); END;",
+    )
+    .unwrap();
+    drop(conn);
+    let (status, body) = send(&demo, Method::DELETE, &uri, None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let audit = demo.store.audit_log(50).await.unwrap();
+    assert!(
+        !audit.iter().any(|entry| {
+            entry.action == AuditAction::Notifier
+                && entry.detail.as_deref() == Some(&*format!("deleted notifier {id}"))
+        }),
+        "a failed deletion must not be audited as done: {audit:?}"
+    );
+    // The notifier and its secret are still there.
+    let (_, list) = send(&demo, Method::GET, "/v1/notifiers", None).await;
+    assert_eq!(list["notifiers"][0]["id"], id);
+    assert_eq!(list["notifiers"][0]["secrets"]["token"], true);
+
+    let conn = rusqlite::Connection::open(demo.store.path()).unwrap();
+    conn.execute_batch("DROP TRIGGER fail_notifier_delete;")
+        .unwrap();
+    drop(conn);
+    let (status, _) = send(&demo, Method::DELETE, &uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let audit = demo.store.audit_log(50).await.unwrap();
+    assert_eq!(
+        audit
+            .iter()
+            .filter(|entry| {
+                entry.action == AuditAction::Notifier
+                    && entry.detail.as_deref() == Some(&*format!("deleted notifier {id}"))
+            })
+            .count(),
+        1
+    );
+}
+
 /// A webhook on loopback answering one request with `status`; the request's JSON body.
 async fn webhook(status: &'static str) -> (String, tokio::task::JoinHandle<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

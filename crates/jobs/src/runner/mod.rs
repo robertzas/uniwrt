@@ -167,6 +167,41 @@ impl Shared {
     pub(crate) fn busy(&self, target: &str) -> bool {
         self.running().targets.contains(target)
     }
+
+    /// Claims extra `keys` for the running job `job`, failing busy when another job holds one.
+    /// Used when adoption learns during its check that the device belongs to a record awaiting
+    /// it (a reset node), before anything on the device or in the record changes.
+    pub(crate) fn claim_targets(&self, job: JobId, keys: &[String]) -> Result<()> {
+        let mut running = self.running();
+        if !running.tasks.contains_key(&job) {
+            return Err(Error::Failed(
+                "the job is no longer running on the controller".to_owned(),
+            ));
+        }
+        let new_keys: Vec<String> = {
+            let Some((owned, _)) = running.tasks.get(&job) else {
+                return Err(Error::Failed(
+                    "the job is no longer running on the controller".to_owned(),
+                ));
+            };
+            keys.iter()
+                .filter(|key| !owned.contains(key))
+                .cloned()
+                .collect()
+        };
+        if let Some(target) = new_keys.iter().find(|key| running.targets.contains(*key)) {
+            return Err(Error::Busy {
+                target: target.clone(),
+            });
+        }
+        for key in &new_keys {
+            running.targets.insert(key.clone());
+        }
+        if let Some((owned, _)) = running.tasks.get_mut(&job) {
+            owned.extend(new_keys);
+        }
+        Ok(())
+    }
 }
 
 /// Bounded retention of history: keeps revisions, the audit log and finished jobs bounded (the

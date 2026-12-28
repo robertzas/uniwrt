@@ -4,8 +4,9 @@
 //!
 //! Shutdown is graceful: stop accepting, let in-flight requests finish for up to `DRAIN_TIMEOUT`
 //! (inside Docker's default 10 s stop grace period), then close what is left. A second signal
-//! closes everything at once. Then the engine stops and saves the nodes' last facts, and the
-//! database closes last, after committing queued writes.
+//! closes everything at once. Every stage shares one absolute deadline set when the stop signal
+//! arrives (with room left for the store to commit its queued writes), then the engine stops and
+//! saves the nodes' last facts, and the database closes last.
 //!
 //! With `--demo` the nodes are simulated, and the database lives in a `demo-*` directory
 //! inside the data directory (a scratch image has no /tmp), deleted at exit; its master key
@@ -63,6 +64,10 @@ use crate::{
 };
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// The whole graceful shutdown from a stop request: draining connections, stopping tasks,
+/// draining detached writes, stopping jobs and the fleet (Docker's default stop grace is 10 s,
+/// so the last ~2 s are left for the store to commit queued writes and close).
+const SHUTDOWN_BUDGET: Duration = Duration::from_secs(8);
 /// The database file inside the data directory.
 pub(crate) const DATABASE: &str = "uniwrt.db";
 /// The master key file inside the data directory, unless configured elsewhere.
@@ -277,22 +282,83 @@ async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
         let health = renewal_health.clone();
         async move { renewer.run_until(stopped, health).await }
     });
-    let served = listen(args, api.clone(), &tls, (http, https), stop).await;
-    tokio::join!(
-        renewal.stop(),
-        storage_monitor.stop(),
-        metrics_health.stop(),
-        autotune.stop(),
-        schedules.stop(),
-        port_watch.stop()
-    );
-    if !api.drain_writes(DRAIN_TIMEOUT).await {
-        warn!("detached writes are still running after the drain time; closing anyway");
+    let shutdown = ShutdownDeadline::default();
+    let served = listen(
+        args,
+        api.clone(),
+        &tls,
+        (http, https),
+        stop,
+        shutdown.clone(),
+    )
+    .await;
+    let deadline = shutdown.deadline().unwrap_or_else(|| shutdown.start());
+    stop_within(deadline, "background tasks", async {
+        tokio::join!(
+            renewal.stop(),
+            storage_monitor.stop(),
+            metrics_health.stop(),
+            autotune.stop(),
+            schedules.stop(),
+            port_watch.stop()
+        );
+    })
+    .await;
+    if !api.drain_writes_until(deadline).await {
+        warn!("detached writes are still running after the shutdown deadline; closing anyway");
     }
-    jobs.shutdown().await;
-    fleet.stop().await;
+    // Both stop their tasks or records and are bounded by the shared deadline: a hung task or
+    // store write must not keep the store from closing before the container's stop grace ends.
+    stop_within(deadline, "jobs", jobs.shutdown()).await;
+    fleet.stop_by(deadline).await;
     served?;
     anyhow::Ok(())
+}
+
+/// Runs a shutdown stage until it ends or the shared deadline passes, warning when it didn't.
+async fn stop_within<F>(deadline: tokio::time::Instant, what: &str, stop: F)
+where
+    F: std::future::Future<Output = ()>,
+{
+    if tokio::time::timeout_at(deadline, stop).await.is_err() {
+        warn!(
+            what,
+            "still stopping at the shutdown deadline; closing anyway"
+        );
+    }
+}
+
+/// One absolute deadline for the whole graceful shutdown, set when the stop signal arrives.
+#[derive(Clone)]
+struct ShutdownDeadline {
+    at: Arc<std::sync::OnceLock<tokio::time::Instant>>,
+    budget: Duration,
+}
+
+impl Default for ShutdownDeadline {
+    fn default() -> Self {
+        Self::new(SHUTDOWN_BUDGET)
+    }
+}
+
+impl ShutdownDeadline {
+    fn new(budget: Duration) -> Self {
+        Self {
+            at: Arc::new(std::sync::OnceLock::new()),
+            budget,
+        }
+    }
+
+    /// The deadline, fixed at the first call (the stop signal).
+    fn start(&self) -> tokio::time::Instant {
+        *self
+            .at
+            .get_or_init(|| tokio::time::Instant::now() + self.budget)
+    }
+
+    fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.at.get().copied()
+    }
 }
 
 /// Logs the stop; answers whether the controller restarts.
@@ -392,6 +458,7 @@ async fn listen(
     tls: &crate::tls::Tls,
     (http, https): (TcpListener, TcpListener),
     stop: mpsc::Receiver<&'static str>,
+    shutdown: ShutdownDeadline,
 ) -> anyhow::Result<()> {
     let app = http::router(&ui::EMBEDDED, api.clone());
     let plain = http::plain::router(
@@ -416,7 +483,7 @@ async fn listen(
         ),
         http_server(PlainListener(http, slots), plain, draining),
     ];
-    Ok(serve_until(servers, &drain, stop, DRAIN_TIMEOUT).await?)
+    Ok(serve_until(servers, &drain, stop, DRAIN_TIMEOUT, &shutdown).await?)
 }
 
 /// The uploaded firmware images' directory in the data dir (D-122).
@@ -459,7 +526,10 @@ async fn start_api(
 ) -> anyhow::Result<Api> {
     let uploads = uniwrt_firmware::Uploads::open(state_dir.join(UPLOADS))
         .await
-        .context("cannot open the uploaded firmware images")?;
+        .context("cannot open the uploaded firmware images")?
+        .with_free_bytes(Arc::new(|path| {
+            crate::controller_backups::free_bytes(path).ok()
+        }));
     let client = format!("uniwrt/{}", build_info::VERSION);
     let images = uniwrt_firmware::ImageCache::open(state_dir.join(IMAGES), &client)
         .await
@@ -680,13 +750,15 @@ fn http_server(listener: PlainListener, app: Router, draining: watch::Receiver<b
 }
 
 /// Runs `servers` until the first stop request, then tells them to drain (through `drain`, which
-/// their graceful shutdown waits on) for up to `drain_time`; a second request, or the end of the
-/// drain time, closes the remaining connections. A server that fails ends them all.
+/// their graceful shutdown waits on) for up to `drain_time`, also capped by the shared
+/// `shutdown` deadline; a second request, or the end of the drain time, closes the remaining
+/// connections. A server that fails ends them all.
 async fn serve_until(
     servers: Vec<Server>,
     drain: &watch::Sender<bool>,
     mut stop: mpsc::Receiver<&'static str>,
     drain_time: Duration,
+    shutdown: &ShutdownDeadline,
 ) -> io::Result<()> {
     let mut running = JoinSet::new();
     for server in servers {
@@ -695,10 +767,13 @@ async fn serve_until(
     let ended = |joined: Result<io::Result<()>, tokio::task::JoinError>| {
         joined.unwrap_or_else(|err| Err(io::Error::other(err)))
     };
-    tokio::select! {
+    let deadline = tokio::select! {
         Some(joined) = running.join_next() => return ended(joined),
-        Some(reason) = stop.recv() => info!(reason, "shutting down: draining connections"),
-    }
+        Some(reason) = stop.recv() => {
+            info!(reason, "shutting down: draining connections");
+            shutdown.start()
+        }
+    };
     drain.send_replace(true);
     let all = async {
         while let Some(joined) = running.join_next().await {
@@ -706,9 +781,10 @@ async fn serve_until(
         }
         io::Result::Ok(())
     };
+    let drain_until = (tokio::time::Instant::now() + drain_time).min(deadline);
     tokio::select! {
         result = all => result?,
-        () = tokio::time::sleep(drain_time) => warn!(?drain_time, "connections still open after the drain time; closing them"),
+        () = tokio::time::sleep_until(drain_until) => warn!(?drain_time, "connections still open after the drain time; closing them"),
         Some(reason) = stop.recv() => warn!(reason, "second stop request; closing connections now"),
     }
     Ok(())
@@ -731,7 +807,7 @@ mod tests {
         time::timeout,
     };
 
-    use super::{http_server, https_server, serve_until};
+    use super::{ShutdownDeadline, http_server, https_server, serve_until, stop_within};
     use crate::{
         http::{self, test_api},
         tls::{
@@ -750,13 +826,28 @@ mod tests {
         mpsc::Sender<&'static str>,
         JoinHandle<std::io::Result<()>>,
     ) {
+        start_with(app, drain, ShutdownDeadline::default()).await
+    }
+
+    async fn start_with(
+        app: Router,
+        drain: Duration,
+        shutdown: ShutdownDeadline,
+    ) -> (
+        SocketAddr,
+        mpsc::Sender<&'static str>,
+        JoinHandle<std::io::Result<()>>,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = mpsc::channel(2);
         let (drain_tx, draining) = watch::channel(false);
         let listener = PlainListener(listener, Slots::new(Vec::new()));
         let servers = vec![http_server(listener, app, draining)];
-        let server = tokio::spawn(async move { serve_until(servers, &drain_tx, rx, drain).await });
+        let server =
+            tokio::spawn(
+                async move { serve_until(servers, &drain_tx, rx, drain, &shutdown).await },
+            );
         (addr, tx, server)
     }
 
@@ -778,6 +869,17 @@ mod tests {
         mpsc::Sender<&'static str>,
         JoinHandle<std::io::Result<()>>,
     ) {
+        start_stuck_with(drain, ShutdownDeadline::default()).await
+    }
+
+    async fn start_stuck_with(
+        drain: Duration,
+        shutdown: ShutdownDeadline,
+    ) -> (
+        TcpStream,
+        mpsc::Sender<&'static str>,
+        JoinHandle<std::io::Result<()>>,
+    ) {
         let entered = Arc::new(Notify::new());
         let handler = {
             let entered = Arc::clone(&entered);
@@ -786,7 +888,8 @@ mod tests {
                 std::future::pending::<&'static str>()
             }
         };
-        let (addr, stop, server) = start(Router::new().route("/stuck", get(handler)), drain).await;
+        let (addr, stop, server) =
+            start_with(Router::new().route("/stuck", get(handler)), drain, shutdown).await;
         let mut stream = TcpStream::connect(addr).await.unwrap();
         stream
             .write_all(b"GET /stuck HTTP/1.1\r\nHost: test\r\n\r\n")
@@ -832,8 +935,9 @@ mod tests {
             http_server(PlainListener(http, slots), plain, draining),
         ];
         let (stop, rx) = mpsc::channel(2);
+        let shutdown = ShutdownDeadline::default();
         let server = tokio::spawn(async move {
-            serve_until(servers, &drain_tx, rx, Duration::from_secs(5)).await
+            serve_until(servers, &drain_tx, rx, Duration::from_secs(5), &shutdown).await
         });
 
         let response = fetch(http_addr, "/nodes").await;
@@ -879,5 +983,41 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn connections_cannot_outlast_the_shared_shutdown_deadline() {
+        let (_stream, stop, server) = start_stuck_with(
+            Duration::from_secs(60),
+            ShutdownDeadline::new(Duration::from_millis(150)),
+        )
+        .await;
+        let started = Instant::now();
+        stop.send("test").await.unwrap();
+        timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn hung_tasks_and_writes_cannot_stretch_past_one_shared_deadline() {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(120);
+        let started = Instant::now();
+        // A hung task stop uses the deadline...
+        stop_within(deadline, "task", std::future::pending::<()>()).await;
+        let after_task = started.elapsed();
+        assert!(after_task >= Duration::from_millis(100), "{after_task:?}");
+        // ...and a hung write drain shares the same absolute deadline, so it gets no new slice.
+        stop_within(deadline, "write", std::future::pending::<()>()).await;
+        assert!(
+            started.elapsed() < after_task + Duration::from_millis(100),
+            "the second stage waited past the shared deadline: {:?}",
+            started.elapsed()
+        );
+        assert!(tokio::time::Instant::now() >= deadline);
     }
 }

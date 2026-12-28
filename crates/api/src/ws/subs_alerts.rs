@@ -97,10 +97,11 @@ fn newer(candidate: &AlertRecord, known: &AlertRecord) -> bool {
         return a.resolved_at.is_some();
     }
     match (&candidate.acknowledged, &known.acknowledged) {
-        (Some(c), Some(k)) => c.at > k.at,
+        (Some(c), Some(k)) if c.at != k.at => c.at > k.at,
         (Some(_), None) => true,
         (None, Some(_)) => false,
-        (None, None) => candidate != known,
+        // Same acknowledgement (or none on both): a silence lift or another state change.
+        _ => candidate != known,
     }
 }
 
@@ -108,10 +109,10 @@ fn newer(candidate: &AlertRecord, known: &AlertRecord) -> bool {
 mod tests {
     use std::sync::Arc;
 
-    use uniwrt_core::{AlertId, EventId, RuleId, Timestamp};
+    use uniwrt_core::{AlertId, EventId, RuleId, Timestamp, UserId};
     use uniwrt_engine::Event;
     use uniwrt_model::{
-        alerts::{AlertCause, AlertRecord, AlertState},
+        alerts::{Acknowledgement, AlertCause, AlertRecord, AlertState},
         events::EventLevel,
     };
 
@@ -160,5 +161,40 @@ mod tests {
         };
         assert_eq!(alerts.len(), 1);
         assert_eq!(alerts[0].state.last_at, Timestamp::from_unix_ms(30));
+    }
+
+    #[test]
+    fn lifting_silence_on_an_acknowledged_alert_is_sent() {
+        let mut silenced = alert(20, 2);
+        silenced.state.silenced = true;
+        silenced.acknowledged = Some(Acknowledgement {
+            by: UserId::new(1),
+            username: "admin".to_owned(),
+            at: Timestamp::from_unix_ms(25),
+        });
+        let mut lifted = silenced.clone();
+        lifted.state.silenced = false;
+        let mut pending = AlertsPending::from_snapshot(vec![silenced.clone()]);
+        pending.apply(&Event::Alerts {
+            alerts: Arc::new([lifted.clone()]),
+        });
+        let Some(ServerMessage::AlertsDelta { alerts, .. }) = pending.flush("alerts") else {
+            panic!("expected the silence lift as a delta");
+        };
+        assert_eq!(alerts.len(), 1);
+        assert!(!alerts[0].state.silenced);
+
+        // The same state again is stale; a later acknowledgement still orders by its time.
+        let mut pending = AlertsPending::from_snapshot(vec![lifted.clone()]);
+        pending.apply(&Event::Alerts {
+            alerts: Arc::new([lifted.clone()]),
+        });
+        assert!(pending.flush("alerts").is_none());
+        let mut older_ack = lifted.clone();
+        older_ack.acknowledged.as_mut().unwrap().at = Timestamp::from_unix_ms(24);
+        pending.apply(&Event::Alerts {
+            alerts: Arc::new([older_ack]),
+        });
+        assert!(pending.flush("alerts").is_none());
     }
 }

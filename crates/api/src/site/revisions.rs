@@ -140,6 +140,13 @@ pub(crate) async fn restore(
         .head_revision()
         .await?
         .ok_or_else(super::no_site)?;
+    if body.base != head.meta.id {
+        return Err(uniwrt_store::Error::NotLatest {
+            base: body.base.to_string(),
+            head: head.meta.id.to_string(),
+        }
+        .into());
+    }
     if old.config == head.config {
         return Ok(Json(view(&api, head.meta, head.config).await?));
     }

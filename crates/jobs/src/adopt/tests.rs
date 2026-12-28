@@ -3,14 +3,15 @@
 use std::{sync::Arc, time::Duration};
 
 use tokio::sync::{Notify, broadcast};
+use uniwrt_core::Clock as _;
 use uniwrt_model::{
     job::{Job, JobErrorCode, JobState, StepName, StepState},
     node::{NodeMode, NodeRole},
 };
 use uniwrt_node::{ControllerKey, ExecOutput, ExitStatus, HostKey, Target};
 use uniwrt_store::{
-    BackupRepo as _, HostKeyRepo as _, InventoryRepo as _, JobRepo as _, NodeRepo as _,
-    VaultRepo as _,
+    BackupRepo as _, FactsRepo as _, HostKeyRepo as _, InventoryRepo as _, JobRepo as _,
+    NodeRepo as _, VaultRepo as _,
 };
 
 use crate::Error;
@@ -52,6 +53,9 @@ async fn adopting_with_the_password_installs_the_key_records_everything_and_watc
     );
 
     let node = setup.store.node(id).await.unwrap().unwrap();
+    let facts = setup.store.latest_facts(id).await.unwrap().unwrap();
+    assert_eq!(facts.collected_at, setup.clock.now());
+    assert_eq!(facts.system.collected_at, Some(facts.collected_at));
     assert_eq!(node.mode, NodeMode::Observe);
     assert_eq!(node.role, NodeRole::Ap);
     assert_eq!((node.host.as_str(), node.port), ("10.0.0.2", 22));

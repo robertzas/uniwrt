@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde_json::json;
 
 use super::*;
@@ -113,6 +115,39 @@ async fn a_spent_rate_limit_says_until_when() {
     assert_eq!(
         err,
         "GitHub's rate limit is spent until 2026-11-06T21:20:00Z; a token raises it"
+    );
+}
+
+#[tokio::test]
+async fn failures_are_negatively_cached_until_forgotten() {
+    let fake = FakeGitHub::start().await;
+    let github = github(&fake);
+    for _ in 0..2 {
+        let failed = github.releases("owner/missing", None).await;
+        assert!(matches!(failed, Err(Error::NotFound(_))), "{failed:?}");
+    }
+    assert_eq!(fake.requests().len(), 1, "the failure is remembered");
+    github.forget();
+    assert!(github.releases("owner/missing", None).await.is_err());
+    assert_eq!(fake.requests().len(), 2, "forget retries at once");
+}
+
+#[tokio::test]
+async fn concurrent_reads_of_one_repo_share_a_single_request() {
+    let fake = FakeGitHub::start_delayed(Duration::from_millis(200)).await;
+    let github = github(&fake);
+    let start = std::time::Instant::now();
+    let (first, second, third) = tokio::join!(
+        github.releases("owner/images", None),
+        github.releases("owner/images", None),
+        github.releases("owner/images", None)
+    );
+    assert!(first.is_ok() && second.is_ok() && third.is_ok());
+    assert_eq!(fake.requests().len(), 1, "one request for all three");
+    assert!(
+        start.elapsed() < Duration::from_millis(550),
+        "the reads ran concurrently, not one after another: {:?}",
+        start.elapsed()
     );
 }
 

@@ -1,11 +1,11 @@
 //! Replacing a node's device and re-adopting a reset one (D-131), over the scripted node of
 //! [`crate::testing`].
 
-use std::{net::Ipv4Addr, time::Duration};
+use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 
 use uniwrt_core::{Clock as _, MacAddr, NodeId};
 use uniwrt_model::{
-    job::{Job, JobErrorCode, JobKind, JobState, StepName, StepState},
+    job::{Job, JobErrorCode, JobKind, JobState, NewJob, StepName, StepState},
     node::NodeMode,
     site::{
         SiteConfig,
@@ -294,6 +294,120 @@ async fn a_reset_node_awaits_its_device_and_any_adoption_brings_it_back() {
     // Used once: the device is adopted again.
     let (job, _) = setup.adopt(setup.request(Some(PASSWORD))).await;
     assert_eq!(job.error.unwrap().code, JobErrorCode::AlreadyAdopted);
+}
+
+#[tokio::test]
+async fn adopting_into_an_awaiting_record_claims_its_targets_at_spawn() {
+    let (setup, id) = adopted().await;
+    let started = setup.jobs.reset(id, None).await.unwrap();
+    assert_eq!(finished(&setup, started).await.state, JobState::Succeeded);
+    let node = setup.store.node(id).await.unwrap().unwrap();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *setup.node.gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let mut request = setup.request(Some(PASSWORD));
+    request.ztp = Some(crate::ZtpClaim {
+        mac: node.mac,
+        board_name: node.board_name.clone(),
+    });
+    let started = setup.jobs.adopt(request, None).await.unwrap();
+    assert!(setup.jobs.holds(id), "the awaiting node is held at spawn");
+    assert!(
+        setup.jobs.shared.busy(crate::apply::TARGET),
+        "the site configuration is held at spawn too"
+    );
+    assert!(
+        matches!(
+            setup.jobs.manage(id, true, None).await,
+            Err(crate::Error::Busy { .. })
+        ),
+        "another job on the awaiting record is refused"
+    );
+    *setup.node.gate.lock().unwrap() = None;
+    gate.notify_one();
+    let job = finished(&setup, started).await;
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    assert_eq!(job.node, Some(id));
+}
+
+#[tokio::test]
+async fn a_busy_awaiting_record_refuses_a_learned_mac_before_mutating_the_device() {
+    let (setup, id) = adopted().await;
+    let started = setup.jobs.reset(id, None).await.unwrap();
+    assert_eq!(finished(&setup, started).await.state, JobState::Succeeded);
+
+    // Hold the awaiting record and the site configuration with a job.
+    let new = NewJob {
+        kind: JobKind::Manage,
+        target: "held".to_owned(),
+        node: Some(id),
+        revision: None,
+        created_by: None,
+        steps: vec![StepName::Connect],
+        nodes: Vec::new(),
+    };
+    let (_progress, release) = setup
+        .jobs
+        .shared
+        .claim(
+            vec![crate::manage::target(id), crate::apply::TARGET.to_owned()],
+            new,
+        )
+        .await
+        .unwrap();
+
+    let before = setup.node.commands.lock().unwrap().len();
+    let started = setup
+        .jobs
+        .adopt(setup.request(Some(PASSWORD)), None)
+        .await
+        .unwrap();
+    let job = finished(&setup, started).await;
+    assert_eq!(job.state, JobState::Failed, "{job:#?}");
+    let error = job.error.unwrap();
+    assert_eq!(error.code, JobErrorCode::Refused);
+    assert!(
+        error.message.contains("Another job is running"),
+        "{}",
+        error.message
+    );
+    // The check learned the MAC only now, and refused before installing keys, changing the
+    // password, backing up or recording anything.
+    let commands: Vec<Vec<String>> = setup
+        .node
+        .commands
+        .lock()
+        .unwrap()
+        .iter()
+        .skip(before)
+        .cloned()
+        .collect();
+    assert!(
+        commands.iter().all(|argv| argv[0] == "cat"),
+        "the device was changed: {commands:?}"
+    );
+    assert_eq!(
+        setup
+            .store
+            .ztp_approvals(setup.clock.now())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        setup.store.node(id).await.unwrap().unwrap().mac,
+        mac(OLD_MAC)
+    );
+
+    drop(release);
+    let started = setup
+        .jobs
+        .adopt(setup.request(Some(PASSWORD)), None)
+        .await
+        .unwrap();
+    let job = finished(&setup, started).await;
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    assert_eq!(job.node, Some(id));
 }
 
 #[tokio::test]

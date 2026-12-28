@@ -435,3 +435,76 @@ async fn alias_changes_with_the_same_last_seen_are_ordered_by_book_sequence() {
         .expect("a client delta");
     assert_eq!(client["client"]["alias"], "New");
 }
+
+#[tokio::test]
+async fn removed_clients_do_not_accumulate_tombstones_or_accept_old_sequences() {
+    let mut h = harness().await;
+    let first = collect(&h.fleet, 1_000);
+    let mac = first.clients[0].mac;
+    h.set(&["clients", "client-summaries"]).await;
+    assert_eq!(h.flush(), Vec::<Value>::new());
+    let floor = h.fleet.book().generation();
+
+    // Many ephemeral clients removed: with one applied sequence the topic keeps no per-MAC
+    // tombstone map; an event older than the newest applied is ignored.
+    for i in 0..200u32 {
+        let ephemeral = uniwrt_core::MacAddr::new([
+            0x02,
+            0,
+            0,
+            0,
+            u8::try_from(i >> 8).unwrap(),
+            u8::try_from(i).unwrap(),
+        ]);
+        h.apply(Event::Clients {
+            changes: Arc::new(Changes {
+                seq: floor + 1 + u64::from(i),
+                removed: vec![ephemeral],
+                ..Changes::default()
+            }),
+        })
+        .await;
+    }
+    let newest = floor + 200;
+    let _ = h.flush();
+    let current = h
+        .fleet
+        .book()
+        .clients()
+        .into_iter()
+        .find(|client| client.mac == mac)
+        .unwrap();
+    let mut stale = (*current).clone();
+    stale.alias = Some("Stale".to_owned());
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            seq: floor + 5,
+            clients: vec![Arc::new(stale)],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    assert_eq!(h.flush(), Vec::<Value>::new());
+
+    let mut fresh = (*current).clone();
+    fresh.alias = Some("Fresh".to_owned());
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            seq: newest + 1,
+            clients: vec![Arc::new(fresh)],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    let deltas = h.flush();
+    let clients = deltas
+        .iter()
+        .find(|delta| delta["type"] == "clients_delta")
+        .unwrap();
+    assert_eq!(clients["clients"][0]["alias"], "Fresh");
+    let summaries = deltas
+        .iter()
+        .find(|delta| delta["type"] == "client_summaries_delta")
+        .unwrap();
+    assert_eq!(summaries["clients"][0]["alias"], "Fresh");
+}

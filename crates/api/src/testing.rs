@@ -255,6 +255,7 @@ pub(crate) struct Handles {
     pub(crate) controller_backups: Option<crate::controller_backups::BackupConfig>,
     pub(crate) local_host: Option<uniwrt_jobs::LocalHost>,
     pub(crate) metrics_retention: Option<Retention>,
+    pub(crate) firmware_deadline: Option<Duration>,
 }
 
 /// [`api_with`], with the alert engine's, the notifications', RF insight's, drift detection's
@@ -283,6 +284,7 @@ pub(crate) async fn api_full(
         controller_backups,
         local_host,
         metrics_retention,
+        firmware_deadline,
     } = handles;
     let vault = match &notify {
         Some((_, vault)) => vault.clone(),
@@ -320,6 +322,7 @@ pub(crate) async fn api_full(
         controller_backups,
         local_host,
         metrics_retention: metrics_retention.unwrap_or_default(),
+        firmware_deadline: firmware_deadline.unwrap_or(Duration::from_secs(10)),
         vault: Some(vault),
         ..ApiConfig::new(
             store,
@@ -389,6 +392,23 @@ impl Demo {
         Self::start_firmware_with_retention(dial, asu, github, None).await
     }
 
+    /// With `asu`, `github` and a shorter firmware catalog deadline, for deadlock tests.
+    pub(crate) async fn start_firmware_deadline(
+        dial: bool,
+        asu: Option<uniwrt_firmware::Asu>,
+        github: Option<uniwrt_firmware::GitHub>,
+        deadline: Duration,
+    ) -> Self {
+        Box::pin(Self::start_firmware_inner(
+            dial,
+            asu,
+            github,
+            None,
+            Some(deadline),
+        ))
+        .await
+    }
+
     /// With a configured metrics retention.
     pub(crate) async fn start_with_retention(dial: bool, retention: Retention) -> Self {
         Self::start_firmware_with_retention(dial, None, None, Some(retention)).await
@@ -407,15 +427,18 @@ impl Demo {
             asu,
             github,
             metrics_retention,
+            None,
         ))
         .await
     }
 
+    #[allow(clippy::too_many_lines)] // wires the whole demo stack together
     async fn start_firmware_inner(
         dial: bool,
         asu: Option<uniwrt_firmware::Asu>,
         github: Option<uniwrt_firmware::GitHub>,
         metrics_retention: Option<Retention>,
+        firmware_deadline: Option<Duration>,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -492,6 +515,7 @@ impl Demo {
             github,
             images: Some(images_in(dir.path()).await),
             metrics_retention,
+            firmware_deadline,
             ..Handles::default()
         };
         let api = api_full(store.clone(), fleet, clock, dial.then(ssh_dial), handles).await;

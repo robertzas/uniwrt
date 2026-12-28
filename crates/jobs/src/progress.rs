@@ -19,8 +19,20 @@ impl Progress {
         Self { job, shared }
     }
 
-    /// Starts a pending step.
+    /// Starts a pending step. A step still running from a caller that skipped its end is
+    /// finished as done first, so a job never has two running steps.
     pub(crate) async fn start(&mut self, name: StepName) {
+        if let Some(running) = self.running()
+            && running != name
+        {
+            warn!(
+                job_id = %self.job.id,
+                ?running,
+                ?name,
+                "a job started a step while another was running"
+            );
+            self.finish_running(StepState::Done, None);
+        }
         let now = self.shared.clock.now();
         if let Some(step) = self.step(name) {
             step.state = StepState::Running;
@@ -74,6 +86,15 @@ impl Progress {
             .iter()
             .find(|step| step.state == StepState::Running)
             .map(|step| step.name)
+    }
+
+    /// Where a step of the job stands, when it has one.
+    pub(crate) fn state(&self, name: StepName) -> Option<StepState> {
+        self.job
+            .steps
+            .iter()
+            .find(|step| step.name == name)
+            .map(|step| step.state)
     }
 
     pub(crate) fn job_id(&self) -> JobId {
@@ -134,12 +155,19 @@ impl Progress {
     }
 
     async fn complete(&mut self, error: Option<JobError>) {
-        self.job.state = if error.is_some() {
+        let failed = error.is_some();
+        self.job.state = if failed {
             JobState::Failed
         } else {
             JobState::Succeeded
         };
-        self.finish_running(StepState::Failed, None);
+        // A failed job fails its running step; a succeeded one must never leave one failed or
+        // still running (a stale step from a crash would otherwise shift every later detail).
+        if failed {
+            self.finish_running(StepState::Failed, None);
+        } else {
+            self.finish_running(StepState::Done, None);
+        }
         self.job.error = error;
         self.job.finished_at = Some(self.shared.clock.now());
         let mut saved = Ok(());
@@ -206,6 +234,43 @@ mod tests {
     use uniwrt_store::JobRepo as _;
 
     use crate::testing::setup;
+
+    #[tokio::test]
+    async fn starting_a_step_finishes_a_running_one_and_success_never_fails_a_step() {
+        let setup = setup(false).await;
+        let new = NewJob {
+            kind: JobKind::Manage,
+            target: "test".to_owned(),
+            node: None,
+            revision: None,
+            created_by: None,
+            steps: vec![StepName::Check, StepName::Connect],
+            nodes: Vec::new(),
+        };
+        let (mut progress, _release) = setup
+            .jobs
+            .shared
+            .claim(vec!["test".to_owned()], new)
+            .await
+            .unwrap();
+        let id = progress.job_id();
+        progress.start(StepName::Check).await;
+        progress.start(StepName::Connect).await;
+        progress.start(StepName::Connect).await;
+        progress.finish(None).await;
+        let job = setup.store.job(id).await.unwrap().unwrap();
+        assert_eq!(job.state, JobState::Succeeded);
+        assert_eq!(
+            job.steps
+                .iter()
+                .map(|step| (step.name, step.state))
+                .collect::<Vec<_>>(),
+            [
+                (StepName::Check, StepState::Done),
+                (StepName::Connect, StepState::Done)
+            ]
+        );
+    }
 
     #[tokio::test]
     async fn a_panicking_job_is_marked_failed_announced_and_releases_its_target() {

@@ -97,13 +97,15 @@ async fn saves_seal_secrets_and_refuse_stale_or_invalid_documents() {
     let (status, body) = put(&demo, &save(&config, secrets)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
 
-    // The same document again saves nothing.
+    // The same document again saves nothing; with a stale base it is still a conflict.
     let unchanged = json!({ "base": 2, "config": saved["config"] });
     let (status, body) = put(&demo, &unchanged).await;
     assert_eq!(
         (status, &body["revision"]["id"]),
         (StatusCode::OK, &json!(2))
     );
+    let (status, body) = put(&demo, &json!({ "base": 1, "config": saved["config"] })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
 
     // An error elsewhere is reported by path.
     let mut bad = saved["config"].clone();
@@ -194,7 +196,7 @@ async fn the_history_pages_compares_and_restores() {
     assert_eq!(restored["revision"]["restored_from"], 1);
     assert_eq!(restored["revision"]["message"], "Restored revision 1");
     assert_eq!(restored["config"]["site"]["name"], "Home");
-    // Restoring what is already the latest saves nothing.
+    // Restoring what is already the latest saves nothing, but a stale base is still refused.
     let (_, again) = send(
         &demo,
         Method::POST,
@@ -203,6 +205,14 @@ async fn the_history_pages_compares_and_restores() {
     )
     .await;
     assert_eq!(again["revision"]["id"], 4);
+    let (status, body) = send(
+        &demo,
+        Method::POST,
+        "/v1/revisions/1/restore",
+        Some(&json!({ "base": 3 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
 
 #[tokio::test]

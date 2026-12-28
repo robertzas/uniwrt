@@ -125,6 +125,13 @@ pub(crate) async fn put(
         )));
     }
     let head = api.store().head_revision().await?.ok_or_else(no_site)?;
+    if save.base != head.meta.id {
+        return Err(uniwrt_store::Error::NotLatest {
+            base: save.base.to_string(),
+            head: head.meta.id.to_string(),
+        }
+        .into());
+    }
     let mut known = BTreeMap::new();
     let mut sealed = secrets(
         &api,

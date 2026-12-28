@@ -21,7 +21,10 @@
 //! - `GET /api/v1/firmware/builds/{hash}` ([`ImageBuild`]): how a build stands.
 //! - `POST /api/v1/firmware/nodes/{id}/install`: `firmware_install.rs` (M7.1c1, D-124).
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use axum::{
     Json,
@@ -97,60 +100,100 @@ pub(crate) async fn catalog(
     let asu = api.asu().map_err(|_| {
         "Firmware upgrades are off: the controller runs without ASU (--asu-url off)".to_owned()
     });
-    let mut error = asu.as_ref().err().cloned();
-    let mut sources = crate::firmware_github::Sources::load(&api).await?;
+    let error = Arc::new(Mutex::new(asu.as_ref().err().cloned()));
+    let asu = asu.as_ref().ok();
+    let sources = crate::firmware_github::Sources::load(&api).await?;
     let uploads = match api.uploads() {
         Ok(uploads) => uploads.list().await.map_err(firmware_error)?,
         Err(_) => Vec::new(),
     };
-    let mut listed = Vec::with_capacity(nodes.len());
+    let mut pending = Vec::with_capacity(nodes.len());
     for node in &nodes {
         let facts = views.get(&node.id).and_then(|view| view.facts.clone());
-        let Some(facts) = facts else {
-            listed.push(NodeFirmware {
+        let entry = match &facts {
+            Some(facts) => firmware(node.id, facts),
+            None => NodeFirmware {
                 note: Some("Waiting for the node's facts".to_owned()),
                 ..firmware(node.id, &NodeFacts::default())
-            });
-            continue;
+            },
         };
-        let mut entry = firmware(node.id, &facts);
-        entry.uploads = fitting(&uploads, &facts);
-        entry.source = sources.kept.node(node.id);
-        if sources.kept.repo_of(node.id).is_some() {
-            let mut profile = None;
-            if let (Ok(asu), None) = (&asu, &error) {
-                match asu
-                    .profile_of(&facts.board.release, &facts.board.board_name)
-                    .await
-                {
-                    Ok(found) => profile = found,
-                    Err(err) => error = Some(firmware_error(err).to_string()),
-                }
-            }
-            sources
-                .fill(&api, &mut entry, &facts, profile.as_deref())
-                .await;
-        } else if let (Ok(asu), None) = (&asu, &error) {
-            match asu
-                .offers(&facts.board.release, &facts.board.board_name)
-                .await
-            {
-                Ok((offers, note)) => {
-                    entry.offers = offers;
-                    entry.note = note;
-                }
-                // One failure stands for all: ASU is down or its answers are off.
-                Err(err) => error = Some(firmware_error(err).to_string()),
-            }
-        }
-        listed.push(entry);
+        pending.push((entry, facts));
     }
+    let deadline = tokio::time::Instant::now() + api.firmware_deadline();
+    let listed = futures_util::future::join_all(pending.into_iter().map(|(mut entry, facts)| {
+        let api = &api;
+        let sources = &sources;
+        let uploads = &uploads;
+        let error = Arc::clone(&error);
+        async move {
+            let Some(facts) = facts else {
+                return entry;
+            };
+            entry.uploads = fitting(uploads, &facts);
+            entry.source = sources.kept.node(entry.node);
+            let work = async {
+                if sources.kept.repo_of(entry.node).is_some() {
+                    let mut profile = None;
+                    if let Some(asu) = asu
+                        && !has_error(&error)
+                    {
+                        match asu
+                            .profile_of(&facts.board.release, &facts.board.board_name)
+                            .await
+                        {
+                            Ok(found) => profile = found,
+                            Err(err) => record_error(&error, firmware_error(err).to_string()),
+                        }
+                    }
+                    sources
+                        .fill(api, &mut entry, &facts, profile.as_deref())
+                        .await;
+                } else if let Some(asu) = asu
+                    && !has_error(&error)
+                {
+                    match asu
+                        .offers(&facts.board.release, &facts.board.board_name)
+                        .await
+                    {
+                        Ok((offers, note)) => {
+                            entry.offers = offers;
+                            entry.note = note;
+                        }
+                        // One failure stands for all: ASU is down or its answers are off.
+                        Err(err) => record_error(&error, firmware_error(err).to_string()),
+                    }
+                }
+            };
+            if tokio::time::timeout_at(deadline, work).await.is_err() {
+                entry.note = Some(
+                    "Timed out reading this node's firmware sources: try again later".to_owned(),
+                );
+            }
+            entry
+        }
+    }))
+    .await;
+    let error = error.lock().unwrap_or_else(PoisonError::into_inner).take();
     Ok(Json(FirmwareCatalog {
         nodes: listed,
         uploads,
         error,
         sources: crate::firmware_sources::view(&sources.kept, sources.has_token()),
     }))
+}
+
+fn has_error(error: &Mutex<Option<String>>) -> bool {
+    error
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some()
+}
+
+fn record_error(error: &Mutex<Option<String>>, why: String) {
+    let mut error = error.lock().unwrap_or_else(PoisonError::into_inner);
+    if error.is_none() {
+        *error = Some(why);
+    }
 }
 
 /// The uploads that fit a node, by SHA-256 (newest first, as listed).
@@ -404,6 +447,8 @@ pub(crate) fn firmware_error(err: Error) -> ApiError {
     match err {
         Error::NotFound(why) => ApiError::NotFound(why),
         Error::Busy(_) => ApiError::Unavailable(err.to_string()),
+        Error::TooLarge(why) => ApiError::PayloadTooLarge(why),
+        Error::NoSpace(why) => ApiError::InsufficientStorage(why),
         Error::Unreachable { .. }
         | Error::Status { .. }
         | Error::Invalid(_)

@@ -24,12 +24,11 @@ use crate::{Api, clients};
 #[derive(Default)]
 pub(super) struct ClientsPending {
     /// The views the client has (the snapshot, then each accepted change), for unsequenced
-    /// change sets; sequenced ones use `watermarks`.
+    /// change sets; sequenced ones also keep these per live client.
     known: BTreeMap<MacAddr, Arc<Client>>,
-    /// Each client's newest book sequence (tombstones are kept on removal).
-    watermarks: BTreeMap<MacAddr, u64>,
-    /// The book generation of the snapshot.
-    floor: u64,
+    /// The newest book sequence already applied (or the snapshot's generation). Events on one
+    /// receiver arrive in order, so one watermark replaces per-MAC tombstones that never pruned.
+    applied: u64,
     changed: BTreeMap<MacAddr, Arc<Client>>,
     removed: BTreeSet<MacAddr>,
 }
@@ -41,16 +40,11 @@ impl ClientsPending {
             .iter()
             .map(|client| (client.mac, Arc::clone(client)))
             .collect();
-        let watermarks = clients
-            .iter()
-            .map(|client| (client.mac, generation))
-            .collect();
         let snapshot = ServerMessage::ClientsSnapshot { topic, clients };
         (
             Self {
                 known,
-                watermarks,
-                floor: generation,
+                applied: generation,
                 changed: BTreeMap::new(),
                 removed: BTreeSet::new(),
             },
@@ -64,35 +58,20 @@ impl ClientsPending {
         };
         if changes.seq != 0 {
             let seq = changes.seq;
-            if seq <= self.floor {
+            if seq <= self.applied {
                 return;
             }
+            self.applied = seq;
             for client in &changes.clients {
                 // A removal in the same change set wins over a view.
                 if changes.removed.contains(&client.mac) {
                     continue;
                 }
-                if self
-                    .watermarks
-                    .get(&client.mac)
-                    .is_some_and(|watermark| seq <= *watermark)
-                {
-                    continue;
-                }
-                self.watermarks.insert(client.mac, seq);
                 self.known.insert(client.mac, Arc::clone(client));
                 self.removed.remove(&client.mac);
                 self.changed.insert(client.mac, Arc::clone(client));
             }
             for mac in &changes.removed {
-                if self
-                    .watermarks
-                    .get(mac)
-                    .is_some_and(|watermark| seq <= *watermark)
-                {
-                    continue;
-                }
-                self.watermarks.insert(*mac, seq);
                 self.known.remove(mac);
                 self.changed.remove(mac);
                 self.removed.insert(*mac);
@@ -137,10 +116,8 @@ pub(super) struct ClientSummariesPending {
     sent: BTreeMap<MacAddr, ClientSummary>,
     /// Each client's latest `last_seen`, for unsequenced change sets.
     last_seen: BTreeMap<MacAddr, Timestamp>,
-    /// Each client's newest book sequence (tombstones are kept on removal).
-    watermarks: BTreeMap<MacAddr, u64>,
-    /// The book generation of the snapshot.
-    floor: u64,
+    /// The newest book sequence already applied (or the snapshot's generation).
+    applied: u64,
     changed: BTreeMap<MacAddr, ClientSummary>,
     removed: BTreeSet<MacAddr>,
 }
@@ -152,10 +129,6 @@ impl ClientSummariesPending {
             .iter()
             .map(|client| (client.mac, client.last_seen))
             .collect();
-        let watermarks = views
-            .iter()
-            .map(|client| (client.mac, generation))
-            .collect();
         let clients: Vec<ClientSummary> = views.iter().map(|client| summarize(client)).collect();
         let sent = clients
             .iter()
@@ -166,8 +139,7 @@ impl ClientSummariesPending {
             Self {
                 sent,
                 last_seen,
-                watermarks,
-                floor: generation,
+                applied: generation,
                 changed: BTreeMap::new(),
                 removed: BTreeSet::new(),
             },
@@ -181,21 +153,14 @@ impl ClientSummariesPending {
         };
         if changes.seq != 0 {
             let seq = changes.seq;
-            if seq <= self.floor {
+            if seq <= self.applied {
                 return;
             }
+            self.applied = seq;
             for client in &changes.clients {
                 if changes.removed.contains(&client.mac) {
                     continue;
                 }
-                if self
-                    .watermarks
-                    .get(&client.mac)
-                    .is_some_and(|watermark| seq <= *watermark)
-                {
-                    continue;
-                }
-                self.watermarks.insert(client.mac, seq);
                 self.last_seen.insert(client.mac, client.last_seen);
                 let summary = summarize(client);
                 if self.sent.get(&summary.mac) != Some(&summary) {
@@ -205,14 +170,6 @@ impl ClientSummariesPending {
                 }
             }
             for mac in &changes.removed {
-                if self
-                    .watermarks
-                    .get(mac)
-                    .is_some_and(|watermark| seq <= *watermark)
-                {
-                    continue;
-                }
-                self.watermarks.insert(*mac, seq);
                 self.last_seen.remove(mac);
                 self.sent.remove(mac);
                 self.changed.remove(mac);
