@@ -112,14 +112,20 @@ pub(crate) struct Node {
     /// batman-adv's routing algorithm and gateway mode, as `network` says.
     pub(crate) routing_algo: String,
     pub(crate) gw_mode: String,
+    /// Whether its `network` configures `bat0` (batman-adv), and so its mesh facts,
+    /// interfaces and devices.
+    pub(crate) bat0: bool,
     /// The factory-default device on the adoption port ([`bench`]).
     pub(crate) bench: bool,
 }
 
 impl Node {
-    /// The mesh point's kernel interface, named after its radio.
+    /// The mesh point's kernel interface, named after its radio; `None` without a mesh or
+    /// while its radio is disabled.
     pub(crate) fn mesh_ifname(&self) -> Option<String> {
-        self.mesh_radio.map(|index| format!("phy{index}-mesh0"))
+        self.mesh_radio
+            .filter(|&index| !self.radios[index].disabled)
+            .map(|index| format!("phy{index}-mesh0"))
     }
 
     pub(crate) fn mesh_band(&self) -> Option<Band> {
@@ -416,13 +422,15 @@ impl World {
         f64::from(a.radios[band.index()].txpower) + 6.0 - band.path_loss(distance(a.pos, b.pos))
     }
 
-    /// The clients associated with `node`.
+    /// The clients associated with `node` on radios that are up.
     pub(crate) fn stations(&self, node: usize) -> impl Iterator<Item = (&Client, &Assoc)> {
         self.clients.iter().filter_map(move |client| {
             client
                 .assoc
                 .as_ref()
-                .filter(|assoc| assoc.node == node)
+                .filter(|assoc| {
+                    assoc.node == node && !self.nodes[node].radios[assoc.band.index()].disabled
+                })
                 .map(|assoc| (client, assoc))
         })
     }

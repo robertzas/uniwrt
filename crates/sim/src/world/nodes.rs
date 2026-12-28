@@ -63,6 +63,9 @@ impl World {
     pub(super) fn step_air(&mut self) {
         for node in 0..self.nodes.len() {
             for band in Band::BOTH {
+                if self.nodes[node].radios[band.index()].disabled {
+                    continue;
+                }
                 let (clients, bytes) = self
                     .stations(node)
                     .filter(|(_, assoc)| assoc.band == band)
@@ -147,33 +150,40 @@ impl World {
             ),
             (30, "procd: - init -".to_owned()),
         ];
-        if !at.bench
-            && let Some(mesh) = at.mesh_ifname()
-        {
-            lines.push((
-                6,
-                format!("kernel: batman_adv: bat0: Adding interface: {mesh}"),
-            ));
-        }
-        if at.wired {
-            lines.push((
-                6,
-                format!("kernel: batman_adv: bat0: Adding interface: {wan}"),
-            ));
+        if !at.bench && at.bat0 {
+            if let Some(mesh) = at.mesh_ifname() {
+                lines.push((
+                    6,
+                    format!("kernel: batman_adv: bat0: Adding interface: {mesh}"),
+                ));
+            }
+            if at.wired {
+                lines.push((
+                    6,
+                    format!("kernel: batman_adv: bat0: Adding interface: {wan}"),
+                ));
+            }
         }
         lines.push((29, "netifd: Interface 'lan' is now up".to_owned()));
-        // A factory-default device has its radios off and a static LAN.
+        // A factory-default device has its radios off and a static LAN; enabled radios come up.
         if !at.bench {
-            lines.extend([
-                (29, "hostapd: phy0-ap0: interface state COUNTRY_UPDATE->ENABLED".to_owned()),
-                (29, "hostapd: phy1-ap0: interface state COUNTRY_UPDATE->ENABLED".to_owned()),
-                (
-                    30,
-                    format!(
-                        "netifd: lan (1611): udhcpc: lease of {ip} obtained from {gateway}, lease time 43200"
-                    ),
+            for radio in &at.radios {
+                if !radio.disabled {
+                    lines.push((
+                        29,
+                        format!(
+                            "hostapd: {}: interface state COUNTRY_UPDATE->ENABLED",
+                            radio.band.ap_iface()
+                        ),
+                    ));
+                }
+            }
+            lines.push((
+                30,
+                format!(
+                    "netifd: lan (1611): udhcpc: lease of {ip} obtained from {gateway}, lease time 43200"
                 ),
-            ]);
+            ));
         }
         let count = lines.len() as i64;
         for (i, (priority, line)) in lines.into_iter().enumerate() {

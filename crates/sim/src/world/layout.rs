@@ -206,6 +206,7 @@ fn node(rng: &mut Rng, index: usize, config: &SimConfig, epoch_ms: i64, wide: bo
         mesh_network: Some("batmesh".to_owned()),
         routing_algo: "BATMAN_IV".to_owned(),
         gw_mode: if gateway { "server" } else { "client" }.to_owned(),
+        bat0: true,
         bench: false,
     }
 }

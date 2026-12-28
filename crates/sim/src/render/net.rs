@@ -48,32 +48,34 @@ pub(super) fn interfaces(world: &World, n: usize, files: &BTreeMap<String, Strin
             "dns-server": [gateway_ip],
         })));
     }
-    list.push(iface("bat0", "batadv", "bat0", uptime, json!({})));
-    if let Some(mesh) = node.mesh_ifname() {
-        list.push(iface(
-            node.mesh_network.as_deref().unwrap_or("batmesh"),
-            "batadv_hardif",
-            &mesh,
-            uptime,
-            json!({}),
-        ));
-    }
-    if node.wired {
-        let port = if node.gateway {
-            GATEWAY_BACKHAUL_PORT
-        } else {
-            node.model.wan_port
-        };
-        list.push(iface("batwired", "batadv_hardif", port, uptime, json!({})));
-    }
-    for vlan in &node.wiring.vlans {
-        list.push(iface(
-            &vlan.name,
-            "batadv_hardif",
-            &vlan.dev(),
-            uptime,
-            json!({}),
-        ));
+    if node.bat0 {
+        list.push(iface("bat0", "batadv", "bat0", uptime, json!({})));
+        if let Some(mesh) = node.mesh_ifname() {
+            list.push(iface(
+                node.mesh_network.as_deref().unwrap_or("batmesh"),
+                "batadv_hardif",
+                &mesh,
+                uptime,
+                json!({}),
+            ));
+        }
+        if node.wired {
+            let port = if node.gateway {
+                GATEWAY_BACKHAUL_PORT
+            } else {
+                node.model.wan_port
+            };
+            list.push(iface("batwired", "batadv_hardif", port, uptime, json!({})));
+        }
+        for vlan in &node.wiring.vlans {
+            list.push(iface(
+                &vlan.name,
+                "batadv_hardif",
+                &vlan.dev(),
+                uptime,
+                json!({}),
+            ));
+        }
     }
     json!({"dump": {"interface": list}})
 }

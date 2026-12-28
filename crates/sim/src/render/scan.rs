@@ -191,6 +191,9 @@ pub(crate) fn scan(world: &World, n: usize, ifname: &str) -> Option<Value> {
         other if node.mesh_ifname().as_deref() == Some(other) => node.mesh_band()?,
         _ => return None,
     };
+    if node.radios[band.index()].disabled {
+        return None;
+    }
     let mut rng = Rng::new(world.now_s ^ ((n as u64) << 40) ^ (band.index() as u64));
     let mut bss = Vec::new();
     // (frequency, width, center, signal) of each network heard, for the survey.
@@ -317,7 +320,7 @@ fn above(band: Band, channel: u8) -> bool {
 /// The center of a `width` channel whose primary is `channel`.
 fn center(band: Band, channel: u8, width: u32) -> u32 {
     match width {
-        80 if band == Band::G5 => band.center_freq(channel),
+        80 | 160 if band == Band::G5 => band.center_freq_for(channel, width),
         40 if above(band, channel) => band.freq(channel) + 10,
         40 => band.freq(channel) - 10,
         _ => band.freq(channel),
@@ -362,11 +365,17 @@ fn ies(
     ie(&mut out, 61, &ht);
     if band == Band::G5 {
         ie(&mut out, 191, &[0; 12]);
-        let vht = if width == 80 {
-            let ccfs0 = u8::try_from((band.center_freq(channel) - 5000) / 5).unwrap_or(0);
-            [1, ccfs0, 0, 0, 0]
-        } else {
-            [0; 5]
+        let ccfs = |freq: u32| u8::try_from((freq - 5000) / 5).unwrap_or(0);
+        let vht = match width {
+            80 => [1, ccfs(band.center_freq_for(channel, 80)), 0, 0, 0],
+            160 => [
+                1,
+                ccfs(band.center_freq_for(channel, 80)),
+                ccfs(band.center_freq_for(channel, 160)),
+                0,
+                0,
+            ],
+            _ => [0; 5],
         };
         ie(&mut out, 192, &vht);
     }
@@ -484,5 +493,22 @@ mod tests {
         assert_eq!((home.channel, home.stations), (6, Some(5)));
         assert!(two.bsss.iter().any(|b| b.ssid.is_none()), "the hidden one");
         assert!(scan(&world, 0, "phy9-ap0").is_none());
+    }
+
+    #[test]
+    fn a_160_mhz_bss_advertises_its_block_center() {
+        let mut world = World::new(
+            &SimConfig::default(),
+            Timestamp::from_unix_ms(1_793_245_539_000),
+        );
+        world.nodes[2].radios[1].channel = 36;
+        world.nodes[2].radios[1].width_mhz = 160;
+        let five = heard_by(&world, 0, "phy1-ap0", WifiBand::G5);
+        let wide = five
+            .bsss
+            .iter()
+            .find(|b| b.width == ChannelWidth::Mhz160)
+            .expect("the 160 MHz BSS");
+        assert_eq!(wide.center_frequency_mhz, 5250);
     }
 }

@@ -24,16 +24,18 @@ struct Link {
 fn links(world: &World, from: usize) -> Vec<Link> {
     let nodes = &world.nodes;
     let mut links = Vec::new();
-    if !nodes[from].on_air() {
+    if !nodes[from].on_air() || !nodes[from].bat0 {
         return links;
     }
-    for to in (0..nodes.len()).filter(|&to| to != from && nodes[to].on_air()) {
+    for to in (0..nodes.len()).filter(|&to| to != from && nodes[to].on_air() && nodes[to].bat0) {
         // Slow swings of a few dB, alike in both directions.
         let phase = (world.now_s as f64 / 47.0) + (from * to) as f64;
         let signal = world.mesh_signal(from, to) + 2.0 * phase.sin();
         let tq = u32::from(tq(signal));
         let mesh = nodes[from].mesh_radio.filter(|&radio| {
-            nodes[to].mesh_radio == Some(radio)
+            nodes[from].mesh_id.is_some()
+                && nodes[from].mesh_id == nodes[to].mesh_id
+                && nodes[to].mesh_radio == Some(radio)
                 && !nodes[from].radios[radio].disabled
                 && !nodes[to].radios[radio].disabled
                 && nodes[from].radios[radio].channel == nodes[to].radios[radio].channel
@@ -68,6 +70,9 @@ fn links(world: &World, from: usize) -> Vec<Link> {
         }
     }
     for link in world.cable_links(from) {
+        if !nodes[link.to].bat0 {
+            continue;
+        }
         links.push(Link {
             to: link.to,
             ifname: link.dev,
@@ -204,7 +209,7 @@ fn translations(world: &World, n: usize) -> (Vec<Value>, Vec<Value>) {
         .nodes
         .iter()
         .enumerate()
-        .filter(|&(at, other)| at != n && other.up());
+        .filter(|&(at, other)| at != n && other.up() && other.bat0);
     for (_, other) in others {
         let orig = other.mesh_mac().to_string();
         global.push(translation(
@@ -219,6 +224,9 @@ fn translations(world: &World, n: usize) -> (Vec<Value>, Vec<Value>) {
         let Some(at) = World::attachment(client) else {
             continue;
         };
+        if !world.nodes[at].bat0 {
+            continue;
+        }
         let wifi = client.assoc.is_some();
         let mac = client.mac.to_string();
         if at == n {
@@ -239,6 +247,9 @@ fn translations(world: &World, n: usize) -> (Vec<Value>, Vec<Value>) {
 
 pub(super) fn batman(world: &World, n: usize) -> Value {
     let node = &world.nodes[n];
+    if !node.bat0 {
+        return json!({});
+    }
     let best = best(world);
     let links = links(world, n);
     let originators = originators(world, n, &links, &best);

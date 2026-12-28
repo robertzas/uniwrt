@@ -336,18 +336,34 @@ function timed(key, argv, timeout_ms, answered) {
 }
 
 // An answer, even NXDOMAIN, is the server working; a timeout, an error rcode or a lookup that
-// found nothing isn't. BusyBox prints rcodes in uppercase (`REFUSED`, ...), so match any case.
+// found nothing isn't. BusyBox prints rcodes in uppercase (`REFUSED`, ..., matched any case) on
+// its `** server can't find <name>: <RCODE>` lines; its `Name:` / `Address:` lines carry the
+// queried name, which may itself contain an rcode word (`nodata.example.com`), so read the rcode
+// from the failure line's suffix alone.
 function looked_up(ok, out) {
 	if (type(out) != "string")
 		return false;
-	if (match(out, /timed out|no servers could be reached/i) ||
-	    match(out, /(REFUSED|FORMERR|NOTIMP|SERVFAIL)/i))
+	if (match(out, /timed out|no servers could be reached/i))
 		return false;
-	if (match(out, /: NXDOMAIN/i))
-		return true;
-	if (match(out, /can't find|NODATA/i))
-		return false;
-	return match(out, /(^|\n)[[:space:]]*(Name|Address):/) != null;
+	let answered = false, nxdomain = false;
+	for (let line in split(out, "\n")) {
+		let text = trim(line);
+		if (match(text, /^(Name|Address):/)) {
+			answered = true;
+			continue;
+		}
+		let m = match(text, /server can't find .*:\s*([A-Za-z0-9_-]+)$/i);
+		if (m) {
+			if (match(m[1], /^NXDOMAIN$/i))
+				nxdomain = true;
+			else
+				return false;
+			continue;
+		}
+		if (match(text, /can't find|NODATA/i))
+			return false;
+	}
+	return nxdomain || answered;
 }
 
 function lookups(spec) {
