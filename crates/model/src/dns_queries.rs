@@ -280,14 +280,17 @@ impl<K: Eq + Hash + Clone> Pairing<K> {
                 from,
             } => {
                 let state = self.processes.entry(process.clone()).or_default();
-                if let Some(pending) = state.pending.take() {
-                    done.push(pending.answered(Outcome::Forwarded));
-                }
+                // A backfilled or duplicate line is skipped before touching what is pending.
                 if let Some(serial) = serial {
                     match state.highest {
-                        Some(top) if serial <= top && top - serial < REPEATS => return done,
+                        Some(top) if serial <= top && top - serial < REPEATS => {
+                            return Vec::new();
+                        }
                         _ => state.highest = Some(serial),
                     }
+                }
+                if let Some(pending) = state.pending.take() {
+                    done.push(pending.answered(Outcome::Forwarded));
                 }
                 state.pending = Some(Pending {
                     at,

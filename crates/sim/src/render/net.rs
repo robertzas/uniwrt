@@ -49,13 +49,15 @@ pub(super) fn interfaces(world: &World, n: usize, files: &BTreeMap<String, Strin
         })));
     }
     list.push(iface("bat0", "batadv", "bat0", uptime, json!({})));
-    list.push(iface(
-        "batmesh",
-        "batadv_hardif",
-        "phy1-mesh0",
-        uptime,
-        json!({}),
-    ));
+    if let Some(mesh) = node.mesh_ifname() {
+        list.push(iface(
+            node.mesh_network.as_deref().unwrap_or("batmesh"),
+            "batadv_hardif",
+            &mesh,
+            uptime,
+            json!({}),
+        ));
+    }
     if node.wired {
         let port = if node.gateway {
             GATEWAY_BACKHAUL_PORT

@@ -48,6 +48,9 @@ pub(super) fn pair(
                 .map(|(i, _)| i)
         });
         let by_key = || {
+            if before.name == "dropbear" && section.kind == "dropbear" && name.is_none() {
+                return None;
+            }
             let key = raw::key(&before.name, &section.kind)?;
             candidates()
                 .find(|(_, s)| {
@@ -56,6 +59,21 @@ pub(super) fn pair(
                         _ => false,
                     })
                 })
+                .map(|(i, _)| i)
+        };
+        // An anonymous dropbear server pairs with the rendered anonymous server on its port,
+        // else in order: render keeps the node's own sections in place, so unknown options
+        // merge onto it rather than adding a second server.
+        let by_dropbear = || {
+            if before.name != "dropbear" || section.kind != "dropbear" || name.is_some() {
+                return None;
+            }
+            candidates()
+                .filter(|(_, s)| s.name.is_none())
+                .find(|(_, s)| {
+                    section.option("Port").is_some() && section.option("Port") == s.option("Port")
+                })
+                .or_else(|| candidates().find(|(_, s)| s.name.is_none()))
                 .map(|(i, _)| i)
         };
         let by_options = || {
@@ -73,7 +91,11 @@ pub(super) fn pair(
                 })
                 .map(|(i, _)| i)
         };
-        match by_name.or_else(by_key).or_else(by_options) {
+        match by_name
+            .or_else(by_dropbear)
+            .or_else(by_key)
+            .or_else(by_options)
+        {
             Some(index) => {
                 used[index] = true;
                 pairs.push(Pairing::With(index));
@@ -200,6 +222,55 @@ mod tests {
         let before = package("network", vec![Section::named("interface", "wan")]);
         let after = package("network", vec![Section::named("interface", "wan")]);
         assert_eq!(pair(&before, &after, &renames, false), [Pairing::Alone]);
+    }
+
+    #[test]
+    fn anonymous_dropbear_and_singleton_sections_pair_when_options_differ() {
+        let before = package(
+            "dropbear",
+            vec![
+                Section::anonymous("dropbear")
+                    .with("enable", "1")
+                    .with("Port", "22"),
+                Section::anonymous("dropbear")
+                    .with("enable", "1")
+                    .with("Port", "2222"),
+            ],
+        );
+        let after = package(
+            "dropbear",
+            vec![
+                Section::anonymous("dropbear")
+                    .with("enable", "1")
+                    .with("Port", "2222")
+                    .with("PasswordAuth", "on"),
+                Section::anonymous("dropbear")
+                    .with("enable", "1")
+                    .with("Port", "22")
+                    .with("PasswordAuth", "on"),
+            ],
+        );
+        assert_eq!(
+            pair(&before, &after, &Renames::default(), false),
+            [Pairing::With(1), Pairing::With(0)],
+            "anonymous servers pair by Port, not exact options"
+        );
+        let before = package(
+            "usteer",
+            vec![Section::anonymous("usteer").with("network", "lan")],
+        );
+        let after = package(
+            "usteer",
+            vec![
+                Section::anonymous("usteer")
+                    .with("network", "lan")
+                    .with("ssid_list", vec!["home".to_owned()]),
+            ],
+        );
+        assert_eq!(
+            pair(&before, &after, &Renames::default(), false),
+            [Pairing::With(0)]
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ use uniwrt_core::Ipv4Net;
 use super::{
     SiteConfig,
     network::{Dhcp, DhcpOptions, Ipv4Config, Ipv6Clients, Ipv6Mode, Network, Purpose},
+    validate::{failover_subnet, line_subnets, wan_subnet},
 };
 
 /// The subnet factory-default OpenWrt devices use, kept free (validate warns about it).
@@ -86,6 +87,10 @@ pub fn subnet(config: &SiteConfig, vlan: Option<u16>) -> Option<Ipv4Net> {
         .filter_map(|n| n.ipv4.as_ref())
         .map(|v4| v4.address.trunc())
         .chain(config.vpn.wireguard.as_ref().map(|w| w.address.trunc()))
+        .chain(wan_subnet(config))
+        .chain(failover_subnet(config))
+        .chain(line_subnets(config).map(|(_, subnet)| subnet))
+        .chain((!config.wan.lines.is_empty()).then_some(config.wan.transit))
         .chain([FACTORY])
         .collect();
     let free = |candidate: &Ipv4Net| {

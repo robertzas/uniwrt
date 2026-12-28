@@ -147,6 +147,10 @@ impl TryFrom<String> for SecretRef {
     }
 }
 
+#[allow(
+    clippy::try_from_instead_of_from_str,
+    reason = "TryFrom<&str> is this crate's public API alongside TryFrom<String>"
+)]
 impl TryFrom<&str> for SecretRef {
     type Error = String;
 

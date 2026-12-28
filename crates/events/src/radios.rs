@@ -63,6 +63,7 @@ impl Radios {
                 events.push(NewEvent::new(now, kind).node(node));
             }
             let Some(percent) = radio.channel_busy_percent else {
+                conditions.unknown(&busy);
                 continue;
             };
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -85,6 +86,10 @@ impl Radios {
                     };
                     NewEvent::new(now, kind).node(node)
                 }));
+            } else {
+                // Between the thresholds: a pending raise is no longer sustained, while an
+                // already-raised congestion stays raised until the metric clears.
+                conditions.unknown(&busy);
             }
         }
         events

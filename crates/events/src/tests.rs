@@ -309,6 +309,25 @@ fn a_weak_mesh_link_raises_after_two_minutes_and_recovers_from_fifty() {
     );
 }
 
+#[test]
+fn a_pending_weak_link_clears_when_its_quality_rises_or_disappears() {
+    for quiet in [Some(45), None] {
+        let mut d = deriver();
+        set(&mut d, N1, NodeState::Online, 0);
+        set(&mut d, N2, NodeState::Online, 0);
+        let quality = |q: Option<u8>| topology(&[edge("node:1", "node:2", "mesh", true, q)]);
+        d.topology(&quality(Some(30)), at(0));
+        d.topology(&quality(Some(35)), at(60));
+        d.topology(&quality(quiet), at(90));
+        assert_eq!(d.topology(&quality(quiet), at(130)), Vec::new());
+        assert_eq!(
+            d.tick(at(200)),
+            Vec::new(),
+            "one weak reading followed by {quiet:?} is not sustained weakness"
+        );
+    }
+}
+
 fn client(mac: &str, online: bool, node: i64, since: i64) -> Arc<Client> {
     Arc::new(
         serde_json::from_value(json!({

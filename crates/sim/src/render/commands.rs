@@ -57,6 +57,11 @@ pub(crate) struct Disk {
     pub(crate) rrm: Option<(String, BTreeMap<String, Vec<NeighborReport>>)>,
     /// `/etc/config/network` as [`Disk::rewired`] last read it.
     pub(crate) wired_from: Option<String>,
+    /// `/etc/config/wireless` and `/etc/config/network` as [`Disk::configured`] last read
+    /// them, and whether they were read once.
+    pub(crate) wireless_from: Option<String>,
+    pub(crate) network_from: Option<String>,
+    pub(crate) configs_read: bool,
     /// The channels netifd still holds for the radios `switch_chan` moved, by band index,
     /// with `wireless` as it was then: until a reload restarts them (D-113,
     /// [`Disk::netifd_channels`]).
@@ -84,6 +89,9 @@ impl Default for Disk {
             bss_off: None,
             rrm: None,
             wired_from: None,
+            wireless_from: None,
+            network_from: None,
+            configs_read: false,
             switched: None,
             tmp: super::tmp::Tmp::default(),
             queries_from: None,
@@ -169,6 +177,20 @@ impl Disk {
         }
         self.wired_from = Some(network.cloned().unwrap_or_default());
         Some(Wiring::of(network.map(String::as_str)))
+    }
+
+    /// The node's `wireless` and `network` files, once either changed since the last call
+    /// (always the first time): what its radios, mesh and batman-adv settings follow.
+    pub(crate) fn configured(&mut self) -> Option<(Option<String>, Option<String>)> {
+        let wireless = self.tool.files.get("wireless").cloned();
+        let network = self.tool.files.get("network").cloned();
+        if self.configs_read && self.wireless_from == wireless && self.network_from == network {
+            return None;
+        }
+        self.configs_read = true;
+        self.wireless_from.clone_from(&wireless);
+        self.network_from.clone_from(&network);
+        Some((wireless, network))
     }
 
     /// Node `n`'s, configured by hand to run the simulated network ([`super::config`]); a
@@ -319,6 +341,8 @@ fn answer(node: &Node, request: &ExecRequest, disk: &mut Disk, now_ms: i64) -> E
         // after a switch that didn't take, the sim's radios run what it announced already.
         ["wifi", "reload"] => {
             disk.switched = None;
+            disk.bss_off = None;
+            disk.rrm = None;
             ok(Vec::new())
         }
         ["ubus", "call", "system", "board"] => {

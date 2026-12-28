@@ -35,7 +35,7 @@ impl LinkWatch {
             .nodes
             .iter()
             .filter(|node| {
-                node.kind != TopoKind::Client && node.state.is_none_or(|s| s == NodeState::Online)
+                node.kind != TopoKind::Client && node.state.is_none_or(|s| s != NodeState::Offline)
             })
             .map(|node| node.id.as_str())
             .collect();

@@ -32,11 +32,19 @@ fn world() -> World {
 }
 
 fn facts_of(world: &World, node: usize) -> NodeFacts {
+    facts_with(world, node, super::config::files(world, node))
+}
+
+fn facts_with(
+    world: &World,
+    node: usize,
+    files: std::collections::BTreeMap<String, String>,
+) -> NodeFacts {
     let collected: Collected = serde_json::from_value(collect(
         world,
         node,
         &Set::ALL,
-        &super::commands::Disk::holding(super::config::files(world, node)),
+        &super::commands::Disk::holding(files),
     ))
     .expect("a collect answer");
     let mut facts = NodeFacts::default();
@@ -339,4 +347,62 @@ fn management_installs_and_removes_the_transaction_tool() {
     let uninstall = txn::uninstall();
     uninstall.parse(run(&uninstall.request)).unwrap();
     assert_eq!(status.parse(run(&status.request)).unwrap(), None);
+}
+
+#[test]
+fn anonymous_wifi_iface_sections_are_kept_and_no_demo_wlan_is_fabricated() {
+    use uniwrt_model::facts::WifiIfaceMode;
+
+    let world = world();
+    let mut files = super::config::files(&world, 1);
+    files.insert(
+        "wireless".to_owned(),
+        "config wifi-device 'radio0'\n\toption band '2g'\n\toption channel '6'\n\
+         config wifi-device 'radio1'\n\toption band '5g'\n\toption channel '36'\n\
+         config wifi-iface\n\toption device 'radio0'\n\toption mode 'ap'\n\
+         \toption ssid 'Anonymous'\n"
+            .to_owned(),
+    );
+    let facts = facts_with(&world, 1, files.clone());
+    let ap = facts
+        .radios
+        .iter()
+        .flat_map(|radio| &radio.ifaces)
+        .find(|iface| iface.mode == WifiIfaceMode::Ap)
+        .expect("the anonymous AP");
+    assert_eq!(ap.ssid.as_deref(), Some("Anonymous"));
+    assert_eq!(ap.section.as_deref(), Some("wifi_iface_0"));
+
+    // A wireless file with a mesh but no AP section has no APs, not the demo WLAN.
+    files.insert(
+        "wireless".to_owned(),
+        "config wifi-iface\n\toption device 'radio1'\n\toption mode 'mesh'\n\
+         \toption mesh_id 'only-mesh'\n"
+            .to_owned(),
+    );
+    let facts = facts_with(&world, 1, files.clone());
+    assert!(
+        !facts
+            .radios
+            .iter()
+            .flat_map(|radio| &radio.ifaces)
+            .any(|iface| iface.mode == WifiIfaceMode::Ap),
+        "{:?}",
+        facts.radios
+    );
+
+    // Only a wireless file without any wifi-iface section falls back to the demo WLAN.
+    files.insert(
+        "wireless".to_owned(),
+        "config wifi-device 'radio0'\n\toption band '2g'\n\toption channel '6'\n".to_owned(),
+    );
+    let facts = facts_with(&world, 1, files);
+    assert!(
+        facts
+            .radios
+            .iter()
+            .flat_map(|radio| &radio.ifaces)
+            .any(|iface| iface.mode == WifiIfaceMode::Ap
+                && iface.ssid.as_deref() == Some(super::wifi::SSID))
+    );
 }

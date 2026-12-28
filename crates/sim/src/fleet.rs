@@ -108,8 +108,16 @@ impl SimFleet {
             })
             .collect();
         for (node, channel) in nodes.iter().enumerate() {
-            if let Some(wiring) = lock(&channel.disk).rewired() {
+            let mut disk = lock(&channel.disk);
+            if let Some(wiring) = disk.rewired() {
                 world.nodes[node].wiring = wiring;
+            }
+            if let Some((wireless, network)) = disk.configured() {
+                crate::world::apply_config(
+                    &mut world.nodes[node],
+                    wireless.as_deref(),
+                    network.as_deref(),
+                );
             }
         }
         let shared = Arc::new(Shared {
@@ -210,6 +218,13 @@ impl Shared {
             world.nodes[node].steers = disk.steers();
             if let Some(wiring) = disk.rewired() {
                 world.nodes[node].wiring = wiring;
+            }
+            if let Some((wireless, network)) = disk.configured() {
+                crate::world::apply_config(
+                    &mut world.nodes[node],
+                    wireless.as_deref(),
+                    network.as_deref(),
+                );
             }
             if world.nodes[node].gateway {
                 disk.query_log(world.nodes[node].booted_ms, |log| world.set_query_log(log));

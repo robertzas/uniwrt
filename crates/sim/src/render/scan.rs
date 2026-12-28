@@ -11,7 +11,7 @@ use crate::{
     world::{World, distance, radio::Band},
 };
 
-use super::wifi::{MESH_ID, SSID};
+use super::wifi::SSID;
 
 /// A network next door.
 struct Foreign {
@@ -179,13 +179,18 @@ const CHANNELS_5G: [u8; 25] = [
 ];
 
 /// The scan of node `n`'s radio behind `ifname`, or `None` for an interface it lacks.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scan answer listing the BSSes, survey and neighbors"
+)]
 pub(crate) fn scan(world: &World, n: usize, ifname: &str) -> Option<Value> {
+    let node = &world.nodes[n];
     let band = match ifname {
         "phy0-ap0" => Band::G2,
-        "phy1-ap0" | "phy1-mesh0" => Band::G5,
+        "phy1-ap0" => Band::G5,
+        other if node.mesh_ifname().as_deref() == Some(other) => node.mesh_band()?,
         _ => return None,
     };
-    let node = &world.nodes[n];
     let mut rng = Rng::new(world.now_s ^ ((n as u64) << 40) ^ (band.index() as u64));
     let mut bss = Vec::new();
     // (frequency, width, center, signal) of each network heard, for the survey.
@@ -198,12 +203,18 @@ pub(crate) fn scan(world: &World, n: usize, ifname: &str) -> Option<Value> {
     {
         let (_, other) = other;
         let radio = &other.radios[band.index()];
+        if radio.disabled {
+            continue;
+        }
         let signal = f64::from(radio.txpower) + 3.0 - band.path_loss(distance(node.pos, other.pos))
             + rng.normal() * 1.5;
         if signal < SENSITIVITY_DBM {
             continue;
         }
-        let (width, center) = (band.width_mhz(), band.center_freq(radio.channel));
+        let (width, center) = (
+            radio.width_mhz,
+            band.center_freq_for(radio.channel, radio.width_mhz),
+        );
         let mut elements = ies(
             Some(SSID),
             None,
@@ -221,10 +232,12 @@ pub(crate) fn scan(world: &World, n: usize, ifname: &str) -> Option<Value> {
             signal,
             &elements,
         ));
-        if band == Band::G5 {
+        if other.mesh_radio == Some(band.index())
+            && let Some(mesh_id) = &other.mesh_id
+        {
             elements = ies(
                 None,
-                Some(MESH_ID),
+                Some(mesh_id),
                 band,
                 radio.channel,
                 width,
@@ -447,7 +460,7 @@ mod tests {
         assert!(
             five.bsss
                 .iter()
-                .any(|b| b.mesh_id.as_deref() == Some(super::MESH_ID))
+                .any(|b| b.mesh_id.as_deref() == Some(crate::render::wifi::MESH_ID))
         );
         let cafe = five
             .bsss

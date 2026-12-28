@@ -206,6 +206,8 @@ fn vlan(config: &SiteConfig, vid: u16, at: &str, seen: &mut BTreeSet<u16>, issue
         issues.error(path, "A line's VLAN ID is 2 to 4094");
     } else if vid == config.mesh.wired_vlan {
         issues.error(path, format!("VLAN {vid} carries the wired backhaul"));
+    } else if config.wan.vlan == Some(vid) {
+        issues.error(path, format!("VLAN {vid} is the WAN's"));
     } else if let Some(network) = config.networks.iter().find(|n| n.vlan == Some(vid)) {
         issues.error(path, format!("VLAN {vid} is network {}'s", network.id));
     } else if !seen.insert(vid) {

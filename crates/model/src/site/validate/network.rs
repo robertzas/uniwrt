@@ -59,7 +59,7 @@ fn is_line_interface(id: &str) -> bool {
 }
 
 /// The WAN's static subnet, if it has one.
-pub(super) fn wan_subnet(config: &SiteConfig) -> Option<Ipv4Net> {
+pub(crate) fn wan_subnet(config: &SiteConfig) -> Option<Ipv4Net> {
     match &config.wan.proto {
         WanProto::Static { address, .. } => Some(address.trunc()),
         _ => None,
@@ -67,7 +67,7 @@ pub(super) fn wan_subnet(config: &SiteConfig) -> Option<Ipv4Net> {
 }
 
 /// The backup line's static subnet, if it has one.
-pub(super) fn failover_subnet(config: &SiteConfig) -> Option<Ipv4Net> {
+pub(crate) fn failover_subnet(config: &SiteConfig) -> Option<Ipv4Net> {
     match &config.wan.failover.as_ref()?.proto {
         BackupProto::Static { address, .. } => Some(address.trunc()),
         BackupProto::Dhcp => None,
@@ -75,7 +75,7 @@ pub(super) fn failover_subnet(config: &SiteConfig) -> Option<Ipv4Net> {
 }
 
 /// Each backup line's static uplink subnet, by line id.
-pub(super) fn line_subnets(config: &SiteConfig) -> impl Iterator<Item = (u8, Ipv4Net)> + '_ {
+pub(crate) fn line_subnets(config: &SiteConfig) -> impl Iterator<Item = (u8, Ipv4Net)> + '_ {
     config
         .wan
         .lines
@@ -110,6 +110,28 @@ pub(super) fn networks(config: &SiteConfig, issues: &mut Issues) {
             "networks",
             "The site has exactly one network with the default purpose",
         );
+    }
+    let expected = "The management network needs an IPv4 subnet: APs get their address by DHCP";
+    let management = config
+        .networks
+        .iter()
+        .find(|network| network.purpose == Purpose::Mgmt)
+        .or_else(|| {
+            config
+                .networks
+                .iter()
+                .find(|network| network.purpose == Purpose::Default)
+        });
+    if let Some(management) = management {
+        let at = format!("networks/{}/ipv4", management.id);
+        match &management.ipv4 {
+            None => issues.error(&at, expected),
+            Some(ipv4) if ipv4.dhcp.is_none() => issues.error(
+                format!("{at}/dhcp"),
+                "The management network needs a DHCP pool: APs get their address by DHCP",
+            ),
+            Some(_) => {}
+        }
     }
     for network in &config.networks {
         let at = format!("networks/{}", network.id);

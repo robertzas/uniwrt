@@ -126,6 +126,46 @@ fn a_missing_answer_names_its_prompt() {
 }
 
 #[test]
+fn every_prompted_value_is_checked_in_order() {
+    let vlan = preset("generic-dhcp-vlan").unwrap();
+    assert_eq!(vlan.wan(&Answers::default()), Err(Prompt::Vlan));
+    let mut answer = answers();
+    answer.vlan = None;
+    assert_eq!(vlan.wan(&answer), Err(Prompt::Vlan));
+    let vlan_pppoe = preset("generic-pppoe-vlan").unwrap();
+    assert_eq!(vlan_pppoe.wan(&Answers::default()), Err(Prompt::Vlan));
+
+    let static_ = preset("generic-static").unwrap();
+    let mut partial = Answers {
+        address: answers().address,
+        ..Answers::default()
+    };
+    assert_eq!(static_.wan(&partial), Err(Prompt::Gateway));
+    partial.gateway = answers().gateway;
+    assert_eq!(static_.wan(&partial), Err(Prompt::Dns));
+    partial.dns = Vec::new();
+    assert_eq!(static_.wan(&partial), Err(Prompt::Dns));
+
+    let mut mac = preset("generic-dhcp").unwrap().clone();
+    mac.prompts = vec![Prompt::Mac];
+    assert_eq!(mac.wan(&Answers::default()), Err(Prompt::Mac));
+    let answer = Answers {
+        mac: "02:00:00:00:00:01".parse().ok(),
+        ..Answers::default()
+    };
+    assert!(mac.wan(&answer).is_ok());
+
+    let mut aftr = preset("generic-dslite").unwrap().clone();
+    aftr.prompts = vec![Prompt::Aftr];
+    assert_eq!(aftr.wan(&Answers::default()), Err(Prompt::Aftr));
+    let answer = Answers {
+        aftr: Some("aftr.example.net".to_owned()),
+        ..Answers::default()
+    };
+    assert!(aftr.wan(&answer).is_ok());
+}
+
+#[test]
 fn lumen_is_vlan_201_with_native_ipv6_then_6rd() {
     let lumen = preset("us-lumen-ipoe").unwrap();
     let wan = lumen.wan(&Answers::default()).unwrap();

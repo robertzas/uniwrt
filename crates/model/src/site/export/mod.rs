@@ -19,6 +19,8 @@
 mod import;
 mod secrets;
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uniwrt_core::{MacAddr, NodeId, RevisionId, Timestamp};
@@ -97,10 +99,20 @@ impl SiteFile {
         remap_node_refs(&mut config, |id| {
             adopted.iter().any(|node| node.id == id).then_some(id)
         });
-        let nodes = config
-            .nodes
-            .iter()
-            .filter_map(|entry| adopted.iter().find(|node| node.id == entry.node))
+        let mut referenced = BTreeSet::new();
+        referenced.extend(config.nodes.iter().map(|entry| entry.node));
+        for wlan in &config.wlans {
+            if let super::wireless::NodeScope::Only(nodes)
+            | super::wireless::NodeScope::Except(nodes) = &wlan.nodes
+            {
+                referenced.extend(nodes.iter().copied());
+            }
+        }
+        referenced.extend(config.wan.lines.iter().map(|line| line.node));
+        referenced.extend(config.radio.plan.radios.iter().map(|radio| radio.node));
+        let nodes = referenced
+            .into_iter()
+            .filter_map(|id| adopted.iter().find(|node| node.id == id))
             .map(|node| FileNode {
                 node: node.id,
                 mac: node.mac,

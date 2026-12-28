@@ -92,6 +92,57 @@ fn subnets_skip_taken_and_factory_space() {
 }
 
 #[test]
+fn ipam_avoids_wan_failover_line_and_transit_subnets() {
+    use uniwrt_core::NodeId;
+
+    use crate::site::{
+        gateway::{BackupLink, BackupProto, Failover, WanProto},
+        lines::{ApLine, Uplink},
+    };
+
+    let mut config = site();
+    config.wan.proto = WanProto::Static {
+        address: "10.0.41.10/24".parse().unwrap(),
+        gateway: "10.0.41.1".parse().unwrap(),
+        dns: Vec::new(),
+    };
+    config.wan.failover = Some(Failover {
+        link: BackupLink::Usb {
+            device: "usb0".to_owned(),
+        },
+        proto: BackupProto::Static {
+            address: "10.0.42.10/24".parse().unwrap(),
+            gateway: "10.0.42.1".parse().unwrap(),
+            dns: Vec::new(),
+        },
+    });
+    config.wan.transit = "10.0.43.0/24".parse().unwrap();
+    config.wan.lines = vec![ApLine {
+        id: 1,
+        node: NodeId::new(1),
+        vlan: 4093,
+        uplink: Uplink::Usb {
+            device: "usb0".to_owned(),
+        },
+        proto: BackupProto::Static {
+            address: "10.0.40.5/24".parse().unwrap(),
+            gateway: "10.0.40.1".parse().unwrap(),
+            dns: Vec::new(),
+        },
+    }];
+    for third in [40, 41, 42, 43] {
+        let offered = subnet(&config, Some(third)).unwrap();
+        assert_ne!(
+            offered.trunc(),
+            format!("10.0.{third}.0/24")
+                .parse::<uniwrt_core::Ipv4Net>()
+                .unwrap(),
+            "VLAN {third} must avoid the taken /24"
+        );
+    }
+}
+
+#[test]
 fn pools_scale_with_the_subnet() {
     let pool = |net: &str| pool(net.parse().unwrap()).map(|(a, b)| (a.to_string(), b.to_string()));
     assert_eq!(
