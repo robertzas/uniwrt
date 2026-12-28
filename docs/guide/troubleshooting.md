@@ -144,7 +144,7 @@ Its log says why:
 
 ### Too many sign-in attempts
 
-After 5 wrong passwords in a row for one username, sign-in waits 1 minute, doubling up to 15 minutes. After 10 failures from one computer in 15 minutes, that computer waits too. The message says how many seconds are left.
+After 5 wrong passwords in a row for one username, sign-in waits 1 minute, doubling up to 15 minutes; a success or 15 minutes without a wrong password resets the streak. After 10 failures from one computer in 15 minutes, that computer waits too. The message says how many seconds are left.
 
 ### The admin password is forgotten
 
