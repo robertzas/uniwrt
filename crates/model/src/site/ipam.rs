@@ -56,11 +56,12 @@ pub fn network(config: &SiteConfig, purpose: Purpose, vlan: Option<u16>) -> Opti
 }
 
 /// The usual VLAN of a purpose (`iot` 30, `guest` 40, `mgmt` 99, others from 50 in tens), or
-/// when taken the next free one after it. The wired backhaul's VLAN is never free (D-094), nor a
-/// backup line's (D-169).
+/// when taken the next free one after it. The wired backhaul's VLAN is never free (D-094), nor
+/// the WAN's or a backup line's (D-169).
 pub fn free_vlan(config: &SiteConfig, purpose: Purpose) -> Option<u16> {
     let taken = |vid: u16| {
         vid == config.mesh.wired_vlan
+            || config.wan.vlan == Some(vid)
             || config.networks.iter().any(|n| n.vlan == Some(vid))
             || config.wan.lines.iter().any(|line| line.vlan == vid)
     };

@@ -63,7 +63,8 @@ const imageColumns: Column<ImageStatus>[] = [
 
 /**
  * Offline packages (D-147): the controller's feed mirror. Admins turn it on or off and choose
- * *Keep whole feeds* (confirmed: ~3 GB a set) and start a refresh; everyone sees when it last
+ * *Keep whole feeds* (confirmed: ~3 GB a set; all kept packages, whole-feed ones included, share
+ * the default 3 GiB budget) and start a refresh; everyone sees when it last
  * refreshed and why it failed, everything it keeps, each feed set (`MirrorSet`) and the
  * official images kept for upgrades on offer. While a sync runs the card reads the mirror
  * again every [`MIRROR_POLL_MS`].

@@ -341,6 +341,61 @@ async fn a_pending_trial_without_its_database_snapshot_is_dropped() {
 }
 
 #[tokio::test]
+async fn a_pending_trial_with_an_empty_or_partial_database_snapshot_is_dropped() {
+    for partial in [false, true] {
+        let lab = Lab::new();
+        std::fs::write(lab.database(), "live").unwrap();
+        let rollback = lab.data().join("bin/rollback");
+        std::fs::create_dir_all(&rollback).unwrap();
+        if partial {
+            std::fs::write(rollback.join("uniwrt.db-wal"), "orphan wal").unwrap();
+        }
+        lab.own("exit 5");
+        lab.staged(NEWER, "exit 6");
+        lab.set(&State {
+            trial: Some(NEWER.to_owned()),
+            snapshot: Some(NEWER.to_owned()),
+            ..State::default()
+        });
+        let (_tx, rx) = signals();
+        assert_eq!(lab.supervisor().run(rx).await.unwrap(), 5);
+        let state = lab.state();
+        assert_eq!(state.current, None);
+        assert_eq!(state.trial, None);
+        assert_eq!(state.snapshot, None);
+        assert!(state.rejected.is_empty(), "dropped, not rejected");
+        assert_eq!(lab.files_in_bin(), ["state.json"]);
+        assert_eq!(std::fs::read_to_string(lab.database()).unwrap(), "live");
+    }
+}
+
+#[test]
+fn restore_refuses_an_empty_or_partial_snapshot_without_touching_the_live_database() {
+    for partial in [false, true] {
+        let lab = Lab::new();
+        std::fs::write(lab.database(), "live").unwrap();
+        std::fs::write(lab.data().join("uniwrt.db-wal"), "live wal").unwrap();
+        std::fs::write(lab.data().join("uniwrt.db-shm"), "live shm").unwrap();
+        let rollback = lab.data().join("bin/rollback");
+        std::fs::create_dir_all(&rollback).unwrap();
+        if partial {
+            std::fs::write(rollback.join("uniwrt.db-wal"), "orphan wal").unwrap();
+        }
+        let err = lab.bin().restore().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+        assert_eq!(std::fs::read_to_string(lab.database()).unwrap(), "live");
+        assert_eq!(
+            std::fs::read_to_string(lab.data().join("uniwrt.db-wal")).unwrap(),
+            "live wal"
+        );
+        assert_eq!(
+            std::fs::read_to_string(lab.data().join("uniwrt.db-shm")).unwrap(),
+            "live shm"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_pending_trial_with_its_database_snapshot_runs_and_restores_it() {
     let lab = Lab::new();
     std::fs::write(lab.database(), "migrated").unwrap();

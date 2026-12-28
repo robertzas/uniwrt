@@ -143,7 +143,7 @@ The card shows when the mirror last refreshed, how much it keeps, and one row pe
 ### To change the mirror
 
 - **Serve packages to devices** is on by default. Turn it off to have devices use their own feeds; the copies kept stay on disk.
-- **Keep whole feeds** keeps every package of every feed, not only what your devices use: about 3 GB for each release and architecture. Confirm with **Keep whole feeds**. Turning it off again deletes what no device uses. Packages kept by pull-through share a 3 GiB default cache budget (change it with `UNIWRT_FEEDS_BUDGET_BYTES` or the gateway's `feeds_budget_bytes`): the mirror evicts the least recently used packages when the budget or free disk space requires it, always keeping 16 MiB free, and refuses a download rather than fill the filesystem.
+- **Keep whole feeds** keeps every package of every feed, not only what your devices use: about 3 GB for each release and architecture. Confirm with **Keep whole feeds**. Turning it off again deletes what no device uses. All kept packages, whole-feed ones included, share one 3 GiB default budget (change it with `UNIWRT_FEEDS_BUDGET_BYTES` or the gateway's `feeds_budget_bytes` for larger retention): a whole set over 3 GiB, or more than one whole set, evicts the least recently used packages when the budget or free disk space requires it, always keeping 16 MiB free, and refuses a download rather than fill the filesystem.
 - **Refresh now** refreshes the mirror at once.
 
 Viewers see the mirror's settings but can't change them.

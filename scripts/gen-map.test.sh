@@ -18,5 +18,8 @@ for entry in 'txn/txn' 'speedtest.sh' 'adoption/lend.sh' 'ztp/first-boot.sh' 'zt
   'packaging/openwrt/scripts/postinst' 'packaging/openwrt/files/etc/init.d/uniwrt'; do
   grep -qF -- "- \`$entry\`:" <<<"$map" || fail "docs/MAP.md omits $entry"
 done
+if grep -qE 'shellcheck (source|shell|disable)=' <<<"$map"; then
+  fail "docs/MAP.md leaks a shellcheck directive into a summary"
+fi
 
 echo "gen-map.test.sh: ok"
