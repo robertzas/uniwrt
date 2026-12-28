@@ -85,7 +85,7 @@ export function TemplateEditor(props: {
           aria-invalid={props.error ? "true" : undefined}
           aria-describedby={`${id}-help`}
           class={[
-            "w-full resize-y rounded-control border bg-canvas px-2.5 py-2 font-mono text-fg text-xs leading-relaxed outline-none transition-[border-color,box-shadow] focus:border-accent focus:ring-2 focus:ring-accent/30",
+            "w-full resize-y rounded-control border bg-canvas px-2.5 py-2 font-mono text-fg text-xs leading-relaxed transition-colors focus-visible:outline-2 focus-visible:outline-accent",
             props.error ? "border-crit" : CONTROL_BORDER,
           ]}
         />

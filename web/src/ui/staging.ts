@@ -18,6 +18,17 @@ export interface Staging {
 
 export const StagingContext = createContext<Staging | null>(null);
 
+/**
+ * Whether the section around this is shown. The setup wizard keeps its steps mounted, hidden, so
+ * their drafts survive Back; a dialog portalled to the body from a hidden step must close.
+ */
+export const ShownContext = createContext<() => boolean>(() => true);
+
+/** Whether the content around this is currently shown (true outside the wizard's hidden steps). */
+export function useShown(): () => boolean {
+  return useContext(ShownContext);
+}
+
 /** Whether this is inside the setup wizard. */
 export function useStaged(): boolean {
   return useContext(StagingContext) !== null;

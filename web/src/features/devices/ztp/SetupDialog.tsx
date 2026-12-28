@@ -301,7 +301,7 @@ function Script() {
         <a
           href={api.ztp.scriptUrl(scriptRole())}
           download="99-uniwrt"
-          class="inline-flex h-8 items-center gap-2 rounded-control bg-accent-fill px-3 text-on-accent text-sm hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          class="inline-flex h-8 items-center gap-2 rounded-control bg-accent-fill px-3 text-on-accent text-sm hover:brightness-110 focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2"
         >
           <Icon icon={Download} class="size-4" />
           {t.script.download}

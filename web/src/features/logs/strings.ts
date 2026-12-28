@@ -9,6 +9,7 @@ export const logs = {
   title: "Logs",
   loading: "Reading the logs",
   failed: "The logs could not be read.",
+  stale: "Live logs could not be refreshed; showing what was loaded.",
   retry: "Try again",
   list: "Log entries",
   search: "Search the logs",

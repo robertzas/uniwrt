@@ -14,7 +14,7 @@ const t = strings.device.uci;
 const e = t.errors;
 
 const INPUT =
-  "w-full rounded-control border bg-canvas px-2.5 py-1.5 font-mono text-fg text-xs outline-none transition-[border-color,box-shadow] placeholder:font-sans placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30 disabled:opacity-60";
+  "w-full rounded-control border bg-canvas px-2.5 py-1.5 font-mono text-fg text-xs transition-colors placeholder:font-sans placeholder:text-fg-subtle focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60";
 
 /** A new section's type and name as typed. */
 export interface NewSection {

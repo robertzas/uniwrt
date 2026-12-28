@@ -21,14 +21,20 @@ const dot: Record<State, string> = {
 
 const t = strings.health;
 
+/** How often health is read while the socket is reconnecting or health is not healthy. */
+const POLL_MS = 15_000;
+/** Health is still read while the socket is open and healthy, so readiness and storage changes show. */
+const HEALTHY_POLL_MS = 60_000;
+
 /**
  * Whether the controller answers, and which build it runs. Polls while the live socket is
- * reconnecting or its first status is unknown; once the socket and health are good, the socket
- * itself proves the controller answers. Branches on the status flags: solid-query 6.0.0-rc.5
- * resolves the data of a failed first fetch to undefined instead of throwing to an <Errored>
- * boundary (D-045). Data is read only once the query succeeded, and <Loading> keeps the badge
- * visible while a poll revalidates it. The badge is a button that opens a popover with the
- * failed checks, commit and build date, and storage/database usage (health API).
+ * reconnecting or its first status is unknown; once the socket and health are good it keeps a
+ * slower poll, because readiness checks and storage change server-side with no live topic to say
+ * so. Branches on the status flags: solid-query 6.0.0-rc.5 resolves the data of a failed first
+ * fetch to undefined instead of throwing to an <Errored> boundary (D-045). Data is read only once
+ * the query succeeded, and <Loading> keeps the badge visible while a poll revalidates it. The
+ * badge is a button that opens a popover with the failed checks, commit and build date, and
+ * storage/database usage (health API).
  */
 export function HealthBadge(props: { socket?: SocketState }) {
   const health = useQuery(() => {
@@ -40,13 +46,13 @@ export function HealthBadge(props: { socket?: SocketState }) {
       refetchInterval: (query) => {
         const data = query.state.data;
         const healthy = data !== undefined && data.ready !== false && data.status === "ok";
-        return socket === "open" && healthy ? false : 15_000;
+        return socket === "open" && healthy ? HEALTHY_POLL_MS : POLL_MS;
       },
       retry: false,
     };
   });
   // When the socket leaves "open", read at once so a stale or failed poll recovers promptly;
-  // the interval above then resumes until the socket is open with healthy data again.
+  // the interval above then resumes at the faster cadence until the socket is open and healthy.
   let lastSocket = untrack(() => props.socket);
   createEffect(
     () => props.socket,

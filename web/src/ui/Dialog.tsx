@@ -4,6 +4,7 @@ import { X } from "lucide";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import * as strings from "../lib/strings";
 import { Icon } from "./Icon";
+import { useShown } from "./staging";
 
 export interface DialogProps {
   open: boolean;
@@ -70,38 +71,47 @@ function useTopModal(isOpen: () => boolean) {
  * stays on top, and a `DialogFooter` keeps the actions at the bottom, in reach of a thumb.
  */
 export function Dialog(props: DialogProps) {
-  const top = useTopModal(() => props.open);
-  const focus = createFocusReturn(
-    () => props.returnFocus !== false,
-    () => props.open,
+  const shown = useShown();
+  const open = () => props.open && shown();
+  // A dialog in a kept-but-hidden step must not stay portalled or hold the scroll lock when
+  // history hides the step: close its owning state too.
+  createEffect(
+    () => props.open && !shown(),
+    (hide) => {
+      if (hide) props.onOpenChange(false);
+    },
   );
+  const top = useTopModal(open);
+  const focus = createFocusReturn(() => props.returnFocus !== false, open);
   const requestChange = (open: boolean) => {
     if (!open && props.confirmClose && !props.confirmClose()) return;
     props.onOpenChange(open);
   };
   return (
-    <KDialog.Root open={props.open} onOpenChange={requestChange}>
-      <KDialog.Portal>
-        <KDialog.Overlay class={overlay} />
-        <div class="fixed inset-0 z-50 flex items-start justify-center overflow-hidden px-4 pt-[12vh] pb-[6vh] max-md:items-end max-md:px-0 max-md:pt-3 max-md:pb-0">
-          <KDialog.Content
-            aria-modal={top() ? "true" : undefined}
-            onOpenAutoFocus={(event) => focus.open(event, props.initialFocus)}
-            onCloseAutoFocus={focus.close}
-            class={[
-              "relative max-h-full w-full overflow-y-auto overscroll-contain rounded-card border border-edge bg-surface shadow-overlay outline-none glass:backdrop-blur-panel data-expanded:animate-pop-in data-closed:animate-pop-out",
-              { wide: "max-w-5xl", lg: "max-w-2xl", md: "max-w-lg" }[props.size ?? "md"],
-              // Below md, a sheet from the bottom edge as wide as the screen.
-              "max-md:max-w-none max-md:rounded-b-none max-md:border-x-0 max-md:border-b-0 max-md:pb-[env(safe-area-inset-bottom)] max-md:data-expanded:animate-sheet-in max-md:data-closed:animate-sheet-out",
-              props.class,
-            ]}
-          >
-            <Header {...props} />
-            {props.children}
-          </KDialog.Content>
-        </div>
-      </KDialog.Portal>
-    </KDialog.Root>
+    <Show when={shown()}>
+      <KDialog.Root open={open()} onOpenChange={requestChange}>
+        <KDialog.Portal>
+          <KDialog.Overlay class={overlay} />
+          <div class="fixed inset-0 z-50 flex items-start justify-center overflow-hidden px-4 pt-[12vh] pb-[6vh] max-md:items-end max-md:px-0 max-md:pt-3 max-md:pb-0">
+            <KDialog.Content
+              aria-modal={top() ? "true" : undefined}
+              onOpenAutoFocus={(event) => focus.open(event, props.initialFocus)}
+              onCloseAutoFocus={focus.close}
+              class={[
+                "relative max-h-full w-full overflow-y-auto overscroll-contain rounded-card border border-edge bg-surface shadow-overlay outline-none glass:backdrop-blur-panel data-expanded:animate-pop-in data-closed:animate-pop-out",
+                { wide: "max-w-5xl", lg: "max-w-2xl", md: "max-w-lg" }[props.size ?? "md"],
+                // Below md, a sheet from the bottom edge as wide as the screen.
+                "max-md:max-w-none max-md:rounded-b-none max-md:border-x-0 max-md:border-b-0 max-md:pb-[env(safe-area-inset-bottom)] max-md:data-expanded:animate-sheet-in max-md:data-closed:animate-sheet-out",
+                props.class,
+              ]}
+            >
+              <Header {...props} />
+              {props.children}
+            </KDialog.Content>
+          </div>
+        </KDialog.Portal>
+      </KDialog.Root>
+    </Show>
   );
 }
 
@@ -111,37 +121,44 @@ export interface DrawerProps extends DialogProps {
 
 /** A modal panel that slides in from a side of the screen. */
 export function Drawer(props: DrawerProps) {
-  const top = useTopModal(() => props.open);
-  const left = () => props.side === "left";
-  const focus = createFocusReturn(
-    () => props.returnFocus !== false,
-    () => props.open,
+  const shown = useShown();
+  const open = () => props.open && shown();
+  createEffect(
+    () => props.open && !shown(),
+    (hide) => {
+      if (hide) props.onOpenChange(false);
+    },
   );
+  const top = useTopModal(open);
+  const left = () => props.side === "left";
+  const focus = createFocusReturn(() => props.returnFocus !== false, open);
   const requestChange = (open: boolean) => {
     if (!open && props.confirmClose && !props.confirmClose()) return;
     props.onOpenChange(open);
   };
   return (
-    <KDialog.Root open={props.open} onOpenChange={requestChange}>
-      <KDialog.Portal>
-        <KDialog.Overlay class={overlay} />
-        <KDialog.Content
-          aria-modal={top() ? "true" : undefined}
-          onOpenAutoFocus={(event) => focus.open(event, props.initialFocus)}
-          onCloseAutoFocus={focus.close}
-          class={[
-            "fixed inset-y-0 z-50 flex w-80 max-w-[85vw] flex-col border-edge bg-surface shadow-overlay outline-none glass:backdrop-blur-panel",
-            left()
-              ? "left-0 border-r data-expanded:animate-slide-in-left data-closed:animate-slide-out-left"
-              : "right-0 border-l data-expanded:animate-slide-in-right data-closed:animate-slide-out-right",
-            props.class,
-          ]}
-        >
-          <Header {...props} />
-          {props.children}
-        </KDialog.Content>
-      </KDialog.Portal>
-    </KDialog.Root>
+    <Show when={shown()}>
+      <KDialog.Root open={open()} onOpenChange={requestChange}>
+        <KDialog.Portal>
+          <KDialog.Overlay class={overlay} />
+          <KDialog.Content
+            aria-modal={top() ? "true" : undefined}
+            onOpenAutoFocus={(event) => focus.open(event, props.initialFocus)}
+            onCloseAutoFocus={focus.close}
+            class={[
+              "fixed inset-y-0 z-50 flex w-80 max-w-[85vw] flex-col border-edge bg-surface shadow-overlay outline-none glass:backdrop-blur-panel",
+              left()
+                ? "left-0 border-r data-expanded:animate-slide-in-left data-closed:animate-slide-out-left"
+                : "right-0 border-l data-expanded:animate-slide-in-right data-closed:animate-slide-out-right",
+              props.class,
+            ]}
+          >
+            <Header {...props} />
+            {props.children}
+          </KDialog.Content>
+        </KDialog.Portal>
+      </KDialog.Root>
+    </Show>
   );
 }
 

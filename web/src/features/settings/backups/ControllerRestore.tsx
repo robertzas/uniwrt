@@ -246,7 +246,7 @@ export function SetupRestore() {
     <>
       <button
         type="button"
-        class="mt-4 w-full text-center text-accent text-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+        class="mt-4 w-full text-center text-accent text-sm hover:underline focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2"
         onClick={() => setOpen(true)}
       >
         {t.firstRunLink}

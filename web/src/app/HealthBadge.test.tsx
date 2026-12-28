@@ -165,7 +165,7 @@ describe("HealthBadge", () => {
     expect(within(popover).getByText("Live updates paused. Reconnecting…")).toBeVisible();
   });
 
-  it("stops polling while the socket is open and health is healthy, and resumes otherwise", async () => {
+  it("keeps polling health while the socket is open, slower when healthy and faster otherwise", async () => {
     vi.useFakeTimers();
     try {
       const fetch = vi.fn(async () => Response.json(health()));
@@ -183,35 +183,44 @@ describe("HealthBadge", () => {
         screen.getByRole("button", { name: "Controller status: Online, v1.2.3" }),
       ).toBeInTheDocument();
 
+      // Open + healthy still polls, every 60 s, so later readiness/storage changes show.
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledTimes(2);
 
+      // A later degradation is picked up even though the socket stayed open.
       fetch.mockImplementation(async () =>
         Response.json(health({ status: "degraded", ready: false, degraded: true })),
       );
-      setSocket("reconnecting");
-      await vi.advanceTimersByTimeAsync(0);
-      expect(fetch).toHaveBeenCalledTimes(2);
-      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.advanceTimersByTimeAsync(60_000);
       expect(fetch).toHaveBeenCalledTimes(3);
+      await vi.waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Controller status: Degraded, v1.2.3" }),
+        ).toBeInTheDocument(),
+      );
 
-      // Degraded health keeps polling even with the socket open.
-      setSocket("open");
+      // Degraded health keeps the faster cadence with the socket open.
       await vi.advanceTimersByTimeAsync(15_000);
       expect(fetch).toHaveBeenCalledTimes(4);
 
+      // Recovering returns to the slower healthy cadence.
       fetch.mockImplementation(async () => Response.json(health()));
       await vi.advanceTimersByTimeAsync(15_000);
       expect(fetch).toHaveBeenCalledTimes(5);
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(59_000);
       expect(fetch).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fetch).toHaveBeenCalledTimes(6);
 
-      // An unknown socket state polls again.
+      // An unknown socket state polls faster again, and leaving open reads at once.
+      setSocket("reconnecting");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).toHaveBeenCalledTimes(7);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(fetch).toHaveBeenCalledTimes(8);
       setSocket("connecting");
       await vi.advanceTimersByTimeAsync(0);
-      expect(fetch).toHaveBeenCalledTimes(6);
-      await vi.advanceTimersByTimeAsync(15_000);
-      expect(fetch).toHaveBeenCalledTimes(7);
+      expect(fetch).toHaveBeenCalledTimes(9);
     } finally {
       vi.useRealTimers();
     }

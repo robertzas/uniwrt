@@ -14,6 +14,7 @@ const NOW = Date.now();
 let stored: LogRecord[] = [];
 let saved: SavedSearch[] = [];
 let calls: { url: string; method: string; body?: unknown }[] = [];
+let pageFails = 0;
 
 function entry(id: number, extra: Partial<LogRecord> = {}): LogRecord {
   return {
@@ -37,6 +38,7 @@ function entry(id: number, extra: Partial<LogRecord> = {}): LogRecord {
 beforeEach(() => {
   calls = [];
   saved = [];
+  pageFails = 0;
   stored = [
     entry(3, {
       program: "hostapd",
@@ -59,6 +61,13 @@ beforeEach(() => {
       const method = init?.method ?? "GET";
       calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       const path = url.split("?")[0];
+      if (path === "/api/v1/logs" && pageFails > 0) {
+        pageFails -= 1;
+        return Response.json(
+          { title: "Internal Server Error", detail: "logs down" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        );
+      }
       if (path === "/api/v1/logs") return Response.json({ records: stored, next: null });
       if (path === "/api/v1/logs/histogram") {
         const from = NOW - 3_600_000;
@@ -279,6 +288,27 @@ describe("the logs page", () => {
       expect(params.get("from")).toBeNull();
       expect(params.get("range")).toBe("1h");
     });
+  });
+
+  it("shows a stale banner with Retry while entries are on screen", async () => {
+    const user = userEvent.setup();
+    const { ws } = await renderAt("/insights/logs");
+    expect(await screen.findByText("port 3 down")).toBeVisible();
+    pageFails = 1;
+    ws.receive({ type: "log_snapshot", topic: "logs", entries: [] });
+    ws.receive({ type: "log_snapshot", topic: "logs", entries: [] });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Live logs could not be refreshed; showing what was loaded.");
+    // The old records stay visible and the Retry is reachable beside them.
+    expect(screen.getByText("port 3 down")).toBeVisible();
+    expect(entries()).toHaveLength(3);
+
+    stored = [entry(4, { message: "newest after retry" }), ...stored];
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(await screen.findByText("newest after retry")).toBeVisible();
+    expect(screen.getByText("port 3 down")).toBeVisible();
+    expect(entries()).toHaveLength(4);
   });
 
   it("says what it found nothing for", async () => {

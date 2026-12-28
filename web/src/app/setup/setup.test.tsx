@@ -580,6 +580,58 @@ describe("the first-run wizard", () => {
     expect(saves().at(-1)?.config.firewall.upnp).toEqual({ enabled: false, networks: ["lan"] });
   });
 
+  it("keeps Wi-Fi mesh and radio card drafts across Back and forward, and saves them on Continue", async () => {
+    secrets = [{ path: "wlans/home/passphrase", set: true }] as SiteView["secrets"];
+    const user = userEvent.setup();
+    const { ws } = await renderSetup("admin", "/setup?step=wifi");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 10_000 });
+    const mesh = screen.getByRole("region", { name: "Mesh backhaul" });
+    const meshId = within(mesh).getByLabelText("Mesh ID");
+    await user.clear(meshId);
+    await user.type(meshId, "maple-mesh");
+    const radios = screen.getByRole("region", { name: "Radios" });
+    await user.click(within(radios).getByRole("button", { name: "Edit" }));
+    await user.selectOptions(within(radios).getByLabelText("Channel, 2.4 GHz"), "6");
+
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 10_000 });
+    await user.click(screen.getByRole("button", { name: "Wi-Fi" }));
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 10_000 });
+    expect(
+      within(screen.getByRole("region", { name: "Mesh backhaul" })).getByLabelText("Mesh ID"),
+    ).toHaveValue("maple-mesh");
+    expect(
+      within(screen.getByRole("region", { name: "Radios" })).getByLabelText("Channel, 2.4 GHz"),
+    ).toHaveValue("6");
+
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { name: "Secure your networks" }, { timeout: 10_000 });
+    expect(saves().some((save) => save.config.mesh.mesh_id === "maple-mesh")).toBe(true);
+    expect(
+      saves().some((save) => {
+        const band = save.config.radio.bands.find((entry) => entry.band === "2g");
+        return band !== undefined && JSON.stringify(band.channel) === JSON.stringify({ fixed: 6 });
+      }),
+    ).toBe(true);
+  });
+
+  it("closes a dialog when browser history hides the step that opened it", async () => {
+    const user = userEvent.setup();
+    const { history, ws } = await renderSetup("admin", "/setup?step=security");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    await screen.findByRole("heading", { name: "Secure your networks" }, { timeout: 10_000 });
+    history.set({ value: "/setup?step=services" });
+    await screen.findByRole("heading", { name: "Choose your services" }, { timeout: 10_000 });
+    const ddns = await screen.findByRole("region", { name: "Dynamic DNS" }, { timeout: 10_000 });
+    await user.click(within(ddns).getByRole("button", { name: "Add a name" }));
+    expect(await screen.findByRole("dialog", { name: "Add a DDNS name" })).toBeInTheDocument();
+
+    history.back();
+    await screen.findByRole("heading", { name: "Secure your networks" }, { timeout: 10_000 });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("sets the page title, focuses the first step and announces it", async () => {
     const { ws } = await renderSetup("admin", "/setup?step=wifi");
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
