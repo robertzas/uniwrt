@@ -263,6 +263,7 @@ The engine: an actor per node over its `NodeLink`, the live state of the fleet, 
 - `src/feeds/next_tests.rs`: The releases nodes are offered: their feed sets and images in the plan, the plan held until every node was looked up, and the lookups' pace.
 - `src/feeds/plan.rs`: What the mirror keeps (D-147): the nodes' feed sets, their feeds and the names wanted, and those of the releases they are offered (M9.0c1b2) with their official images.
 - `src/feeds/task.rs`: The mirror's task: the plan made from the store, the feeds read from nodes that have none kept, and when to sync.
+- `src/feeds/task/inputs.rs`: Reading the mirror task's inputs: the settings, then (only while the mirror is on) the inventories and the nodes' facts, reusing cached copies until a change or the store interval asks for them again.
 - `src/feeds/tests.rs`: The mirror's plan from the nodes' facts and inventories, and its task over a store and a source that never answers: a refresh at start, again after a failed one, on demand, a sync for a changed plan, nothing while off, and the feeds of a node whose inventory has none read over its link.
 - `src/fleet.rs`: [`Fleet`]: the engine as its readers see it, whatever the link type, so the API holds one `Arc<dyn Fleet>` while the server runs `Engine<FleetLink>` (D-041).
 - `src/history.rs`: The topology's history, for the replay (features/observability.md, Topology): each build as [`Topology::for_history`] keeps it, recorded through [`TopologyRepo`] as a keyframe every hour and as deltas between, at most every 30 s, and pruned to the last 24 h.
@@ -353,6 +354,7 @@ The controller's package feed mirror (features/lifecycle.md, Offline packages; D
 - `src/lib.rs`: The controller's package feed mirror (features/lifecycle.md, Offline packages; D-147).
 - `src/mirror.rs`: [`Mirror`]: the feeds kept in a directory of the controller's, what is planned for them ([`Plan`]), and what they hold ([`Mirror::status`]).
 - `src/next.rs`: The feeds of a release a node is offered (D-147, M9.0c1b2), derived from the ones it runs: OpenWrt's feeds name the release in their path (`releases/24.10.8/packages/x86_64/base`), so the next release's are the same with that segment replaced, the package architecture's too where it changes, and the kernel modules' directory (`kmods/6.6.144-1-50da…`, which names the kernel build) replaced by the one the release's `profiles.json` names.
+- `src/partial.rs`: A download's temporary file under `.partial/`, removed when dropped unless disarmed once renamed into place.
 - `src/serve.rs`: Serving the mirror to nodes (D-147): a planned feed's index (refreshed first when upstream was last asked over an hour ago and answers within 30 s; else the copy kept), or a package its index lists: kept, or downloaded now, checked, kept and remembered as wanted (pull through).
 - `src/source.rs`: Where feeds come from ([`Source`]): the upstream servers over HTTP(S) ([`HttpSource`]: hyper with rustls and Mozilla's roots, conditional GETs, a file streamed to disk as it arrives and stopped past its size limit), or a fake in tests and demo mode.
 - `src/state.rs`: What the mirror remembers between starts, in `<root>/.state.json`: each feed's validators and times, why its last refresh failed, the names nodes fetched through the mirror per feed set (kept from then on, D-147), and the last sync.
@@ -1061,6 +1063,7 @@ The simulated fleet: a gateway, mesh access points and their clients, each node 
 - `src/world/steering.rs`: Client steering where the controller asks (features/wifi.md, Steering & balancing; D-093): the agent's `btm` op has the client's access point send a BSS transition request, and an 802.11v client (the sim's WPA3 ones, whose extended capabilities say so) agrees and goes: hostapd pushes its answer as `bss-transition-response`, then the client roams. usteer, where it runs ([`Node::steers`], set from the node's disk), tells the controller where it hears a client (`get_client_info`) and no longer steers on its own: the render turns its band steering and roam triggers off.
 - `src/world/tests.rs`: The world's dynamics over simulated hours: determinism, roaming, leaving, reboots.
 - `src/world/traffic.rs`: Traffic: what each client downloads and uploads per second (bursty, capped by its link), the retries a weak signal costs, and the counters it moves on its access point's radio, its uplink and the gateway's WAN port.
+- `src/world/wireless.rs`: The radio, mesh and batman-adv settings the simulated nodes follow from their `/etc/config/wireless` and `/etc/config/network`.
 - `tests/ban.rs`: The simulated agent's `ban` op (D-084): a banned client is kicked off the node and stays off it while banned (it may go to another access point); a lift kicks nobody, and a kick alone deauthenticates without keeping it off.
 - `tests/bench.rs`: The bench (`SimConfig::bench`; features/adoption.md, Path C): a factory-default access point on the gateway's adoption port, which only the gateway reaches until the port is lent and the device's LAN asks for a lease.
 - `tests/blocklist.rs`: The DNS blocklist's push on the simulated gateway (D-133): uploads go to its `/tmp` once the directory is there, the `services` set reports the list's header and the conf file, and `rm -f` takes them away; uploads elsewhere are refused.
@@ -1071,6 +1074,7 @@ The simulated fleet: a gateway, mesh access points and their clients, each node 
 - `tests/leds.rs`: The simulated agent's `leds` op (D-138): turned off, the `system` set shows the LEDs dark with their state held; turned on, lit again with nothing held.
 - `tests/rrm.rs`: The simulated agent's `rrm` op: each access point's own neighbor report, and lists that are set once and left alone when sent again.
 - `tests/switch.rs`: The simulated agent's channel switch (D-113): hostapd's `switch_chan` over the `ubus` op moves the access point's radio, which the `radios` set then reports, with its restart pending (netifd holds the old channel) until `wifi reload` restarts it.
+- `tests/wireless.rs`: Applied wireless and network configuration reaches the simulated nodes' radios, mesh, batman-adv facts, scans and topology; `wifi reload` refreshes the radios from the applied `wireless`.
 
 ### `uniwrt-store` (crates/store)
 
@@ -1101,7 +1105,7 @@ SQLite persistence: one database in WAL mode, a batching writer thread, a read p
 - `src/repo/backhaul.rs`: [`BackhaulRepo`] on SQLite: the `backhaul_failures` table.
 - `src/repo/backups.rs`: [`BackupRepo`] on SQLite: the `node_backups` table kept by count and content (features/ lifecycle.md, Backups; D-126).
 - `src/repo/clients.rs`: [`ClientRepo`] on SQLite: the `clients` and `client_sessions` tables.
-- `src/repo/dns.rs`: [`DnsQueryRepo`] on SQLite: the `dns_queries` and `dns_hours` tables, and the statistics' reads over them (pages of queries, totals, top domains).
+- `src/repo/dns.rs`: [`DnsQueryRepo`] on SQLite: the `dns_queries`, `dns_domains` and `dns_hours` tables, and the statistics' reads over them (pages of queries, totals, top domains).
 - `src/repo/dns_tests.rs`: DNS query statistics over a real database: stored, counted by the hour, read and pruned.
 - `src/repo/drift.rs`: [`DriftRepo`] on SQLite: the `node_config` table (what the controller confirmed, written by [`ApplyRepo::record_applied`](super::ApplyRepo::record_applied)), `config_drift` and `drift_mutes`.
 - `src/repo/drift_tests.rs`: (no header comment)
@@ -1321,8 +1325,8 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `features/updates/`: ControllerCard.tsx, MirrorCard.tsx, MirrorSet.tsx, PlanView.tsx, RolloutDevice.tsx, RolloutDialog.tsx, RolloutView.tsx, RolloutsCard.tsx, SourceDialog.tsx, SourcesCard.tsx, UpdatesPage.tsx, UpgradeDialog.tsx, UploadsCard.tsx, install.tsx, mirror.ts
 - `features/vpn/`: PeerConfigDialog.tsx, PeerEditor.tsx, PeersCard.tsx, ServerCard.tsx, ServerEditor.tsx, TailscaleCard.tsx, TailscaleEditor.tsx, TailscaleLoginDialog.tsx, TailscalePeers.tsx, TailscaleSection.tsx, VpnPage.tsx, strings.ts, tailscale.ts, wireguard.ts
 - `features/wifi/`: BandSecurity.tsx, BandsCard.tsx, JoinDialog.tsx, MeshCard.tsx, SteeringCard.tsx, WifiPage.tsx, WlanEditor.tsx, WlanRow.tsx, WpadNote.tsx, bands.ts, draft.ts, mesh.ts, strings.ts, summary.ts
-- `lib/`: alerts.ts, api.ts, appearance.ts, checklist.ts, clientList.ts, clientSummaries.ts, clients.ts, config.ts, controller.ts, countries.ts, download.ts, entities.ts, events.ts, firmware.ts, format.ts, gatewaySetup.ts, help.ts, ipv4.ts, jobs.ts, live.ts, metrics.ts, names.ts, nextStep.ts, now.ts, platform.ts, poll.ts, query.ts, radio.ts, rf.ts, rollouts.ts, schedule.ts, session.ts, site.ts, steering.ts, ws.ts
-- `lib/strings/`: account.ts, alerts.ts, appName.ts, appearance.ts, auth.ts, bands.ts, changes.ts, chart.ts, clients.ts, common.ts, dashboard.ts, devices.ts, discovered.ts, events.ts, firmware.ts, floors.ts, health.ts, help.ts, helpers.ts, index.ts, internet.ts, job.ts, live.ts, metrics.ts, nav.ts, page.ts, palette.ts, revision.ts, rf.ts, schedule.ts, setup.ts, skin.ts, theme.ts, topology.ts, ztp.ts
+- `lib/`: alerts.ts, api.ts, appearance.ts, checklist.ts, clientList.ts, clientSummaries.ts, clients.ts, clipboard.ts, config.ts, controller.ts, countries.ts, download.ts, entities.ts, events.ts, firmware.ts, format.ts, gatewaySetup.ts, help.ts, ipv4.ts, jobs.ts, live.ts, metrics.ts, names.ts, nextStep.ts, now.ts, platform.ts, poll.ts, query.ts, radio.ts, rf.ts, rollouts.ts, schedule.ts, session.ts, site.ts, steering.ts, ws.ts
+- `lib/strings/`: account.ts, alerts.ts, appName.ts, appearance.ts, auth.ts, bands.ts, changes.ts, chart.ts, clients.ts, common.ts, dashboard.ts, devices.ts, discovered.ts, events.ts, firmware.ts, floors.ts, health.ts, help.ts, helpers.ts, index.ts, internet.ts, job.ts, live.ts, metrics.ts, nav.ts, page.ts, palette.ts, revision.ts, rf.ts, schedule.ts, setup.ts, skin.ts, table.ts, theme.ts, topology.ts, ztp.ts
 - `lib/strings/device/`: index.ts, page.ts, software.ts, tools.ts
 - `lib/strings/networks/`: dns.ts, index.ts, lan.ts
 - `lib/strings/settings/`: index.ts, notifications.ts, revisions.ts, site.ts
