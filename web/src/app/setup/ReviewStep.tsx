@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, Match, Show, Switch, useContext } from "solid-js";
 import type { ApplyPlan } from "../../api/gen/ApplyPlan";
 import type { Job } from "../../api/gen/Job";
 import type { JobId } from "../../api/gen/JobId";
@@ -8,6 +8,7 @@ import { ImpactCard } from "../../features/changes/ImpactCard";
 import { NodePlanCard } from "../../features/changes/NodePlanCard";
 import { ApiError, api, errorText } from "../../lib/api";
 import type { JobsState } from "../../lib/jobs";
+import { LiveContext } from "../../lib/live";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { RequestError } from "../../ui/JobOutcome";
@@ -36,12 +37,23 @@ export function ReviewStep(props: {
   onDone: () => void;
   onLeave: (to: string) => void;
 }) {
+  const live = useContext(LiveContext);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string>();
   const [issues, setIssues] = createSignal<string[]>([]);
   const [plan, setPlan] = createSignal<ApplyPlan>();
+  const [stalePlan, setStalePlan] = createSignal(false);
   const [jobId, setJobId] = createSignal<JobId>();
   const [done, setDone] = createSignal(false);
+
+  /** The plan is tied to the revision it was checked for; a newer site head invalidates it. */
+  const stale = () => {
+    const checked = plan();
+    const head = live.config.head?.id;
+    return (
+      stalePlan() || (checked !== undefined && head !== undefined && head !== checked.revision)
+    );
+  };
 
   const job = () => {
     const id = jobId();
@@ -56,6 +68,7 @@ export function ReviewStep(props: {
     setError(undefined);
     setIssues([]);
     setPlan(undefined);
+    setStalePlan(false);
     setJobId(undefined);
     try {
       // The steps saved their choices: the plan is the latest revision's.
@@ -72,7 +85,7 @@ export function ReviewStep(props: {
 
   const apply = async () => {
     const reviewed = plan();
-    if (!reviewed) return;
+    if (!reviewed || stale()) return;
     setBusy(true);
     setError(undefined);
     try {
@@ -80,6 +93,7 @@ export function ReviewStep(props: {
       props.addJobs([started]);
       setJobId(started.id);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) setStalePlan(true);
       setError(errorText(err));
     } finally {
       setBusy(false);
@@ -147,6 +161,9 @@ export function ReviewStep(props: {
           {(reviewed) => (
             <div class="flex flex-col gap-4">
               <p class="text-fg-muted text-sm">{t.checked(reviewed().revision)}</p>
+              <Show when={stale()}>
+                <Note tone="warn" title={t.staleTitle} text={t.staleHint} />
+              </Show>
               <Show
                 when={refused().length > 0}
                 fallback={
@@ -216,7 +233,7 @@ export function ReviewStep(props: {
               {strings.setup.back}
             </Button>
             <Show
-              when={plan() && refused().length === 0}
+              when={plan() && refused().length === 0 && !stale()}
               fallback={
                 <Button variant="primary" disabled={busy()} onClick={() => void check()}>
                   {plan() ? t.again : t.check}

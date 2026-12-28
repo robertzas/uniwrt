@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/solid-query";
 import { Copy, Download } from "lucide";
 import { For, Show } from "solid-js";
 import { api, CA_URL } from "../../../lib/api";
+import { copyText } from "../../../lib/clipboard";
 import { formatDateTime } from "../../../lib/format";
 import { helpHref } from "../../../lib/help";
 import * as strings from "../../../lib/strings";
@@ -31,11 +32,9 @@ export function CertificateCard() {
     queryFn: ({ signal }) => api.tls(signal),
     staleTime: 60_000,
   }));
-  const copy = (text: string) => {
-    navigator.clipboard?.writeText(text).then(
-      () => showToast({ title: t.copied, tone: "ok" }),
-      () => {},
-    );
+  const copy = async (text: string) => {
+    if (await copyText(text)) showToast({ title: t.copied, tone: "ok" });
+    else showToast({ title: strings.common.copyFailed, tone: "crit" });
   };
   return (
     <Card aria-label={t.title}>
@@ -85,7 +84,7 @@ export function CertificateCard() {
                   icon={Copy}
                   aria-label={t.copy}
                   title={t.copy}
-                  onClick={() => copy(info().ca_sha256)}
+                  onClick={() => void copy(info().ca_sha256)}
                 />
               </div>
               <p class="mt-1 break-words text-fg-subtle text-xs">{t.fingerprintHint}</p>

@@ -1,5 +1,5 @@
 import { Router } from "lucide";
-import { createSignal, Match, onSettled, Show, Switch } from "solid-js";
+import { createEffect, createSignal, Match, onSettled, Show, Switch } from "solid-js";
 import type { Job } from "../../../api/gen/Job";
 import type { JobId } from "../../../api/gen/JobId";
 import type { LocalGatewayView } from "../../../api/gen/LocalGatewayView";
@@ -38,8 +38,22 @@ export function LocalCard(props: { jobs: JobsState; addJobs: (jobs: readonly Job
   onSettled(() => {
     const controller = new AbortController();
     void read(controller.signal);
-    return () => controller.abort();
+    const onVisible = () => {
+      if (!document.hidden) void read(controller.signal);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      controller.abort();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   });
+  // Once the job ends, read the router again: adopted, it leaves the card; failed, offer a retry.
+  createEffect(
+    () => job()?.state,
+    (state) => {
+      if (state === "succeeded" || state === "failed") void read();
+    },
+  );
   const adopt = async () => {
     setBusy(true);
     setError(undefined);
@@ -57,7 +71,10 @@ export function LocalCard(props: { jobs: JobsState; addJobs: (jobs: readonly Job
   };
   const shown = () => {
     const found = local();
-    return found && (found.adopted === null || job()) ? found : undefined;
+    if (!found) return undefined;
+    // Once adopted, the card goes; a failed job keeps it so the retry is here.
+    if (found.adopted !== null && job()?.state !== "failed") return undefined;
+    return found.adopted === null || job() ? found : undefined;
   };
 
   return (
@@ -75,7 +92,25 @@ export function LocalCard(props: { jobs: JobsState; addJobs: (jobs: readonly Job
                   <>
                     <JobSteps job={running()} />
                     <Show when={running().state === "failed" && running().error}>
-                      {(why) => <JobErrorNote error={why()} />}
+                      {(why) => (
+                        <>
+                          <JobErrorNote error={why()} />
+                          <div>
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              icon={Router}
+                              disabled={busy()}
+                              onClick={() => {
+                                setJobId(undefined);
+                                setError(undefined);
+                              }}
+                            >
+                              {strings.adopt.progress.retry}
+                            </Button>
+                          </div>
+                        </>
+                      )}
                     </Show>
                   </>
                 )}

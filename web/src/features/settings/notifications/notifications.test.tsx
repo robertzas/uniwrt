@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -165,6 +165,46 @@ describe("Settings › Notifications", () => {
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(await within(list).findByText("My phone")).toBeVisible();
+  });
+
+  it("shows and focuses a device-filter error on the checkboxes", async () => {
+    const user = userEvent.setup();
+    const list = await renderAt("/settings?tab=notifications");
+    await user.click(within(list).getByRole("button", { name: "Add notifier" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a notifier" });
+    await user.type(within(dialog).getByLabelText("Name"), "My phone");
+    const topic = within(dialog).getByLabelText("Topic");
+    await user.clear(topic);
+    await user.type(topic, "home-alerts");
+    await user.click(within(dialog).getByRole("button", { name: "Some devices" }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Pick a device, or every device",
+    );
+    const box = within(dialog).getByRole("checkbox", { name: "Gateway" });
+    expect(box).toHaveAttribute("aria-invalid", "true");
+    expect(box).toHaveAccessibleDescription(/Pick a device, or every device/);
+    await waitFor(() => expect(box).toHaveFocus());
+    expect(sent("/api/v1/notifiers")).toHaveLength(0);
+  });
+
+  it("shows and describes a template that is too large when saving", async () => {
+    const user = userEvent.setup();
+    const list = await renderAt("/settings?tab=notifications");
+    await user.click(await within(list).findByRole("button", { name: "Edit: Discord #net" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Discord #net" });
+    await user.selectOptions(within(dialog).getByLabelText("Format"), "custom");
+    const area = within(dialog).getByLabelText("Body template") as HTMLTextAreaElement;
+    const tooLong = JSON.stringify({ text: "x".repeat(9000) });
+    fireEvent.input(area, { target: { value: tooLong } });
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("The template is longer than 8,192 bytes");
+    expect(area).toHaveAttribute("aria-invalid", "true");
+    expect(area).toHaveAccessibleDescription(
+      /JSON with placeholders.*The template is longer than 8,192 bytes/,
+    );
+    await waitFor(() => expect(area).toHaveFocus());
   });
 
   it("focuses the first invalid field when a test finds the draft invalid", async () => {

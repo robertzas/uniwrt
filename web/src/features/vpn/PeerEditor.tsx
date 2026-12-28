@@ -103,6 +103,7 @@ export function PeerEditor(props: {
     } = peerOf(draft(), props.peer, server(), props.view.config);
     if (!peer) {
       setErrors(found);
+      focusFirstInvalid(form);
       return;
     }
     void store(peer, isNew ? t.messageNew(peer.name) : t.message(peer.name), show, secrets);
@@ -156,9 +157,7 @@ export function PeerEditor(props: {
           class="flex flex-col gap-5 px-5 pt-1 pb-5"
           onSubmit={(event) => {
             event.preventDefault();
-            const element = event.currentTarget;
             save(false);
-            focusFirstInvalid(element);
           }}
         >
           <div class="grid gap-3 sm:grid-cols-2">

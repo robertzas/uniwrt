@@ -114,6 +114,7 @@ export const alerts = {
     failed: "The rules could not be read.",
     changeFailed: "The rule could not be changed",
     loading: "Reading the rules",
+    readingViewer: "Showing rule",
     readOnly: "Only administrators change rules.",
     metric: "Metric",
     event: "Event",

@@ -7,7 +7,7 @@ import type { PendingDevice } from "../../../api/gen/PendingDevice";
 import { api, errorText } from "../../../lib/api";
 import { normalizeMac } from "../../../lib/names";
 import { Button } from "../../../ui/Button";
-import { Dialog, DialogFooter } from "../../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../../ui/Dialog";
 import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
 import { Segmented } from "../../../ui/Segmented";
@@ -109,6 +109,13 @@ export function ZtpAdoptDialog(props: {
   const [error, setError] = createSignal<string>();
   const [pending, setPending] = createSignal(false);
   const port = () => props.device?.source.kind === "port";
+  const defaultRole = (): RoleChoice => (port() ? "ap" : "image");
+  const dirty = () => name() !== "" || password() !== "" || role() !== defaultRole();
+  const canClose = () =>
+    confirmDiscard({ busy: pending(), dirty: dirty(), message: strings.common.discard });
+  const close = () => {
+    if (canClose()) props.onClose();
+  };
   createEffect(
     () => props.device?.mac,
     () => {
@@ -143,6 +150,7 @@ export function ZtpAdoptDialog(props: {
       onOpenChange={(open) => {
         if (!open) props.onClose();
       }}
+      confirmClose={canClose}
       title={t.confirm.title(props.device?.hostname || props.device?.mac || "")}
       description={port() ? t.port.adoptHint : t.confirm.description}
     >
@@ -194,7 +202,7 @@ export function ZtpAdoptDialog(props: {
               />
             </Show>
             <Footer>
-              <Button onClick={() => props.onClose()}>{f.cancel}</Button>
+              <Button onClick={() => close()}>{f.cancel}</Button>
               <Button
                 type="submit"
                 variant="primary"
@@ -230,6 +238,12 @@ export function ApproveDialog(props: { open: boolean; onClose: () => void; onSav
     },
   );
   const macError = () => (touched() && !normalizeMac(mac()) ? f.macInvalid : undefined);
+  const dirty = () => mac() !== "" || name() !== "" || role() !== "image";
+  const canClose = () =>
+    confirmDiscard({ busy: pending(), dirty: dirty(), message: strings.common.discard });
+  const close = () => {
+    if (canClose()) props.onClose();
+  };
   const submit = async () => {
     setTouched(true);
     const normalized = normalizeMac(mac());
@@ -256,6 +270,7 @@ export function ApproveDialog(props: { open: boolean; onClose: () => void; onSav
       onOpenChange={(open) => {
         if (!open) props.onClose();
       }}
+      confirmClose={canClose}
       title={t.approvals.add}
       description={t.approvals.description}
     >
@@ -280,7 +295,7 @@ export function ApproveDialog(props: { open: boolean; onClose: () => void; onSav
         />
         <NameAndRole name={name()} onName={setName} role={role()} onRole={setRole} />
         <Footer>
-          <Button onClick={() => props.onClose()}>{f.cancel}</Button>
+          <Button onClick={() => close()}>{f.cancel}</Button>
           <Button type="submit" variant="primary" disabled={pending()}>
             {pending() ? f.approving : f.approve}
           </Button>

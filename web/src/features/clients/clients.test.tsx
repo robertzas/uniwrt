@@ -329,6 +329,25 @@ describe("a client's page", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("guards a changed client name on Escape", async () => {
+    const user = userEvent.setup();
+    await renderAt(`/clients/${MAC}`, `client:${MAC}`, {
+      type: "client_snapshot",
+      client: detail(),
+    });
+    await user.click(await screen.findByRole("button", { name: "Rename" }));
+    const dialog = await screen.findByRole("dialog", { name: "Rename client" });
+    await user.type(within(dialog).getByLabelText("Name"), "New name");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Rename client" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    confirm.mockRestore();
+  });
+
   it("kicks the client for a minute unless told otherwise, and blocks it after asking", async () => {
     const user = userEvent.setup();
     await renderAt(`/clients/${MAC}`, `client:${MAC}`, {

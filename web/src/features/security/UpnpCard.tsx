@@ -9,6 +9,7 @@ import { saveSite, sortNetworks } from "../../lib/site";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { Checkbox } from "../../ui/Checkbox";
+import { focusFirstInvalid } from "../../ui/FormField";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
@@ -37,6 +38,8 @@ export function UpnpCard(props: {
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const [saved, setSaved] = createSignal<number>();
+  const [networksGroup, setNetworksGroup] = createSignal<HTMLFieldSetElement>();
+  const networksErrorId = "upnp-networks-error";
   const upnp = () => draft() ?? props.view.config.firewall.upnp;
   const networks = createMemo(() => sortNetworks(props.view.config.networks));
   const editing = () => draft() !== undefined;
@@ -55,6 +58,7 @@ export function UpnpCard(props: {
     if (!next) return;
     if (next.enabled && next.networks.length === 0) {
       setError(t.noNetworks);
+      focusFirstInvalid(networksGroup());
       return;
     }
     const before = props.view.config.firewall.upnp;
@@ -132,7 +136,14 @@ export function UpnpCard(props: {
           disabled={!editing() || busy()}
           onChange={(enabled) => change({ enabled })}
         />
-        <fieldset class="flex flex-col gap-2 pl-7" disabled={!editing() || busy()}>
+        <fieldset
+          ref={setNetworksGroup}
+          class="flex flex-col gap-2 pl-7"
+          disabled={!editing() || busy()}
+          aria-invalid={error() ? "true" : undefined}
+          aria-describedby={error() ? networksErrorId : undefined}
+          tabindex={error() ? -1 : undefined}
+        >
           <legend class="mb-1 font-medium text-fg-muted text-xs">{t.networks}</legend>
           <For each={networks()}>
             {(network) => (
@@ -144,11 +155,15 @@ export function UpnpCard(props: {
                   !editing() || busy() || (!network.ipv4 && !upnp().networks.includes(network.id))
                 }
                 onChange={(on) => toggleNetwork(network.id, on)}
+                invalid={error() !== undefined}
+                describedby={error() ? networksErrorId : undefined}
               />
             )}
           </For>
           <Show when={error()}>
-            <p class="text-crit-text text-xs">{error()}</p>
+            <p id={networksErrorId} role="alert" class="text-crit-text text-xs">
+              {error()}
+            </p>
           </Show>
         </fieldset>
         <Show when={editing()}>

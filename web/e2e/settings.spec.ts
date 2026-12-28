@@ -55,11 +55,10 @@ test("schedules the LEDs off", async ({ page }, info) => {
   const leds = region(page, "LEDs off");
   await leds.getByRole("checkbox", { name: "Turn the LEDs off at certain times" }).check();
   await leds.getByRole("textbox", { name: "From" }).fill(from);
-  await leds.getByRole("button", { name: "Saturday" }).click();
-  await expect(leds.getByRole("button", { name: "Saturday" })).toHaveAttribute(
-    "aria-pressed",
-    "false",
-  );
+  // A retry meets the first attempt's save: Saturday may already be off.
+  const saturday = leds.getByRole("button", { name: "Saturday" });
+  if ((await saturday.getAttribute("aria-pressed")) !== "false") await saturday.click();
+  await expect(saturday).toHaveAttribute("aria-pressed", "false");
   const schedules = region(page, "Schedules");
   await schedules.getByRole("button", { name: "Save" }).click();
   await expect(schedules.getByRole("button", { name: "Save" })).toBeHidden();

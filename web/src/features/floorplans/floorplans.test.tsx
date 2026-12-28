@@ -113,7 +113,8 @@ async function renderPage(
   nodes = [summary(1, "Gateway", { role: "gateway" }), summary(2, "Attic AP")],
 ) {
   const { socket, ws } = openTestSocket();
-  const Router = createAppRouter(memoryHistory("/insights/floor-plans"));
+  const history = memoryHistory("/insights/floor-plans");
+  const Router = createAppRouter(history);
   render(() => (
     <QueryClientProvider client={new QueryClient()}>
       <SignedInProviders socket={socket} role={role}>
@@ -122,6 +123,7 @@ async function renderPage(
     </QueryClientProvider>
   ));
   sendFleet(ws, nodes);
+  return { ws, history };
 }
 
 /** A click on the plan at a point of the canvas (jsdom lays nothing out: the plan sits at 0.95×). */
@@ -210,6 +212,17 @@ describe("the floor plans page", () => {
     expect(within(list).getByRole("listitem")).toHaveTextContent("Attic AP, Online");
   });
 
+  it("saves a pending debounced nudge when the editor goes away", async () => {
+    floors = [floor({ nodes: [{ node: 2, at: { x: 100, y: 200 } }] })];
+    const { history } = await renderPage();
+    const user = userEvent.setup();
+    const marker = await screen.findByRole("button", { name: /^Attic AP: drag/ });
+    marker.focus();
+    await user.keyboard("{ArrowRight}");
+    history.set({ value: "/devices" });
+    await waitFor(() => expect(sent("PUT", /\/floors\/1\/nodes\/2$/)).toHaveLength(1));
+  });
+
   it("places a device and sets the scale with the keyboard", async () => {
     floors = [floor()];
     await renderPage();
@@ -252,6 +265,10 @@ describe("the floor plans page", () => {
     );
     clickPlan(20 + 380, 15);
     const form = await screen.findByRole("form", { name: "Set scale" });
+    await user.click(within(form).getByRole("button", { name: "Save scale" }));
+    expect(await within(form).findByRole("alert")).toBeInTheDocument();
+    expect(within(form).getByLabelText("Its real length")).toHaveAttribute("aria-invalid", "true");
+    await waitFor(() => expect(within(form).getByLabelText("Its real length")).toHaveFocus());
     await user.type(within(form).getByLabelText("Its real length"), "10");
     await user.selectOptions(within(form).getByLabelText("Unit"), "ft");
     await user.click(within(form).getByRole("button", { name: "Save scale" }));

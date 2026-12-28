@@ -9,7 +9,6 @@ import { RadioCards } from "../../ui/RadioCards";
 import { TextField } from "../../ui/TextField";
 
 const t = strings.firmware.source;
-const DISCARD = "Discard your unsaved changes?";
 
 type Kind = NodeSource["kind"];
 const KINDS: readonly Kind[] = ["site", "asu", "official", "github"];
@@ -50,7 +49,8 @@ export function SourceDialog(props: {
   const dirty = () => kind() !== initial.kind || repo() !== initial.repo;
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string>();
-  const canClose = () => confirmDiscard({ busy: saving(), dirty: dirty(), message: DISCARD });
+  const canClose = () =>
+    confirmDiscard({ busy: saving(), dirty: dirty(), message: strings.common.discard });
   const body = (): NodeSource =>
     kind() === "github"
       ? { kind: "github", repo: repo().trim() }

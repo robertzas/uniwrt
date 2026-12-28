@@ -268,6 +268,20 @@ describe("VPN", () => {
     );
   });
 
+  it("focuses the first invalid field from Save and show configuration", async () => {
+    config.vpn.wireguard = server([phone, cabin]);
+    await renderVpn();
+    const peers = await screen.findByRole("region", { name: "Peers" });
+    await userEvent.click(within(peers).getByRole("button", { name: "Add peer" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add peer" });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save and show configuration" }),
+    );
+    expect(await within(dialog).findByText("A name of up to 48 characters.")).toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByLabelText("Name")).toHaveFocus());
+    expect(put()).toBeUndefined();
+  });
+
   it("refuses a site whose networks overlap a local one, then deletes a peer", async () => {
     config.vpn.wireguard = server([phone]);
     const lan = config.networks[0]?.ipv4?.address ?? "";

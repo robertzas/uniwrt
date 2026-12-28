@@ -210,6 +210,41 @@ describe("the logs page", () => {
     await waitFor(() => expect(history.get()).toBe("/insights/logs"));
   });
 
+  it("follows an external URL change instead of committing a pending debounced search", async () => {
+    const user = userEvent.setup();
+    const { history } = await renderAt("/insights/logs");
+    await screen.findByText("port 3 down");
+    const search = screen.getByRole("searchbox", { name: "Search the logs" });
+    await user.type(search, "slow");
+    history.set({ value: "/insights/logs?q=saved" });
+    await waitFor(() => expect(search).toHaveValue("saved"));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(new URL(history.get(), "http://t").searchParams.get("q")).toBe("saved");
+    expect(search).toHaveValue("saved");
+  });
+
+  it("clears a cancelled saved search's name and guards a typed one", async () => {
+    const user = userEvent.setup();
+    await renderAt("/insights/logs?q=port");
+    await waitFor(() => expect(entries().length).toBeGreaterThan(0));
+    await user.click(screen.getByRole("button", { name: "Saved searches" }));
+    await user.click(await screen.findByRole("button", { name: "Save this search…" }));
+    let dialog = await screen.findByRole("dialog", { name: "Save search" });
+    await user.type(within(dialog).getByLabelText("Name"), "Draft");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Save search" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    confirm.mockRestore();
+    await user.click(screen.getByRole("button", { name: "Saved searches" }));
+    await user.click(await screen.findByRole("button", { name: "Save this search…" }));
+    dialog = await screen.findByRole("dialog", { name: "Save search" });
+    expect(within(dialog).getByLabelText("Name")).toHaveValue("");
+  });
+
   it("explains an annotated entry and opens the context around it", async () => {
     const user = userEvent.setup();
     await renderAt("/insights/logs");

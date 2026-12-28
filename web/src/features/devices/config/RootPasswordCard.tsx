@@ -2,9 +2,11 @@ import { Eye, EyeOff } from "lucide";
 import { createSignal, Show } from "solid-js";
 import type { Node } from "../../../api/gen/Node";
 import { ApiError, api, errorText } from "../../../lib/api";
+import { copyText } from "../../../lib/clipboard";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { RequestError } from "../../../ui/JobOutcome";
+import { showToast } from "../../../ui/Toast";
 import * as strings from "../strings";
 
 const t = strings.setup.rootPassword;
@@ -46,8 +48,8 @@ export function RootPasswordReveal(props: { node: Node; hint: string }) {
     }
   };
   const copy = async () => {
-    await navigator.clipboard?.writeText(value() ?? "");
-    setCopied(true);
+    if (await copyText(value() ?? "")) setCopied(true);
+    else showToast({ title: strings.common.copyFailed, tone: "crit" });
   };
   const hide = () => {
     setValue(undefined);

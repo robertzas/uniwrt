@@ -22,6 +22,8 @@ export function TemplateEditor(props: {
 }) {
   const id = createUniqueId();
   const [sample, setSample] = createSignal<"alert" | "test">("alert");
+  const describedby = () =>
+    [`${id}-help`, props.error ? `${id}-error` : undefined].filter(Boolean).join(" ");
   let area: HTMLTextAreaElement | undefined;
   // One instant per editor, so the preview doesn't change on its own.
   const at = Date.now();
@@ -83,7 +85,7 @@ export function TemplateEditor(props: {
           spellcheck={false}
           autocapitalize="none"
           aria-invalid={props.error ? "true" : undefined}
-          aria-describedby={`${id}-help`}
+          aria-describedby={describedby()}
           class={[
             "w-full resize-y rounded-control border bg-canvas px-2.5 py-2 font-mono text-fg text-xs leading-relaxed transition-colors focus-visible:outline-2 focus-visible:outline-accent",
             props.error ? "border-crit" : CONTROL_BORDER,
@@ -92,6 +94,18 @@ export function TemplateEditor(props: {
         <p id={`${id}-help`} class="text-fg-subtle text-xs">
           {t.hint}
         </p>
+        <Show when={props.error}>
+          {(error) => (
+            <p
+              id={`${id}-error`}
+              role="alert"
+              class="flex items-start gap-1.5 text-crit-text text-sm"
+            >
+              <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-crit-text" />
+              {error()}
+            </p>
+          )}
+        </Show>
       </div>
       <fieldset class="flex flex-wrap gap-1.5" aria-label={t.placeholders}>
         <For each={props.placeholders}>

@@ -12,6 +12,7 @@ import {
   hitTest,
   type Insets,
   revealCamera,
+  toScreen,
   toWorld,
   zoomAt,
 } from "./geometry";
@@ -129,6 +130,18 @@ export class TopologyRenderer {
     this.#scene = scene;
     for (const id of [...this.#display.keys()]) if (!scene.byId.has(id)) this.#display.delete(id);
     this.#request();
+  }
+
+  /** Screen positions of the scene's vertices, in CSS pixels relative to the canvas. */
+  vertexPositions(): Record<string, Point> {
+    const scene = this.#scene;
+    const positions: Record<string, Point> = {};
+    if (!scene) return positions;
+    for (const vertex of scene.vertices) {
+      const at = this.#display.get(vertex.id) ?? this.#targets.get(vertex.id);
+      if (at) positions[vertex.id] = toScreen(this.#camera, at);
+    }
+    return positions;
   }
 
   /** Where each vertex should be; new ones grow out of a linked neighbour. */

@@ -65,6 +65,31 @@ describe("the router this controller runs on (D-166)", () => {
     await waitFor(() => expect(posted).toEqual({}));
   });
 
+  it("refreshes after the job ends: adopted goes away and a failed job offers a retry", async () => {
+    const user = userEvent.setup();
+    const ws = renderDevices();
+    await screen.findByText("This router runs the controller");
+    await user.click(screen.getByRole("button", { name: "Adopt this router" }));
+    await waitFor(() => expect(posted).toEqual({}));
+    const failed = adoptJob(7, "127.0.0.1", 0, "failed", {
+      state: "failed",
+      error: { code: "unreachable", message: "loopback failed" },
+    });
+    ws.receive({ type: "jobs_delta", topic: "jobs", jobs: [failed] });
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Adopt this router" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Adopt this router" }));
+    local = { ...LOCAL, adopted: 1 };
+    ws.receive({
+      type: "jobs_delta",
+      topic: "jobs",
+      jobs: [adoptJob(7, "127.0.0.1", 9, "done", { state: "succeeded", node: 1 })],
+    });
+    await waitFor(() =>
+      expect(screen.queryByText("This router runs the controller")).not.toBeInTheDocument(),
+    );
+  });
+
   it("says why it can't be adopted", async () => {
     local = { ...LOCAL, unreachable: "Dropbear answers only on the lan network" };
     renderDevices();

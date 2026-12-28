@@ -82,6 +82,9 @@ describe("the topology page", () => {
     const list = await openList(user);
     await user.click(within(list).getByRole("button", { name: "Living room, Access point" }));
     const details = screen.getByRole("region", { name: "Details" });
+    await waitFor(() =>
+      expect(within(details).getByRole("heading", { name: "Living room" })).toHaveFocus(),
+    );
     expect(within(details).getByText("Degraded")).toBeInTheDocument();
     expect(within(details).getByText("Gateway over Mesh 5 GHz")).toBeInTheDocument();
     expect(within(details).getByRole("link", { name: "Open device" })).toHaveAttribute(

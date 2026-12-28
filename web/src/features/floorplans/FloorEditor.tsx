@@ -7,7 +7,7 @@ import type { NodeSummary } from "../../api/gen/NodeSummary";
 import { api, errorText } from "../../lib/api";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
-import { INPUT, SELECT } from "../../ui/FormField";
+import { focusFirstInvalid, INPUT, SELECT } from "../../ui/FormField";
 import { Icon } from "../../ui/Icon";
 import { showToast } from "../../ui/Toast";
 import { PlanCanvas, type PlanFrame, type PlanPoint } from "../../viz/floorplan/PlanCanvas";
@@ -56,7 +56,13 @@ export function FloorEditor(props: {
   const [length, setLength] = createSignal("");
   const [unit, setUnit] = createSignal<LengthUnit>("m");
   const [scaleError, setScaleError] = createSignal<string>();
+  let scaleForm: HTMLFormElement | undefined;
   const timers = new Map<number, ReturnType<typeof setTimeout>>();
+  /** Nudged positions not saved yet, flushed if the editor goes away. */
+  const pending = new Map<number, PlanPoint>();
+  /** Each node's saves run in order; only the newest answer reaches the floor. */
+  const queues = new Map<number, Promise<void>>();
+  const seqs = new Map<number, number>();
 
   const image = () => props.floor.image;
   const names = createMemo(() => new Map(props.nodes.map((n) => [n.id, n])));
@@ -86,14 +92,39 @@ export function FloorEditor(props: {
       else next.delete(node);
       return next;
     });
-  const save = async (node: number, at: PlanPoint) => {
-    try {
-      props.onSaved(await api.floors.place(props.floor.id, node, clamp(at)));
-    } catch (err) {
-      showToast({ title: errorText(err) ?? t.dialog.failed, tone: "crit" });
-    } finally {
-      setMoved(node, undefined);
-    }
+  const save = (node: number, at: PlanPoint) => {
+    const floorId = untrack(() => props.floor.id);
+    const target = clamp(at);
+    const seq = (seqs.get(node) ?? 0) + 1;
+    seqs.set(node, seq);
+    const previous = queues.get(node) ?? Promise.resolve();
+    const run = previous
+      .catch(() => undefined)
+      .then(async () => {
+        try {
+          const saved = await api.floors.place(floorId, node, target);
+          if (seqs.get(node) !== seq) return;
+          props.onSaved(saved);
+          const current = untrack(() => moving().get(node));
+          if (!current || (current.x === target.x && current.y === target.y)) {
+            setMoved(node, undefined);
+          }
+        } catch (err) {
+          if (seqs.get(node) === seq) {
+            showToast({ title: errorText(err) ?? t.dialog.failed, tone: "crit" });
+          }
+        }
+      });
+    queues.set(node, run);
+    void run.finally(() => {
+      if (queues.get(node) === run) queues.delete(node);
+    });
+  };
+  const cancelNudge = (node: number) => {
+    const timer = timers.get(node);
+    if (timer !== undefined) clearTimeout(timer);
+    timers.delete(node);
+    pending.delete(node);
   };
   const drop = (node: number) => {
     const at = moving().get(node);
@@ -104,12 +135,15 @@ export function FloorEditor(props: {
     if (!from) return;
     const at = clamp({ x: from.x + dx, y: from.y + dy });
     setMoved(node, at);
+    pending.set(node, at);
     clearTimeout(timers.get(node));
     timers.set(
       node,
       setTimeout(() => {
         timers.delete(node);
-        void save(node, at);
+        const latest = pending.get(node);
+        pending.delete(node);
+        if (latest) void save(node, latest);
       }, NUDGE_SAVE_MS),
     );
   };
@@ -142,6 +176,7 @@ export function FloorEditor(props: {
     if (mode.kind !== "scale" || !mode.from || !mode.to) return;
     if (!Number.isFinite(value) || meters < 0.1 || meters > 1000) {
       setScaleError(t.scale.invalid);
+      focusFirstInvalid(scaleForm);
       return;
     }
     const { name, level, height_m } = props.floor;
@@ -192,6 +227,10 @@ export function FloorEditor(props: {
     return () => {
       document.removeEventListener("keydown", onKey);
       for (const timer of timers.values()) clearTimeout(timer);
+      // Leaving before the debounce fires still saves what was nudged.
+      for (const [node, at] of [...pending]) void save(node, at);
+      timers.clear();
+      pending.clear();
     };
   });
 
@@ -251,7 +290,9 @@ export function FloorEditor(props: {
                       {text()}
                       <Show when={scaleError()}>
                         {(error) => (
-                          <span class="mt-1 block text-crit-text text-xs">{error()}</span>
+                          <span role="alert" class="mt-1 block text-crit-text text-xs">
+                            {error()}
+                          </span>
                         )}
                       </Show>
                     </p>
@@ -259,6 +300,9 @@ export function FloorEditor(props: {
                 </Show>
                 <Show when={props.mode.kind === "scale" && props.mode.to}>
                   <form
+                    ref={(el) => {
+                      scaleForm = el;
+                    }}
                     aria-label={t.scale.set}
                     onSubmit={saveScale}
                     class="absolute top-2 left-2 flex max-w-[calc(100%-4rem)] flex-wrap items-end gap-2 rounded-control border border-edge bg-surface/95 p-3 shadow-card"
@@ -276,6 +320,8 @@ export function FloorEditor(props: {
                         min="0"
                         value={length()}
                         onInput={(event) => setLength(event.currentTarget.value)}
+                        aria-invalid={scaleError() ? "true" : undefined}
+                        aria-describedby={scaleError() ? "floor-scale-error" : undefined}
                         autofocus
                       />
                     </div>
@@ -305,7 +351,15 @@ export function FloorEditor(props: {
                       {t.scale.cancel}
                     </Button>
                     <Show when={scaleError()}>
-                      {(error) => <p class="w-full text-crit-text text-xs">{error()}</p>}
+                      {(error) => (
+                        <p
+                          id="floor-scale-error"
+                          role="alert"
+                          class="w-full text-crit-text text-xs"
+                        >
+                          {error()}
+                        </p>
+                      )}
                     </Show>
                   </form>
                 </Show>
@@ -368,7 +422,10 @@ export function FloorEditor(props: {
                   frame={frame}
                   markers={markers()}
                   editable={props.admin && props.mode.kind === "idle"}
-                  onMove={(node, at) => setMoved(node, clamp(at))}
+                  onMove={(node, at) => {
+                    cancelNudge(node);
+                    setMoved(node, clamp(at));
+                  }}
                   onDrop={drop}
                   onNudge={nudge}
                 />

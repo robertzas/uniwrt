@@ -29,6 +29,7 @@ export function WebhookFields(props: {
   onChange: (change: Partial<Draft>) => void;
 }) {
   const id = createUniqueId();
+  const headersErrorId = `${id}-headers-error`;
   const d = () => props.draft;
   const header = (key: number, change: Partial<Draft["headers"][number]>) =>
     props.onChange({
@@ -78,6 +79,8 @@ export function WebhookFields(props: {
                 onInput={(event) => header(h.key, { name: event.currentTarget.value })}
                 placeholder={t.headerName}
                 aria-label={t.headerName}
+                aria-invalid={props.errors.headers ? "true" : undefined}
+                aria-describedby={props.errors.headers ? headersErrorId : undefined}
                 autocomplete="off"
                 spellcheck={false}
                 class={[NAME_INPUT, { "bg-raised": h.stored }]}
@@ -108,6 +111,8 @@ export function WebhookFields(props: {
                   onInput={(event) => header(h.key, { value: event.currentTarget.value })}
                   placeholder={t.headerValue}
                   aria-label={t.headerValueOf(h.name)}
+                  aria-invalid={props.errors.headers ? "true" : undefined}
+                  aria-describedby={props.errors.headers ? headersErrorId : undefined}
                   autocomplete="new-password"
                   spellcheck={false}
                   class={[INPUT, `min-w-0 flex-1 basis-40 ${CONTROL_BORDER} font-mono`]}
@@ -126,7 +131,12 @@ export function WebhookFields(props: {
             </div>
           )}
         </For>
-        <p class="text-crit-text text-xs" hidden={!props.errors.headers}>
+        <p
+          id={headersErrorId}
+          role={props.errors.headers ? "alert" : undefined}
+          class="text-crit-text text-xs"
+          hidden={!props.errors.headers}
+        >
           {props.errors.headers}
         </p>
         <Button

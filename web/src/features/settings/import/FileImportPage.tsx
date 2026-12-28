@@ -104,6 +104,7 @@ function Flow() {
     setPreview(undefined);
     setError(undefined);
     setSaved(undefined);
+    setValues({});
   };
 
   const sorted = createMemo(() => {
@@ -161,9 +162,15 @@ function Flow() {
       fallback={
         <FilePick
           picked={picked()}
-          onPick={setPicked}
+          onPick={(pickedNext) => {
+            setPicked(pickedNext);
+            setValues({});
+          }}
           passphrase={passphrase()}
-          onPassphrase={setPassphrase}
+          onPassphrase={(next) => {
+            setPassphrase(next);
+            setValues({});
+          }}
           busy={loading()}
           error={error()}
           onPreview={load}

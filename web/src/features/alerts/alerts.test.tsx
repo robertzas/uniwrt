@@ -280,7 +280,12 @@ describe("the alerts page", () => {
     await user.click(within(form).getByRole("button", { name: "Some devices" }));
     await user.click(within(form).getByRole("button", { name: "Schedule" }));
     expect(within(form).getByText("Pick at least one device.")).toBeVisible();
-    await user.click(within(form).getByRole("checkbox", { name: "Gateway" }));
+    expect(within(form).getByRole("alert")).toHaveTextContent("Pick at least one device.");
+    const box = within(form).getByRole("checkbox", { name: "Gateway" });
+    expect(box).toHaveAttribute("aria-invalid", "true");
+    expect(box).toHaveAccessibleDescription(/Pick at least one device\./);
+    await waitFor(() => expect(box).toHaveFocus());
+    await user.click(box);
     await user.type(within(form).getByLabelText("Note"), "Firmware");
     await user.click(within(form).getByRole("button", { name: "Schedule" }));
     await waitFor(() => expect(posted("/api/v1/maintenance")).toHaveLength(1));
@@ -307,6 +312,19 @@ describe("the alerts page", () => {
 
     await user.click(within(region).getAllByRole("button", { name: "End" })[0] as HTMLElement);
     await waitFor(() => expect(posted("/api/v1/maintenance/1")).toHaveLength(1));
+  });
+
+  it("focuses a viewer's matching rule and marks it current", async () => {
+    const { ws } = await renderAt("/insights/alerts?tab=rules&rule=40", "viewer");
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
+    const row = await waitFor(() => {
+      const found = document.getElementById("rule-40");
+      if (!found) throw new Error("rule row not shown yet");
+      return found;
+    });
+    await waitFor(() => expect(row).toHaveFocus());
+    expect(row).toHaveAttribute("tabindex", "-1");
+    expect(row).toHaveAttribute("aria-current", "true");
   });
 
   it("lets viewers read but not change", async () => {

@@ -65,6 +65,7 @@ export const adopt = {
     description:
       "Compare each fingerprint with the device's own key, then give the root password they share.",
     passwordHint: "The same for every device. Leave it empty if they trust uniwrt's key already.",
+    progressTitle: "Adoption progress",
     submit: (count: number) => `Adopt ${count} ${count === 1 ? "device" : "devices"}`,
     refused: "Not started",
     done: (ok: number, total: number) => `${ok} of ${total} adopted`,

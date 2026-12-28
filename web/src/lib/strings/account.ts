@@ -1,6 +1,7 @@
 export const account = {
   label: "Account",
   signOut: "Sign out",
+  signOutFailed: "Couldn't sign out",
   role: { admin: "Administrator", viewer: "Viewer" },
   sessionEnded: "Your session ended. Sign in again to continue.",
   /** Changing your own password (security.md, Users; D-153). */

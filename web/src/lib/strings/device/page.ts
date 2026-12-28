@@ -359,6 +359,7 @@ export const backups = {
     drift:
       "Afterwards the device differs from the site's configuration until the next apply, which writes the site's back.",
     action: "Restore",
+    starting: "Starting…",
   },
   cancel: "Cancel",
   backedUp: (name: string) => `${name} is backed up`,

@@ -293,6 +293,12 @@ describe("Security", () => {
     await user.click(within(card).getByLabelText("Default"));
     await user.click(within(card).getByRole("button", { name: "Save" }));
     expect(within(card).getByText("Choose at least one network")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("Choose at least one network");
+    await waitFor(() => {
+      const fieldset = card.querySelector("fieldset");
+      expect(fieldset).toHaveAttribute("aria-invalid", "true");
+      expect(within(card).getByLabelText("Default")).toHaveFocus();
+    });
     await user.click(within(card).getByLabelText("IoT"));
     await user.click(within(card).getByRole("button", { name: "Save" }));
     expect(await within(card).findByText(/Saved as revision 3/)).toBeVisible();

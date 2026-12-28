@@ -250,4 +250,21 @@ describe("Settings › Import a file", () => {
     expect(screen.queryByText(/was saved since this preview/)).toBeNull();
     expect(posts).toHaveLength(2);
   });
+
+  it("forgets typed secret values when going back and changing the passphrase", async () => {
+    const user = userEvent.setup();
+    await renderPage();
+    await pick(user, JSON.stringify(siteFile()));
+    await user.type(screen.getByLabelText("Passphrase"), "correct horse battery");
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    const secrets = await screen.findByRole("region", { name: "Secrets" });
+    await user.type(within(secrets).getByLabelText(/Value of/), "guest wifi key");
+    await user.click(screen.getByRole("button", { name: "Choose another file" }));
+    expect(await screen.findByLabelText("Passphrase")).toBeVisible();
+    await user.clear(screen.getByLabelText("Passphrase"));
+    await user.type(screen.getByLabelText("Passphrase"), "another passphrase");
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    const again = await screen.findByRole("region", { name: "Secrets" });
+    expect(within(again).getByLabelText(/Value of/)).toHaveValue("");
+  });
 });

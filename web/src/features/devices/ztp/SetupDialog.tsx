@@ -2,6 +2,7 @@ import { Download, ShieldCheck, Terminal } from "lucide";
 import { createEffect, createSignal, Match, Show, Switch } from "solid-js";
 import type { ZtpOneLiner } from "../../../api/gen/ZtpOneLiner";
 import { api, errorText } from "../../../lib/api";
+import { copyText } from "../../../lib/clipboard";
 import { visibleInterval } from "../../../lib/poll";
 import { relative } from "../../../lib/rf";
 import { Button } from "../../../ui/Button";
@@ -10,6 +11,7 @@ import { Icon } from "../../../ui/Icon";
 import { JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
 import { Tab, TabList, TabPanel, Tabs } from "../../../ui/Tabs";
 import { TextField } from "../../../ui/TextField";
+import { showToast } from "../../../ui/Toast";
 import * as strings from "../strings";
 import { ImageTab } from "./ImageTab";
 import { RolePicker } from "./ZtpDialogs";
@@ -170,8 +172,8 @@ function OneLiner(props: { open: boolean; onCalledHome: () => void }) {
     }
   };
   const copy = async (command: string) => {
-    await navigator.clipboard?.writeText(command);
-    setCopied(true);
+    if (await copyText(command)) setCopied(true);
+    else showToast({ title: strings.common.copyFailed, tone: "crit" });
   };
 
   return (

@@ -327,6 +327,11 @@ describe("Waiting for adoption", () => {
     await user.clear(mac);
     await user.type(mac, "94-83-C4-00-00-08");
     await user.type(within(dialog).getByLabelText("Name"), "Garage");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Pre-approve a device" })).toBeInTheDocument();
+    confirm.mockRestore();
     await user.click(within(dialog).getByRole("button", { name: "Pre-approve for 7 days" }));
     const approvals = await within(card).findByRole("region", { name: "Pre-approved" });
     expect(approvals).toHaveTextContent("94:83:c4:00:00:08");

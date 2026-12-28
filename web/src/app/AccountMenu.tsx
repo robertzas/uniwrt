@@ -82,8 +82,9 @@ export function AccountMenu(props: { compact?: boolean }) {
               class="w-full justify-start"
               disabled={leaving()}
               onClick={() => {
+                setOpen(false);
                 setLeaving(true);
-                void session.signOut();
+                void session.signOut().finally(() => setLeaving(false));
               }}
             >
               {strings.account.signOut}

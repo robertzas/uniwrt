@@ -9,6 +9,7 @@ import { saveSite } from "../../lib/site";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { createStepFocus } from "../../ui/focus";
 import { RequestError } from "../../ui/JobOutcome";
 import { IspPicker } from "./IspPicker";
 import { TestPanel } from "./TestPanel";
@@ -46,6 +47,10 @@ export function WanWizard(props: {
   });
   const { draft, preset, job, failure, busy, running } = form;
   const [step, setStep] = createSignal<Step>("isp");
+  const stepFocus = createStepFocus(
+    () => step(),
+    () => w.steps[step()],
+  );
   const [saved, setSaved] = createSignal<number>();
   const initial = untrack(() => JSON.stringify(form.draft()));
   const dirty = () => JSON.stringify(form.draft()) !== initial;
@@ -105,31 +110,36 @@ export function WanWizard(props: {
           </For>
         </ol>
 
-        <Switch>
-          <Match when={step() === "isp"}>
-            <IspPicker
-              presets={props.presets}
-              country={props.site.config.site.country}
-              chosen={draft().preset}
-              onPick={pick}
-            />
-          </Match>
-          <Match when={step() === "settings"}>
-            <div class="flex flex-col gap-4">
-              <WanSettings form={form} storedPassword={storedPassword} />
-              <p class="text-fg-muted text-xs">{testable() ? w.testHint : w.testObserved}</p>
-            </div>
-          </Match>
-          <Match when={step() === "test"}>
-            <TestPanel job={job()} ipv6Off={form.ipv6Off()} onIpv6Off={form.setIpv6Off} />
-          </Match>
-          <Match when={step() === "saved"}>
-            <div class="flex flex-col gap-1">
-              <p class="font-medium">{w.saved(saved() ?? 0)}</p>
-              <p class="text-fg-muted text-sm">{w.savedHint}</p>
-            </div>
-          </Match>
-        </Switch>
+        <p role="status" aria-live="polite" class="sr-only">
+          {stepFocus.announcement()}
+        </p>
+        <div ref={stepFocus.ref} tabindex="-1" class="flex flex-col gap-5 outline-none">
+          <Switch>
+            <Match when={step() === "isp"}>
+              <IspPicker
+                presets={props.presets}
+                country={props.site.config.site.country}
+                chosen={draft().preset}
+                onPick={pick}
+              />
+            </Match>
+            <Match when={step() === "settings"}>
+              <div class="flex flex-col gap-4">
+                <WanSettings form={form} storedPassword={storedPassword} />
+                <p class="text-fg-muted text-xs">{testable() ? w.testHint : w.testObserved}</p>
+              </div>
+            </Match>
+            <Match when={step() === "test"}>
+              <TestPanel job={job()} ipv6Off={form.ipv6Off()} onIpv6Off={form.setIpv6Off} />
+            </Match>
+            <Match when={step() === "saved"}>
+              <div class="flex flex-col gap-1">
+                <p class="font-medium">{w.saved(saved() ?? 0)}</p>
+                <p class="text-fg-muted text-sm">{w.savedHint}</p>
+              </div>
+            </Match>
+          </Switch>
+        </div>
 
         <RequestError text={failure()} />
 

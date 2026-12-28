@@ -15,7 +15,6 @@ import { fromMeters, toMeters } from "./units";
 import { normalizePlan, PlanError } from "./upload";
 
 const t = strings.floors.dialog;
-const DISCARD = "Discard your unsaved changes?";
 
 type Errors = Partial<Record<"name" | "level" | "height" | "plan", string>>;
 
@@ -53,7 +52,8 @@ export function FloorDialog(props: {
     height() !== initial.height ||
     unit() !== initial.unit ||
     plan() !== initial.plan;
-  const canClose = () => confirmDiscard({ busy: busy(), dirty: dirty(), message: DISCARD });
+  const canClose = () =>
+    confirmDiscard({ busy: busy(), dirty: dirty(), message: strings.common.discard });
 
   // Each opening starts from the floor edited, or a new floor above the highest.
   createEffect(

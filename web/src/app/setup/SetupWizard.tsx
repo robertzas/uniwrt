@@ -107,7 +107,8 @@ export function SetupWizard() {
   const site = useQuery(() => ({
     queryKey: ["site", "setup"],
     queryFn: ({ signal }) => api.site.get(signal),
-    staleTime: Number.POSITIVE_INFINITY,
+    staleTime: 0,
+    refetchOnMount: "always",
   }));
   const presets = useQuery(() => ({
     queryKey: ["isp-presets"],
@@ -118,7 +119,9 @@ export function SetupWizard() {
   const loaded = () => {
     const view = site.data;
     const list = presets.data;
-    return view && list ? { view, list } : undefined;
+    return view && list && site.isFetchedAfterMount && !site.isFetching
+      ? { view, list }
+      : undefined;
   };
   createEffect(
     () => t.title,
@@ -308,6 +311,24 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
     wifiDraftOf(config, countryOfLocale(navigator.language)),
   );
   const [wifiTried, setWifiTried] = createSignal(false);
+  // A refreshed or saved site updates a step's draft while it has no unsaved edits of its own.
+  createEffect(
+    () => {
+      const latest = view().config;
+      return {
+        networks:
+          dirtySteps().has("networks") || networksTried() ? undefined : networksDraftOf(latest),
+        wifi:
+          dirtySteps().has("wifi") || wifiTried()
+            ? undefined
+            : wifiDraftOf(latest, countryOfLocale(navigator.language)),
+      };
+    },
+    ({ networks: nextNetworks, wifi: nextWifi }) => {
+      if (nextNetworks) setNetworks(nextNetworks);
+      if (nextWifi) setWifi(nextWifi);
+    },
+  );
   const [zone, setZone] = createSignal(browserZone(config.site.timezone));
   const [picking, setPicking] = createSignal(config.wan.preset === null);
   // Staged steps stay mounted (hidden) once visited, so Back keeps what their cards hold.
@@ -334,6 +355,8 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
     () => detail.data?.facts?.radios.map((radio) => radio.band) ?? [],
   );
   const bands = createMemo(() => wlanBands(radios()));
+  const factsLoaded = () =>
+    detail.isSuccess && detail.data?.facts !== null && detail.data?.facts !== undefined;
   const chosenWifi = () => (bands().length > 0 && wifi().enabled ? wifi() : undefined);
 
   /** The main network as saved: what the review shows and the apply carries. */
@@ -411,6 +434,15 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
       }
       case "wifi": {
         setWifiTried(true);
+        // The router's radios decide whether there is a main WLAN: wait for its facts before
+        // deciding there are none and leaving the typed credentials behind.
+        if (!factsLoaded()) {
+          const again = await detail.refetch();
+          if (!again.isSuccess || !again.data?.facts) {
+            setSaveError(errorText(again.error) ?? t.wifi.loadFailed);
+            return false;
+          }
+        }
         if (bands().length > 0 && Object.keys(checkWifi(wifi(), storedWifi)).length > 0) {
           return false;
         }
@@ -678,23 +710,44 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
             <div hidden={step() !== "wifi"}>
               <ShownContext value={() => step() === "wifi"}>
                 <StagingContext value={cardStaging.wifi.staging}>
-                  <WifiStep
-                    draft={wifi()}
-                    errors={bands().length > 0 ? checkWifi(wifi(), storedWifi) : {}}
-                    tried={wifiTried()}
-                    stored={storedWifi}
-                    bands={bands()}
-                    sixGhz={radios().includes("6g")}
-                    view={view()}
-                    nodes={live.fleet.nodes}
-                    onEdited={() => void refresh()}
-                    onChange={(next) => {
-                      markDirty("wifi");
-                      setWifi((now) => ({ ...now, ...next }));
-                    }}
-                    onBack={() => void goTo("networks")}
-                    onNext={() => void goTo("security")}
-                  />
+                  <Show
+                    when={factsLoaded()}
+                    fallback={
+                      <div class="flex flex-col items-start gap-3">
+                        <Show
+                          when={detail.isError}
+                          fallback={
+                            <p role="status" class="text-fg-muted text-sm">
+                              {t.wifi.loading}
+                            </p>
+                          }
+                        >
+                          <RequestError text={errorText(detail.error) ?? t.wifi.loadFailed} />
+                          <Button variant="secondary" onClick={() => void detail.refetch()}>
+                            {t.retry}
+                          </Button>
+                        </Show>
+                      </div>
+                    }
+                  >
+                    <WifiStep
+                      draft={wifi()}
+                      errors={bands().length > 0 ? checkWifi(wifi(), storedWifi) : {}}
+                      tried={wifiTried()}
+                      stored={storedWifi}
+                      bands={bands()}
+                      sixGhz={radios().includes("6g")}
+                      view={view()}
+                      nodes={live.fleet.nodes}
+                      onEdited={() => void refresh()}
+                      onChange={(next) => {
+                        markDirty("wifi");
+                        setWifi((now) => ({ ...now, ...next }));
+                      }}
+                      onBack={() => void goTo("networks")}
+                      onNext={() => void goTo("security")}
+                    />
+                  </Show>
                 </StagingContext>
               </ShownContext>
             </div>

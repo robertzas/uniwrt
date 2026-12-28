@@ -12,14 +12,14 @@ import {
 import type { AuthState } from "../api/gen/AuthState";
 import type { UserInfo } from "../api/gen/UserInfo";
 import { AuthFrame, SignIn } from "../features/auth/SignIn";
-import { api, onSessionEnded } from "../lib/api";
+import { ApiError, api, errorText, onSessionEnded } from "../lib/api";
 import { createLive, LiveContext } from "../lib/live";
 import { shouldRetry } from "../lib/query";
 import { type Session, SessionContext } from "../lib/session";
 import * as strings from "../lib/strings";
 import { LiveSocket } from "../lib/ws";
 import { Button } from "../ui/Button";
-import { Toaster } from "../ui/Toast";
+import { showToast, Toaster } from "../ui/Toast";
 import { pageTitle } from "./nav";
 import { createAppRouter, SETUP_PATH } from "./routes";
 import { Shell } from "./Shell";
@@ -181,8 +181,21 @@ function SignedIn(props: { user: UserInfo; onSignOut: () => void; onSessionEnded
       return props.user;
     },
     async signOut() {
+      try {
+        await api.auth.logout();
+      } catch (err) {
+        // A 401 means the session is gone already: still signed out. Other failures keep the app
+        // signed in, because the server's session cookie is still valid.
+        if (!(err instanceof ApiError) || err.status !== 401) {
+          showToast({
+            title: strings.account.signOutFailed,
+            description: errorText(err),
+            tone: "crit",
+          });
+          return;
+        }
+      }
       socket.close();
-      await api.auth.logout().catch(() => undefined);
       props.onSignOut();
     },
   };

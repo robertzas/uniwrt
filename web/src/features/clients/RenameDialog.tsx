@@ -1,7 +1,7 @@
 import { createEffect, createSignal } from "solid-js";
 import { ApiError, api } from "../../lib/api";
 import { Button } from "../../ui/Button";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
 import { TextField } from "../../ui/TextField";
 import { showToast } from "../../ui/Toast";
 import * as strings from "./strings";
@@ -42,10 +42,17 @@ export function RenameDialog(props: {
       setSaving(false);
     }
   };
+  const dirty = () => name() !== (props.alias ?? "");
+  const canClose = () =>
+    confirmDiscard({ busy: saving(), dirty: dirty(), message: strings.common.discard });
+  const close = () => {
+    if (canClose()) props.onOpenChange(false);
+  };
   return (
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
+      confirmClose={canClose}
       title={r.title}
       description={r.description}
     >
@@ -59,7 +66,7 @@ export function RenameDialog(props: {
           autofocus
         />
         <DialogFooter>
-          <Button type="button" variant="ghost" onClick={() => props.onOpenChange(false)}>
+          <Button type="button" variant="ghost" onClick={close}>
             {r.cancel}
           </Button>
           <Button type="submit" variant="primary" disabled={saving()}>

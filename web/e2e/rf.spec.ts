@@ -60,15 +60,12 @@ test("saves the scan interval and the nightly start", async ({ page }) => {
   await expect(page.getByRole("status").filter({ hasText: /saved/i }).first()).toBeVisible();
   const plan = region(page, "Channel plan");
   await plan.getByRole("combobox", { name: "Starts at" }).selectOption("02:00");
-  await plan
+  // A retry meets the first attempt's save: "No weather radar" may already be pressed.
+  const noRadar = plan
     .getByRole("group", { name: "DFS channels" })
-    .getByRole("button", { name: "No weather radar" })
-    .click();
-  await expect(
-    plan
-      .getByRole("group", { name: "DFS channels" })
-      .getByRole("button", { name: "No weather radar" }),
-  ).toHaveAttribute("aria-pressed", "true");
+    .getByRole("button", { name: "No weather radar" });
+  if ((await noRadar.getAttribute("aria-pressed")) !== "true") await noRadar.click();
+  await expect(noRadar).toHaveAttribute("aria-pressed", "true");
   await page.reload();
   await expect(page.getByRole("combobox", { name: "Interval" })).toHaveValue("8");
   const reloaded = region(page, "Channel plan");

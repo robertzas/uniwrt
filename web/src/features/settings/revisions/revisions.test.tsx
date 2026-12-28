@@ -8,7 +8,7 @@ import type { RevisionMeta } from "../../../api/gen/RevisionMeta";
 import { createAppRouter } from "../../../app/routes";
 import { summary } from "../../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../../test/providers";
-import { siteView } from "../../../test/site";
+import { revisionMeta, siteView } from "../../../test/site";
 
 const NOW = Date.now();
 /** Reading the history needs no admin. */
@@ -298,6 +298,40 @@ describe("Settings › Revisions", () => {
       expect(calls).toContain('POST /api/v1/site/export {"passphrase":"correct horse battery"}');
       expect(saved).toEqual(["uniwrt-site-r3.json"]);
     });
+  });
+
+  it("reloads the first page when the head moves while it is loading", async () => {
+    const latest = meta(4, { message: "Saved during load" });
+    pages = { "": { revisions: [latest, wifi, iot, defaults], more: false } };
+    let first = true;
+    let release: (() => void) | undefined;
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/v1/revisions?") && first) {
+        first = false;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return Response.json({ revisions: [iot, defaults], more: false });
+      }
+      return baseFetch(url, init);
+    });
+    const { socket, ws } = openTestSocket();
+    const Router = createAppRouter(memoryHistory("/settings?tab=revisions"));
+    render(() => (
+      <QueryClientProvider client={new QueryClient()}>
+        <SignedInProviders socket={socket}>
+          <Router />
+        </SignedInProviders>
+      </QueryClientProvider>
+    ));
+    sendFleet(ws, [summary(1, "Gateway", { role: "gateway" })]);
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(3), applied: [] });
+    await waitFor(() => expect(release).toBeDefined());
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(4), applied: [] });
+    release?.();
+    expect(await screen.findByText("Saved during load")).toBeVisible();
+    expect(screen.getByText("4 revisions")).toBeVisible();
   });
 
   it("offers to try again when the list fails", async () => {
