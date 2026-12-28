@@ -73,7 +73,7 @@ export function ImageRow(props: { image: FirmwareImage; size: string }) {
           href={props.image.url}
           rel="noopener noreferrer"
           aria-label={`${t.download} ${kind()}`}
-          class="inline-flex h-7 items-center gap-1.5 rounded-control bg-accent-fill px-2.5 text-on-accent text-xs hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          class="inline-flex h-7 items-center gap-1.5 rounded-control bg-accent-fill px-2.5 text-on-accent text-xs hover:brightness-110 focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2"
         >
           <Icon icon={Download} class="size-3.5" />
           {t.download}

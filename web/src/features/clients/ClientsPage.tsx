@@ -119,7 +119,7 @@ export function ClientsPage() {
                       onInput={(event) => setQuery(event.currentTarget.value)}
                       placeholder={t.searchPlaceholder}
                       class={[
-                        "h-8 w-56 rounded-control border bg-canvas pr-3 pl-8 text-sm outline-none placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30",
+                        "h-8 w-56 rounded-control border bg-canvas pr-3 pl-8 text-sm placeholder:text-fg-subtle focus-visible:outline-2 focus-visible:outline-accent",
                         CONTROL_BORDER,
                       ]}
                     />

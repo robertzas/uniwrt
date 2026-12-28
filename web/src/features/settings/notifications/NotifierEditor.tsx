@@ -3,11 +3,12 @@ import { createSignal, Match, Show, Switch, untrack } from "solid-js";
 import type { NodeSummary } from "../../../api/gen/NodeSummary";
 import type { NotifierView } from "../../../api/gen/NotifierView";
 import type { Placeholder } from "../../../api/gen/Placeholder";
-import { api, errorText } from "../../../lib/api";
+import { ApiError, api, errorText } from "../../../lib/api";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
 import { confirmDiscard, Dialog } from "../../../ui/Dialog";
+import { focusFirstInvalid } from "../../../ui/FormField";
 import { Icon } from "../../../ui/Icon";
 import { Segmented } from "../../../ui/Segmented";
 import {
@@ -52,6 +53,7 @@ export function NotifierEditor(props: {
   const [saving, setSaving] = createSignal(false);
   const [testing, setTesting] = createSignal(false);
   const [tested, setTested] = createSignal<Outcome | undefined>();
+  let form: HTMLFormElement | undefined;
   const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
   const canClose = () => confirmDiscard({ busy: saving(), dirty: dirty(), message: t.discard });
   const change = (next: Partial<Draft>) => {
@@ -65,8 +67,14 @@ export function NotifierEditor(props: {
 
   const checked = () => {
     const result = checkDraft(draft(), props.placeholders);
-    setErrors("errors" in result ? result.errors : {});
-    return "input" in result ? result.input : undefined;
+    if ("errors" in result) {
+      setErrors(result.errors);
+      setFailure(undefined);
+      focusFirstInvalid(form);
+      return undefined;
+    }
+    setErrors({});
+    return result.input;
   };
 
   const save = (event: SubmitEvent) => {
@@ -81,7 +89,24 @@ export function NotifierEditor(props: {
       : api.notifiers.update(notifier.id, input)
     )
       .then((saved) => props.onSaved(saved))
-      .catch((error: unknown) => setFailure(errorText(error) ?? t.saveFailed))
+      .catch((error: unknown) => {
+        setFailure(errorText(error) ?? t.saveFailed);
+        if (error instanceof ApiError && error.status === 422 && error.issues.length > 0) {
+          const now = draft();
+          const found: DraftErrors = {};
+          for (const issue of error.issues) {
+            if (issue.severity !== "error") continue;
+            const key = issue.path.split(/[./]/).at(-1);
+            if (key !== undefined && key in now) {
+              (found as Record<string, string>)[key] = issue.message;
+            }
+          }
+          if (Object.keys(found).length > 0) {
+            setErrors(found);
+            focusFirstInvalid(form);
+          }
+        }
+      })
       .finally(() => setSaving(false));
   };
 
@@ -108,7 +133,13 @@ export function NotifierEditor(props: {
       description={t.description}
       size="lg"
     >
-      <form onSubmit={save} novalidate>
+      <form
+        ref={(el) => {
+          form = el;
+        }}
+        onSubmit={save}
+        novalidate
+      >
         <div class="flex max-h-[min(40rem,62vh)] flex-col gap-5 overflow-y-auto px-5 pt-2 pb-5">
           <Show when={props.notifier === undefined}>
             <div class="flex flex-col gap-1.5">

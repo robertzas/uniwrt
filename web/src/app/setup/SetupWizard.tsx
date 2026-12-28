@@ -32,7 +32,7 @@ import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
-import { createStaging, StagingContext } from "../../ui/staging";
+import { createStaging, ShownContext, StagingContext } from "../../ui/staging";
 import { CONTROL_BORDER } from "../../ui/tokens";
 import { Wordmark } from "../../ui/Wordmark";
 import { SecurityStep, ServicesStep, SystemStep } from "./CardSteps";
@@ -89,6 +89,7 @@ type CardStep = "security" | "services" | "system";
 type StagedStep = "wifi" | CardStep;
 const isCardStep = (step: Step): step is CardStep =>
   step === "security" || step === "services" || step === "system";
+const isStagedStep = (step: Step): step is StagedStep => step === "wifi" || isCardStep(step);
 
 /**
  * `/setup`, the gateway's setup wizard (adoption.md, Path E; D-080, D-082, D-159): a full page
@@ -282,8 +283,9 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
       case "internet":
         return internetDirty();
       case "networks":
-      case "wifi":
         return dirtySteps().has(which);
+      case "wifi":
+        return dirtySteps().has("wifi") || cardStaging.wifi.hasHeld();
       case "security":
       case "services":
       case "system":
@@ -308,16 +310,16 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
   const [wifiTried, setWifiTried] = createSignal(false);
   const [zone, setZone] = createSignal(browserZone(config.site.timezone));
   const [picking, setPicking] = createSignal(config.wan.preset === null);
-  // Card steps stay mounted (hidden) once visited, so Back keeps what their cards hold.
+  // Staged steps stay mounted (hidden) once visited, so Back keeps what their cards hold.
   const initialStep = untrack(step);
-  const [visitedCards, setVisitedCards] = createSignal<ReadonlySet<CardStep>>(
-    new Set(isCardStep(initialStep) ? [initialStep] : []),
+  const [visitedStaged, setVisitedStaged] = createSignal<ReadonlySet<StagedStep>>(
+    new Set(isStagedStep(initialStep) ? [initialStep] : []),
   );
   createEffect(
     () => step(),
     (current) => {
-      if (!isCardStep(current)) return;
-      setVisitedCards((now) => (now.has(current) ? now : new Set([...now, current])));
+      if (!isStagedStep(current)) return;
+      setVisitedStaged((now) => (now.has(current) ? now : new Set([...now, current])));
     },
   );
 
@@ -412,8 +414,8 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
         if (bands().length > 0 && Object.keys(checkWifi(wifi(), storedWifi)).length > 0) {
           return false;
         }
-        // The cards live only while their step is shown; the wizard's own draft saves either way.
-        if (which === "wifi" && step() === "wifi") await saveCards("wifi");
+        // The Wi-Fi step's cards stay mounted hidden: save their drafts too.
+        if (cardStaging.wifi.hasHeld()) await saveCards("wifi");
         // A router without radios leaves its WLAN as the site has it.
         if (bands().length > 0) {
           await persist((c) => withWifi(c, chosenWifi(), bands()), wifiSecrets(chosenWifi()));
@@ -602,134 +604,141 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
           tabindex="-1"
           class="outline-none"
         >
-          <StagingContext value={cardStaging.wifi.staging}>
-            <Switch>
-              <Match when={step() === "router"}>
-                <RouterStep
+          <Switch>
+            <Match when={step() === "router"}>
+              <RouterStep
+                jobs={jobs}
+                addJobs={addJobs}
+                gateway={gateway()}
+                onNext={() => void goTo("internet")}
+                onImport={() => navigate("/settings/import")}
+              />
+            </Match>
+            <Match when={step() === "internet"}>
+              <InternetStep
+                form={form}
+                presets={props.presets}
+                country={config.site.country ?? (wifi().country || null)}
+                storedPassword={storedPassword}
+                picking={picking()}
+                onPicking={setPicking}
+                onBack={() => void goTo("router")}
+                onNext={() => void goTo("networks")}
+              />
+            </Match>
+            <Match when={step() === "networks"}>
+              <NetworksStep
+                draft={networks()}
+                errors={networkErrors()}
+                view={view()}
+                host={gateway()?.host ?? ""}
+                nodeName={(id) => live.fleet.nodes.find((node) => node.id === id)?.name ?? `#${id}`}
+                onSpace={(space) => {
+                  markDirty("networks");
+                  setNetworks((now) => withSpace(now, space));
+                  setNetworkIssues({});
+                }}
+                onMain={(next) => {
+                  markDirty("networks");
+                  setNetworks((now) => withMain(now, next));
+                  setNetworkIssues({});
+                }}
+                save={() => attempt(saveNetworks)}
+                onSaved={setLatest}
+                onBack={() => void goTo("internet")}
+                onNext={() => void goTo("wifi")}
+              />
+            </Match>
+            <Match when={step() === "devices"}>
+              <DevicesStep
+                nodes={live.fleet.nodes}
+                jobs={jobs}
+                addJobs={addJobs}
+                onBack={() => void goTo("system")}
+                onNext={() => void goTo("review")}
+              />
+            </Match>
+            <Match when={step() === "review" && gateway()}>
+              {(router) => (
+                <ReviewStep
+                  gateway={router()}
+                  rows={rows()}
+                  renumbers={renumbers(router().host, savedMain()?.ipv4?.address ?? "")}
                   jobs={jobs}
                   addJobs={addJobs}
-                  gateway={gateway()}
-                  onNext={() => void goTo("internet")}
-                  onImport={() => navigate("/settings/import")}
+                  onBack={() => void goTo("devices")}
+                  onInternet={() => void goTo("internet")}
+                  onDone={props.onDone}
+                  onLeave={(to) => navigate(to)}
                 />
-              </Match>
-              <Match when={step() === "internet"}>
-                <InternetStep
-                  form={form}
-                  presets={props.presets}
-                  country={config.site.country ?? (wifi().country || null)}
-                  storedPassword={storedPassword}
-                  picking={picking()}
-                  onPicking={setPicking}
-                  onBack={() => void goTo("router")}
-                  onNext={() => void goTo("networks")}
-                />
-              </Match>
-              <Match when={step() === "networks"}>
-                <NetworksStep
-                  draft={networks()}
-                  errors={networkErrors()}
-                  view={view()}
-                  host={gateway()?.host ?? ""}
-                  nodeName={(id) =>
-                    live.fleet.nodes.find((node) => node.id === id)?.name ?? `#${id}`
-                  }
-                  onSpace={(space) => {
-                    markDirty("networks");
-                    setNetworks((now) => withSpace(now, space));
-                    setNetworkIssues({});
-                  }}
-                  onMain={(next) => {
-                    markDirty("networks");
-                    setNetworks((now) => withMain(now, next));
-                    setNetworkIssues({});
-                  }}
-                  save={() => attempt(saveNetworks)}
-                  onSaved={setLatest}
-                  onBack={() => void goTo("internet")}
-                  onNext={() => void goTo("wifi")}
-                />
-              </Match>
-              <Match when={step() === "wifi"}>
-                <WifiStep
-                  draft={wifi()}
-                  errors={bands().length > 0 ? checkWifi(wifi(), storedWifi) : {}}
-                  tried={wifiTried()}
-                  stored={storedWifi}
-                  bands={bands()}
-                  sixGhz={radios().includes("6g")}
-                  view={view()}
-                  nodes={live.fleet.nodes}
-                  onEdited={() => void refresh()}
-                  onChange={(next) => {
-                    markDirty("wifi");
-                    setWifi((now) => ({ ...now, ...next }));
-                  }}
-                  onBack={() => void goTo("networks")}
-                  onNext={() => void goTo("security")}
-                />
-              </Match>
-
-              <Match when={step() === "devices"}>
-                <DevicesStep
-                  nodes={live.fleet.nodes}
-                  jobs={jobs}
-                  addJobs={addJobs}
-                  onBack={() => void goTo("system")}
-                  onNext={() => void goTo("review")}
-                />
-              </Match>
-              <Match when={step() === "review" && gateway()}>
-                {(router) => (
-                  <ReviewStep
-                    gateway={router()}
-                    rows={rows()}
-                    renumbers={renumbers(router().host, savedMain()?.ipv4?.address ?? "")}
-                    jobs={jobs}
-                    addJobs={addJobs}
-                    onBack={() => void goTo("devices")}
-                    onInternet={() => void goTo("internet")}
-                    onDone={props.onDone}
-                    onLeave={(to) => navigate(to)}
+              )}
+            </Match>
+          </Switch>
+          <Show when={visitedStaged().has("wifi")}>
+            <div hidden={step() !== "wifi"}>
+              <ShownContext value={() => step() === "wifi"}>
+                <StagingContext value={cardStaging.wifi.staging}>
+                  <WifiStep
+                    draft={wifi()}
+                    errors={bands().length > 0 ? checkWifi(wifi(), storedWifi) : {}}
+                    tried={wifiTried()}
+                    stored={storedWifi}
+                    bands={bands()}
+                    sixGhz={radios().includes("6g")}
+                    view={view()}
+                    nodes={live.fleet.nodes}
+                    onEdited={() => void refresh()}
+                    onChange={(next) => {
+                      markDirty("wifi");
+                      setWifi((now) => ({ ...now, ...next }));
+                    }}
+                    onBack={() => void goTo("networks")}
+                    onNext={() => void goTo("security")}
                   />
-                )}
-              </Match>
-            </Switch>
-          </StagingContext>
-          <Show when={visitedCards().has("security")}>
+                </StagingContext>
+              </ShownContext>
+            </div>
+          </Show>
+          <Show when={visitedStaged().has("security")}>
             <div hidden={step() !== "security"}>
-              <StagingContext value={cardStaging.security.staging}>
-                <SecurityStep
-                  view={view()}
-                  gateway={detail.data}
-                  onBack={() => void goTo("wifi")}
-                  onNext={() => void goTo("services")}
-                />
-              </StagingContext>
+              <ShownContext value={() => step() === "security"}>
+                <StagingContext value={cardStaging.security.staging}>
+                  <SecurityStep
+                    view={view()}
+                    gateway={detail.data}
+                    onBack={() => void goTo("wifi")}
+                    onNext={() => void goTo("services")}
+                  />
+                </StagingContext>
+              </ShownContext>
             </div>
           </Show>
-          <Show when={visitedCards().has("services")}>
+          <Show when={visitedStaged().has("services")}>
             <div hidden={step() !== "services"}>
-              <StagingContext value={cardStaging.services.staging}>
-                <ServicesStep
-                  view={view()}
-                  gateway={detail.data}
-                  onBack={() => void goTo("security")}
-                  onNext={() => void goTo("system")}
-                />
-              </StagingContext>
+              <ShownContext value={() => step() === "services"}>
+                <StagingContext value={cardStaging.services.staging}>
+                  <ServicesStep
+                    view={view()}
+                    gateway={detail.data}
+                    onBack={() => void goTo("security")}
+                    onNext={() => void goTo("system")}
+                  />
+                </StagingContext>
+              </ShownContext>
             </div>
           </Show>
-          <Show when={visitedCards().has("system")}>
+          <Show when={visitedStaged().has("system")}>
             <div hidden={step() !== "system"}>
-              <StagingContext value={cardStaging.system.staging}>
-                <SystemStep
-                  view={view()}
-                  gateway={detail.data}
-                  onBack={() => void goTo("services")}
-                  onNext={() => void goTo("devices")}
-                />
-              </StagingContext>
+              <ShownContext value={() => step() === "system"}>
+                <StagingContext value={cardStaging.system.staging}>
+                  <SystemStep
+                    view={view()}
+                    gateway={detail.data}
+                    onBack={() => void goTo("services")}
+                    onNext={() => void goTo("devices")}
+                  />
+                </StagingContext>
+              </ShownContext>
             </div>
           </Show>
         </div>

@@ -191,7 +191,7 @@ export function UpdatesPage() {
           <Show when={admin()}>
             <button
               type="button"
-              class="rounded-control text-accent text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              class="rounded-control text-accent text-xs hover:underline focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2"
               aria-label={`${t.source.change}: ${name(row)}`}
               onClick={() => setSourcing(row)}
             >

@@ -221,7 +221,7 @@ function Browser(props: { node: Node; read: NodeUci; site: SiteView | undefined;
               onInput={(event) => setQuery(event.currentTarget.value)}
               placeholder={t.searchPlaceholder}
               class={[
-                "h-8 w-full rounded-control border bg-canvas pr-2 pl-8 text-sm outline-none focus:border-accent focus:ring-2 focus:ring-accent/30",
+                "h-8 w-full rounded-control border bg-canvas pr-2 pl-8 text-sm focus-visible:outline-2 focus-visible:outline-accent",
                 CONTROL_BORDER,
               ]}
             />

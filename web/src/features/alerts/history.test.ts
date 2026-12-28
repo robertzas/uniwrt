@@ -263,7 +263,7 @@ describe("alert history reconciliation", () => {
     socket.close();
   });
 
-  it("keeps the older cursor when a refresh adds a newer page alongside loaded older pages", async () => {
+  it("keeps the older cursor when a refresh adds a newer page that overlaps loaded older pages", async () => {
     const urls: string[] = [];
     const resolved = (id: number) =>
       alertRecord(id, {
@@ -283,7 +283,7 @@ describe("alert history reconciliation", () => {
       calls += 1;
       if (calls === 1) return Response.json({ alerts: pageOf(300, 100), next: cursor(201) });
       if (calls === 2) return Response.json({ alerts: pageOf(200, 100), next: cursor(101) });
-      if (calls === 3) return Response.json({ alerts: pageOf(400, 100), next: cursor(301) });
+      if (calls === 3) return Response.json({ alerts: pageOf(350, 100), next: cursor(251) });
       return Response.json({ alerts: [], next: null });
     });
     vi.stubGlobal("fetch", fetch);
@@ -296,13 +296,157 @@ describe("alert history reconciliation", () => {
     ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
     ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
     await vi.waitFor(() => expect(urls).toHaveLength(3));
-    await vi.waitFor(() => expect(history.alerts()).toHaveLength(300));
-    expect(history.alerts()[0]?.id).toBe(400);
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(250));
+    expect(history.alerts()[0]?.id).toBe(350);
 
     history.loadOlder();
     await vi.waitFor(() => expect(urls).toHaveLength(4));
     const before = new URL(urls[3] ?? "", "http://test").searchParams.get("before");
     expect(before).toBe(cursor(101));
+    dispose();
+    socket.close();
+  });
+
+  it("does not hide a gap when more than a page of alerts arrived while disconnected", async () => {
+    const urls: string[] = [];
+    const resolved = (id: number) =>
+      alertRecord(id, {
+        started_at: NOW - 60_000 + id,
+        resolved_at: NOW - 1_000,
+        resolution: "cleared",
+      });
+    const cursor = (id: number) => {
+      const a = resolved(id);
+      return `${a.started_at}:${a.id}`;
+    };
+    const pageOf = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => resolved(from - i));
+    let calls = 0;
+    const fetch = vi.fn(async (url: string) => {
+      urls.push(url);
+      calls += 1;
+      if (calls === 1) return Response.json({ alerts: pageOf(50, 50), next: null });
+      if (calls === 2) return Response.json({ alerts: pageOf(200, 100), next: cursor(101) });
+      if (calls === 3) return Response.json({ alerts: pageOf(100, 100), next: null });
+      return Response.json({ alerts: [], next: null });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { history, ws, dispose, socket } = openHistory();
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(50));
+    expect(history.hasOlder()).toBe(false);
+
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
+    await vi.waitFor(() => expect(urls).toHaveLength(2));
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(150));
+    // The oldest 100 alerts of the burst (ids 51..100) are still missing, so the history is not
+    // at its end: the cursor points below the refreshed page, not at the old end.
+    expect(history.alerts().some((alert) => alert.id === 101)).toBe(true);
+    expect(history.alerts().some((alert) => alert.id === 50)).toBe(true);
+    expect(history.hasOlder()).toBe(true);
+
+    history.loadOlder();
+    await vi.waitFor(() => expect(urls).toHaveLength(3));
+    expect(new URL(urls[2] ?? "", "http://test").searchParams.get("before")).toBe(cursor(101));
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(200));
+    expect(history.alerts().map((alert) => alert.id)).toEqual(
+      Array.from({ length: 200 }, (_, i) => 200 - i),
+    );
+    expect(history.hasOlder()).toBe(false);
+    dispose();
+    socket.close();
+  });
+
+  it("bridges a gap above loaded older pages instead of skipping it", async () => {
+    const urls: string[] = [];
+    const resolved = (id: number) =>
+      alertRecord(id, {
+        started_at: NOW - 60_000 + id,
+        resolved_at: NOW - 1_000,
+        resolution: "cleared",
+      });
+    const cursor = (id: number) => {
+      const a = resolved(id);
+      return `${a.started_at}:${a.id}`;
+    };
+    const pageOf = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => resolved(from - i));
+    const pages: Record<number, { alerts: AlertRecord[]; next: string | null }> = {
+      1: { alerts: pageOf(300, 100), next: cursor(201) },
+      2: { alerts: pageOf(200, 100), next: cursor(101) },
+      3: { alerts: pageOf(500, 100), next: cursor(401) },
+      4: { alerts: pageOf(400, 100), next: cursor(301) },
+      5: { alerts: pageOf(300, 100), next: cursor(201) },
+      6: { alerts: pageOf(200, 100), next: cursor(101) },
+    };
+    let calls = 0;
+    const fetch = vi.fn(async (url: string) => {
+      urls.push(url);
+      calls += 1;
+      return Response.json(pages[calls] ?? { alerts: [], next: null });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { history, ws, dispose, socket } = openHistory();
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(100));
+    history.loadOlder();
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(200));
+
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
+    await vi.waitFor(() => expect(urls).toHaveLength(3));
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(300));
+    // Ids 301..400 are missing between the refreshed page and the loaded older pages.
+    expect(history.hasOlder()).toBe(true);
+
+    for (const before of [cursor(401), cursor(301), cursor(201)]) {
+      const seen = urls.length;
+      history.loadOlder();
+      await vi.waitFor(() => expect(urls).toHaveLength(seen + 1));
+      expect(new URL(urls.at(-1) ?? "", "http://test").searchParams.get("before")).toBe(before);
+      await vi.waitFor(() => expect(history.olderStatus()).toBe("idle"));
+    }
+    expect(history.alerts()).toHaveLength(400);
+    expect(history.alerts()[0]?.id).toBe(500);
+    expect(history.alerts().at(-1)?.id).toBe(101);
+    expect(history.hasOlder()).toBe(true);
+    dispose();
+    socket.close();
+  });
+
+  it("keeps the end of history once it was reached through a refresh", async () => {
+    const resolved = (id: number) =>
+      alertRecord(id, {
+        started_at: NOW - 60_000 + id,
+        resolved_at: NOW - 1_000,
+        resolution: "cleared",
+      });
+    const cursor = (id: number) => {
+      const a = resolved(id);
+      return `${a.started_at}:${a.id}`;
+    };
+    const pageOf = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => resolved(from - i));
+    let calls = 0;
+    const fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return Response.json({ alerts: pageOf(150, 100), next: cursor(51) });
+      if (calls === 2) return Response.json({ alerts: pageOf(50, 50), next: null });
+      return Response.json({ alerts: pageOf(160, 100), next: cursor(61) });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { history, ws, dispose, socket } = openHistory();
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(100));
+    history.loadOlder();
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(150));
+    expect(history.hasOlder()).toBe(false);
+
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
+    await vi.waitFor(() => expect(history.alerts()).toHaveLength(160));
+    expect(history.alerts()[0]?.id).toBe(160);
+    expect(history.alerts().at(-1)?.id).toBe(1);
+    expect(history.hasOlder()).toBe(false);
+    expect(history.capped()).toBe(false);
     dispose();
     socket.close();
   });

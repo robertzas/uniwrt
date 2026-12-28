@@ -21,10 +21,9 @@ const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
 const RETRY_LIMIT = 5;
 
-/** The older of two `started_at:id` page cursors, keeping `null` (no older page) as it was. */
+/** The older of two `started_at:id` page cursors; `null` (the end of history) is the oldest. */
 export function olderAlertsCursor(current: string | null, incoming: string | null): string | null {
-  if (current === null) return null;
-  if (incoming === null) return current;
+  if (current === null || incoming === null) return null;
   const value = (cursor: string): [number, number] | undefined => {
     const [at, id] = cursor.split(":").map(Number);
     return at !== undefined && id !== undefined && Number.isFinite(at) && Number.isFinite(id)
@@ -35,6 +34,13 @@ export function olderAlertsCursor(current: string | null, incoming: string | nul
   const next = value(incoming);
   if (was === undefined || next === undefined) return current;
   return was[0] < next[0] || (was[0] === next[0] && was[1] <= next[1]) ? current : incoming;
+}
+
+/** Whether a refreshed page shares any alert with what is already loaded. */
+function overlapsLoaded(current: readonly AlertRecord[], page: readonly AlertRecord[]): boolean {
+  if (current.length === 0 || page.length === 0) return false;
+  const ids = new Set(current.map((alert) => alert.id));
+  return page.some((alert) => ids.has(alert.id));
 }
 
 export const RANGES = ["24h", "7d", "30d", "90d"] as const;
@@ -257,9 +263,22 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
           active === undefined
             ? merged
             : merged.filter((alert) => alert.resolved_at !== null || active.has(alert.id));
+        let next: string | null;
+        if (page.alerts.length === 0) {
+          next = now.next;
+        } else if (now.alerts.length === 0) {
+          next = page.next;
+        } else if (overlapsLoaded(now.alerts, page.alerts)) {
+          next = olderAlertsCursor(now.next, page.next);
+        } else {
+          // The refreshed page starts above everything loaded: alerts between its oldest and
+          // what is shown may be missing, so older reads must start at the page's cursor
+          // (deduplicating what is already loaded) rather than skipping the gap.
+          next = page.next;
+        }
         return {
           alerts: reconciled.slice(0, MAX_ALERTS),
-          next: olderAlertsCursor(now.next, page.next),
+          next,
           stale: false,
         };
       });

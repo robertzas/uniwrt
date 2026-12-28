@@ -1,6 +1,6 @@
 import type { IconNode } from "lucide";
 import { Cpu, FlaskConical, Server, Users } from "lucide";
-import { createSignal, For } from "solid-js";
+import { createEffect, createSignal, For } from "solid-js";
 import type { Network } from "../../api/gen/Network";
 import type { Purpose } from "../../api/gen/Purpose";
 import { api, errorText } from "../../lib/api";
@@ -36,7 +36,20 @@ export function NewNetworkDialog(props: {
   const [vlanError, setVlanError] = createSignal<string>();
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
-  const dirty = () => purpose() !== "iot" || vlan() !== "";
+  // The chooser stays mounted between opens: each opening starts from a fresh snapshot.
+  let initial = { purpose: "iot" as Exclude<Purpose, "default">, vlan: "" };
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (!open) return;
+      initial = { purpose: "iot", vlan: "" };
+      setPurpose(initial.purpose);
+      setVlan(initial.vlan);
+      setVlanError(undefined);
+      setFailure(undefined);
+    },
+  );
+  const dirty = () => purpose() !== initial.purpose || vlan() !== initial.vlan;
   const canClose = () =>
     confirmDiscard({ busy: busy(), dirty: dirty(), message: strings.networks.editor.discard });
 
@@ -52,7 +65,6 @@ export function NewNetworkDialog(props: {
     setFailure(undefined);
     try {
       props.onChosen(await api.ipam.network(purpose(), id));
-      setVlan("");
     } catch (err) {
       setFailure(errorText(err));
     } finally {

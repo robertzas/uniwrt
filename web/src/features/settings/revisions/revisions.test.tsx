@@ -118,7 +118,7 @@ describe("Settings › Revisions", () => {
     const rows = await within(list).findAllByRole("listitem");
     expect(rows).toHaveLength(3);
     expect(within(list).getByText("3 revisions")).toBeVisible();
-    expect(rows[0]).toHaveTextContent("#3");
+    expect(rows[0]).toHaveTextContent("Revision 3");
     expect(rows[0]).toHaveTextContent("New Wi-Fi key");
     expect(rows[0]).toHaveTextContent("Latest");
     expect(rows[0]).toHaveTextContent("by admin · 2 changes");
@@ -127,8 +127,10 @@ describe("Settings › Revisions", () => {
     expect(rows[2]).not.toHaveTextContent("Latest");
     // The row's button is named by its visible summary, not a hidden override.
     const toggle = within(rows[0] as HTMLElement).getByRole("button");
+    expect(toggle).toHaveAccessibleName(/^Revision 3/);
     expect(toggle).toHaveAccessibleName(/New Wi-Fi key/);
     expect(toggle).toHaveAccessibleName(/2 changes/);
+    expect(toggle).toHaveAccessibleName(/Edit/);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
   });
 

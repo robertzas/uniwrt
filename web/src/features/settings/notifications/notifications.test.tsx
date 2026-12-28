@@ -143,6 +143,7 @@ describe("Settings › Notifications", () => {
     const dialog = await screen.findByRole("dialog", { name: "Add a notifier" });
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(await within(dialog).findByText(/A name has 1 to 60 characters/)).toBeVisible();
+    await waitFor(() => expect(within(dialog).getByLabelText("Name")).toHaveFocus());
     expect(sent("/api/v1/notifiers")).toHaveLength(0);
 
     await user.type(within(dialog).getByLabelText("Name"), "My phone");
@@ -164,6 +165,48 @@ describe("Settings › Notifications", () => {
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(await within(list).findByText("My phone")).toBeVisible();
+  });
+
+  it("focuses the first invalid field when a test finds the draft invalid", async () => {
+    const user = userEvent.setup();
+    const list = await renderAt("/settings?tab=notifications");
+    await user.click(within(list).getByRole("button", { name: "Add notifier" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a notifier" });
+    await user.type(within(dialog).getByLabelText("Name"), "My phone");
+    const topic = within(dialog).getByLabelText("Topic");
+    await user.clear(topic);
+    await user.click(within(dialog).getByRole("button", { name: "Send a test" }));
+    expect(await within(dialog).findByText("1 to 64 letters, digits, - or _")).toBeVisible();
+    await waitFor(() => expect(within(dialog).getByLabelText("Topic")).toHaveFocus());
+    expect(sent("/api/v1/notifiers/test")).toHaveLength(0);
+  });
+
+  it("focuses the refused field when the server answers 422", async () => {
+    const user = userEvent.setup();
+    const list = await renderAt("/settings?tab=notifications");
+    await user.click(within(list).getByRole("button", { name: "Add notifier" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a notifier" });
+    await user.type(within(dialog).getByLabelText("Name"), "My phone");
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "/api/v1/notifiers" && init?.method === "POST") {
+          return Response.json(
+            {
+              title: "Unprocessable",
+              detail: "The document has errors",
+              issues: [{ path: "name", severity: "error", message: "That name is taken" }],
+            },
+            { status: 422, headers: { "content-type": "application/problem+json" } },
+          );
+        }
+        return base(url, init);
+      }),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByText("That name is taken")).toBeVisible();
+    await waitFor(() => expect(within(dialog).getByLabelText("Name")).toHaveFocus());
   });
 
   it("edits a webhook: stored secrets shown as set, a test with them, the server's why", async () => {

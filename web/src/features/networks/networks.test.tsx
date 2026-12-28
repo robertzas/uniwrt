@@ -190,6 +190,64 @@ describe("Networks", () => {
     confirm.mockRestore();
   });
 
+  it("resets its choices and errors on reopen, and does not guard an untouched open", async () => {
+    const user = userEvent.setup();
+    await renderNetworks();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await user.click(await screen.findByRole("button", { name: "New network" }));
+    let chooser = await screen.findByRole("dialog", { name: "New network" });
+    await user.click(within(chooser).getByRole("button", { name: /Guest/ }));
+    await user.type(within(chooser).getByLabelText("VLAN ID (optional)"), "9999");
+    await user.click(within(chooser).getByRole("button", { name: "Continue" }));
+    expect(within(chooser).getByText("A VLAN ID is 1 to 4094")).toBeVisible();
+    await user.click(within(chooser).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    confirm.mockClear();
+    await user.click(screen.getByRole("button", { name: "New network" }));
+    chooser = await screen.findByRole("dialog", { name: "New network" });
+    expect(within(chooser).getByRole("button", { name: /IoT/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(chooser).getByRole("button", { name: /Guest/ })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(within(chooser).getByLabelText("VLAN ID (optional)")).toHaveValue("");
+    expect(within(chooser).queryByText("A VLAN ID is 1 to 4094")).toBeNull();
+    await user.click(within(chooser).getByRole("button", { name: "Cancel" }));
+    expect(confirm).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    confirm.mockRestore();
+  });
+
+  it("starts clean after choosing a network and closing its editor", async () => {
+    const user = userEvent.setup();
+    await renderNetworks();
+    await user.click(await screen.findByRole("button", { name: "New network" }));
+    const chooser = await screen.findByRole("dialog", { name: "New network" });
+    await user.click(within(chooser).getByRole("button", { name: /Guest/ }));
+    await user.click(within(chooser).getByRole("button", { name: "Continue" }));
+    const editor = await screen.findByRole("dialog", { name: "New network" });
+    await user.click(within(editor).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const confirm = vi.spyOn(window, "confirm");
+    await user.click(screen.getByRole("button", { name: "New network" }));
+    const again = await screen.findByRole("dialog", { name: "New network" });
+    expect(within(again).getByRole("button", { name: /IoT/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(again).getByLabelText("VLAN ID (optional)")).toHaveValue("");
+    await user.click(within(again).getByRole("button", { name: "Cancel" }));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    confirm.mockRestore();
+  });
+
   it("edits a network: client checks first, then the server's issues on their fields", async () => {
     const user = userEvent.setup();
     await renderNetworks();

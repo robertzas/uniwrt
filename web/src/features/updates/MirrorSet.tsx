@@ -72,7 +72,7 @@ export function MirrorSet(props: { status: SetStatus }) {
     failing() > 0 || props.status.missing.length > 0 || props.status.failed.length > 0;
   return (
     <details class={["group rounded-control border", CONTROL_BORDER]} open={troubled()}>
-      <summary class="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 [&::-webkit-details-marker]:hidden">
+      <summary class="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden">
         <Icon
           icon={ChevronRight}
           class="size-4 shrink-0 text-fg-subtle transition-transform group-open:rotate-90"
