@@ -3,7 +3,7 @@
 //! cap) and its changed sessions, with fast telemetry for the node it is at.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
     sync::Arc,
 };
 
@@ -20,15 +20,89 @@ use super::{
 };
 use crate::{Api, clients};
 
+/// The most removal tombstones a clients topic keeps, so forgotten ephemeral clients cannot
+/// grow its per-client sequence map without bound.
+pub(super) const MAX_TOMBSTONES: usize = 1024;
+
+/// Per-client book-sequence ordering for one aggregate topic: a change is applied only when its
+/// sequence is newer than the last accepted for that MAC (and newer than the snapshot's
+/// generation), so events published out of sequence order still merge correctly. Removal
+/// tombstones are bounded.
+#[derive(Default)]
+struct Watermarks {
+    /// The book generation of the snapshot.
+    floor: u64,
+    /// Each live client's newest accepted sequence.
+    live: BTreeMap<MacAddr, u64>,
+    /// Removed clients' newest accepted sequence, bounded to [`MAX_TOMBSTONES`].
+    tombstones: BTreeMap<MacAddr, u64>,
+    /// Removal order, for pruning the oldest tombstone when over the bound.
+    order: VecDeque<MacAddr>,
+}
+
+impl Watermarks {
+    fn new(floor: u64, live: impl IntoIterator<Item = MacAddr>) -> Self {
+        Self {
+            floor,
+            live: live.into_iter().map(|mac| (mac, floor)).collect(),
+            tombstones: BTreeMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    /// Whether a sequenced change for `mac` is newer than this topic's state for it.
+    fn accepts(&self, mac: MacAddr, seq: u64) -> bool {
+        if seq <= self.floor {
+            return false;
+        }
+        self.live
+            .get(&mac)
+            .or_else(|| self.tombstones.get(&mac))
+            .is_none_or(|&at| seq > at)
+    }
+
+    fn keep_view(&mut self, mac: MacAddr, seq: u64) {
+        self.remove_tombstone(mac);
+        self.live.insert(mac, seq);
+    }
+
+    fn keep_removal(&mut self, mac: MacAddr, seq: u64) {
+        self.live.remove(&mac);
+        if let Entry::Occupied(mut entry) = self.tombstones.entry(mac) {
+            entry.insert(seq);
+            return;
+        }
+        self.tombstones.insert(mac, seq);
+        self.order.push_back(mac);
+        while self.order.len() > MAX_TOMBSTONES {
+            if let Some(old) = self.order.pop_front() {
+                self.tombstones.remove(&old);
+            }
+        }
+    }
+
+    fn remove_tombstone(&mut self, mac: MacAddr) {
+        if self.tombstones.remove(&mac).is_some()
+            && let Some(pos) = self.order.iter().position(|known| *known == mac)
+        {
+            self.order.remove(pos);
+        }
+    }
+
+    #[cfg(test)]
+    fn tombstones_len(&self) -> usize {
+        self.tombstones.len()
+    }
+}
+
 /// The `clients` topic's changes since the last flush.
 #[derive(Default)]
 pub(super) struct ClientsPending {
     /// The views the client has (the snapshot, then each accepted change), for unsequenced
     /// change sets; sequenced ones also keep these per live client.
     known: BTreeMap<MacAddr, Arc<Client>>,
-    /// The newest book sequence already applied (or the snapshot's generation). Events on one
-    /// receiver arrive in order, so one watermark replaces per-MAC tombstones that never pruned.
-    applied: u64,
+    /// Each client's newest book sequence, with bounded removal tombstones.
+    watermarks: Watermarks,
     changed: BTreeMap<MacAddr, Arc<Client>>,
     removed: BTreeSet<MacAddr>,
 }
@@ -40,11 +114,12 @@ impl ClientsPending {
             .iter()
             .map(|client| (client.mac, Arc::clone(client)))
             .collect();
+        let watermarks = Watermarks::new(generation, clients.iter().map(|client| client.mac));
         let snapshot = ServerMessage::ClientsSnapshot { topic, clients };
         (
             Self {
                 known,
-                applied: generation,
+                watermarks,
                 changed: BTreeMap::new(),
                 removed: BTreeSet::new(),
             },
@@ -58,20 +133,23 @@ impl ClientsPending {
         };
         if changes.seq != 0 {
             let seq = changes.seq;
-            if seq <= self.applied {
-                return;
-            }
-            self.applied = seq;
             for client in &changes.clients {
                 // A removal in the same change set wins over a view.
-                if changes.removed.contains(&client.mac) {
+                if changes.removed.contains(&client.mac)
+                    || !self.watermarks.accepts(client.mac, seq)
+                {
                     continue;
                 }
+                self.watermarks.keep_view(client.mac, seq);
                 self.known.insert(client.mac, Arc::clone(client));
                 self.removed.remove(&client.mac);
                 self.changed.insert(client.mac, Arc::clone(client));
             }
             for mac in &changes.removed {
+                if !self.watermarks.accepts(*mac, seq) {
+                    continue;
+                }
+                self.watermarks.keep_removal(*mac, seq);
                 self.known.remove(mac);
                 self.changed.remove(mac);
                 self.removed.insert(*mac);
@@ -99,6 +177,11 @@ impl ClientsPending {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn tombstones_len(&self) -> usize {
+        self.watermarks.tombstones_len()
+    }
+
     pub(super) fn flush(&mut self, topic: &str) -> Option<ServerMessage> {
         (!self.changed.is_empty() || !self.removed.is_empty()).then(|| {
             ServerMessage::ClientsDelta {
@@ -116,8 +199,8 @@ pub(super) struct ClientSummariesPending {
     sent: BTreeMap<MacAddr, ClientSummary>,
     /// Each client's latest `last_seen`, for unsequenced change sets.
     last_seen: BTreeMap<MacAddr, Timestamp>,
-    /// The newest book sequence already applied (or the snapshot's generation).
-    applied: u64,
+    /// Each client's newest book sequence, with bounded removal tombstones.
+    watermarks: Watermarks,
     changed: BTreeMap<MacAddr, ClientSummary>,
     removed: BTreeSet<MacAddr>,
 }
@@ -129,6 +212,7 @@ impl ClientSummariesPending {
             .iter()
             .map(|client| (client.mac, client.last_seen))
             .collect();
+        let watermarks = Watermarks::new(generation, views.iter().map(|client| client.mac));
         let clients: Vec<ClientSummary> = views.iter().map(|client| summarize(client)).collect();
         let sent = clients
             .iter()
@@ -139,7 +223,7 @@ impl ClientSummariesPending {
             Self {
                 sent,
                 last_seen,
-                applied: generation,
+                watermarks,
                 changed: BTreeMap::new(),
                 removed: BTreeSet::new(),
             },
@@ -153,14 +237,13 @@ impl ClientSummariesPending {
         };
         if changes.seq != 0 {
             let seq = changes.seq;
-            if seq <= self.applied {
-                return;
-            }
-            self.applied = seq;
             for client in &changes.clients {
-                if changes.removed.contains(&client.mac) {
+                if changes.removed.contains(&client.mac)
+                    || !self.watermarks.accepts(client.mac, seq)
+                {
                     continue;
                 }
+                self.watermarks.keep_view(client.mac, seq);
                 self.last_seen.insert(client.mac, client.last_seen);
                 let summary = summarize(client);
                 if self.sent.get(&summary.mac) != Some(&summary) {
@@ -170,6 +253,10 @@ impl ClientSummariesPending {
                 }
             }
             for mac in &changes.removed {
+                if !self.watermarks.accepts(*mac, seq) {
+                    continue;
+                }
+                self.watermarks.keep_removal(*mac, seq);
                 self.last_seen.remove(mac);
                 self.sent.remove(mac);
                 self.changed.remove(mac);
@@ -199,6 +286,11 @@ impl ClientSummariesPending {
             self.changed.remove(mac);
             self.removed.insert(*mac);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn tombstones_len(&self) -> usize {
+        self.watermarks.tombstones_len()
     }
 
     pub(super) fn flush(&mut self, topic: &str) -> Option<ServerMessage> {
@@ -232,13 +324,31 @@ fn summarize(client: &Client) -> ClientSummary {
     }
 }
 
+/// The newest book sequences accepted for one client's topic, by kind of change, so an event
+/// that touches only samples doesn't discard a delayed older view change (and vice versa).
+struct ClientWatermarks {
+    view: u64,
+    samples: u64,
+    sessions: u64,
+}
+
+impl ClientWatermarks {
+    fn new(generation: u64) -> Self {
+        Self {
+            view: generation,
+            samples: generation,
+            sessions: generation,
+        }
+    }
+}
+
 /// The `client:<mac>` topic's changes since the last flush.
 pub(super) struct ClientPending {
     mac: MacAddr,
     /// The newest view the client has, for unsequenced change sets.
     seen: Option<Arc<Client>>,
-    /// The newest book sequence accepted for this client; removals are tombstones too.
-    watermark: u64,
+    /// The newest book sequences accepted for this client; removals are tombstones too.
+    watermark: ClientWatermarks,
     client: Option<Arc<Client>>,
     samples: VecDeque<ClientSample>,
     /// By start.
@@ -273,7 +383,7 @@ impl ClientPending {
         let pending = Self {
             mac,
             seen: Some(Arc::clone(&detail.client)),
-            watermark: generation,
+            watermark: ClientWatermarks::new(generation),
             client: None,
             samples: VecDeque::new(),
             sessions: BTreeMap::new(),
@@ -300,15 +410,23 @@ impl ClientPending {
             return;
         }
         if changes.seq != 0 {
-            if changes.seq <= self.watermark {
-                return;
-            }
-            self.watermark = changes.seq;
+            let seq = changes.seq;
             if has_removed {
+                // A newer view already accepted means this removal is stale; otherwise the
+                // removal wins over any other part of the same change set.
+                if seq <= self.watermark.view {
+                    return;
+                }
+                self.watermark.view = seq;
+                self.watermark.samples = self.watermark.samples.max(seq);
+                self.watermark.sessions = self.watermark.sessions.max(seq);
                 self.clear_on_removal();
                 return;
             }
-            if let Some(view) = changes.clients.iter().find(|view| view.mac == mac) {
+            if let Some(view) = changes.clients.iter().find(|view| view.mac == mac)
+                && seq > self.watermark.view
+            {
+                self.watermark.view = seq;
                 self.seen = Some(Arc::clone(view));
                 // A re-added client is present again, not removed.
                 self.removed = false;
@@ -317,11 +435,17 @@ impl ClientPending {
                 }
                 self.client = Some(Arc::clone(view));
             }
-            for (_, sample) in changes.samples.iter().filter(|(of, _)| *of == mac) {
-                push_capped(&mut self.samples, *sample);
+            if has_samples && seq > self.watermark.samples {
+                self.watermark.samples = seq;
+                for (_, sample) in changes.samples.iter().filter(|(of, _)| *of == mac) {
+                    push_capped(&mut self.samples, *sample);
+                }
             }
-            for session in changes.sessions.iter().filter(|session| session.mac == mac) {
-                self.sessions.insert(session.start, session.clone());
+            if has_sessions && seq > self.watermark.sessions {
+                self.watermark.sessions = seq;
+                for session in changes.sessions.iter().filter(|session| session.mac == mac) {
+                    self.sessions.insert(session.start, session.clone());
+                }
             }
             return;
         }

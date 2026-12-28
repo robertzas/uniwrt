@@ -807,6 +807,19 @@ pub(super) fn push_capped<T>(queue: &mut VecDeque<T>, item: T) {
 }
 
 #[cfg(test)]
+impl Subscriptions {
+    /// The removal tombstones kept by the `clients` and `client-summaries` topics.
+    pub(crate) fn client_tombstone_counts(&self) -> (usize, usize) {
+        let count = |name: &str| match self.topics.get(name).map(|sub| &sub.pending) {
+            Some(Pending::Clients(pending)) => pending.tombstones_len(),
+            Some(Pending::ClientSummaries(pending)) => pending.tombstones_len(),
+            _ => 0,
+        };
+        (count("clients"), count("client-summaries"))
+    }
+}
+
+#[cfg(test)]
 mod rf_apply_tests {
     use std::sync::Arc;
 

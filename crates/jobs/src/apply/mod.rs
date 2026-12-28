@@ -57,7 +57,9 @@ use uniwrt_model::{
 use uniwrt_node::txn::TxnId;
 use uniwrt_store::ApplyRepo as _;
 
-pub(crate) use self::adopted::{Configured, adopted, held};
+#[cfg(test)]
+pub(crate) use self::adopted::adopted;
+pub(crate) use self::adopted::{Configured, adopted_in_job, held};
 use self::{
     run::{Holds, Live, Run, nodes},
     survey::Survey,

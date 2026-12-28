@@ -103,7 +103,10 @@ pub(crate) struct Shared {
 struct Running {
     /// Each job's targets, and its task unless it runs in another job's (a child, [`Shared::claim`]).
     tasks: BTreeMap<JobId, (Vec<String>, Option<AbortHandle>)>,
+    /// Every target some job holds.
     targets: BTreeSet<String>,
+    /// Which jobs hold each target: normally one, or a parent and its child apply.
+    holders: BTreeMap<String, BTreeSet<JobId>>,
 }
 
 impl Shared {
@@ -112,12 +115,19 @@ impl Shared {
         let _ = self.updates.send(Arc::new(job.clone()));
     }
 
-    /// Releases a finished job's target.
+    /// Releases a finished job's target (keeping it held while another job still shares it).
     pub(crate) fn finished(&self, id: JobId) {
         let mut running = self.running();
         if let Some((keys, _)) = running.tasks.remove(&id) {
             for key in keys {
-                running.targets.remove(&key);
+                let empty = running.holders.get_mut(&key).is_none_or(|holders| {
+                    holders.remove(&id);
+                    holders.is_empty()
+                });
+                if empty {
+                    running.holders.remove(&key);
+                    running.targets.remove(&key);
+                }
             }
         }
     }
@@ -133,7 +143,28 @@ impl Shared {
         keys: Vec<String>,
         new: NewJob,
     ) -> Result<(Progress, Release)> {
-        let job = self.create(&keys, new).await?;
+        self.claim_with(None, keys, new).await
+    }
+
+    /// [`Self::claim`] for a job started by the parent job's own task: keys the parent holds
+    /// are shared with the child (still busy to every other job), and keys nobody holds are
+    /// claimed as usual. The parent keeps its hold until it finishes.
+    pub(crate) async fn claim_child(
+        self: &Arc<Self>,
+        parent: JobId,
+        keys: Vec<String>,
+        new: NewJob,
+    ) -> Result<(Progress, Release)> {
+        self.claim_with(Some(parent), keys, new).await
+    }
+
+    async fn claim_with(
+        self: &Arc<Self>,
+        parent: Option<JobId>,
+        keys: Vec<String>,
+        new: NewJob,
+    ) -> Result<(Progress, Release)> {
+        let job = self.create_with(parent, &keys, new).await?;
         self.running().tasks.insert(job.id, (keys, None));
         let release = Release(Arc::clone(self), job.id);
         Ok((Progress::new(job, Arc::clone(self)), release))
@@ -141,23 +172,71 @@ impl Shared {
 
     /// Holds `keys` and records the job, or fails busy when another job holds one.
     async fn create(&self, keys: &[String], new: NewJob) -> Result<Job> {
+        self.create_with(None, keys, new).await
+    }
+
+    async fn create_with(
+        &self,
+        parent: Option<JobId>,
+        keys: &[String],
+        new: NewJob,
+    ) -> Result<Job> {
+        let mut reserved = Vec::new();
         {
             let mut running = self.running();
-            if keys.iter().any(|key| running.targets.contains(key)) {
+            if let Some(parent) = parent {
+                let parent_keys = running
+                    .tasks
+                    .get(&parent)
+                    .map(|(owned, _)| owned.clone())
+                    .ok_or_else(|| {
+                        Error::Failed(
+                            "the job that started this one is no longer running".to_owned(),
+                        )
+                    })?;
+                for key in keys {
+                    if !running.targets.contains(key) {
+                        continue;
+                    }
+                    let shared_with_parent = parent_keys.contains(key)
+                        && running
+                            .holders
+                            .get(key)
+                            .is_some_and(|holders| holders.iter().all(|id| *id == parent));
+                    if !shared_with_parent {
+                        return Err(Error::Busy { target: new.target });
+                    }
+                }
+            } else if keys.iter().any(|key| running.targets.contains(key)) {
                 return Err(Error::Busy { target: new.target });
             }
-            running.targets.extend(keys.iter().cloned());
+            for key in keys {
+                if !running.targets.contains(key) {
+                    running.targets.insert(key.clone());
+                    reserved.push(key.clone());
+                }
+            }
         }
         let job = match self.store.create_job(new).await {
             Ok(job) => job,
             Err(err) => {
                 let mut running = self.running();
-                for key in keys {
+                for key in &reserved {
                     running.targets.remove(key);
                 }
                 return Err(err.into());
             }
         };
+        {
+            let mut running = self.running();
+            for key in keys {
+                running
+                    .holders
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(job.id);
+            }
+        }
         info!(job_id = %job.id, kind = ?job.kind, target = %job.target, "starting a job");
         self.announce(&job);
         Ok(job)
@@ -196,6 +275,9 @@ impl Shared {
         }
         for key in &new_keys {
             running.targets.insert(key.clone());
+        }
+        for key in &new_keys {
+            running.holders.entry(key.clone()).or_default().insert(job);
         }
         if let Some((owned, _)) = running.tasks.get_mut(&job) {
             owned.extend(new_keys);
@@ -346,7 +428,17 @@ impl Jobs {
         F: FnOnce(Arc<Shared>, Progress) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.shared.running().targets.extend(keys.iter().cloned());
+        {
+            let mut running = self.shared.running();
+            for key in &keys {
+                running.targets.insert(key.clone());
+                running
+                    .holders
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(job.id);
+            }
+        }
         let progress = Progress::new(job.clone(), Arc::clone(&self.shared));
         let span = info_span!("job", job_id = %job.id);
         let job_id = job.id;
@@ -418,13 +510,9 @@ impl Jobs {
         }
         let tasks = {
             let mut running = self.shared.running();
-            let tasks = std::mem::take(&mut running.tasks);
-            for (keys, _) in tasks.values() {
-                for key in keys {
-                    running.targets.remove(key);
-                }
-            }
-            tasks
+            running.targets.clear();
+            running.holders.clear();
+            std::mem::take(&mut running.tasks)
         };
         for task in tasks.values().filter_map(|(_, task)| task.as_ref()) {
             task.abort();

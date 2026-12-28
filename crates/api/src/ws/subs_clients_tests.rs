@@ -437,36 +437,100 @@ async fn alias_changes_with_the_same_last_seen_are_ordered_by_book_sequence() {
 }
 
 #[tokio::test]
-async fn removed_clients_do_not_accumulate_tombstones_or_accept_old_sequences() {
+async fn out_of_order_sequences_merge_per_client_and_removals_win_for_that_client() {
+    let mut h = harness().await;
+    let first = collect(&h.fleet, 1_000);
+    assert!(first.clients.len() >= 2, "the fixture has several clients");
+    let a = first.clients[0].mac;
+    let b = first.clients[1].mac;
+    let topic = format!("client:{a}");
+    h.set(&["clients", "client-summaries", &topic]).await;
+    assert_eq!(h.flush(), Vec::<Value>::new());
+    let floor = h.fleet.book().generation();
+    let current = h
+        .fleet
+        .book()
+        .clients()
+        .into_iter()
+        .find(|client| client.mac == a)
+        .unwrap();
+    let mut newer = (*current).clone();
+    newer.alias = Some("Newer".to_owned());
+    let mut older = (*current).clone();
+    older.alias = Some("Older".to_owned());
+
+    // Sequence floor+2 (a's view) is published before floor+1 (b's removal): applying the
+    // newer one must not make the topic drop b's removal.
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            seq: floor + 2,
+            clients: vec![Arc::new(newer)],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            seq: floor + 1,
+            removed: vec![b],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    let deltas = h.flush();
+    let clients = deltas
+        .iter()
+        .find(|delta| delta["type"] == "clients_delta")
+        .expect("a clients delta");
+    assert_eq!(clients["removed"], serde_json::json!([b.to_string()]));
+    assert!(
+        clients["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|client| client["mac"] == a.to_string() && client["alias"] == "Newer"),
+        "{clients}"
+    );
+    let summaries = deltas
+        .iter()
+        .find(|delta| delta["type"] == "client_summaries_delta")
+        .expect("a summaries delta");
+    assert_eq!(summaries["removed"], serde_json::json!([b.to_string()]));
+    assert!(
+        summaries["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|client| client["mac"] == a.to_string() && client["alias"] == "Newer"),
+        "{summaries}"
+    );
+    let client = deltas
+        .iter()
+        .find(|delta| delta["type"] == "client_delta")
+        .expect("a client delta");
+    assert_eq!(client["client"]["alias"], "Newer");
+
+    // A delayed older view of the same client is still ignored, on every topic.
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            seq: floor + 1,
+            clients: vec![Arc::new(older)],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    assert_eq!(h.flush(), Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn a_removal_at_a_newer_sequence_wins_over_a_delayed_view() {
     let mut h = harness().await;
     let first = collect(&h.fleet, 1_000);
     let mac = first.clients[0].mac;
-    h.set(&["clients", "client-summaries"]).await;
+    let topic = format!("client:{mac}");
+    h.set(&["clients", "client-summaries", &topic]).await;
     assert_eq!(h.flush(), Vec::<Value>::new());
     let floor = h.fleet.book().generation();
-
-    // Many ephemeral clients removed: with one applied sequence the topic keeps no per-MAC
-    // tombstone map; an event older than the newest applied is ignored.
-    for i in 0..200u32 {
-        let ephemeral = uniwrt_core::MacAddr::new([
-            0x02,
-            0,
-            0,
-            0,
-            u8::try_from(i >> 8).unwrap(),
-            u8::try_from(i).unwrap(),
-        ]);
-        h.apply(Event::Clients {
-            changes: Arc::new(Changes {
-                seq: floor + 1 + u64::from(i),
-                removed: vec![ephemeral],
-                ..Changes::default()
-            }),
-        })
-        .await;
-    }
-    let newest = floor + 200;
-    let _ = h.flush();
     let current = h
         .fleet
         .book()
@@ -474,24 +538,95 @@ async fn removed_clients_do_not_accumulate_tombstones_or_accept_old_sequences() 
         .into_iter()
         .find(|client| client.mac == mac)
         .unwrap();
-    let mut stale = (*current).clone();
-    stale.alias = Some("Stale".to_owned());
+
     h.apply(Event::Clients {
         changes: Arc::new(Changes {
-            seq: floor + 5,
-            clients: vec![Arc::new(stale)],
+            seq: floor + 2,
+            removed: vec![mac],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    let deltas = h.flush();
+    assert!(
+        deltas.iter().any(|delta| {
+            delta["type"] == "client_delta"
+                && delta["topic"] == topic.as_str()
+                && delta["removed"] == true
+        }),
+        "{deltas:?}"
+    );
+    // The view change at the older sequence arrives late and must not resurrect the client.
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            seq: floor + 1,
+            clients: vec![Arc::clone(&current)],
             ..Changes::default()
         }),
     })
     .await;
     assert_eq!(h.flush(), Vec::<Value>::new());
+}
 
+#[tokio::test]
+async fn removal_tombstones_are_bounded_and_old_sequences_are_ignored() {
+    let mut h = harness().await;
+    let first = collect(&h.fleet, 1_000);
+    let mac = first.clients[0].mac;
+    h.set(&["clients", "client-summaries"]).await;
+    assert_eq!(h.flush(), Vec::<Value>::new());
+    let floor = h.fleet.book().generation();
+    let max = super::super::subs_clients::MAX_TOMBSTONES;
+
+    // Many ephemeral clients removed: the topic keeps at most MAX_TOMBSTONES tombstones.
+    for i in 0..max + 64 {
+        let ephemeral = uniwrt_core::MacAddr::new([
+            0x02,
+            0,
+            0,
+            1,
+            u8::try_from(i >> 8).unwrap(),
+            u8::try_from(i & 0xff).unwrap(),
+        ]);
+        h.apply(Event::Clients {
+            changes: Arc::new(Changes {
+                seq: floor + 1 + u64::try_from(i).unwrap(),
+                removed: vec![ephemeral],
+                ..Changes::default()
+            }),
+        })
+        .await;
+    }
+    let (clients, summaries) = h.subs.client_tombstone_counts();
+    assert_eq!(clients, max);
+    assert_eq!(summaries, max);
+    let _ = h.flush();
+
+    // A live client's newer view is still accepted, and an older sequence for it is ignored.
+    let newest = floor + 1 + u64::try_from(max + 64).unwrap();
+    let current = h
+        .fleet
+        .book()
+        .clients()
+        .into_iter()
+        .find(|client| client.mac == mac)
+        .unwrap();
     let mut fresh = (*current).clone();
     fresh.alias = Some("Fresh".to_owned());
     h.apply(Event::Clients {
         changes: Arc::new(Changes {
             seq: newest + 1,
             clients: vec![Arc::new(fresh)],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    let mut stale = (*current).clone();
+    stale.alias = Some("Stale".to_owned());
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            seq: newest,
+            clients: vec![Arc::new(stale)],
             ..Changes::default()
         }),
     })

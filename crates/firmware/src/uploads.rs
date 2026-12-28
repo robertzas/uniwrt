@@ -411,7 +411,22 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn storage(path: &Path, err: &std::io::Error) -> Error {
-    Error::Storage(format!("{}: {err}", path.display()))
+    if no_space(err) {
+        Error::NoSpace(format!(
+            "The controller's storage filled while saving {}: free some room there and try again",
+            path.display()
+        ))
+    } else {
+        Error::Storage(format!("{}: {err}", path.display()))
+    }
+}
+
+/// Whether a write failed because the filesystem or a quota is full (ENOSPC, EDQUOT).
+fn no_space(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    ) || matches!(err.raw_os_error(), Some(28 | 122 | 69))
 }
 
 #[cfg(test)]

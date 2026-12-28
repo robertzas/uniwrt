@@ -94,29 +94,50 @@ pub(crate) fn load(root: &Path) -> State {
 
 /// Writes `state` whole through a unique temporary file renamed over the old one.
 pub(crate) async fn save(root: &Path, state: &State) -> Result<(), Error> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-
-    let bytes = serde_json::to_vec(state).map_err(|err| Error::Storage(err.to_string()))?;
+    let bytes = encode(state)?;
     let partial = root.join(PARTIAL);
     tokio::fs::create_dir_all(&partial)
         .await
-        .map_err(|err| Error::Storage(format!("{}: {err}", partial.display())))?;
-    let temp = partial.join(format!(
-        "state-{}-{}.json",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut guard = crate::partial::PartialFile::new(temp);
-    let storage = |err: std::io::Error| Error::Storage(format!("{}: {err}", root.display()));
+        .map_err(|err| storage(root, &err))?;
+    let mut guard = crate::partial::PartialFile::new(temp_path(root));
     if let Err(err) = tokio::fs::write(guard.path(), bytes).await {
-        return Err(storage(err));
+        return Err(storage(root, &err));
     }
     if let Err(err) = tokio::fs::rename(guard.path(), root.join(STATE)).await {
-        return Err(storage(err));
+        return Err(storage(root, &err));
     }
     guard.disarm();
     Ok(())
+}
+
+/// [`save`] without an async runtime, for a mirror dropped without a graceful stop.
+pub(crate) fn save_sync(root: &Path, state: &State) -> Result<(), Error> {
+    let bytes = encode(state)?;
+    let partial = root.join(PARTIAL);
+    std::fs::create_dir_all(&partial).map_err(|err| storage(root, &err))?;
+    let mut guard = crate::partial::PartialFile::new(temp_path(root));
+    std::fs::write(guard.path(), bytes).map_err(|err| storage(root, &err))?;
+    std::fs::rename(guard.path(), root.join(STATE)).map_err(|err| storage(root, &err))?;
+    guard.disarm();
+    Ok(())
+}
+
+fn encode(state: &State) -> Result<Vec<u8>, Error> {
+    serde_json::to_vec(state).map_err(|err| Error::Storage(err.to_string()))
+}
+
+fn temp_path(root: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    root.join(PARTIAL).join(format!(
+        "state-{}-{}.json",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+fn storage(root: &Path, err: &std::io::Error) -> Error {
+    Error::Storage(format!("{}: {err}", root.display()))
 }
 
 /// A feed's directory.

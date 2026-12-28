@@ -33,6 +33,10 @@ pub const RESERVE_BYTES: u64 = 16 << 20;
 const DEFAULT_FETCH_LIMIT: usize = 8;
 /// How long requested package names wait for more changes before the state is written.
 const STATE_SAVE_DEBOUNCE: Duration = Duration::from_millis(100);
+/// How long to wait before retrying a failed background save, doubling up to
+/// [`STATE_SAVE_RETRY_MAX`].
+const STATE_SAVE_RETRY_MIN: Duration = Duration::from_millis(250);
+const STATE_SAVE_RETRY_MAX: Duration = Duration::from_secs(30);
 
 /// A free-space probe for the mirror's filesystem.
 pub(crate) type FreeSpace = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
@@ -97,14 +101,19 @@ pub(crate) struct Inner {
     pub sync: tokio::sync::Mutex<()>,
     /// Serializes writing `.state.json`, so a stale snapshot cannot overwrite a newer one.
     pub state_save: tokio::sync::Mutex<()>,
-    /// Whether the state changed since a background save started.
+    /// Whether the state changed since the last successful save.
     pub state_dirty: AtomicBool,
+    /// Incremented under the state lock on every change, so a save clears `state_dirty` only
+    /// when nothing changed while it wrote.
+    state_version: AtomicU64,
     /// Whether a background state-save task is running.
     pub state_saving: AtomicBool,
     /// The running background state-save task, aborted when the mirror drops.
     state_task: Mutex<Option<tokio::task::AbortHandle>>,
     #[cfg(test)]
     pub state_saves: AtomicU64,
+    #[cfg(test)]
+    pub state_failures: AtomicU64,
     #[cfg(test)]
     pub sweep_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     #[cfg(test)]
@@ -147,6 +156,19 @@ impl Drop for Inner {
         if let Some(handle) = slot.take() {
             handle.abort();
         }
+        // A graceful stop flushes asynchronously before the last clone goes; if the mirror is
+        // dropped with unsaved changes, write them here as a last synchronous attempt.
+        if *self.state_dirty.get_mut() {
+            let state = self
+                .state
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            match state::save_sync(&self.root, &state) {
+                Ok(()) => *self.state_dirty.get_mut() = false,
+                Err(err) => tracing::warn!(%err, "cannot save the feed mirror's state as it drops"),
+            }
+        }
     }
 }
 
@@ -180,7 +202,11 @@ impl Inner {
     }
 
     pub(crate) fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
-        f(&mut lock(&self.state))
+        let mut state = lock(&self.state);
+        let result = f(&mut state);
+        self.state_version.fetch_add(1, Ordering::AcqRel);
+        self.state_dirty.store(true, Ordering::Release);
+        result
     }
 
     pub(crate) fn state(&self) -> State {
@@ -191,14 +217,40 @@ impl Inner {
     /// saves cannot write stale snapshots or share a temporary file.
     pub(crate) async fn save_state(&self) -> Result<(), Error> {
         let _save = self.state_save.lock().await;
-        let state = self.state();
+        self.save_state_locked().await
+    }
+
+    /// Writes the state if it is dirty, serialized behind the save lock. Returns whether a
+    /// write was attempted.
+    pub(crate) async fn save_state_if_dirty(&self) -> Result<bool, Error> {
+        let _save = self.state_save.lock().await;
+        if !self.state_dirty.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        self.save_state_locked().await?;
+        Ok(true)
+    }
+
+    async fn save_state_locked(&self) -> Result<(), Error> {
+        let (version, state) = {
+            let state = lock(&self.state);
+            (self.state_version.load(Ordering::Acquire), state.clone())
+        };
         #[cfg(test)]
         self.state_saves.fetch_add(1, Ordering::Relaxed);
-        state::save(&self.root, &state).await
+        state::save(&self.root, &state).await?;
+        // Clear dirty only when no change happened since the snapshot; a failure above leaves
+        // it set so the background task retries.
+        let _state = lock(&self.state);
+        if self.state_version.load(Ordering::Acquire) == version {
+            self.state_dirty.store(false, Ordering::Release);
+        }
+        Ok(())
     }
 
     /// Marks the state changed and schedules one debounced background save, coalescing a burst
-    /// of requests into a single whole-file write without blocking them.
+    /// of requests into a single whole-file write without blocking them. A failed save keeps
+    /// the state dirty and retries with backoff.
     pub(crate) fn schedule_state_save(self: &Arc<Self>) {
         self.state_dirty.store(true, Ordering::Release);
         if self
@@ -210,14 +262,41 @@ impl Inner {
         }
         let weak = Arc::downgrade(self);
         let task = tokio::spawn(async move {
+            let mut delay = STATE_SAVE_DEBOUNCE;
             loop {
-                tokio::time::sleep(STATE_SAVE_DEBOUNCE).await;
+                tokio::time::sleep(delay).await;
                 let Some(inner) = weak.upgrade() else { break };
-                inner.state_dirty.store(false, Ordering::Release);
-                if let Err(err) = inner.save_state().await {
-                    tracing::warn!(%err, "cannot save the feed mirror's state");
+                if !inner.state_dirty.load(Ordering::Acquire) {
+                    inner.state_saving.store(false, Ordering::Release);
+                    if inner.state_dirty.load(Ordering::Acquire) {
+                        if inner
+                            .state_saving
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_err()
+                        {
+                            break;
+                        }
+                        delay = STATE_SAVE_DEBOUNCE;
+                        drop(inner);
+                        continue;
+                    }
+                    break;
+                }
+                match inner.save_state_locked().await {
+                    Ok(()) => delay = STATE_SAVE_DEBOUNCE,
+                    Err(err) => {
+                        #[cfg(test)]
+                        inner.state_failures.fetch_add(1, Ordering::Relaxed);
+                        tracing::warn!(%err, "cannot save the feed mirror's state");
+                        delay = if delay < STATE_SAVE_RETRY_MIN {
+                            STATE_SAVE_RETRY_MIN
+                        } else {
+                            (delay * 2).min(STATE_SAVE_RETRY_MAX)
+                        };
+                    }
                 }
                 if inner.state_dirty.load(Ordering::Acquire) {
+                    drop(inner);
                     continue;
                 }
                 inner.state_saving.store(false, Ordering::Release);
@@ -229,6 +308,8 @@ impl Inner {
                     {
                         break;
                     }
+                    delay = STATE_SAVE_DEBOUNCE;
+                    drop(inner);
                     continue;
                 }
                 break;
@@ -517,10 +598,13 @@ impl Mirror {
                 sync: tokio::sync::Mutex::new(()),
                 state_save: tokio::sync::Mutex::new(()),
                 state_dirty: AtomicBool::new(false),
+                state_version: AtomicU64::new(0),
                 state_saving: AtomicBool::new(false),
                 state_task: Mutex::default(),
                 #[cfg(test)]
                 state_saves: AtomicU64::new(0),
+                #[cfg(test)]
+                state_failures: AtomicU64::new(0),
                 #[cfg(test)]
                 sweep_gate: Mutex::default(),
                 #[cfg(test)]
@@ -562,6 +646,12 @@ impl Mirror {
     /// Changes how many downloads may run at once (at least one); enforced on the next fetch.
     pub fn set_fetch_limit(&self, limit: usize) {
         self.inner.set_fetch_limit(limit);
+    }
+
+    /// Writes pending state to `.state.json` now (for a graceful stop); a failure leaves it
+    /// dirty so a later background retry can persist it.
+    pub async fn flush_state(&self) -> Result<(), Error> {
+        self.inner.save_state_if_dirty().await.map(|_| ())
     }
 
     /// Sets how the mirror reads the free space of its filesystem, so downloads can keep

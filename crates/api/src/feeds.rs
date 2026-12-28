@@ -15,7 +15,10 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs as _},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -165,10 +168,15 @@ struct FeedState {
 struct FeedGate {
     rate: Mutex<RateState>,
     addresses: tokio::sync::RwLock<Option<CachedAddresses>>,
+    /// Bumped whenever the address set is invalidated, so a load started before the change
+    /// cannot install its stale result afterwards.
+    generation: AtomicU64,
     /// Serializes refreshing the address set; a stale set is served while it runs.
     refresh: Arc<tokio::sync::Mutex<()>>,
     /// Engine events that can change the address set, subscribed on the first request.
     watch: Mutex<Option<EventWatch>>,
+    #[cfg(test)]
+    load_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
 struct EventWatch {
@@ -181,8 +189,11 @@ impl Default for FeedGate {
         Self {
             rate: Mutex::default(),
             addresses: tokio::sync::RwLock::new(None),
+            generation: AtomicU64::new(0),
             refresh: Arc::new(tokio::sync::Mutex::new(())),
             watch: Mutex::default(),
+            #[cfg(test)]
+            load_gate: Mutex::default(),
         }
     }
 }
@@ -265,8 +276,29 @@ impl FeedGate {
             invalidated
         };
         if changed {
-            *self.addresses.write().await = None;
+            let mut addresses = self.addresses.write().await;
+            self.generation.fetch_add(1, Ordering::AcqRel);
+            *addresses = None;
         }
+    }
+
+    /// Loads the adopted nodes' addresses, with a test gate after the load so races between a
+    /// load and an invalidation can be exercised deterministically.
+    async fn load_addresses(&self, api: &Api) -> Result<HashSet<IpAddr>, uniwrt_store::Error> {
+        let addresses = load_node_addresses(api).await?;
+        #[cfg(test)]
+        {
+            let gate = self
+                .load_gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some((entered, release)) = gate {
+                entered.notify_one();
+                release.notified().await;
+            }
+        }
+        Ok(addresses)
     }
 
     /// The addresses of the adopted nodes and loopback, cached for [`ADDRESS_TTL`]. A stale
@@ -286,16 +318,22 @@ impl FeedGate {
             }
             if age < ADDRESS_TTL + STALE_GRACE {
                 if let Ok(guard) = Arc::clone(&self.refresh).try_lock_owned() {
+                    let generation = self.generation.load(Ordering::Acquire);
                     let gate = Arc::clone(self);
                     let api = api.clone();
                     tokio::spawn(async move {
                         let _guard = guard;
-                        match load_node_addresses(&api).await {
+                        match gate.load_addresses(&api).await {
                             Ok(addresses) => {
-                                *gate.addresses.write().await = Some(CachedAddresses {
-                                    at: Instant::now(),
-                                    addresses: Arc::new(addresses),
-                                });
+                                let mut cached = gate.addresses.write().await;
+                                // An invalidation while loading means this result may include a
+                                // removed node or old interface: don't install it.
+                                if gate.generation.load(Ordering::Acquire) == generation {
+                                    *cached = Some(CachedAddresses {
+                                        at: Instant::now(),
+                                        addresses: Arc::new(addresses),
+                                    });
+                                }
                             }
                             Err(err) => tracing::warn!(
                                 %err,
@@ -313,11 +351,21 @@ impl FeedGate {
         {
             return Ok(cached.addresses);
         }
-        let addresses = Arc::new(load_node_addresses(api).await?);
-        *self.addresses.write().await = Some(CachedAddresses {
-            at: Instant::now(),
-            addresses: Arc::clone(&addresses),
-        });
+        let addresses = loop {
+            let generation = self.generation.load(Ordering::Acquire);
+            let addresses = Arc::new(self.load_addresses(api).await?);
+            let mut cached = self.addresses.write().await;
+            if self.generation.load(Ordering::Acquire) == generation {
+                *cached = Some(CachedAddresses {
+                    at: Instant::now(),
+                    addresses: Arc::clone(&addresses),
+                });
+                break addresses;
+            }
+            // Invalidated while loading: leave the cache cleared and reload from the store.
+            *cached = None;
+            drop(cached);
+        };
         drop(guard);
         Ok(addresses)
     }
@@ -785,5 +833,89 @@ mod gate_tests {
             "the removed node's address is no longer authorized: {refreshed:?}"
         );
         assert!(refreshed.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_invalidation_during_a_background_refresh_is_not_overwritten() {
+        let demo = crate::testing::Demo::start_with(false).await;
+        let gate = Arc::new(FeedGate::default());
+        let fresh = gate.node_addresses(&demo.api).await.unwrap();
+        let old: IpAddr = demo.store.nodes().await.unwrap()[0]
+            .host
+            .parse::<IpAddr>()
+            .expect("the demo node's address")
+            .to_canonical();
+        assert!(fresh.contains(&old));
+        *gate.addresses.write().await = Some(CachedAddresses {
+            at: tokio::time::Instant::now() - ADDRESS_TTL - Duration::from_secs(1),
+            addresses: fresh,
+        });
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *gate.load_gate.lock().unwrap() = Some((Arc::clone(&entered), Arc::clone(&release)));
+        let served = {
+            let gate = Arc::clone(&gate);
+            let api = demo.api.clone();
+            tokio::spawn(async move { gate.node_addresses(&api).await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("the background load reached the gate");
+        demo.store.delete_node(demo.ids[0]).await.unwrap();
+        demo.api.node_changed(demo.ids[0]);
+        gate.note_changes(&demo.api).await;
+        assert!(
+            gate.addresses.read().await.is_none(),
+            "invalidation clears the cached set"
+        );
+        release.notify_one();
+        let served = served.await.unwrap().unwrap();
+        assert!(served.contains(&old));
+        // Let the background task run past its gate; its stale result must not be installed.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            gate.addresses.read().await.is_none(),
+            "the stale background refresh was not installed"
+        );
+        let refreshed = gate.node_addresses(&demo.api).await.unwrap();
+        assert!(
+            !refreshed.contains(&old),
+            "the removed node's address is no longer authorized: {refreshed:?}"
+        );
+        assert!(refreshed.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_invalidation_during_a_foreground_refresh_reloads_the_allowlist() {
+        let demo = crate::testing::Demo::start_with(false).await;
+        let old: IpAddr = demo.store.nodes().await.unwrap()[0]
+            .host
+            .parse::<IpAddr>()
+            .expect("the demo node's address")
+            .to_canonical();
+        let gate = Arc::new(FeedGate::default());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *gate.load_gate.lock().unwrap() = Some((Arc::clone(&entered), Arc::clone(&release)));
+        let load = {
+            let gate = Arc::clone(&gate);
+            let api = demo.api.clone();
+            tokio::spawn(async move { gate.node_addresses(&api).await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("the foreground load reached the gate");
+        demo.store.delete_node(demo.ids[0]).await.unwrap();
+        demo.api.node_changed(demo.ids[0]);
+        gate.note_changes(&demo.api).await;
+        release.notify_one();
+        let refreshed = load.await.unwrap().unwrap();
+        assert!(
+            !refreshed.contains(&old),
+            "the stale foreground load was not returned: {refreshed:?}"
+        );
+        assert!(refreshed.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        let cached = gate.addresses.read().await.clone().expect("fresh cache");
+        assert!(!cached.addresses.contains(&old));
     }
 }

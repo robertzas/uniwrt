@@ -151,6 +151,104 @@ async fn concurrent_reads_of_one_repo_share_a_single_request() {
     );
 }
 
+#[tokio::test]
+async fn tokens_have_separate_cache_and_failure_entries() {
+    let fake = FakeGitHub::start().await;
+    let github = github(&fake);
+    // A failure without a token, or with a rejected token, doesn't poison another token.
+    assert!(matches!(
+        github.releases("owner/private", None).await,
+        Err(Error::NotFound(_))
+    ));
+    assert!(matches!(
+        github.releases("owner/private", Some("wrong")).await,
+        Err(Error::NotFound(_))
+    ));
+    let good = github.releases("owner/private", Some(TOKEN)).await;
+    assert!(good.is_ok(), "{good:?}");
+    assert_eq!(
+        fake.requests().len(),
+        3,
+        "each identity was asked separately"
+    );
+
+    // Each identity keeps its own cached answer: the rejected token's failure stays cached,
+    // the accepted token's success stays cached, and another token is asked again.
+    assert!(matches!(
+        github.releases("owner/private", Some("wrong")).await,
+        Err(Error::NotFound(_))
+    ));
+    assert!(github.releases("owner/private", Some(TOKEN)).await.is_ok());
+    assert_eq!(fake.requests().len(), 3);
+    assert!(matches!(
+        github.releases("owner/private", Some("other")).await,
+        Err(Error::NotFound(_))
+    ));
+    assert_eq!(fake.requests().len(), 4);
+    let tokens: Vec<Option<String>> = fake
+        .requests()
+        .into_iter()
+        .map(|(_, token)| token)
+        .collect();
+    assert_eq!(
+        tokens,
+        [
+            None,
+            Some("Bearer wrong".to_owned()),
+            Some(format!("Bearer {TOKEN}")),
+            Some("Bearer other".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn forgetting_invalidates_in_flight_reads_and_their_late_answers() {
+    let fake = FakeGitHub::start_delayed(Duration::from_millis(200)).await;
+    let github = github(&fake);
+    let old = {
+        let github = github.clone();
+        tokio::spawn(async move { github.releases("owner/images", Some("old")).await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fake.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the old request started");
+    github.forget();
+
+    // A read after forget doesn't join the invalidated flight and uses its own token.
+    let new = {
+        let github = github.clone();
+        tokio::spawn(async move { github.releases("owner/images", Some("new")).await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fake.requests().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the new request started separately");
+    assert!(old.await.unwrap().is_ok());
+    assert!(new.await.unwrap().is_ok());
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[0].1.as_deref(), Some("Bearer old"));
+    assert_eq!(requests[1].1.as_deref(), Some("Bearer new"));
+
+    // The late answer of the invalidated flight wasn't cached; the new token's answer was.
+    github.releases("owner/images", Some("new")).await.unwrap();
+    assert_eq!(fake.requests().len(), 2, "the new answer is cached");
+    github.releases("owner/images", Some("old")).await.unwrap();
+    assert_eq!(
+        fake.requests().len(),
+        3,
+        "the forgotten answer was not cached again"
+    );
+    assert_eq!(fake.requests()[2].1.as_deref(), Some("Bearer old"));
+}
+
 #[test]
 fn unhashed_images_are_named_as_the_reason() {
     let body = json!([{

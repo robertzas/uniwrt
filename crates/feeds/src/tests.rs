@@ -992,3 +992,100 @@ async fn state_saves_are_coalesced_and_served_names_are_persisted() {
     .expect("the requested name is persisted in the background");
     assert!(h.mirror.inner.state_saves.load(Ordering::Relaxed) > before);
 }
+
+#[tokio::test]
+async fn a_failed_background_state_save_stays_dirty_and_retries() {
+    let h = harness().await;
+    let key = crate::state::set_key(&set());
+    h.mirror.inner.with_state(|state| {
+        crate::state::remember_requested(state, key.clone(), "kept");
+    });
+    // Replace the partial directory with a file so the state write fails after the debounce.
+    let partial = h.root.join(crate::state::PARTIAL);
+    std::fs::remove_dir_all(&partial).unwrap();
+    std::fs::write(&partial, b"blocked").unwrap();
+    let failures = h.mirror.inner.state_failures.load(Ordering::Relaxed);
+    h.mirror.inner.schedule_state_save();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while h.mirror.inner.state_failures.load(Ordering::Relaxed) == failures {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the background save failed once");
+    assert!(
+        h.mirror.inner.state_dirty.load(Ordering::Acquire),
+        "a failed save keeps the state dirty"
+    );
+    assert!(!h.root.join(crate::state::STATE).exists());
+
+    // Once the directory is writable again, the retry persists the same unsaved change on its
+    // own, without another request scheduling a save.
+    std::fs::remove_file(&partial).unwrap();
+    std::fs::create_dir_all(&partial).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let saved = crate::state::load(&h.root);
+            if saved
+                .requested
+                .get(&key)
+                .is_some_and(|names| names.contains("kept"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the retry persisted the state");
+    assert!(
+        h.mirror.inner.state_failures.load(Ordering::Relaxed) > failures,
+        "the failure was observed"
+    );
+    assert!(!h.mirror.inner.state_dirty.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn a_graceful_flush_persists_state_before_the_debounce() {
+    let h = harness().await;
+    let key = crate::state::set_key(&set());
+    h.mirror
+        .inner
+        .with_state(|state| crate::state::remember_requested(state, key.clone(), "flushed"));
+    h.mirror.inner.schedule_state_save();
+    h.mirror.flush_state().await.unwrap();
+    let saved = crate::state::load(&h.root);
+    assert!(
+        saved
+            .requested
+            .get(&key)
+            .is_some_and(|names| names.contains("flushed"))
+    );
+    assert!(!h.mirror.inner.state_dirty.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn dropping_a_dirty_mirror_flushes_its_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("feeds");
+    let mirror = Mirror::open(
+        root.clone(),
+        Arc::new(Upstream::default()),
+        Arc::new(ManualClock::new(Timestamp::from_unix_secs(1_800_000_000))),
+    )
+    .await
+    .unwrap();
+    let key = crate::state::set_key(&set());
+    mirror
+        .inner
+        .with_state(|state| crate::state::remember_requested(state, key.clone(), "dropped"));
+    mirror.inner.schedule_state_save();
+    drop(mirror);
+    let saved = crate::state::load(&root);
+    assert!(
+        saved
+            .requested
+            .get(&key)
+            .is_some_and(|names| names.contains("dropped"))
+    );
+}

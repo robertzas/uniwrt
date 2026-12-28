@@ -192,6 +192,35 @@ async fn a_private_repo_takes_a_token_kept_in_the_vault() {
 }
 
 #[tokio::test]
+async fn a_refused_candidate_token_does_not_poison_the_kept_token() {
+    let (demo, _asu, _github) = start().await;
+    settled(&demo).await;
+    let (status, saved) = site(
+        &demo,
+        "owner/private",
+        json!({"action": "set", "token": TOKEN}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let first = settled(&demo).await;
+    assert_eq!(tags(&first["nodes"][0]), ["p1"]);
+
+    // Saving a rejected candidate token fails the check; the kept token's catalog still reads
+    // the repo instead of inheriting the candidate's cached failure.
+    let (status, refused) = site(
+        &demo,
+        "owner/private",
+        json!({"action": "set", "token": "wrong"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let after = settled(&demo).await;
+    assert_eq!(after["error"], Value::Null);
+    assert_eq!(tags(&after["nodes"][0]), ["p1"]);
+    assert_eq!(after["nodes"][0]["note"], Value::Null);
+}
+
+#[tokio::test]
 async fn bad_repos_and_tokens_are_refused() {
     let (demo, _asu, _github) = start().await;
     let catalog = settled(&demo).await;

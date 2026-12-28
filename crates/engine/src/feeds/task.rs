@@ -28,8 +28,8 @@ use super::{
 };
 use crate::{Engine, Event};
 
-/// How long the cached inventories and stored facts may be reused before a tick reads them
-/// again, so a store change without an engine event (a package read) is still noticed.
+/// How long a non-forced reload may reuse the cached inventories and stored facts; ticks read
+/// them again every time, so a store change without an engine event is still noticed.
 const STORE_RELOAD_EVERY: Duration = Duration::from_mins(5);
 
 fn relevant(event: &Event) -> bool {
@@ -71,6 +71,7 @@ enum Done {
 
 pub(super) struct Task<L, R> {
     engine: Engine<L>,
+    nodes_changed: watch::Receiver<u64>,
     repo: R,
     mirror: Mirror,
     config: FeedMirrorConfig,
@@ -118,8 +119,10 @@ where
         config: FeedMirrorConfig,
         settings: watch::Sender<MirrorSettings>,
     ) -> Self {
+        let nodes_changed = engine.watch_nodes();
         Self {
             engine,
+            nodes_changed,
             repo,
             mirror,
             config,
@@ -149,12 +152,18 @@ where
         mut stopped: oneshot::Receiver<()>,
     ) {
         let mut events = self.engine.subscribe();
+        let mut nodes_changed = self.nodes_changed.clone();
         let mut tick = tokio::time::interval(self.config.tick_every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 biased;
-                _ = &mut stopped => break,
+                _ = &mut stopped => {
+                    if let Err(err) = self.mirror.flush_state().await {
+                        warn!(%err, "cannot flush the feed mirror's state while stopping");
+                    }
+                    break;
+                }
                 Some(command) = commands.recv() => match command {
                     Command::Refresh { reply } => {
                         self.reload(true).await;
@@ -171,20 +180,22 @@ where
                 },
                 Some(done) = self.done.1.recv() => self.on_done(done).await,
                 _ = tick.tick() => {
-                    let now = self.engine.context().clock.now();
-                    let due = self.store_read_at.is_none_or(|at| {
-                        now.saturating_duration_since(at) >= STORE_RELOAD_EVERY
-                    });
-                    let force = self.reload_now || due;
-                    self.reload(force).await;
+                    // Re-read the store each tick: a node adopted or an inventory written
+                    // outside the engine (a package read, diag) must be planned promptly.
+                    self.reload(true).await;
                 },
+                changed = nodes_changed.changed() => {
+                    if changed.is_ok() {
+                        self.reload_now = true;
+                    }
+                }
                 changed = events.recv() => match changed {
                     Ok(event) => {
-                        if relevant(&event) {
+                        if self.event_needs_reload(&event) {
                             self.reload_now = true;
                         }
                         while let Ok(event) = events.try_recv() {
-                            if relevant(&event) {
+                            if self.event_needs_reload(&event) {
                                 self.reload_now = true;
                             }
                         }
@@ -193,8 +204,29 @@ where
                     Err(broadcast::error::RecvError::Closed) => {}
                 },
             }
+            if self.reload_now {
+                self.reload(true).await;
+            }
             self.step();
         }
+    }
+
+    /// Whether an event calls for a fresh plan. A facts change for a node not in the cached
+    /// inventories counts too, even when only its System facts changed (a newly adopted node's
+    /// first collect often differs only there), so its feeds are planned promptly.
+    fn event_needs_reload(&self, event: &Event) -> bool {
+        if relevant(event) {
+            return true;
+        }
+        let Event::Facts { node, .. } = event else {
+            return false;
+        };
+        let known = self
+            .inventories
+            .as_ref()
+            .is_some_and(|inventories| inventories.iter().any(|(id, _)| id == node))
+            || self.unstored.contains_key(node);
+        !known
     }
 
     /// Looks up the upgrades on offer of the nodes due; whether every node has been looked up

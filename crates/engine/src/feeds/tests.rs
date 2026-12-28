@@ -568,7 +568,7 @@ impl SettingsRepo for CountingRepo {
 }
 
 #[tokio::test]
-async fn enabled_ticks_reuse_inventories_until_a_change_or_interval() {
+async fn ticks_notice_new_nodes_and_inventory_changes_promptly() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(ManualClock::new(NOW));
     let store = Store::open(dir.path().join("test.db"), clock.clone())
@@ -616,22 +616,126 @@ async fn enabled_ticks_reuse_inventories_until_a_change_or_interval() {
     })
     .await
     .expect("the first plan is made");
-    let reads = repo.inventories.load(Ordering::SeqCst);
-    assert_eq!(reads, 1);
-    tokio::time::sleep(QUIET).await;
-    assert_eq!(
-        repo.inventories.load(Ordering::SeqCst),
-        reads,
-        "ticks reuse the cached inventories while nothing changed"
-    );
-    clock.advance(Duration::from_mins(6));
+
+    // A new node whose inventory is stored after the first plan is noticed promptly.
+    let second = store
+        .create_node(NewNode {
+            name: "ap2".to_owned(),
+            mac: MacAddr::new([2, 0, 0, 0, 0, 3]),
+            board_name: "x".to_owned(),
+            host: "10.0.0.3".to_owned(),
+            port: 22,
+            role: NodeRole::Ap,
+        })
+        .await
+        .unwrap()
+        .id;
+    let other_facts = facts("25.12.6", Some(PackageManager::Apk));
+    store.save_facts(second, &other_facts).await.unwrap();
+    store
+        .set_inventory(second, inventory(&[BASE], vec![package("tcpdump", true)]))
+        .await
+        .unwrap();
     tokio::time::timeout(WAIT, async {
-        while repo.inventories.load(Ordering::SeqCst) == reads {
+        while sync.handle().status().sets.len() < 2 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("the fallback interval reads the store again");
+    .expect("the new node is planned promptly");
+
+    // An inventory change on an existing node is noticed without a manual reload.
+    let changed = inventory(&[CORE, BASE], vec![package("luci", true)]);
+    store.set_inventory(node, changed).await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        while !sync.handle().status().sets.iter().any(|set| {
+            set.set.release == "24.10.4" && set.feeds.iter().any(|feed| feed.url.starts_with(BASE))
+        }) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the changed inventory is planned promptly");
+    sync.stop().await;
+}
+
+#[tokio::test]
+async fn adding_a_watched_node_reloads_the_plan_before_the_next_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(NOW));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    let node = store
+        .create_node(NewNode {
+            name: "ap".to_owned(),
+            mac: MacAddr::new([2, 0, 0, 0, 0, 2]),
+            board_name: "x".to_owned(),
+            host: "10.0.0.2".to_owned(),
+            port: 22,
+            role: NodeRole::Ap,
+        })
+        .await
+        .unwrap()
+        .id;
+    let stored = facts("24.10.4", Some(PackageManager::Opkg));
+    store.save_facts(node, &stored).await.unwrap();
+    store
+        .set_inventory(node, inventory(&[CORE], vec![package("luci", true)]))
+        .await
+        .unwrap();
+    let source = Arc::new(Unreachable::default());
+    let mirror = Mirror::open(dir.path().join("feeds"), source, clock.clone())
+        .await
+        .unwrap();
+    let engine: Engine<testing::SharedLink> = Engine::new(EngineConfig::default(), clock.clone());
+    let config = FeedMirrorConfig {
+        // The next tick is an hour away: only the node-added notification can reload now.
+        tick_every: Duration::from_hours(1),
+        timeout: WAIT,
+        via: Via::new(8443),
+        ..FeedMirrorConfig::default()
+    };
+    let sync = FeedMirrorSync::start(&engine, store.clone(), mirror, config);
+    tokio::time::timeout(WAIT, async {
+        while sync.handle().status().sets.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first plan is made");
+
+    let added = store
+        .create_node(NewNode {
+            name: "ap2".to_owned(),
+            mac: MacAddr::new([2, 0, 0, 0, 0, 3]),
+            board_name: "x".to_owned(),
+            host: "10.0.0.3".to_owned(),
+            port: 22,
+            role: NodeRole::Ap,
+        })
+        .await
+        .unwrap()
+        .id;
+    let other_facts = facts("25.12.6", Some(PackageManager::Apk));
+    store.save_facts(added, &other_facts).await.unwrap();
+    store
+        .set_inventory(added, inventory(&[BASE], vec![package("tcpdump", true)]))
+        .await
+        .unwrap();
+    let (link, _script) = testing::link();
+    let identity = Identity {
+        role: NodeRole::Ap,
+        mac: MacAddr::new([2, 0, 0, 0, 0, 3]),
+    };
+    engine.add(added, identity, link, Some(other_facts)).await;
+    tokio::time::timeout(WAIT, async {
+        while sync.handle().status().sets.len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("adding the node reloaded the plan before the next tick");
     sync.stop().await;
 }
 

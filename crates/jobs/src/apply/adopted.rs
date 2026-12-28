@@ -45,16 +45,44 @@ pub(crate) async fn held(shared: &Shared, gateway: NodeId) -> Result<Revision, S
 
 /// Applies `revision` (the one the gateway holds, [`held`]) to `node` (managed, just adopted);
 /// `Err` says why no apply started.
+#[cfg(test)]
 pub(crate) async fn adopted(
     shared: &Arc<Shared>,
     revision: &Revision,
     node: Node,
     by: Option<UserId>,
 ) -> Result<Configured, String> {
+    adopted_with(shared, revision, node, by, None).await
+}
+
+/// [`adopted`] as a child job of `parent` (the adoption job running it): targets the parent
+/// already holds (an awaiting record and the site configuration) are shared with the child
+/// instead of refusing it as busy.
+pub(crate) async fn adopted_in_job(
+    shared: &Arc<Shared>,
+    revision: &Revision,
+    node: Node,
+    by: Option<UserId>,
+    parent: JobId,
+) -> Result<Configured, String> {
+    adopted_with(shared, revision, node, by, Some(parent)).await
+}
+
+async fn adopted_with(
+    shared: &Arc<Shared>,
+    revision: &Revision,
+    node: Node,
+    by: Option<UserId>,
+    parent: Option<JobId>,
+) -> Result<Configured, String> {
     let keys = vec![super::TARGET.to_owned(), manage::target(node.id)];
     let nodes = vec![node];
     let new = super::job(revision, &nodes, by);
-    let (mut progress, _release) = shared.claim(keys, new).await.map_err(|err| match err {
+    let claimed = match parent {
+        Some(parent) => shared.claim_child(parent, keys, new).await,
+        None => shared.claim(keys, new).await,
+    };
+    let (mut progress, _release) = claimed.map_err(|err| match err {
         Error::Busy { .. } => "Another apply is running".to_owned(),
         err => {
             warn!(%err, "cannot start the node's apply");
