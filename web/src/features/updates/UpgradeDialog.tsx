@@ -182,9 +182,11 @@ export function UpgradeDialog(props: {
     };
   };
   const busy = () => build() !== undefined || starting() || install.busy();
+  /** Only a request still on its way blocks closing: a build or job keeps running after. */
+  const sending = () => starting() || install.sending();
   const dirty = () => picked() !== undefined || source() !== initialSource;
   const canClose = () =>
-    confirmDiscard({ busy: busy(), dirty: dirty(), message: strings.common.discard });
+    confirmDiscard({ busy: sending(), dirty: dirty(), message: strings.common.discard });
 
   return (
     <Dialog

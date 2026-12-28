@@ -109,6 +109,8 @@ export function SetupWizard() {
     queryFn: ({ signal }) => api.site.get(signal),
     staleTime: 0,
     refetchOnMount: "always",
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   }));
   const presets = useQuery(() => ({
     queryKey: ["isp-presets"],
@@ -116,13 +118,23 @@ export function SetupWizard() {
     staleTime: Number.POSITIVE_INFINITY,
   }));
   const [done, setDone] = createSignal(false);
-  const loaded = () => {
-    const view = site.data;
-    const list = presets.data;
-    return view && list && site.isFetchedAfterMount && !site.isFetching
-      ? { view, list }
-      : undefined;
-  };
+  // Seed the wizard once from the fresh read: later reads (a background refetch) must not
+  // dispose its steps and lose their drafts, nor replace them with an error card.
+  const [seed, setSeed] = createSignal<{ view: SiteView; list: readonly Preset[] }>();
+  createEffect(
+    () => {
+      if (seed()) return undefined;
+      const view = site.data;
+      const list = presets.data;
+      return view && list && site.isFetchedAfterMount && !site.isFetching
+        ? { view, list }
+        : undefined;
+    },
+    (ready) => {
+      if (ready) setSeed(ready);
+    },
+  );
+  const failed = () => seed() === undefined && (site.isError || presets.isError);
   createEffect(
     () => t.title,
     (title) => {
@@ -163,7 +175,7 @@ export function SetupWizard() {
               <p class="text-fg-muted text-sm">{t.adminsOnly}</p>
             </Card>
           </Match>
-          <Match when={site.isError || presets.isError}>
+          <Match when={failed()}>
             <Card class="flex flex-col items-start gap-3 p-6">
               <RequestError text={t.loadFailed} />
               <Button
@@ -177,7 +189,7 @@ export function SetupWizard() {
               </Button>
             </Card>
           </Match>
-          <Match when={live.fleet.ready && loaded()}>
+          <Match when={live.fleet.ready && seed()}>
             {(data) => (
               <Steps site={data().view} presets={data().list} onDone={() => setDone(true)} />
             )}

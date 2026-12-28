@@ -212,6 +212,86 @@ describe("the floor plans page", () => {
     expect(within(list).getByRole("listitem")).toHaveTextContent("Attic AP, Online");
   });
 
+  it("returns a marker to the server's floor when placement fails", async () => {
+    floors = [floor({ nodes: [{ node: 2, at: { x: 100, y: 200 } }] })];
+    let fail = true;
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (fail && init?.method === "PUT" && /\/floors\/1\/nodes\/2$/.test(url)) {
+          return Response.json(
+            { title: "Error", detail: "placement refused" },
+            { status: 500, headers: { "content-type": "application/problem+json" } },
+          );
+        }
+        return base(url, init);
+      }),
+    );
+    await renderPage();
+    const user = userEvent.setup();
+    const marker = await screen.findByRole("button", { name: /^Attic AP: drag/ });
+    const before = marker.getAttribute("transform");
+    marker.focus();
+    await user.keyboard("{ArrowRight}");
+    await waitFor(() => expect(marker.getAttribute("transform")).not.toBe(before));
+    await waitFor(() => expect(screen.getByText("placement refused")).toBeVisible(), {
+      timeout: 10_000,
+    });
+    await waitFor(() => expect(marker.getAttribute("transform")).toBe(before));
+    // The next nudge starts from the server's position, not the refused one.
+    fail = false;
+    marker.focus();
+    await user.keyboard("{ArrowRight}");
+    await waitFor(() => expect(sent("PUT", /\/nodes\/2$/)).toHaveLength(1), { timeout: 10_000 });
+    const nudged = sent("PUT", /\/floors\/1\/nodes\/2$/)[0]?.body as { x: number };
+    expect(nudged.x).toBeLessThan(115);
+  });
+
+  it("keeps an earlier queued placement when the latest one fails", async () => {
+    let puts = 0;
+    let releaseFirst: (() => void) | undefined;
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "PUT" && /\/floors\/1\/nodes\/2$/.test(url)) {
+          puts += 1;
+          if (puts === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirst = resolve;
+            });
+            const at = JSON.parse(String(init?.body)) as { x: number; y: number };
+            floors = floors.map((f) => ({ ...f, nodes: [{ node: 2, at }] }));
+            return Response.json(floors[0]);
+          }
+          return Response.json(
+            { title: "Error", detail: "placement refused" },
+            { status: 500, headers: { "content-type": "application/problem+json" } },
+          );
+        }
+        return base(url, init);
+      }),
+    );
+    floors = [floor({ nodes: [{ node: 2, at: { x: 100, y: 200 } }] })];
+    await renderPage();
+    const user = userEvent.setup();
+    const marker = await screen.findByRole("button", { name: /^Attic AP: drag/ });
+    marker.focus();
+    await user.keyboard("{ArrowRight}");
+    const first = marker.getAttribute("transform");
+    await waitFor(() => expect(releaseFirst).toBeDefined(), { timeout: 10_000 });
+    await user.keyboard("{ArrowRight}");
+    expect(marker.getAttribute("transform")).not.toBe(first);
+    // Let the second nudge's debounce queue its save behind the first.
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    releaseFirst?.();
+    await waitFor(() => expect(screen.getByText("placement refused")).toBeVisible(), {
+      timeout: 10_000,
+    });
+    await waitFor(() => expect(marker.getAttribute("transform")).toBe(first));
+  });
+
   it("saves a pending debounced nudge when the editor goes away", async () => {
     floors = [floor({ nodes: [{ node: 2, at: { x: 100, y: 200 } }] })];
     const { history } = await renderPage();

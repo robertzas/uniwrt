@@ -162,7 +162,7 @@ export function ReviewStep(props: {
             <div class="flex flex-col gap-4">
               <p class="text-fg-muted text-sm">{t.checked(reviewed().revision)}</p>
               <Show when={stale()}>
-                <Note tone="warn" title={t.staleTitle} text={t.staleHint} />
+                <Note tone="warn" role="alert" title={t.staleTitle} text={t.staleHint} />
               </Show>
               <Show
                 when={refused().length > 0}
@@ -233,16 +233,25 @@ export function ReviewStep(props: {
               {strings.setup.back}
             </Button>
             <Show
-              when={plan() && refused().length === 0 && !stale()}
+              when={plan() && refused().length === 0}
               fallback={
                 <Button variant="primary" disabled={busy()} onClick={() => void check()}>
                   {plan() ? t.again : t.check}
                 </Button>
               }
             >
-              <Button variant="primary" disabled={busy()} onClick={() => void apply()}>
+              <Button
+                variant={stale() ? "secondary" : "primary"}
+                disabled={busy() || stale()}
+                onClick={() => void apply()}
+              >
                 {t.apply}
               </Button>
+              <Show when={stale()}>
+                <Button variant="primary" disabled={busy()} onClick={() => void check()}>
+                  {t.again}
+                </Button>
+              </Show>
             </Show>
           </Match>
         </Switch>

@@ -724,6 +724,43 @@ describe("the first-run wizard", () => {
     expect(screen.getByLabelText("Name")).toHaveValue("Fresh name");
   });
 
+  it("keeps the steps and drafts through a failed background site refetch", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let fail = false;
+    let release: (() => void) | undefined;
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (fail && url === "/api/v1/site" && (init?.method ?? "GET") === "GET") {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return Response.json(
+          { title: "Error", detail: "site unavailable" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        );
+      }
+      return baseFetch(url, init);
+    });
+    const user = userEvent.setup();
+    const { ws } = await renderSetup("admin", "/setup?step=networks", client);
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 10_000 });
+    const space = screen.getByLabelText("Address space");
+    await user.clear(space);
+    await user.type(space, "10.0.0.0/16");
+    fail = true;
+    const pending = client.refetchQueries({ queryKey: ["site", "setup"] });
+    await waitFor(() => expect(release).toBeDefined());
+    expect(screen.getByRole("heading", { name: "Plan your networks" })).toBeVisible();
+    expect(screen.getByLabelText("Address space")).toHaveValue("10.0.0.0/16");
+    release?.();
+    await pending;
+    expect(client.getQueryState(["site", "setup"])?.error).toBeTruthy();
+    expect(screen.queryByText("The controller's settings could not be read.")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Plan your networks" })).toBeVisible();
+    expect(screen.getByLabelText("Address space")).toHaveValue("10.0.0.0/16");
+  });
+
   it("waits for the router's radios before saving Wi-Fi, and retries a failed save", async () => {
     let ready = false;
     let sitePuts = 0;
@@ -836,19 +873,27 @@ describe("the first-run wizard", () => {
     ws.receive({ type: "config", topic: "config", head: revisionMeta(5), applied: [] } as never);
     await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 10_000 });
     await user.click(screen.getByRole("button", { name: "Check with the router" }));
-    await screen.findByRole("button", { name: "Apply" });
+    const apply = await screen.findByRole("button", { name: "Apply" });
+    apply.focus();
     ws.receive({ type: "config", topic: "config", head: revisionMeta(6), applied: [] } as never);
-    expect(await screen.findByText("The site changed since this plan was checked")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+    const stale = () =>
+      screen.getByText("The site changed since this plan was checked").closest('[role="alert"]');
+    await waitFor(() => expect(stale()).not.toBeNull());
+    expect(stale()).toHaveTextContent("Check the latest revision with the router again");
+    // The focused Apply stays in place, disabled, and Check again is offered beside it.
+    expect(screen.getByRole("button", { name: "Apply" })).toBe(apply);
+    expect(apply).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
     planRevision = 6;
     await user.click(screen.getByRole("button", { name: "Check again" }));
-    const apply = await screen.findByRole("button", { name: "Apply" });
+    const next = await screen.findByRole("button", { name: "Apply" });
+    await waitFor(() => expect(next).toBeEnabled());
     expect(screen.queryByText("The site changed since this plan was checked")).toBeNull();
-    await user.click(apply);
+    await user.click(next);
     expect(await screen.findByText("stale revision")).toBeVisible();
-    expect(await screen.findByText("The site changed since this plan was checked")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Check again" })).toBeVisible();
+    await waitFor(() => expect(stale()).not.toBeNull());
+    expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
   });
 
   it("is for admins", async () => {

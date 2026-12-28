@@ -480,10 +480,13 @@ export function Note(props: {
   tone: keyof typeof TONES;
   title: string;
   text?: string;
+  /** Announces the note when it appears, for warnings the user must act on. */
+  role?: "alert" | "status";
   children?: import("@solidjs/web").JSX.Element;
 }) {
   return (
     <div
+      role={props.role}
       class={[
         "flex items-start gap-2.5 rounded-control border px-3 py-2.5 text-sm",
         TONES[props.tone].box,

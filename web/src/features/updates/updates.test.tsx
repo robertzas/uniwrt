@@ -352,6 +352,30 @@ describe("Updates", () => {
     expect(within(dialog).queryByRole("button", { name: "Install" })).toBeNull();
   });
 
+  it("closes after building and while an install job runs", async () => {
+    const user = userEvent.setup();
+    stubApi({
+      "GET /api/v1/firmware": () => catalog,
+      "POST /api/v1/firmware/nodes/2/plan": (body) => plan((body as { release: string }).release),
+      "POST /api/v1/firmware/nodes/2/builds": () => ({ packages: [], build: done }),
+      "POST /api/v1/firmware/nodes/2/install": () => upgradeJob("running", 2),
+    });
+    renderUpdates("admin", "/updates?node=2", true);
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "Upgrade Office" },
+      { timeout: 10_000 },
+    );
+    await within(dialog).findByText("2 of your packages carried over");
+    await user.click(within(dialog).getByRole("button", { name: "Build the image" }));
+    await within(dialog).findByRole("list", { name: "The image is ready." });
+    await user.click(within(dialog).getByRole("button", { name: "Install" }));
+    await user.click(within(dialog).getByRole("button", { name: "Install now" }));
+    await within(dialog).findByRole("list", { name: "Upgrading Office to 25.12.6" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("never installs on a device in observe mode", async () => {
     const user = userEvent.setup();
     const calls = stubApi({

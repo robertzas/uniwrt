@@ -58,6 +58,13 @@ export function NotifierEditor(props: {
   const canClose = () => confirmDiscard({ busy: saving(), dirty: dirty(), message: t.discard });
   const change = (next: Partial<Draft>) => {
     setDraft((now) => ({ ...now, ...next }));
+    setErrors((now) => {
+      const keys = Object.keys(next) as (keyof Draft)[];
+      if (!keys.some((key) => now[key] !== undefined)) return now;
+      const left = { ...now };
+      for (const key of keys) delete left[key];
+      return left;
+    });
     setTested(undefined);
   };
   const stored = () => ({
