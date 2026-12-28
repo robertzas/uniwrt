@@ -45,7 +45,7 @@ const overlay =
   "fixed inset-0 z-40 bg-canvas/70 backdrop-blur-sm data-expanded:animate-fade-in data-closed:animate-fade-out";
 
 let dialogSeq = 0;
-const [openDialogs, setOpenDialogs] = createSignal<number[]>([]);
+const [openDialogs, setOpenDialogs] = createSignal<number[]>([], { ownedWrite: true });
 
 /**
  * Tracks which modal dialog is on top of the stack, so only the topmost one claims
