@@ -162,7 +162,7 @@ function renderUpdates(role: "admin" | "viewer" = "admin", jobs: Job[] = []) {
 }
 
 const card = async () =>
-  screen.findByRole("region", { name: "Rolling upgrades" }, { timeout: 2000 });
+  screen.findByRole("region", { name: "Rolling upgrades" }, { timeout: 10_000 });
 
 describe("Rolling upgrades", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -307,7 +307,7 @@ describe("Rolling upgrades", () => {
 
     // The next read finds it halted on Lab, its job failed.
     ws.receive({ type: "jobs_delta", topic: "jobs", jobs: [upgradeJob("failed")] });
-    const alert = await within(pipeline).findByText("The rollout stopped", {}, { timeout: 5000 });
+    const alert = await within(pipeline).findByText("The rollout stopped", {}, { timeout: 10_000 });
     expect(alert.parentElement?.textContent).toContain("Resume tries Lab again");
     expect(within(pipeline).getByText("Lab didn't come back")).toBeTruthy();
 

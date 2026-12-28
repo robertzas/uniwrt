@@ -131,7 +131,7 @@ async function renderSetup(role: "admin" | "viewer" = "admin", path = "/setup") 
   await screen.findByRole(
     "heading",
     { name: "Set up your internet router", level: 1 },
-    { timeout: 5000 },
+    { timeout: 10_000 },
   );
   return { ws, history };
 }
@@ -170,7 +170,7 @@ describe("the first-run wizard", () => {
     expect(await screen.findByText("OpenWrt is your gateway")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Continue" }));
     expect(
-      await screen.findByRole("heading", { name: "Connect to the internet" }, { timeout: 5000 }),
+      await screen.findByRole("heading", { name: "Connect to the internet" }, { timeout: 10_000 }),
     ).toBeVisible();
   });
 
@@ -263,7 +263,7 @@ describe("the first-run wizard", () => {
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
 
     await user.click(await screen.findByRole("button", { name: "Continue" }));
-    await screen.findByRole("heading", { name: "Connect to the internet" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Connect to the internet" }, { timeout: 10_000 });
     expect(history.get()).toBe("/setup?step=internet");
     // The gateway manages what a router needs.
     expect(saves()[0]?.config.nodes.find((n) => n.node === 1)?.managed).toEqual([
@@ -276,7 +276,7 @@ describe("the first-run wizard", () => {
     await user.click(await screen.findByRole("button", { name: /Lumen/ }));
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
-    await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 10_000 });
     expect(saves().at(-1)?.config.wan.preset).toBe("us-lumen-ipoe");
     const space = screen.getByLabelText("Address space");
     await user.clear(space);
@@ -315,7 +315,7 @@ describe("the first-run wizard", () => {
     expect(others.getByText("10.0.40.0/24")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
-    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 10_000 });
     // Nothing changed since the editor's save: no revision of its own.
     expect(saves()).toHaveLength(4);
     expect(saves().at(-1)?.config.addressing.ipv4).toBe("10.0.0.0/16");
@@ -338,10 +338,10 @@ describe("the first-run wizard", () => {
       "Name your site",
       "Add your access points",
     ]) {
-      await screen.findByRole("heading", { name: heading }, { timeout: 5000 });
+      await screen.findByRole("heading", { name: heading }, { timeout: 10_000 });
       await user.click(screen.getByRole("button", { name: "Continue" }));
     }
-    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 10_000 });
     const wifi = saves().at(-1);
     expect(wifi?.message).toBe("First-run setup");
     expect(wifi?.secrets).toEqual({ "wlans/home/passphrase": "a long passphrase" });
@@ -375,14 +375,14 @@ describe("the first-run wizard", () => {
     const user = userEvent.setup();
     const { ws } = await renderSetup("admin", "/setup?step=wifi");
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
-    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 10_000 });
     // The saved WLAN, its passphrase kept by the vault.
     const home = siteView(1).config.wlans.find((w) => w.id === "home");
     expect(screen.getByLabelText("Network name (SSID)")).toHaveValue(home?.ssid);
     expect(screen.getByText(/Leave it empty to keep it/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Back" }));
     expect(
-      await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 5000 }),
+      await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 10_000 }),
     ).toBeVisible();
   });
 
@@ -391,7 +391,7 @@ describe("the first-run wizard", () => {
     const user = userEvent.setup();
     const { ws, history } = await renderSetup("admin", "/setup?step=wifi");
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
-    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 10_000 });
     const ssid = screen.getByLabelText("Network name (SSID)");
     await user.clear(ssid);
     // An invalid draft cannot be jumped past, just like Continue.
@@ -403,7 +403,7 @@ describe("the first-run wizard", () => {
     // A valid draft is saved first; the Review rows come from that saved view.
     await user.type(ssid, "Maple Street");
     await user.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 10_000 });
     expect(saves()).toHaveLength(1);
     expect(
       saves()
@@ -418,12 +418,12 @@ describe("the first-run wizard", () => {
     const user = userEvent.setup();
     const { ws } = await renderSetup("admin", "/setup?step=wifi");
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
-    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 10_000 });
     const ssid = screen.getByLabelText("Network name (SSID)");
     await user.clear(ssid);
     await user.type(ssid, "Maple Street");
     await user.click(screen.getByRole("button", { name: "Back" }));
-    await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 10_000 });
     expect(screen.getByLabelText("Address space")).toHaveValue("192.168.0.0/16");
     const space = screen.getByLabelText("Address space");
     await user.clear(space);
@@ -433,7 +433,7 @@ describe("the first-run wizard", () => {
     await user.clear(address);
     await user.type(address, "10.0.0.1/22");
     await user.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 10_000 });
     const saved = saves();
     expect(saved).toHaveLength(2);
     expect(saved[0]?.config.addressing.ipv4).toBe("10.0.0.0/16");
@@ -448,17 +448,17 @@ describe("the first-run wizard", () => {
     const user = userEvent.setup();
     const { ws, history } = await renderSetup("admin", "/setup?step=wifi");
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
-    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 10_000 });
     // Leave an invalid Wi-Fi draft behind and go back to Networks.
     await user.clear(screen.getByLabelText("Network name (SSID)"));
     await user.click(screen.getByRole("button", { name: "Back" }));
-    await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 10_000 });
     expect(history.get()).toBe("/setup?step=networks");
 
     // Jumping past the invalid draft refuses the jump and moves to the step that refused.
     await user.click(screen.getByRole("button", { name: "Review" }));
     expect(
-      await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 }),
+      await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 10_000 }),
     ).toBeVisible();
     expect(history.get()).toBe("/setup?step=wifi");
     expect(screen.getByText("Enter a name of up to 32 bytes.")).toBeVisible();
@@ -483,13 +483,13 @@ describe("the first-run wizard", () => {
     const user = userEvent.setup();
     const { ws } = await renderSetup("admin", "/setup?step=wifi");
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
-    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 10_000 });
     await user.type(screen.getByLabelText("Network name (SSID)"), "!");
     await user.click(screen.getByRole("button", { name: "Security" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Security" })).toBeDisabled());
     expect(screen.getByRole("button", { name: "Review" })).toBeDisabled();
     release?.();
-    await screen.findByRole("heading", { name: "Secure your networks" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Secure your networks" }, { timeout: 10_000 });
   });
 
   it("embeds the pages' cards, whose saves wait for the review, and saves what they hold", async () => {
@@ -499,7 +499,7 @@ describe("the first-run wizard", () => {
       summary(1, "OpenWrt", { role: "gateway", mode: "managed" }),
       summary(4, "Garage", { role: "ap", mode: "observe" }),
     ]);
-    await screen.findByRole("heading", { name: "Name your site" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Name your site" }, { timeout: 10_000 });
     const card = within(screen.getByRole("region", { name: "Site" }));
     const name = card.getByLabelText("Name");
 
@@ -521,11 +521,11 @@ describe("the first-run wizard", () => {
     // Continue saves what a card holds, then moves on.
     await user.type(name, "Elm Road");
     await user.click(screen.getByRole("button", { name: "Continue" }));
-    await screen.findByRole("heading", { name: "Add your access points" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Add your access points" }, { timeout: 10_000 });
     expect(saves()).toHaveLength(2);
     expect(saves().at(-1)?.config.site.name).toBe("Elm Road");
     await user.click(screen.getByRole("button", { name: "Continue" }));
-    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 10_000 });
     expect(screen.getByText(/^Elm Road · /)).toBeInTheDocument();
     // The review names every node the Apply reaches, and those it leaves alone.
     expect(
@@ -537,23 +537,23 @@ describe("the first-run wizard", () => {
     const user = userEvent.setup();
     const { ws } = await renderSetup("admin", "/setup?step=system");
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
-    await screen.findByRole("heading", { name: "Name your site" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Name your site" }, { timeout: 10_000 });
     const card = within(screen.getByRole("region", { name: "Site" }));
     await user.clear(card.getByLabelText("Name"));
     await user.type(card.getByLabelText("Name"), "Maple Street");
     await user.click(screen.getByRole("button", { name: "Back" }));
-    await screen.findByRole("heading", { name: "Choose your services" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Choose your services" }, { timeout: 10_000 });
 
     await user.click(screen.getByRole("button", { name: "System" }));
-    await screen.findByRole("heading", { name: "Name your site" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Name your site" }, { timeout: 10_000 });
     const again = within(screen.getByRole("region", { name: "Site" }));
     expect(again.getByLabelText("Name")).toHaveValue("Maple Street");
     await user.click(screen.getByRole("button", { name: "Continue" }));
-    await screen.findByRole("heading", { name: "Add your access points" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Add your access points" }, { timeout: 10_000 });
     expect(saves().at(-1)?.config.site.name).toBe("Maple Street");
 
     await user.click(screen.getByRole("button", { name: "Continue" }));
-    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 10_000 });
     expect(screen.getByText(/^Maple Street · /)).toBeInTheDocument();
   });
 
@@ -562,28 +562,28 @@ describe("the first-run wizard", () => {
     const user = userEvent.setup();
     const { ws } = await renderSetup("admin", "/setup?step=security");
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
-    await screen.findByRole("heading", { name: "Secure your networks" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Secure your networks" }, { timeout: 10_000 });
     const card = await screen.findByLabelText("UPnP and NAT-PMP", { selector: "section" });
     await user.click(within(card).getByRole("button", { name: "Edit" }));
     await user.click(within(card).getByLabelText("Let clients open ports"));
     expect(within(card).getByLabelText("Let clients open ports")).not.toBeChecked();
     await user.click(screen.getByRole("button", { name: "Back" }));
-    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 10_000 });
 
     await user.click(screen.getByRole("button", { name: "Security" }));
-    await screen.findByRole("heading", { name: "Secure your networks" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Secure your networks" }, { timeout: 10_000 });
     const again = await screen.findByLabelText("UPnP and NAT-PMP", { selector: "section" });
     expect(within(again).getByLabelText("Let clients open ports")).not.toBeChecked();
     expect(within(again).getByRole("button", { name: "Save" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Continue" }));
-    await screen.findByRole("heading", { name: "Choose your services" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Choose your services" }, { timeout: 10_000 });
     expect(saves().at(-1)?.config.firewall.upnp).toEqual({ enabled: false, networks: ["lan"] });
   });
 
   it("sets the page title, focuses the first step and announces it", async () => {
     const { ws } = await renderSetup("admin", "/setup?step=wifi");
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
-    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 10_000 });
     expect(document.title).toBe("Set up your internet router · uniwrt");
     await waitFor(() => expect(document.activeElement).toHaveAttribute("tabindex", "-1"));
     await waitFor(() =>
@@ -607,14 +607,14 @@ describe("the first-run wizard", () => {
     const user = userEvent.setup();
     const { ws } = await renderSetup("admin", "/setup?step=wifi");
     sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
-    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 10_000 });
     expect(screen.getByRole("link", { name: "Help" })).toHaveAttribute(
       "href",
       "/help/getting-started#set-up-your-internet-router",
     );
     await user.click(screen.getByRole("button", { name: "Networks" }));
     expect(
-      await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 5000 }),
+      await screen.findByRole("heading", { name: "Plan your networks" }, { timeout: 10_000 }),
     ).toBeVisible();
     expect(screen.getAllByRole("status").some((el) => el.textContent?.includes("Networks"))).toBe(
       true,

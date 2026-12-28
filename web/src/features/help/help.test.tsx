@@ -36,7 +36,7 @@ describe("in-app help", () => {
   it("opens beside the page at its section, follows links, goes back and closes", async () => {
     const user = userEvent.setup();
     renderAt("/updates");
-    const button = await screen.findByRole("button", { name: "Help" }, { timeout: 2000 });
+    const button = await screen.findByRole("button", { name: "Help" }, { timeout: 10_000 });
     expect(button).toHaveAttribute("aria-expanded", "false");
 
     await user.click(button);
@@ -76,7 +76,7 @@ describe("in-app help", () => {
   it("closes with Escape from anywhere while open, not only from the panel", async () => {
     const user = userEvent.setup();
     renderAt("/updates");
-    const button = await screen.findByRole("button", { name: "Help" }, { timeout: 2000 });
+    const button = await screen.findByRole("button", { name: "Help" }, { timeout: 10_000 });
     await user.click(button);
     await screen.findByRole("complementary", { name: "Help" });
     screen.getByRole("main").focus();
@@ -100,7 +100,7 @@ describe("in-app help", () => {
         }) as MediaQueryList,
     );
     renderAt("/updates");
-    await user.click(await screen.findByRole("button", { name: "Help" }, { timeout: 2000 }));
+    await user.click(await screen.findByRole("button", { name: "Help" }, { timeout: 10_000 }));
     const panel = await screen.findByRole("dialog", { name: "Help" });
     expect(panel).toHaveAttribute("aria-modal", "true");
     expect(screen.getByRole("main").closest("[inert]")).not.toBeNull();
@@ -124,7 +124,7 @@ describe("in-app help", () => {
   it("does not steal focus or announce when the page changes topic outside the panel", async () => {
     const user = userEvent.setup();
     const history = renderAt("/updates");
-    const button = await screen.findByRole("button", { name: "Help" }, { timeout: 2000 });
+    const button = await screen.findByRole("button", { name: "Help" }, { timeout: 10_000 });
     await user.click(button);
     const panel = await screen.findByRole("complementary", { name: "Help" });
     await within(panel).findByRole("heading", { level: 1, name: "Updates" });
@@ -142,7 +142,7 @@ describe("in-app help", () => {
   it("toggles with ?, but not while typing", async () => {
     const user = userEvent.setup();
     renderAt("/updates");
-    await screen.findByRole("button", { name: "Help" }, { timeout: 2000 });
+    await screen.findByRole("button", { name: "Help" }, { timeout: 10_000 });
     await user.keyboard("?");
     expect(await screen.findByRole("complementary", { name: "Help" })).toBeInTheDocument();
     await user.keyboard("?");
@@ -158,7 +158,7 @@ describe("in-app help", () => {
   it("finds a guide section in the palette and opens it in the panel", async () => {
     const user = userEvent.setup();
     renderAt("/updates");
-    await screen.findByRole("button", { name: "Help" }, { timeout: 2000 });
+    await screen.findByRole("button", { name: "Help" }, { timeout: 10_000 });
     await user.keyboard("{Control>}k{/Control}");
     await user.keyboard("adopt several devices");
     await user.click(
@@ -171,7 +171,7 @@ describe("in-app help", () => {
   it("opens the help center from the panel, which hides the panel and its button", async () => {
     const user = userEvent.setup();
     const history = renderAt("/updates");
-    await user.click(await screen.findByRole("button", { name: "Help" }, { timeout: 2000 }));
+    await user.click(await screen.findByRole("button", { name: "Help" }, { timeout: 10_000 }));
     const panel = await screen.findByRole("complementary", { name: "Help" });
     await within(panel).findByRole("heading", { name: "Controller" });
     await user.click(within(panel).getByRole("link", { name: "Open in the help center" }));

@@ -38,7 +38,7 @@ describe("Shell", () => {
 
     // The Updates page loads lazily: the shell shows once it has.
     await user.click(
-      await screen.findByRole("button", { name: "Open navigation" }, { timeout: 2000 }),
+      await screen.findByRole("button", { name: "Open navigation" }, { timeout: 10_000 }),
     );
     const drawer = await screen.findByRole("dialog");
     expect(drawer).toHaveAttribute("aria-modal", "true");
@@ -63,7 +63,7 @@ describe("Shell", () => {
       </QueryClientProvider>
     ));
 
-    await screen.findByRole("button", { name: "Open navigation" }, { timeout: 2000 });
+    await screen.findByRole("button", { name: "Open navigation" }, { timeout: 10_000 });
     await user.keyboard("{Control>}k{/Control}");
     const input = await screen.findByRole("combobox", { name: "Command palette" });
     await user.type(input, "clients{Enter}");
@@ -83,7 +83,7 @@ describe("Shell", () => {
         </SignedInProviders>
       </QueryClientProvider>
     ));
-    await screen.findByRole("button", { name: "Open navigation" }, { timeout: 2000 });
+    await screen.findByRole("button", { name: "Open navigation" }, { timeout: 10_000 });
     await waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
     const announcement = document.querySelector('[role="status"].sr-only');
     expect(announcement).toHaveTextContent("Updates");

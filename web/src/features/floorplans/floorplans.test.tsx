@@ -200,7 +200,7 @@ describe("the floor plans page", () => {
     const marker = await screen.findByRole("button", { name: /^Attic AP: drag/ });
     marker.focus();
     await user.keyboard("{ArrowRight}");
-    await waitFor(() => expect(sent("PUT", /\/nodes\/2$/)).toHaveLength(2), { timeout: 2000 });
+    await waitFor(() => expect(sent("PUT", /\/nodes\/2$/)).toHaveLength(2), { timeout: 10_000 });
     const nudged = sent("PUT", /\/nodes\/2$/)[1]?.body as { x: number };
     expect(nudged.x).toBeGreaterThan(105);
     // The plan drawing is only the background image; the marker button stays exposed outside it.

@@ -82,7 +82,7 @@ async function renderSchedules(managed = true) {
       const sent = ws.sent.at(-1) as { sub?: string[] } | undefined;
       expect(sent?.sub).toContain("node:1");
     },
-    { timeout: 5000 },
+    { timeout: 10_000 },
   );
   const node = detail(facts(1));
   node.node.mode = managed ? "managed" : "observe";

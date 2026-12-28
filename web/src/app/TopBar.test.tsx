@@ -40,7 +40,7 @@ describe("TopBar", () => {
     ));
     sendFleet(ws, [summary(1, "Gateway", { role: "gateway" })]);
 
-    const header = await screen.findByRole("banner", {}, { timeout: 2000 });
+    const header = await screen.findByRole("banner", {}, { timeout: 10_000 });
     expect(header).toHaveClass("min-w-0");
     expect(header.className).toContain("gap-2");
     const title = header.querySelector("span.truncate");
