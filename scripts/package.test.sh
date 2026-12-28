@@ -76,5 +76,24 @@ rm "$tmp/root/var/run/uniwrt/force"
 status_got=$(IPKG_INSTROOT=/build router aarch64 mips 0 0 '')
 outcome "an image build" 0
 
+# The staged scripts and the apk hooks: the install check runs on install and upgrade, and the
+# post-upgrade script is the postinst with PKG_UPGRADE=1.
+mkdir -p "$tmp/bin" "$tmp/out"
+touch "$tmp/bin/uniwrt-amd64"
+BIN_DIR=$tmp/bin
+EPOCH=0
+VERSION=1.0.0
+stage=$tmp/stage
+stage_files x86_64 "$stage"
+grep -qx 'export PKG_UPGRADE=1' "$stage/scripts/post-upgrade" || expect "post-upgrade" "PKG_UPGRADE=1" absent
+docker() { printf '%s\n' "$@" >"$tmp/docker.args"; }
+build_apk x86_64 "$stage" "$tmp/out"
+grep -qF 'pre-install:/stage/scripts/preinst' "$tmp/docker.args" ||
+  expect "apk pre-install hook" "preinst" missing
+grep -qF 'pre-upgrade:/stage/scripts/preinst' "$tmp/docker.args" ||
+  expect "apk pre-upgrade hook" "preinst" missing
+grep -qF 'post-upgrade:/stage/scripts/post-upgrade' "$tmp/docker.args" ||
+  expect "apk post-upgrade hook" "post-upgrade" missing
+
 if ((fails)); then exit 1; fi
 echo "package: ok"

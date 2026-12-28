@@ -65,7 +65,8 @@ stage_files() {
   mkdir -p "$stage/scripts"
   sed "s/@FAMILY@/$family/" "$src/scripts/preinst" >"$stage/scripts/preinst"
   cp "$src/scripts/postinst" "$src/scripts/prerm" "$stage/scripts/"
-  # apk's post-upgrade: the postinst, told it is an upgrade (OpenWrt's own packages do the same).
+  # apk's upgrade hooks: pre-upgrade runs the install check, post-upgrade the postinst, told it
+  # is an upgrade (OpenWrt's own packages do the same).
   { echo '#!/bin/sh' && echo 'export PKG_UPGRADE=1' && tail -n +2 "$src/scripts/postinst"; } \
     >"$stage/scripts/post-upgrade"
   chmod 0755 "$stage/scripts/"*
@@ -124,6 +125,7 @@ build_apk() {
         --info "description:$DESCRIPTION ($FAMILY)." --info "license:$LICENSE" \
         --info "url:$URL" --info "origin:uniwrt" \
         --script "pre-install:/stage/scripts/preinst" \
+        --script "pre-upgrade:/stage/scripts/preinst" \
         --script "post-install:/stage/scripts/postinst" \
         --script "post-upgrade:/stage/scripts/post-upgrade" \
         --script "pre-deinstall:/stage/scripts/prerm" \

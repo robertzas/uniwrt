@@ -43,4 +43,13 @@ grep -q "the lab did not come up" <<<"$out" || fail "no final failure message: $
 [[ $(grep -c '^diagnose$' <<<"$out") == 5 ]] ||
   fail "expected 4 boot diagnoses plus the final one after retries: $out"
 
+# The env file holds the root password: it is private even when replacing a world-readable file.
+ENV_FILE=$tmp/wifi-lab.env
+printf 'old\n' >"$ENV_FILE"
+chmod 0644 "$ENV_FILE"
+write_env 127.0.0.1:1001 127.0.0.1:1002 secret
+[[ $(stat -c %a "$ENV_FILE") == 600 ]] || fail "ENV_FILE mode is $(stat -c %a "$ENV_FILE"), expected 600"
+grep -qx 'UNIWRT_LAB_PASSWORD=secret' "$ENV_FILE" || fail "ENV_FILE lacks the password"
+[[ ! -e $ENV_FILE.tmp ]] || fail "write_env left its temporary file"
+
 echo "wifi-lab.test.sh: ok"

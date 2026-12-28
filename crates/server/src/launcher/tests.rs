@@ -320,6 +320,48 @@ async fn self_upgrade_off_keeps_the_installed_binary_and_drops_a_pending_trial()
 }
 
 #[tokio::test]
+async fn a_pending_trial_without_its_database_snapshot_is_dropped() {
+    let lab = Lab::new();
+    std::fs::write(lab.database(), "before").unwrap();
+    lab.own("exit 5");
+    lab.staged(NEWER, "exit 6");
+    lab.set(&State {
+        trial: Some(NEWER.to_owned()),
+        snapshot: Some(NEWER.to_owned()),
+        ..State::default()
+    });
+    let (_tx, rx) = signals();
+    assert_eq!(lab.supervisor().run(rx).await.unwrap(), 5);
+    let state = lab.state();
+    assert_eq!(state.current, None);
+    assert_eq!(state.trial, None);
+    assert_eq!(state.snapshot, None);
+    assert!(state.rejected.is_empty(), "dropped, not rejected");
+    assert_eq!(lab.files_in_bin(), ["state.json"]);
+}
+
+#[tokio::test]
+async fn a_pending_trial_with_its_database_snapshot_runs_and_restores_it() {
+    let lab = Lab::new();
+    std::fs::write(lab.database(), "migrated").unwrap();
+    let rollback = lab.data().join("bin/rollback");
+    std::fs::create_dir_all(&rollback).unwrap();
+    std::fs::write(rollback.join(crate::serve::DATABASE), "before").unwrap();
+    lab.own("exit 0");
+    lab.staged(NEWER, "exit 3");
+    lab.set(&State {
+        trial: Some(NEWER.to_owned()),
+        snapshot: Some(NEWER.to_owned()),
+        ..State::default()
+    });
+    let (_tx, rx) = signals();
+    assert_eq!(lab.supervisor().run(rx).await.unwrap(), 0);
+    assert_eq!(std::fs::read_to_string(lab.database()).unwrap(), "before");
+    assert_eq!(lab.state().rejected, [NEWER]);
+    assert_eq!(lab.files_in_bin(), ["state.json"]);
+}
+
+#[tokio::test]
 async fn a_trial_whose_database_cant_be_copied_is_rejected_unstarted() {
     let lab = Lab::new();
     std::fs::write(lab.database(), "before").unwrap();

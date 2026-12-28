@@ -84,7 +84,7 @@ Known gaps, untested paths and flakes, one section per area, moved out of STATUS
 
 ## Security scanners (D-150, a1)
 
-- Security scanners (D-150, a1): RUSTSEC-2026-0620's ignore was dropped with curve25519-dalek 5.1.0 (M10.0, 2026-12-07). `just setup` installs the pinned osv-scanner, shellcheck and syft into `~/.local/bin` (`scripts/osv-scanner.sh`, `scripts/shellcheck.sh`, `scripts/syft.sh`); CI runs the same pinned versions (syft builds the release SBOMs, while `just check` requires the scanners it runs and fails rather than skipping when one is missing). CodeQL doesn't gate the release (alerts in the Security tab, a check on PRs): look at new alerts at each checkpoint (`gh api repos/robertzas/uniwrt/code-scanning/alerts?state=open`). `parse5` is overridden to 8.1.1 in web/package.json (GHSA-wp8c-jm64-5g84, 2026-12-22): `@solidjs/babel-plugin` (2.0.5 too) asks for ^7.1.2; drop the override when it takes 8.
+- Security scanners (D-150, a1): RUSTSEC-2026-0620's ignore was dropped with curve25519-dalek 5.1.0 (M10.0, 2026-12-07). `just setup` installs the pinned osv-scanner, shellcheck and syft into `~/.local/bin` (`scripts/osv-scanner.sh`, `scripts/shellcheck.sh`, `scripts/syft.sh`); CI runs the same pinned versions (syft builds the release SBOMs, while `just check` requires the scanners it runs and fails rather than skipping when one is missing or not the pinned version, checked against the installer scripts, `just setup` and `scripts/pins.sh`). CodeQL doesn't gate the release (alerts in the Security tab, a check on PRs): look at new alerts at each checkpoint (`gh api repos/robertzas/uniwrt/code-scanning/alerts?state=open`). `parse5` is overridden to 8.1.1 in web/package.json (GHSA-wp8c-jm64-5g84, 2026-12-22): `@solidjs/babel-plugin` (2.0.5 too) asks for ^7.1.2; drop the override when it takes 8.
 
 ## Setup wizard (D-159, M9.8)
 
@@ -151,6 +151,10 @@ Known gaps, untested paths and flakes, one section per area, moved out of STATUS
 ## TLS provider (D-168)
 
 - No post-quantum key exchange: ring has no ML-KEM, so neither the HTTPS listener nor the outbound clients (feeds, firmware, DNS, notifiers) offer X25519MLKEM768. Revisit when rustls 0.24 splits out its providers or ring gains ML-KEM; aws-lc-rs would need its C build proven on all four musl targets and the size budget (D-149). The `#[expect(deprecated)]` at each `ring::default_provider` call (`rg 'D-168' crates`) fails the build once the deprecation goes, which flags the revisit. CA rotation tests cover an epoch-0 CA and an expired CA; after a rotation clients must re-download and trust `/api/v1/tls/ca.crt`, which is not checked on real phones/desktops.
+
+## Rust `expect()` lint (round 4, 2026-12-28)
+
+- `clippy::expect_used` is not enabled in the workspace lints yet. Enabling it (`warn`, with `clippy.toml`'s `allow-expect-in-tests`) reports 123 diagnostics across shipped code, build scripts, test-support crates and integration-test helpers (`crates/firmware/src/testing*`, `crates/system/src`, `crates/node/tests`, `crates/server`, `crates/sim`, `crates/isp/build.rs`, `crates/store/src/{age/mod,vault/seal}.rs`, etc.); 16 are in shipped libraries or build scripts, including 3 in `crates/store` (outside the scope of the round-4 CI worktree that assessed this). Keep `expect()` only with a stated invariant (CONVENTIONS.md). To enable the lint: annotate the production expectations with `#[expect(clippy::expect_used, reason = "...")]` or return explicit errors, extend the test allowance to test-support modules, then set `expect_used = "warn"` in `Cargo.toml`.
 
 ## Node agent
 

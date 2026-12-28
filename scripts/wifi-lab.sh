@@ -11,7 +11,8 @@
 # only hwsim radios are ever moved. `down` unloads the modules if `up` loaded them.
 #
 # Usage: scripts/wifi-lab.sh up | down | test [nextest args…] | capture [collect | events]
-#   up       builds the images, starts the lab and writes target/wifi-lab.env (addresses, password)
+#   up       builds the images, starts the lab and writes target/wifi-lab.env (addresses, password;
+#             mode 0600)
 #   test     runs crates/node/tests/wifi.rs, backhaul.rs and cutover.rs against a running lab, starting it first if needed,
 #            then the hardware acceptance run's read-only checks (scripts/hw-acceptance.test.sh --lab),
 #            crates/system/tests/wpad.rs (the wpad swap) and crates/system/tests/wifi.rs, which renders a site onto it (and restarts a lab
@@ -36,6 +37,14 @@ HWSIM_RADIOS=6
 ENV_FILE=target/wifi-lab.env
 LOADED=target/wifi-lab.loaded
 HELPER_IMAGE=$OPENWRT_HELPER_IMAGE
+
+# Writes the lab's connection settings and root password to ENV_FILE, private to the user even
+# when replacing an older file (root password): a fresh file under umask 077, then renamed.
+write_env() {
+  local gw=$1 ap=$2 password=$3
+  (umask 077 && printf '%s\n' "UNIWRT_LAB_GW=$gw" "UNIWRT_LAB_AP=$ap" \
+    "UNIWRT_LAB_PASSWORD=$password" >"$ENV_FILE.tmp" && mv -f "$ENV_FILE.tmp" "$ENV_FILE")
+}
 
 # Runs a command as root on the host: in a privileged container that shares the host's network
 # and PID namespaces and chroots into its filesystem.
@@ -180,8 +189,7 @@ boot() {
       local port_a port_b
       port_a=$(docker port uniwrt-wifi-a 22/tcp | head -n1 | sed 's/.*://')
       port_b=$(docker port uniwrt-wifi-b 22/tcp | head -n1 | sed 's/.*://')
-      printf '%s\n' "UNIWRT_LAB_GW=127.0.0.1:$port_a" "UNIWRT_LAB_AP=127.0.0.1:$port_b" \
-        "UNIWRT_LAB_PASSWORD=$password" >"$ENV_FILE"
+      write_env "127.0.0.1:$port_a" "127.0.0.1:$port_b" "$password"
       echo "the lab is up ($ENV_FILE)"
       return
     fi
