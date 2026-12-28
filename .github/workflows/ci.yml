@@ -33,9 +33,9 @@ defaults:
 
 env:
   CARGO_TERM_COLOR: always
-  # Keep in line with the local tools: bun in docs/STATUS.md, zig in scripts/cross.sh.
-  BUN_VERSION: "1.4.4"
-  ZIG_VERSION: "0.17.0"
+  # Keep in line with the local tools: bun and zig in docs/dev/BUILD.md and scripts/cross.sh.
+  BUN_VERSION: "1.5.0"
+  ZIG_VERSION: "0.17.1"
 
 jobs:
   version:
@@ -154,9 +154,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: cargo-nextest@0.9.152,cargo-deny@0.21.0 # keep in line with `just setup`
+          tool: cargo-nextest@0.9.154,cargo-deny@0.22.3 # keep in line with `just setup`
       - name: Format
         run: cargo fmt --all --check && rustfmt --check --edition 2024 fuzz/fuzz_targets/*.rs
       - name: Code map is fresh
@@ -223,9 +223,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: zizmor@1.33.1,osv-scanner@2.7.1 # keep in line with `just setup`
+          tool: zizmor@1.33.1,osv-scanner@2.8.1 # keep in line with `just setup`
       - name: zizmor (workflows)
         env:
           GH_TOKEN: ${{ github.token }} # online audits: impostor commits, known-vulnerable actions
@@ -254,7 +254,7 @@ jobs:
           workspaces: fuzz
           shared-key: fuzz
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-fuzz@0.13.2 # keep in line with `just setup`
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -297,9 +297,9 @@ jobs:
           # The container tests share the dependencies agent builds (node, engine, jobs).
           shared-key: containers
           save-if: false
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: cargo-nextest@0.9.152 # keep in line with `just setup`
+          tool: cargo-nextest@0.9.154 # keep in line with `just setup`
       # The uci crate's fixtures against `uci` itself (TESTING.md, Fixtures).
       - name: UCI conformance on OpenWrt 24.10 and 25.12
         run: scripts/uci-conformance.sh --check
@@ -325,9 +325,9 @@ jobs:
           # The container tests share the dependencies agent builds (node, engine, jobs).
           shared-key: containers
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: cargo-nextest@0.9.152 # keep in line with `just setup`
+          tool: cargo-nextest@0.9.154 # keep in line with `just setup`
       - name: The agent on OpenWrt 24.10 and 25.12
         run: scripts/test-agent.sh
 
@@ -371,9 +371,9 @@ jobs:
           # The container tests share the dependencies agent builds (node, engine, jobs).
           shared-key: containers
           save-if: false
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: cargo-nextest@0.9.152 # keep in line with `just setup`
+          tool: cargo-nextest@0.9.154 # keep in line with `just setup`
       - name: The hwsim lab
         run: scripts/wifi-lab.sh test
 
@@ -410,9 +410,9 @@ jobs:
           # The container tests share the dependencies agent builds (node, engine, jobs).
           shared-key: containers
           save-if: false
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: cargo-nextest@0.9.152 # keep in line with `just setup`
+          tool: cargo-nextest@0.9.154 # keep in line with `just setup`
       - name: Rendered configs on OpenWrt ${{ matrix.release }}
         run: scripts/test-system.sh "$RELEASE"
         env:
@@ -459,9 +459,9 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: cargo-zigbuild@0.24.1,cargo-auditable@0.7.7
+          tool: cargo-zigbuild@0.25.1,cargo-auditable@0.7.8
       - name: Build
         # cargo-auditable embeds the dependency list, so the image SBOM and `cargo audit bin` see it.
         run: SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) cargo auditable zigbuild --release --locked -p uniwrt --target "$TARGET"
@@ -1203,7 +1203,7 @@ jobs:
         with:
           name: openwrt-feed
           path: web/site/openwrt
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: web/site
 

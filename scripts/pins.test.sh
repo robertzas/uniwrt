@@ -39,7 +39,7 @@ for release in "${!OPENWRT_IMAGES[@]}"; do
   ((found)) || fail "OPENWRT_IMAGES has $release, which isn't in OPENWRT_RELEASES"
 done
 [[ $ALPINE_IMAGE =~ @sha256:[0-9a-f]{64}$ ]] || fail "ALPINE_IMAGE isn't digest-pinned"
-[[ $ALPINE_IMAGE =~ ^alpine:3\.23@ ]] || fail "ALPINE_IMAGE should be Alpine 3.23"
+[[ $ALPINE_IMAGE =~ ^alpine:3\.25@ ]] || fail "ALPINE_IMAGE should be Alpine 3.25"
 
 # Every pinned release has a kernel version in the manifest, and no extra kernels.
 for release in "${OPENWRT_RELEASES[@]}"; do

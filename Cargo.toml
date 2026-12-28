@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.0.0" # CI injects the release version at build time (BUILD.md)
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/robertzas/uniwrt"
 publish = false
@@ -35,64 +35,64 @@ uniwrt-isp = { path = "crates/isp" }
 uniwrt-topo = { path = "crates/topo" }
 uniwrt-uci = { path = "crates/uci" }
 
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 # Password hashing (Argon2id); already in the tree through ssh-key. Salts come from ring.
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash"] }
 axum = { version = "0.8.9", features = ["ws"] }
-bytes = "1"
+bytes = "1.12.2"
 # WireGuard keypairs (X25519; D-140); already in the tree through russh. Random bytes come from ring.
-curve25519-dalek = "5.0.0"
+curve25519-dalek = "5.1.1"
 # The vault's AEAD (features/security.md); chacha20 and poly1305 are already in the tree through russh.
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
-clap = { version = "4.6.8", features = ["derive", "env"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 # Base64 of binary agent output (bridge FDBs); already in the tree through russh.
 data-encoding = "2.11.1"
-ipnet = { version = "2.12.2", features = ["serde"] }
+ipnet = { version = "2.12.3", features = ["serde"] }
 # SQLite compiled in (D-001, D-009): a static binary has no system library to link.
-rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "cache"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 # Key generation, HKDF and digests; already in the tree through russh.
 ring = "0.17.14"
 # The controller's local CA and its leaf certificates (D-039); ring, not aws-lc-rs (deny.toml).
-rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }
 # TLS on the HTTPS listener, with the ring provider.
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 # SSH client (D-003). ring, not aws-lc-rs (deny.toml); no RSA: OpenWrt's dropbear has ed25519
 # host keys, and the rsa crate carries an unfixed timing advisory (D-032).
-russh = { version = "0.66.1", default-features = false, features = ["ring"] }
+russh = { version = "0.67.1", default-features = false, features = ["ring"] }
 scrypt = { version = "0.12.0", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 # Log annotations (crates/syslog): the patterns' regexes, and the TOML file they come from.
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
-toml = { version = "1.2.1", default-features = false, features = ["std", "parse", "serde"] }
-thiserror = "2.0.21"
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+thiserror = "2.0.27"
 # Certificate validity times, as rcgen takes them; already in the tree through rcgen.
 time = { version = "0.3.55", default-features = false }
-tokio = "1.54.1"
+tokio = "1.55.1"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 tower = "0.5.3"
 tower-http = "0.7.1"
-tracing = "0.1.44"
-zeroize = "1"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+tracing = "0.1.45"
+zeroize = "1.9.2"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 # TypeScript types for API DTOs (D-017); exported into web/src/api/gen by `cargo test`.
 ts-rs = { version = "12.0.1", default-features = false, features = ["serde-compat", "no-serde-warnings"] }
 # Build-time asset compression (crates/server/build)
-brotli = "9.1.3"
-flate2 = "1.1.10"
+brotli = "9.1.6"
+flate2 = "1.2.0"
 # Inflating the embedded vendor table (crates/clients); already in the tree through flate2.
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
-sha2 = "0.11.1"
+sha2 = "0.11.3"
 # The controller's release attestations (crates/firmware, D-123): Fulcio's chain with webpki (already
 # in the tree through rustls), the certificate's Sigstore extensions with x509-parser.
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring", "std"] }
 x509-parser = "0.18.1"
 # The global allocator (D-128): mimalloc v3, compiled in; no debug or secure modes. `no_thp`: it
 # never madvises its arenas for transparent huge pages (D-149, M9.2d; `main` disables them too).
-mimalloc = { version = "0.1.52", default-features = false, features = ["no_thp"] }
+mimalloc = { version = "3.7.3", default-features = false, features = ["no_thp"] }
 # The launcher forwards SIGTERM and SIGINT to the controller it supervises (D-123); already in the
 # tree through tempfile.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }
+rustix = { version = "1.1.7", default-features = false, features = ["std", "process"] }
 # Tests
 # Golden files of rendered UCI (crates/render/tests); review changes with `cargo insta review`.
 insta = { version = "1.49.0", default-features = false }
@@ -108,13 +108,13 @@ tempfile = "3.27.0"
 tokio-tungstenite = { version = "0.29.0", default-features = false }
 futures-util = { version = "0.3.34", default-features = false }
 # An HTTP/2 client for the API's test of WebSockets over extended CONNECT (RFC 8441).
-hyper = { version = "1.12.0", default-features = false }
-hyper-util = { version = "0.1.21", default-features = false }
+hyper = { version = "1.13.1", default-features = false }
+hyper-util = { version = "0.1.22", default-features = false }
 # Notifiers (crates/notify): webhooks and ntfy over HTTPS with rustls on ring and Mozilla's roots,
 # email over SMTP with lettre (D-061, D-063); hyper and http-body-util are already in the tree.
 http-body-util = "0.1.5"
-hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "ring", "tls12", "webpki-roots"] }
-lettre = { version = "0.11.24", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "webpki-roots"] }
+hyper-rustls = { version = "0.27.11", default-features = false, features = ["http1", "ring", "tls12", "webpki-roots"] }
+lettre = { version = "0.11.27", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "webpki-roots"] }
 webpki-roots = "1.0.12"
 
 [workspace.lints.rust]

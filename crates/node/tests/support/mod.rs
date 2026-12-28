@@ -55,12 +55,11 @@ impl TestServer {
     pub async fn start(seed: u8) -> Self {
         let key = PrivateKey::from(Ed25519Keypair::from_seed(&[seed; 32]));
         let host_key = HostKey::parse(&key.public_key().to_openssh().unwrap()).unwrap();
-        let config = Arc::new(server::Config {
-            keys: vec![key],
-            auth_rejection_time: Duration::ZERO,
-            auth_rejection_time_initial: Some(Duration::ZERO),
-            ..server::Config::default()
-        });
+        let mut config = server::Config::default();
+        config.keys = vec![key];
+        config.auth_rejection_time = Duration::ZERO;
+        config.auth_rejection_time_initial = Some(Duration::ZERO);
+        let config = Arc::new(config);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let shared = Arc::new(Shared::default());

@@ -11,7 +11,7 @@
 #   families: aarch64, armv7, x86_64 (all three by default)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# The pinned Alpine image (apk-tools 3.0.9, Alpine 3.23) and the OpenWrt images.
+# The pinned Alpine image (apk-tools 3.0.12, Alpine 3.25) and the OpenWrt images.
 # shellcheck source=scripts/pins.sh
 source "$(dirname "${BASH_SOURCE[0]}")/pins.sh"
 LICENSE='MIT OR Apache-2.0'

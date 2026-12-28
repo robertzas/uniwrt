@@ -347,8 +347,8 @@ describe("Toast", () => {
     render(() => <Toaster />);
     showToast({ title: "Saved", tone: "ok" });
     showToast({ title: "Disk full", tone: "crit" });
-    const info = (await screen.findByText("Saved")).closest("li") as HTMLElement;
-    const error = (await screen.findByText("Disk full")).closest("li") as HTMLElement;
+    const info = (await screen.findByText("Saved")).closest('[role="status"]') as HTMLElement;
+    const error = (await screen.findByText("Disk full")).closest('[role="status"]') as HTMLElement;
     expect(info).toHaveAttribute("aria-live", "polite");
     expect(error).toHaveAttribute("aria-live", "assertive");
   });

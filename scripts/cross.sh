@@ -5,17 +5,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Pinned by digest; bump deliberately and keep cargo-zigbuild in line with CI (BUILD.md).
-zigbuild_version=0.24.1
-image=ghcr.io/rust-cross/cargo-zigbuild:${zigbuild_version}@sha256:3abe26afb5537ea225c223c6790c1bf056271ef51ea52d2c4e343c569c8f129a
+zigbuild_version=0.25.1
+image=ghcr.io/rust-cross/cargo-zigbuild:${zigbuild_version}@sha256:e98041d7748fa23021dc2ceabd710cf86548bdec7e934da7cc6c152f15566e69
 # CI's cargo-auditable: embeds each binary's dependency list (.dep-v0) for the SBOM and
 # `cargo audit bin`, installed once into target/cross/auditable inside the build container.
-cargo_auditable_version=0.7.7
+cargo_auditable_version=0.7.8
 # CI's zig, which is newer than the image's (0.16.0): downloaded once, checked against
 # ziglang.org's index, and run in place of the image's own.
-zig_version=0.17.0
+zig_version=0.17.1
 case $(uname -m) in
-  x86_64) zig_arch=x86_64 zig_sha256=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026 ;;
-  aarch64) zig_arch=aarch64 zig_sha256=9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8 ;;
+  x86_64) zig_arch=x86_64 zig_sha256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;;
+  aarch64) zig_arch=aarch64 zig_sha256=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;;
   *)
     echo "unsupported host: $(uname -m)" >&2
     exit 1

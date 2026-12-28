@@ -4,7 +4,7 @@ These apply to humans and agents alike. Read only the section you need.
 
 ## Architecture rules
 
-- Layering and allowed dependencies are defined in [ARCHITECTURE.md](../ARCHITECTURE.md#crates-and-layering). Pure (L0) crates use no tokio, do no IO, and never read the wall clock; inject a `Clock` instead. `just arch-check` enforces both from that table; the one exempt line (the system clock) carries `// arch-check: allow (<reason>)`.
+- Layering and allowed dependencies are defined in [ARCHITECTURE.md](../ARCHITECTURE.md#crates-and-layering). Pure (L0) crates use no tokio, do no IO, and never read the wall clock; inject a `Clock` instead. `just arch-check` enforces both from that table; exempt lines carry `// arch-check: allow (<reason>)` (the system clock, and the ISP build script's compile-time reads).
 - One crate, one responsibility, with a minimal public API.
 - Every `lib.rs` starts with a `//!` **contract** covering purpose, public API summary, invariants, dependencies and how to test. Its first line is the one-line summary that `docs/MAP.md` picks up.
 - Rust is the source of truth for cross-language types. DTOs derive `TS`, and `just gen` writes them to `web/src/api/gen/`. Never hand-edit generated files. `core` and `model` types derive it behind their `ts` feature (`#[cfg_attr(feature = "ts", derive(ts_rs::TS))]`); ts-rs's serde warnings are off, so a type with custom serde (`try_from`, a hand-written `Serialize`, a foreign field type) needs `ts(type = "…")` or `ts(as = "…")` (D-041).

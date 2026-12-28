@@ -173,7 +173,7 @@ pub enum EventKind {
     ScheduledBackupMissed {
         /// Due nodes still offline when the window closed.
         offline: u32,
-        /// Whether the backup job could not be started within the window.
+        /// Whether a backup job failed or could not be started within the window.
         failed: bool,
     },
     /// The controller could not turn a node's LEDs off or on as the LEDs schedule wants (raises

@@ -18,9 +18,9 @@ declare -A OPENWRT_KERNELS=(
   [25.12.6]=6.12.58
 )
 
-# apk-tools 3.0.9 (Alpine 3.23), which builds the apk and signs the feed's apk index.
+# apk-tools 3.0.12 (Alpine 3.25), which builds the apk and signs the feed's apk index.
 # shellcheck disable=SC2034 # used by the scripts that source this manifest
-ALPINE_IMAGE='alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2'
+ALPINE_IMAGE='alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e'
 
 # openwrt_image RELEASE: the digest-pinned x86-64 rootfs image for an OpenWrt release.
 openwrt_image() {

@@ -14,7 +14,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-toolchain=${UNIWRT_FUZZ_TOOLCHAIN:-nightly-2026-11-25}
+toolchain=${UNIWRT_FUZZ_TOOLCHAIN:-nightly-2026-12-28}
 
 # The host's target, named: a cargo-fuzz built for musl (as CI installs it) defaults to musl.
 fuzz() {

@@ -190,7 +190,7 @@ demo seed="": (dev "--demo" (if seed == "" { "" } else { "--demo-seed " + seed }
 
 # Install the pinned cargo tools, shellcheck/osv-scanner/syft, the fuzz nightly, mold and web deps
 setup:
-    cargo install --locked cargo-nextest@0.9.152 cargo-deny@0.21.0 cargo-insta@1.49.0 zizmor@1.33.1 cargo-fuzz@0.13.2
+    cargo install --locked cargo-nextest@0.9.154 cargo-deny@0.22.3 cargo-insta@1.49.0 zizmor@1.33.1 cargo-fuzz@0.13.2
     rustup toolchain install "$(scripts/fuzz.sh toolchain)" --profile minimal --component rust-src
     scripts/mold.sh "$HOME/.local/bin"
     scripts/shellcheck.sh "$HOME/.local/bin"
