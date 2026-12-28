@@ -60,6 +60,14 @@ pub struct RfConfig {
     pub timeout: Duration,
     /// How long scans (and the radar history) are kept.
     pub keep: Duration,
+    /// The most scans kept; the oldest go beyond it.
+    pub max_scans: u64,
+    /// The most bytes of stored heard JSON kept; the oldest scans go beyond it.
+    pub max_bytes: u64,
+    /// How long one prune round may delete before leaving the rest for the next.
+    pub prune_budget: Duration,
+    /// Pruning is skipped while the controller's clock is outside this window.
+    pub clock_guard: crate::ClockGuard,
     pub rebuild_after: Duration,
 }
 
@@ -76,6 +84,10 @@ impl Default for RfConfig {
             idle_kbps: 500,
             timeout: Duration::from_secs(30),
             keep: Duration::from_hours(30 * 24),
+            max_scans: 50_000,
+            max_bytes: 256 << 20,
+            prune_budget: Duration::from_secs(2),
+            clock_guard: crate::ClockGuard::default(),
             rebuild_after: Duration::from_secs(5),
         }
     }

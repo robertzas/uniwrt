@@ -686,11 +686,16 @@ pub trait MetricsRepo: Send + Sync {
     fn prune_metrics(&self, before: MetricsPrune) -> impl Future<Output = Result<usize>> + Send;
 }
 
-/// Before when DNS queries and their hourly counts are deleted ([`DnsQueryRepo::prune_dns`]).
+/// Before when DNS queries and their hourly counts are deleted, and above what size the raw
+/// queries are capped ([`DnsQueryRepo::prune_dns`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DnsPrune {
     pub queries_before: Timestamp,
     pub hours_before: Timestamp,
+    /// The most raw queries kept: the oldest go beyond it (0 disables the row cap).
+    pub max_rows: u64,
+    /// The most estimated bytes of raw queries kept (0 disables the byte cap).
+    pub max_bytes: u64,
 }
 
 /// Who asked a DNS query, as the statistics count clients ([`DnsQuery::client_key`]).
@@ -752,7 +757,15 @@ pub trait DnsQueryRepo: Send + Sync {
     /// The hourly counts from the hour holding `since`, oldest first.
     fn dns_hours(&self, since: Timestamp) -> impl Future<Output = Result<Vec<DnsHour>>> + Send;
 
-    /// Deletes a batch of what `prune` says is old; returns how many rows went (0 when done).
+    /// One client's hourly counts from the hour holding `since`, oldest first.
+    fn dns_hours_for(
+        &self,
+        client: &str,
+        since: Timestamp,
+    ) -> impl Future<Output = Result<Vec<DnsHour>>> + Send;
+
+    /// Deletes a batch of what `prune` says is old or beyond its caps; returns how many rows
+    /// went (0 when done).
     fn prune_dns(&self, prune: DnsPrune) -> impl Future<Output = Result<usize>> + Send;
 }
 
@@ -805,6 +818,9 @@ pub trait LogRepo: Send + Sync {
 
     /// The hosts and programs that logged since `since`, by name.
     fn log_sources(&self, since: Timestamp) -> impl Future<Output = Result<LogSources>> + Send;
+
+    /// The retained logs' estimated bytes, as maintained by writes and prunes.
+    fn log_bytes(&self) -> impl Future<Output = Result<u64>> + Send;
 
     /// Deletes the oldest entries: those that arrived before `prune.before`, then more while
     /// the logs are larger than `prune.max_bytes`. One call deletes a bounded number; it
@@ -972,6 +988,17 @@ pub trait NotifierRepo: Send + Sync {
 }
 
 /// The controller's settings by key, each a JSON value.
+/// Before when, and above what size, RF scans are deleted ([`RfRepo::prune_scans`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RfPrune {
+    /// Scans from before this go.
+    pub before: Timestamp,
+    /// The oldest scans go while there are more (0 disables the row cap).
+    pub max_rows: u64,
+    /// The oldest scans go while their heard JSON takes more estimated bytes (0 disables).
+    pub max_bytes: u64,
+}
+
 /// RF insight (features/wifi.md, RF insight): radios' neighbor scans.
 pub trait RfRepo: Send + Sync {
     /// Stores a scan; returns it with its id.
@@ -992,8 +1019,9 @@ pub trait RfRepo: Send + Sync {
 
     fn scan(&self, id: ScanId) -> impl Future<Output = Result<Option<Scan>>> + Send;
 
-    /// Deletes the scans from before `before`; returns how many.
-    fn prune_scans(&self, before: Timestamp) -> impl Future<Output = Result<usize>> + Send;
+    /// Deletes a bounded batch of scans from before `prune.before` or beyond its row/byte caps;
+    /// returns how many went, so a caller repeats while it returns more than 0.
+    fn prune_scans(&self, prune: RfPrune) -> impl Future<Output = Result<usize>> + Send;
 }
 
 pub trait SettingsRepo: Send + Sync {

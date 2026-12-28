@@ -37,6 +37,8 @@ pub struct MetricsConfig {
     pub retention: Retention,
     pub flush_every: Duration,
     pub roll_up_every: Duration,
+    /// How long one rollup tick may spend catching up before leaving the rest for the next.
+    pub roll_up_budget: Duration,
     pub prune_every: Duration,
     /// Pruning is skipped while the controller's clock is outside this window.
     pub clock_guard: ClockGuard,
@@ -48,6 +50,7 @@ impl Default for MetricsConfig {
             retention: Retention::default(),
             flush_every: uniwrt_metrics::WINDOW,
             roll_up_every: Duration::from_mins(1),
+            roll_up_budget: Duration::from_secs(2),
             // Often enough that each run deletes little, so the writer is never held long.
             prune_every: Duration::from_mins(15),
             clock_guard: ClockGuard::default(),
@@ -58,7 +61,7 @@ impl Default for MetricsConfig {
 /// How long after a minute ends its rollup waits for the windows still on their way: a
 /// window is written at most a flush and the sampler's grace after it ends.
 const ROLL_UP_LAG: Duration = Duration::from_secs(40);
-/// The most rollup calls in one round; a longer catch-up goes on next round.
+/// The most rollup calls in one round; the time budget usually ends the catch-up first.
 const ROLL_UPS_PER_ROUND: usize = 48;
 /// Write batches waiting for the store writer; the sampler keeps a bounded overflow backlog and
 /// counts any batch it has to drop.
@@ -442,9 +445,17 @@ async fn upkeep<S: MetricsRepo>(
                 let now = ctx.clock.now();
                 let until = now.saturating_sub(ROLL_UP_LAG);
                 let earliest = now.saturating_sub(retention.raw);
+                let started = tokio::time::Instant::now();
                 for _ in 0..ROLL_UPS_PER_ROUND {
                     match repo.roll_up_metrics(until, earliest).await {
-                        Ok(true) => {}
+                        Ok(true) => {
+                            if started.elapsed() >= config.roll_up_budget {
+                                warn!(
+                                    "the metrics rollup used its time budget; the backlog continues next tick"
+                                );
+                                break;
+                            }
+                        }
                         Ok(false) => break,
                         Err(err) => {
                             warn!(%err, "cannot roll the metrics up");
@@ -942,5 +953,92 @@ mod tests {
         assert_eq!(node_minute[0].avg, 10.0);
         assert!(!recorder.degraded());
         recorder.stop().await;
+    }
+
+    #[derive(Clone)]
+    struct SlowRollup {
+        store: Store,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl uniwrt_store::MetricsRepo for SlowRollup {
+        async fn record_metrics(
+            &self,
+            samples: Vec<uniwrt_model::metric::Sample>,
+        ) -> uniwrt_store::Result<()> {
+            self.store.record_metrics(samples).await
+        }
+
+        async fn metric_points(
+            &self,
+            entity: &Entity,
+            metric: Metric,
+            resolution: Resolution,
+            from: Timestamp,
+            to: Timestamp,
+        ) -> uniwrt_store::Result<Vec<uniwrt_model::metric::Point>> {
+            self.store
+                .metric_points(entity, metric, resolution, from, to)
+                .await
+        }
+
+        async fn metric_series(
+            &self,
+            under: Option<Entity>,
+        ) -> uniwrt_store::Result<Vec<(Entity, Vec<Metric>)>> {
+            self.store.metric_series(under).await
+        }
+
+        async fn roll_up_metrics(
+            &self,
+            _until: Timestamp,
+            _earliest: Timestamp,
+        ) -> uniwrt_store::Result<bool> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            Ok(true)
+        }
+
+        async fn prune_metrics(
+            &self,
+            before: uniwrt_store::MetricsPrune,
+        ) -> uniwrt_store::Result<usize> {
+            self.store.prune_metrics(before).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_large_rollup_backlog_is_bounded_by_the_tick_time_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(ManualClock::new(Timestamp::from_unix_secs(1_800_000_000)));
+        let store = Store::open(dir.path().join("test.db"), clock.clone())
+            .await
+            .unwrap();
+        let engine: Engine<SharedLink> = Engine::new(EngineConfig::default(), clock);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let recorder = MetricsRecorder::spawn(
+            &engine,
+            SlowRollup {
+                store,
+                calls: Arc::clone(&calls),
+            },
+            MetricsConfig {
+                flush_every: Duration::from_secs(3600),
+                roll_up_every: Duration::from_secs(3600),
+                roll_up_budget: Duration::from_millis(50),
+                prune_every: Duration::from_secs(3600),
+                ..MetricsConfig::default()
+            },
+        );
+        // One catch-up tick: each call sleeps 40 ms and stops once the 50 ms budget is hit,
+        // instead of running all 48 catch-up calls back-to-back on the writer.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        recorder.stop().await;
+        let count = calls.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            (1..=3).contains(&count),
+            "rollup calls were not budgeted: {count}"
+        );
     }
 }

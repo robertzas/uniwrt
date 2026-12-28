@@ -98,6 +98,11 @@ pub struct Book {
     active: BTreeSet<MacAddr>,
     /// A group or alias changed since the aliases were computed.
     aliases_dirty: bool,
+    /// Records produced by changes not yet acknowledged as saved; kept so a failed store write
+    /// can be retried without losing them.
+    pending_records: BTreeMap<MacAddr, ClientRecord>,
+    /// Sessions produced by changes not yet acknowledged as saved, by MAC and start.
+    pending_sessions: BTreeMap<(MacAddr, Timestamp), ClientSession>,
     /// Incremented for each non-empty change set returned by the book.
     generation: u64,
 }
@@ -111,6 +116,8 @@ impl Book {
             alias_seen: BTreeMap::new(),
             active: BTreeSet::new(),
             aliases_dirty: false,
+            pending_records: BTreeMap::new(),
+            pending_sessions: BTreeMap::new(),
             generation: 0,
         }
     }
@@ -127,6 +134,59 @@ impl Book {
             changes.seq = self.generation;
         }
         changes
+    }
+
+    /// Keeps the records and sessions of a change set whose store write failed, for the next
+    /// [`Book::unsaved`] retry; newer changes for the same client or session replace older ones.
+    pub fn requeue(&mut self, changes: &Changes) {
+        self.requeue_records(&changes.records);
+        self.requeue_sessions(&changes.sessions);
+    }
+
+    pub fn requeue_records(&mut self, records: &[ClientRecord]) {
+        for record in records {
+            let replace = self
+                .pending_records
+                .get(&record.mac)
+                .is_none_or(|pending| pending.last_seen <= record.last_seen);
+            if replace {
+                self.pending_records.insert(record.mac, record.clone());
+            }
+        }
+    }
+
+    pub fn requeue_sessions(&mut self, sessions: &[ClientSession]) {
+        for session in sessions {
+            self.pending_sessions
+                .insert((session.mac, session.start), session.clone());
+        }
+    }
+
+    /// Drops the pending records and sessions of `changes` the store accepted; newer changes
+    /// for the same client or session stay pending.
+    pub fn acknowledge(&mut self, changes: &Changes) {
+        self.acknowledge_records(&changes.records);
+        self.acknowledge_sessions(&changes.sessions);
+    }
+
+    pub fn acknowledge_records(&mut self, records: &[ClientRecord]) {
+        for record in records {
+            if self
+                .pending_records
+                .get(&record.mac)
+                .is_some_and(|pending| pending == record || pending.last_seen <= record.last_seen)
+            {
+                self.pending_records.remove(&record.mac);
+            }
+        }
+    }
+
+    pub fn acknowledge_sessions(&mut self, sessions: &[ClientSession]) {
+        for session in sessions {
+            // A later saved state of the same session (same MAC and start) supersedes a
+            // pending earlier failure.
+            self.pending_sessions.remove(&(session.mac, session.start));
+        }
     }
 
     /// Takes in what the controller stored: the records and each client's latest session. A
@@ -366,18 +426,34 @@ impl Book {
         self.stamp(changes)
     }
 
-    /// The records whose `last_seen` was not saved yet, and the open sessions: what to write
-    /// before stopping, or after missing changes.
+    /// The records whose `last_seen` was not saved yet, the records and sessions a failed write
+    /// requeued, and the open sessions: what to write before stopping, after missing changes,
+    /// or when retrying a failed store write.
     pub fn unsaved(&mut self) -> Changes {
         let mut changes = Changes::default();
         for entry in self.entries.values_mut() {
             if entry.record.last_seen > entry.saved {
                 entry.save(&mut changes);
             }
-            changes.sessions.extend(entry.session.iter().cloned());
-            changes.sessions.extend(entry.last.iter().cloned());
         }
-        changes
+        let mut records = self.pending_records.clone();
+        let mut sessions = self.pending_sessions.clone();
+        for record in changes.records {
+            records.insert(record.mac, record);
+        }
+        for session in changes.sessions {
+            sessions.insert((session.mac, session.start), session);
+        }
+        for entry in self.entries.values() {
+            for session in entry.session.iter().chain(entry.last.iter()) {
+                sessions.insert((session.mac, session.start), session.clone());
+            }
+        }
+        Changes {
+            records: records.into_values().collect(),
+            sessions: sessions.into_values().collect(),
+            ..Changes::default()
+        }
     }
 
     /// Every client, by MAC address.

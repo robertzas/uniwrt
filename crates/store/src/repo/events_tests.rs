@@ -271,3 +271,51 @@ async fn protected_conditions_are_computed_from_the_condition_index() {
     assert_eq!(store.prune_events(prune).await.unwrap(), 1);
     assert_eq!(store.raised_conditions().await.unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn a_folded_old_event_stays_fresh_while_older_events_are_pruned() {
+    let (_dir, store, _clock) = open().await;
+    let recorded = store
+        .record_events(inserts(vec![joined(1), joined(2), joined(3)]))
+        .await
+        .unwrap();
+    let first = recorded[0].clone().unwrap();
+    store
+        .record_events(vec![EventWrite::Fold {
+            id: first.id,
+            last_at: at(100),
+            count: 2,
+        }])
+        .await
+        .unwrap();
+    // The low-id event was folded recently, so age pruning must judge each row by its own
+    // last_at instead of cutting an id prefix; the two newer events are old and go.
+    let prune = EventsPrune {
+        before: at(50),
+        max_events: 100,
+    };
+    assert_eq!(store.prune_events(prune).await.unwrap(), 2);
+    assert_eq!(store.prune_events(prune).await.unwrap(), 0);
+    let left = store
+        .events(EventFilter::default(), None, 100)
+        .await
+        .unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!((left[0].id, left[0].last_at), (first.id, at(100)));
+    // The age query has its own index rather than scanning events by id.
+    let plan: Vec<String> = store
+        .read(|conn| {
+            let mut statement = conn.prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT id FROM events WHERE last_at < 0 ORDER BY last_at, id LIMIT 10",
+            )?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(3))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap();
+    assert!(
+        plan.iter().any(|detail| detail.contains("events_last_at")),
+        "{plan:?}"
+    );
+}

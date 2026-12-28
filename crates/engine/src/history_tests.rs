@@ -7,7 +7,7 @@ use uniwrt_store::{Store, TopologyFrame, TopologyRepo as _};
 use uniwrt_topo::{Medium, TopoEdge, TopoKind, TopoNode, Topology, Traffic};
 
 use super::{Frames, HistoryConfig, TopologyHistory, replay};
-use crate::{Engine, EngineConfig, Event, testing::SharedLink};
+use crate::{ClockGuard, Engine, EngineConfig, Event, testing::SharedLink};
 
 const HOUR: Duration = Duration::from_hours(1);
 
@@ -124,6 +124,12 @@ async fn the_recorder_coalesces_changes_and_prunes_at_each_keyframe() {
         min_interval: Duration::from_millis(100),
         keyframe_every: HOUR,
         keep: HOUR,
+        // This test publishes synthetic millisecond timestamps from 1970; the clock guard is
+        // covered separately below.
+        clock_guard: ClockGuard {
+            earliest: Timestamp::from_unix_ms(0),
+            latest: Timestamp::from_unix_ms(i64::MAX),
+        },
     };
     let history = TopologyHistory::spawn(&engine, store.clone(), config);
     let publish = |topology: Topology| {
@@ -165,6 +171,41 @@ async fn the_recorder_coalesces_changes_and_prunes_at_each_keyframe() {
         times(store.clone()).await,
         [(later(2), true), (later(4), true)]
     );
+    engine.shutdown().await;
+    store.close().await;
+}
+
+#[tokio::test]
+async fn an_implausible_clock_skips_topology_pruning() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(Timestamp::from_unix_ms(1_793_200_000_000)));
+    let store = Store::open(dir.path().join("uniwrt.db"), clock.clone())
+        .await
+        .unwrap();
+    let engine = Engine::<SharedLink>::new(EngineConfig::default(), clock);
+    let config = HistoryConfig {
+        min_interval: Duration::ZERO,
+        keyframe_every: HOUR,
+        keep: HOUR,
+        ..HistoryConfig::default()
+    };
+    let history = TopologyHistory::spawn(&engine, store.clone(), config);
+    let publish = |topology: Topology| {
+        engine.context().publish(Event::Topology {
+            topology: Arc::new(topology),
+        });
+    };
+    let plausible = 1_793_200_000_000i64;
+    publish(house(plausible, -60, 0));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // A forward-wrong RTC in 2200 (outside the clock guard) at the next keyframe must not prune
+    // the 2026 history before it.
+    publish(house(7_258_118_400_000, -60, 0));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    history.stop().await;
+    let times = store.topology_times().await.unwrap();
+    assert_eq!(times.len(), 2, "{times:?}");
+    assert!(times.iter().any(|(at, _)| at.as_unix_ms() == plausible));
     engine.shutdown().await;
     store.close().await;
 }

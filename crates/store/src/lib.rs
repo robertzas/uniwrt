@@ -88,9 +88,9 @@ pub use repo::{
     DnsClient, DnsPrune, DnsQueryFilter, DnsQueryRepo, DnsTotals, DriftRepo, EventRepo,
     EventsPrune, FactsRepo, FloorRepo, HostKeyRepo, InventoryRepo, JOBS_KEPT, JobRepo, Kept,
     LogRepo, LogsPrune, MetricsPrune, MetricsRepo, NewFloorImage, NewSession, NodeRepo,
-    NotifierRepo, Pin, REVISIONS_KEPT, RevisionRepo, RfRepo, RolloutRepo, Secret, SessionRepo,
-    SettingsRepo, SpeedTestRepo, TopologyFrame, TopologyRepo, UserActivity, UserChange, UserRepo,
-    VaultRepo, ZtpRepo,
+    NotifierRepo, Pin, REVISIONS_KEPT, RevisionRepo, RfPrune, RfRepo, RolloutRepo, Secret,
+    SessionRepo, SettingsRepo, SpeedTestRepo, TopologyFrame, TopologyRepo, UserActivity,
+    UserChange, UserRepo, VaultRepo, ZtpRepo,
 };
 pub use store::Store;
 pub use vault::{MasterKey, RoamingKey, SealedBackup, SealedSecret, Vault};

@@ -230,3 +230,59 @@ fn an_over_budget_crafted_header_is_refused_before_allocating() {
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
+
+#[test]
+fn writing_on_a_small_host_lowers_the_work_factor_and_opens_again() {
+    use std::io::Cursor;
+
+    use super::{LOG_N, open_header_within, seal_header_within, sealing_log_n};
+    // A 256 MB router has less than the 336 MiB budget of age's default 2^18; sealing picks
+    // the highest factor that fits (2^17, 176 MiB) instead of failing the backup or export.
+    let available = Some(256 << 20);
+    assert_eq!(sealing_log_n(LOG_N, available), 17);
+    let (header, _key) = seal_header_within(b"right", LOG_N, available).expect("sealing fits");
+    let text = String::from_utf8_lossy(&header);
+    assert!(text.lines().nth(1).unwrap().ends_with(" 17"), "{text}");
+    open_header_within(&mut Cursor::new(header.as_slice()), b"right", available)
+        .expect("the lowered factor opens on the same host");
+
+    // Reading an untrusted header that asks for 2^18 on the same host is still refused.
+    let (good, _) = seal_header_within(b"right", 4, available).unwrap();
+    let crafted = String::from_utf8_lossy(&good).replacen(" 4\n", " 18\n", 1);
+    let refused = open_header_within(&mut Cursor::new(crafted.as_bytes()), b"right", available);
+    assert!(
+        matches!(&refused, Err(Error::NotAge(why)) if why.contains("scrypt work factor") && why.contains("memory")),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn scrypt_derivations_are_bounded_to_the_shared_permits() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::{SCRYPT_PERMITS, ScryptGate};
+    let gate = Arc::new(ScryptGate::new(SCRYPT_PERMITS));
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let threads: Vec<_> = (0..6)
+        .map(|_| {
+            let (gate, active, peak) = (Arc::clone(&gate), Arc::clone(&active), Arc::clone(&peak));
+            std::thread::spawn(move || {
+                gate.with(|| {
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                });
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    assert_eq!(peak.load(Ordering::SeqCst), SCRYPT_PERMITS);
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+}

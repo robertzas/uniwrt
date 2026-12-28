@@ -459,3 +459,56 @@ async fn an_implausible_clock_skips_the_log_prune() {
     assert_eq!(logs.len(), 1);
     recorder.stop().await;
 }
+
+#[tokio::test]
+async fn high_water_prune_runs_in_bounded_time_rounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(START));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    // 10 010 entries: one full store prune batch (10 000) plus a remainder.
+    let total = 10_010usize;
+    let logs: Vec<NewLog> = (0..total)
+        .map(|_| NewLog {
+            received: START,
+            node: None,
+            host: Some("switch".to_owned()),
+            via: LogVia::Syslog,
+            entry: entry("x"),
+            pattern: None,
+        })
+        .collect();
+    store.record_logs(logs).await.unwrap();
+    let count = |store: Store| async move {
+        store
+            .logs(LogFilter::default(), None, 100)
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count(store.clone()).await, 100);
+    let engine = Engine::<SharedLink>::new(EngineConfig::default(), clock);
+    let config = LogsConfig {
+        max_bytes: 1,
+        prune_budget: Duration::ZERO,
+        ..LogsConfig::default()
+    };
+    // The byte high-water triggers even though age retention is not due; the zero time budget
+    // ends the round after one bounded batch.
+    super::prune_logs_round(engine.context(), &store, config, false).await;
+    let left = count(store.clone()).await;
+    assert!(left > 0 && left < 100, "{left}");
+    // A later round with time left finishes the backlog.
+    super::prune_logs_round(
+        engine.context(),
+        &store,
+        LogsConfig {
+            prune_budget: Duration::from_secs(2),
+            ..config
+        },
+        false,
+    )
+    .await;
+    assert_eq!(count(store.clone()).await, 0);
+}

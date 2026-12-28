@@ -267,10 +267,21 @@ async fn rekeying_reseals_configuration_snapshots_under_the_new_key() {
     let vault = vault.rekey(&new_key).await.unwrap();
     assert_eq!(store.confirmed(Some(node.id)).await.unwrap()[0].text, text);
     assert_eq!(store.drifts().await.unwrap(), [drift]);
-    // New writes after the rekey use the new sealer.
+    // New writes after the rekey use the new sealer. The old key still opens the small (empty)
+    // vault table lazily, but the rekeyed configuration snapshots do not open under it, while
+    // the whole vault opens under the new key.
     let _ = vault.secret("absent").await.unwrap();
-    assert!(Vault::open(&store, &old_key).await.is_err());
-    Vault::open(&store, &new_key).await.unwrap();
+    let old = Vault::open(&store, &old_key).await.unwrap();
+    assert!(matches!(
+        old.verify_sealed().await,
+        Err(Error::WrongMasterKey { .. })
+    ));
+    Vault::open(&store, &new_key)
+        .await
+        .unwrap()
+        .verify_sealed()
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -471,6 +482,75 @@ async fn a_node_backup_counts_as_a_sealed_secret() {
 }
 
 #[tokio::test]
+async fn sealed_configuration_snapshots_are_verified_when_read_not_at_open() {
+    use uniwrt_model::{
+        node::{NewNode, NodeRole},
+        site::{
+            SiteConfig,
+            revision::{NewRevision, RevisionKind},
+        },
+    };
+
+    let (_dir, store, _) = testing::open().await;
+    let key_a = MasterKey::generate().unwrap();
+    let _vault = Vault::open(&store, &key_a).await.unwrap();
+    let node = store
+        .create_node(NewNode {
+            name: "ap4".to_owned(),
+            mac: uniwrt_core::MacAddr::new([2, 0, 0, 0, 0, 4]),
+            board_name: "x".to_owned(),
+            host: "10.0.0.4".to_owned(),
+            port: 22,
+            role: NodeRole::Ap,
+        })
+        .await
+        .unwrap()
+        .id;
+    let revision = store
+        .commit_revision(
+            NewRevision {
+                base: None,
+                kind: RevisionKind::Defaults,
+                restored_from: None,
+                author_id: None,
+                author: None,
+                message: "x".to_owned(),
+                config: SiteConfig::defaults(None),
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    let key_b = MasterKey::generate().unwrap();
+    let name = super::config_aad("node_config", node.get(), "wireless");
+    let wrong = super::Sealer::new(&key_b).seal(&name, b"config").unwrap();
+    store
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO node_config (node_id, package, sha256, alg, value, revision_id,
+                 confirmed_at) VALUES (?1, 'wireless', 'sha', ?2, ?3, ?4, 0)",
+                params![node.get(), super::ALG, wrong, revision.id.get()],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // Opening the vault checks only the small vault table; the snapshot is not decrypted.
+    let opened = Vault::open(&store, &key_a).await.unwrap();
+    assert!(matches!(
+        store.confirmed(Some(node)).await,
+        Err(Error::Unseal { .. })
+    ));
+    assert!(matches!(
+        opened.verify_sealed().await,
+        Err(Error::WrongMasterKey {
+            unreadable: 1,
+            total: 1
+        })
+    ));
+}
+
+#[tokio::test]
 async fn altered_and_unknown_rows_are_errors() {
     let (_dir, store, _) = testing::open().await;
     let vault = Vault::open(&store, &MasterKey::generate().unwrap())
@@ -543,7 +623,7 @@ async fn opening_checks_node_backups_under_the_master_key() {
         .seal_backup(BackupReason::Manual, testing::START, b"tarball", None)
         .unwrap();
     let sha256 = backup.sha256().to_owned();
-    let crate::Kept::New(_) = store.keep_backup(node.id, backup).await.unwrap() else {
+    let crate::Kept::New(id) = store.keep_backup(node.id, backup).await.unwrap() else {
         panic!("a new backup");
     };
     // Re-seal only the backup under another key: the vault row still opens with key A, but the
@@ -561,29 +641,38 @@ async fn opening_checks_node_backups_under_the_master_key() {
         })
         .await
         .unwrap();
-    let err = Vault::open(&store, &key_a).await.unwrap_err();
-    assert!(
-        matches!(
-            err,
-            Error::WrongMasterKey {
-                unreadable: 1,
-                total: 2
-            }
-        ),
-        "{err:?}"
-    );
-    // With key B the vault row is the one that does not open.
+    // The mismatch is verified lazily: opening checks the small vault table only, reading the
+    // backup reports it unsealed, and an explicit whole-vault check counts both sealed rows.
+    let opened = Vault::open(&store, &key_a).await.unwrap();
+    assert!(matches!(
+        opened.open_backup(id).await,
+        Err(Error::Unseal { .. })
+    ));
+    assert!(matches!(
+        vault_verify(&store, &key_a).await,
+        Err(Error::WrongMasterKey {
+            unreadable: 1,
+            total: 2
+        })
+    ));
+    // With key B the vault row is the one that does not open, so opening fails synchronously.
     let err = Vault::open(&store, &key_b).await.unwrap_err();
     assert!(
         matches!(
             err,
             Error::WrongMasterKey {
                 unreadable: 1,
-                total: 2
+                total: 1
             }
         ),
         "{err:?}"
     );
+}
+
+/// Opens the vault and verifies every sealed row, as restore staging does.
+async fn vault_verify(store: &Store, key: &MasterKey) -> Result<(), Error> {
+    let vault = Vault::open(store, key).await?;
+    vault.verify_sealed().await
 }
 
 #[tokio::test]
@@ -636,19 +725,19 @@ async fn opening_verifies_many_large_node_backups_without_collecting_them() {
         })
         .await
         .unwrap();
-    let err = Vault::open(&store, &key).await.unwrap_err();
-    assert!(
-        matches!(
-            err,
-            Error::WrongMasterKey {
-                unreadable: 1,
-                total: 8
-            }
-        ),
-        "{err:?}"
-    );
+    // Opening checks only the small vault table; the whole-vault check streams every backup and
+    // counts the one row resealed under another key.
     assert!(matches!(
-        Vault::open(&store, &other).await,
+        vault_verify(&store, &key).await,
+        Err(Error::WrongMasterKey {
+            unreadable: 1,
+            total: 8
+        })
+    ));
+    // The vault table is empty, so opening with another key succeeds; verifying the large
+    // rows reports the seven backups that do not open under it.
+    assert!(matches!(
+        vault_verify(&store, &other).await,
         Err(Error::WrongMasterKey {
             unreadable: 7,
             total: 8
@@ -929,10 +1018,11 @@ async fn a_pending_cleanup_keeps_a_newer_migration_snapshot() {
     let path = dir.path().join("test.db");
     let snaps = crate::migrate::snapshot_dir(&path);
     std::fs::create_dir_all(&snaps).unwrap();
-    for schema in [30u64, 31, 33] {
+    let current = crate::migrate::latest().to_string();
+    let current_schema = u64::try_from(crate::migrate::latest()).unwrap();
+    for schema in [30u64, 31, current_schema] {
         std::fs::write(snaps.join(format!("test.db.v{schema}.1.db")), "x").unwrap();
     }
-    let current = crate::migrate::latest().to_string();
     let pending = current.clone();
     store
         .write(move |conn| {
@@ -952,7 +1042,9 @@ async fn a_pending_cleanup_keeps_a_newer_migration_snapshot() {
     assert!(!snaps.join("test.db.v30.1.db").exists());
     assert!(!snaps.join("test.db.v31.1.db").exists());
     assert!(
-        snaps.join("test.db.v33.1.db").exists(),
+        snaps
+            .join(format!("test.db.v{current_schema}.1.db"))
+            .exists(),
         "a snapshot taken at the reseal schema is newer than the legacy plaintext"
     );
     assert_eq!(setting(&reopened, "store/plaintext_cleanup").await, None);

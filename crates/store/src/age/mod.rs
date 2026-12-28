@@ -20,6 +20,7 @@ mod stream;
 use std::{
     io::{self, BufRead, Write as _},
     path::{Path, PathBuf},
+    sync::{Condvar, Mutex, OnceLock, PoisonError},
 };
 
 use data_encoding::BASE64_NOPAD;
@@ -45,6 +46,68 @@ const SCRYPT_R: u32 = 8;
 const SCRYPT_P: u32 = 1;
 /// Extra memory kept free beside scrypt's allocation: a quarter plus this much.
 const SCRYPT_MARGIN_BASE: u64 = 16 << 20;
+/// The most scrypt derivations running at once across this process: each can allocate up to
+/// 1 GiB for an untrusted header's work factor, so a burst must not exhaust a small controller.
+const SCRYPT_PERMITS: usize = 2;
+
+/// A blocking counting semaphore shared by every scrypt derivation: the age API is synchronous
+/// and runs on blocking threads (or test threads), so a std gate fits every caller.
+struct ScryptGate {
+    active: Mutex<usize>,
+    ready: Condvar,
+    permits: usize,
+}
+
+struct ScryptPermit<'a>(&'a ScryptGate);
+
+impl ScryptGate {
+    fn new(permits: usize) -> Self {
+        Self {
+            active: Mutex::new(0),
+            ready: Condvar::new(),
+            permits: permits.max(1),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, usize> {
+        self.active.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn acquire(&self) -> ScryptPermit<'_> {
+        let mut active = self.lock();
+        while *active >= self.permits {
+            active = self
+                .ready
+                .wait(active)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *active += 1;
+        ScryptPermit(self)
+    }
+
+    fn release(&self) {
+        let mut active = self.lock();
+        *active = active.saturating_sub(1);
+        self.ready.notify_one();
+    }
+
+    fn with<R>(&self, run: impl FnOnce() -> R) -> R {
+        let _permit = self.acquire();
+        run()
+    }
+}
+
+impl Drop for ScryptPermit<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+static SCRYPT_GATE: OnceLock<ScryptGate> = OnceLock::new();
+
+fn scrypt_gate() -> &'static ScryptGate {
+    SCRYPT_GATE.get_or_init(|| ScryptGate::new(SCRYPT_PERMITS))
+}
 
 const VERSION: &[u8] = b"age-encryption.org/v1";
 const SCRYPT_LABEL: &[u8] = b"age-encryption.org/v1/scrypt";
@@ -219,11 +282,6 @@ fn chacha(key: &[u8; 32]) -> LessSafeKey {
     LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).expect("a 32-byte key"))
 }
 
-/// The key that wraps the file key: scrypt of the passphrase, within the host's memory.
-fn wrapping_key(passphrase: &[u8], salt: &[u8; SALT], log_n: u8) -> Result<LessSafeKey> {
-    wrapping_key_within(passphrase, salt, log_n, available_memory())
-}
-
 fn wrapping_key_within(
     passphrase: &[u8],
     salt: &[u8; SALT],
@@ -237,15 +295,33 @@ fn wrapping_key_within(
             budget.div_ceil(1 << 20)
         )));
     }
+    scrypt_key(passphrase, salt, log_n)
+}
+
+/// scrypt of the passphrase at `log_n`, with at most [`SCRYPT_PERMITS`] derivations at once.
+fn scrypt_key(passphrase: &[u8], salt: &[u8; SALT], log_n: u8) -> Result<LessSafeKey> {
     let mut label = Vec::with_capacity(SCRYPT_LABEL.len() + SALT);
     label.extend_from_slice(SCRYPT_LABEL);
     label.extend_from_slice(salt);
     let params = scrypt::Params::new(log_n, SCRYPT_R, SCRYPT_P)
         .map_err(|_| malformed("bad scrypt work factor"))?;
     let mut key = Zeroizing::new([0; 32]);
-    scrypt::scrypt(passphrase, &label, &params, key.as_mut())
-        .map_err(|_| malformed("bad scrypt output length"))?;
+    scrypt_gate().with(|| {
+        scrypt::scrypt(passphrase, &label, &params, key.as_mut())
+            .map_err(|_| malformed("bad scrypt output length"))
+    })?;
     Ok(chacha(&key))
+}
+
+/// The work factor a new file is sealed with: the requested one, or the highest at most that
+/// fits this host, so writing a backup or export never fails on a small router or container.
+/// Reading untrusted input still enforces [`scrypt_fits`] in `open_header_within`.
+fn sealing_log_n(requested: u8, available: Option<u64>) -> u8 {
+    let mut log_n = requested.clamp(1, MAX_LOG_N);
+    while log_n > 1 && !scrypt_fits(log_n, SCRYPT_R, available) {
+        log_n -= 1;
+    }
+    log_n
 }
 
 fn malformed(why: &str) -> Error {
@@ -254,12 +330,21 @@ fn malformed(why: &str) -> Error {
 
 /// The header of a new file and the file key it wraps.
 fn seal_header(passphrase: &[u8], log_n: u8) -> Result<(Vec<u8>, FileKey)> {
+    seal_header_within(passphrase, log_n, available_memory())
+}
+
+fn seal_header_within(
+    passphrase: &[u8],
+    log_n: u8,
+    available: Option<u64>,
+) -> Result<(Vec<u8>, FileKey)> {
+    let log_n = sealing_log_n(log_n, available);
     let mut file_key = FileKey::default();
     random(file_key.as_mut())?;
     let mut salt = [0; SALT];
     random(&mut salt)?;
     let mut body = file_key.to_vec();
-    wrapping_key(passphrase, &salt, log_n)?
+    scrypt_key(passphrase, &salt, log_n)?
         .seal_in_place_append_tag(
             aead::Nonce::assume_unique_for_key([0; 12]),
             Aad::empty(),
