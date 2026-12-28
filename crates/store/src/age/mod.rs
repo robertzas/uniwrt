@@ -341,6 +341,8 @@ fn seal_header_within(
     let log_n = sealing_log_n(log_n, available);
     let mut file_key = FileKey::default();
     random(file_key.as_mut())?;
+    // Zero-initialized only because the buffer must exist before the system RNG fills it.
+    // lgtm[rust/hard-coded-cryptographic-value]
     let mut salt = [0; SALT];
     random(&mut salt)?;
     let mut body = file_key.to_vec();

@@ -77,6 +77,8 @@ zeroize = "1.9.2"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 # TypeScript types for API DTOs (D-017); exported into web/src/api/gen by `cargo test`.
 ts-rs = { version = "12.0.1", default-features = false, features = ["serde-compat", "no-serde-warnings"] }
+# Build-time helper (crates/server/build: atomic compat for i686 mimalloc)
+cc = "1.16.0"
 # Build-time asset compression (crates/server/build)
 brotli = "9.1.6"
 flate2 = "1.2.0"
