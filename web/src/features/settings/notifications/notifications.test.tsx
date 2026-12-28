@@ -286,6 +286,36 @@ describe("Settings › Notifications", () => {
     });
   });
 
+  it("shows a template problem once, in full sentences, and clears it on edit", async () => {
+    const user = userEvent.setup();
+    const list = await renderAt("/settings?tab=notifications");
+    await user.click(await within(list).findByRole("button", { name: "Edit: Discord #net" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Discord #net" });
+    await user.selectOptions(within(dialog).getByLabelText("Format"), "custom");
+    const area = within(dialog).getByLabelText("Body template") as HTMLTextAreaElement;
+    fireEvent.input(area, { target: { value: '{"n": {{title}}}' } });
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(within(dialog).getAllByRole("alert")).toEqual([
+        expect.objectContaining({
+          textContent: expect.stringMatching(/^The template does not make JSON/),
+        }),
+      ]),
+    );
+    expect(area).toHaveAttribute("aria-invalid", "true");
+    expect(area).toHaveAccessibleDescription(/The template does not make JSON/);
+    // Correcting the draft clears the refused state at once.
+    fireEvent.input(area, { target: { value: '{"n": {{node}}}' } });
+    await waitFor(() => expect(within(dialog).queryByRole("alert")).toBeNull());
+    expect(area).not.toHaveAttribute("aria-invalid");
+    expect(area).toHaveAccessibleDescription(/JSON with placeholders/);
+    fireEvent.input(area, { target: { value: '{"n": "{{nope}}"}' } });
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    const alerts = await within(dialog).findAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent("The template has no placeholder {{nope}}");
+  });
+
   it("writes a custom template with placeholders and a preview", async () => {
     const user = userEvent.setup();
     const list = await renderAt("/settings?tab=notifications");

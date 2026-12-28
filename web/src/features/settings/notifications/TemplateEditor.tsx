@@ -22,8 +22,6 @@ export function TemplateEditor(props: {
 }) {
   const id = createUniqueId();
   const [sample, setSample] = createSignal<"alert" | "test">("alert");
-  const describedby = () =>
-    [`${id}-help`, props.error ? `${id}-error` : undefined].filter(Boolean).join(" ");
   let area: HTMLTextAreaElement | undefined;
   // One instant per editor, so the preview doesn't change on its own.
   const at = Date.now();
@@ -43,6 +41,23 @@ export function TemplateEditor(props: {
   const text = () => {
     const shown = preview();
     return "text" in shown ? shown.text : "";
+  };
+  /** The field's note: only what the preview doesn't already show (too long, empty, other sample). */
+  const note = () => {
+    const error = props.error;
+    const why = problem();
+    if (error === undefined) return undefined;
+    if (why !== undefined && (error === t.problem(why) || error === t.forTest(why))) {
+      return undefined;
+    }
+    if (why !== undefined && error === t.empty) return undefined;
+    return error;
+  };
+  const describedby = () => {
+    if (props.error === undefined) return `${id}-help`;
+    if (note() !== undefined) return `${id}-help ${id}-error`;
+    if (problem() !== undefined) return `${id}-help ${id}-preview-error`;
+    return `${id}-help`;
   };
   const bytes = createMemo(() => new TextEncoder().encode(props.value).length);
 
@@ -94,7 +109,7 @@ export function TemplateEditor(props: {
         <p id={`${id}-help`} class="text-fg-subtle text-xs">
           {t.hint}
         </p>
-        <Show when={props.error}>
+        <Show when={note()}>
           {(error) => (
             <p
               id={`${id}-error`}
@@ -146,7 +161,11 @@ export function TemplateEditor(props: {
           }
         >
           {(why) => (
-            <p role="alert" class="flex items-start gap-1.5 px-3 py-3 text-sm">
+            <p
+              id={`${id}-preview-error`}
+              role="alert"
+              class="flex items-start gap-1.5 px-3 py-3 text-sm"
+            >
               <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-crit-text" />
               {t.problem(why())}
             </p>

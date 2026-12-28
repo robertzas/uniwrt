@@ -224,9 +224,15 @@ describe("custom templates", () => {
     expect(checkTemplate(STARTER, PLACEHOLDERS)).toBeUndefined();
     expect(checkTemplate("  ", PLACEHOLDERS)).toBe("The template is empty");
     expect(checkTemplate(`"${"x".repeat(9000)}"`, PLACEHOLDERS)).toMatch(/longer than 8,192/);
-    expect(checkTemplate('{"a": "{{title}"}', PLACEHOLDERS)).toBe("has a {{ without its }}");
-    expect(checkTemplate('{"a": "{{nope}}"}', PLACEHOLDERS)).toBe("has no placeholder {{nope}}");
-    expect(checkTemplate('{"a": {{title}}}', PLACEHOLDERS)).toMatch(/^does not make JSON/);
+    expect(checkTemplate('{"a": "{{title}"}', PLACEHOLDERS)).toBe(
+      "The template has a {{ without its }}",
+    );
+    expect(checkTemplate('{"a": "{{nope}}"}', PLACEHOLDERS)).toBe(
+      "The template has no placeholder {{nope}}",
+    );
+    expect(checkTemplate('{"a": {{title}}}', PLACEHOLDERS)).toMatch(
+      /^The template does not make JSON/,
+    );
     // JSON for an alert, but not for a test, whose alert id is null.
     expect(checkTemplate('{"a": "x{{alert_id}}"}', PLACEHOLDERS)).toBeUndefined();
     expect(checkTemplate('{"a": {{alert_id}}1}', PLACEHOLDERS)).toMatch(/^For a test/);

@@ -63,6 +63,8 @@ export function FloorEditor(props: {
   /** Each node's saves run in order; only the newest answer reaches the floor. */
   const queues = new Map<number, Promise<void>>();
   const seqs = new Map<number, number>();
+  /** The latest floor saved for a node while a newer queued save superseded its answer. */
+  const unapplied = new Map<number, Floor>();
 
   const image = () => props.floor.image;
   const names = createMemo(() => new Map(props.nodes.map((n) => [n.id, n])));
@@ -103,15 +105,27 @@ export function FloorEditor(props: {
       .then(async () => {
         try {
           const saved = await api.floors.place(floorId, node, target);
-          if (seqs.get(node) !== seq) return;
+          if (seqs.get(node) !== seq) {
+            // A newer save is queued: keep this answer in case that save fails.
+            unapplied.set(node, saved);
+            return;
+          }
+          unapplied.delete(node);
           props.onSaved(saved);
           const current = untrack(() => moving().get(node));
           if (!current || (current.x === target.x && current.y === target.y)) {
             setMoved(node, undefined);
           }
         } catch (err) {
-          if (seqs.get(node) === seq) {
-            showToast({ title: errorText(err) ?? t.dialog.failed, tone: "crit" });
+          if (seqs.get(node) !== seq) return;
+          showToast({ title: errorText(err) ?? t.dialog.failed, tone: "crit" });
+          // Back to the last floor the server kept, and the position it has there.
+          const kept = unapplied.get(node);
+          unapplied.delete(node);
+          if (kept) props.onSaved(kept);
+          const current = untrack(() => moving().get(node));
+          if (current && current.x === target.x && current.y === target.y) {
+            setMoved(node, undefined);
           }
         }
       });
