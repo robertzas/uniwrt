@@ -401,6 +401,30 @@ async fn an_oversized_or_incomplete_upload_is_refused_and_leaves_no_part() {
 }
 
 #[tokio::test]
+async fn an_interrupted_upload_leftover_is_swept_by_state_delete_and_a_new_upload() {
+    let h = harness(true).await;
+    let restore = h.dir.path().join("restore");
+    std::fs::create_dir_all(&restore).unwrap();
+    let part = restore.join("upload.age.part");
+    std::fs::write(&part, b"partial upload").unwrap();
+    let (status, state) = h.send(Method::GET, "/v1/controller/restore", None).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state, json!({ "state": "none" }));
+    assert!(!part.exists(), "reading the state swept the leftover part");
+
+    std::fs::write(&part, b"partial upload").unwrap();
+    let (status, _) = h.send(Method::DELETE, "/v1/controller/restore", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!part.exists(), "DELETE swept the leftover part");
+
+    std::fs::write(&part, b"partial upload").unwrap();
+    let (status, state) = h.upload(b"not a backup".to_vec()).await;
+    assert_eq!(status, StatusCode::CREATED, "{state}");
+    assert_eq!(state["size_bytes"], 12);
+    assert!(!part.exists());
+}
+
+#[tokio::test]
 async fn low_space_refuses_backups_uploads_and_unlock_with_problem_json() {
     let h = harness(true).await;
     let good = json!({ "passphrase": "a long enough passphrase" });

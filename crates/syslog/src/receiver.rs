@@ -292,34 +292,249 @@ impl Shared {
     }
 }
 
-/// Markers of dnsmasq's query-log lines, after the program name.
-const QUERY_MARKERS: [&[u8]; 12] = [
-    b"query[",
-    b"dnssec-query[",
-    b"dnssec-retry[",
-    b"forwarded ",
-    b"cached ",
-    b"cached-stale ",
-    b"config ",
-    b"DHCP ",
-    b"reply ",
-    b"validation ",
-    b"ipset ",
-    b"nftset ",
+/// The months of RFC 3164 timestamps, as bytes.
+const MONTHS: [&[u8]; 12] = [
+    b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov", b"Dec",
 ];
 
-/// A cheap pre-parse guess at whether a raw syslog message is one of dnsmasq's query-log
-/// lines. It is conservative only in that a false guess still goes through the real check
-/// after parsing; it never lets a sender consume the wrong budget forever: a guessed class
-/// spends its token before parsing, and a different real class spends its token too.
+/// A cheap pre-parse guess at whether a raw syslog message is one of dnsmasq's query-log lines.
+/// It reads the syslog prefix for the program tag (only `dnsmasq` logs a query log) and the
+/// message's leading format, mirroring `uniwrt_model::dns_queries::parse`'s line shapes. A false
+/// guess still goes through the real check after parsing; another class spends its own token
+/// afterwards, so a sender can never consume the wrong budget forever.
 fn looks_like_query(bytes: &[u8]) -> bool {
-    let Some(at) = bytes.windows(7).position(|window| window == b"dnsmasq") else {
+    let (program, message) = syslog_program_and_message(bytes);
+    program.is_some_and(|program| program == b"dnsmasq") && looks_like_query_line(message)
+}
+
+/// Splits the syslog framing enough to find the program tag and its message, mirroring the
+/// syslog parser (RFC 5424, else RFC 3164 as logd sends it) without allocating.
+fn syslog_program_and_message(bytes: &[u8]) -> (Option<&[u8]>, &[u8]) {
+    let rest = strip_priority(bytes);
+    if let Some(body) = rest.strip_prefix(b"1 ")
+        && let Some(parsed) = rfc5424_prefix(body)
+    {
+        return parsed;
+    }
+    // A malformed RFC 5424 header falls back to RFC 3164 in the parser too.
+    rfc3164_prefix(rest)
+}
+
+fn strip_priority(bytes: &[u8]) -> &[u8] {
+    if let Some(rest) = bytes.strip_prefix(b"<")
+        && let Some(end) = rest.iter().position(|&byte| byte == b'>')
+    {
+        let digits = &rest[..end];
+        if !digits.is_empty()
+            && digits.len() <= 3
+            && digits.iter().all(u8::is_ascii_digit)
+            && std::str::from_utf8(digits)
+                .ok()
+                .and_then(|digits| digits.parse::<u8>().ok())
+                .is_some_and(|priority| priority <= 191)
+        {
+            return &rest[end + 1..];
+        }
+    }
+    bytes
+}
+
+fn rfc5424_prefix(rest: &[u8]) -> Option<(Option<&[u8]>, &[u8])> {
+    let mut fields = rest;
+    let mut tokens: [&[u8]; 5] = [&[]; 5];
+    for slot in &mut tokens {
+        let (field, after) = split_once_space(fields)?;
+        *slot = field;
+        fields = after;
+    }
+    let app = tokens[2];
+    let rest = skip_structured_data_bytes(fields)?;
+    let message = rest.strip_prefix(b" ").unwrap_or(rest);
+    let message = message.strip_prefix(b"\xef\xbb\xbf").unwrap_or(message);
+    let program = (app != b"-" && !app.is_empty()).then_some(app);
+    Some((program, message))
+}
+
+fn skip_structured_data_bytes(text: &[u8]) -> Option<&[u8]> {
+    if let Some(rest) = text.strip_prefix(b"-") {
+        return Some(rest);
+    }
+    let original = text;
+    let mut rest = text;
+    while let Some(element) = rest.strip_prefix(b"[") {
+        let mut quoted = false;
+        let mut escaped = false;
+        let mut end = None;
+        for (at, &byte) in element.iter().enumerate() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match byte {
+                b'\\' if quoted => escaped = true,
+                b'"' => quoted = !quoted,
+                b']' if !quoted => {
+                    end = Some(at);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        rest = &element[end? + 1..];
+    }
+    (rest.len() < original.len()).then_some(rest)
+}
+
+fn rfc3164_prefix(mut rest: &[u8]) -> (Option<&[u8]>, &[u8]) {
+    if let Some(after) = bsd_stamp_bytes(rest) {
+        rest = after;
+    }
+    if let Some(after) = logd_stamp_bytes(rest) {
+        rest = after;
+    }
+    if let Some((word, after)) = split_once_space(rest)
+        && !word.is_empty()
+        && word.last() != Some(&b':')
+        && !word.contains(&b'[')
+        && word
+            .iter()
+            .all(|&byte| byte.is_ascii_alphanumeric() || b".-_:".contains(&byte))
+        && !after.is_empty()
+    {
+        rest = after;
+    }
+    split_tag_bytes(rest)
+}
+
+fn bsd_stamp_bytes(text: &[u8]) -> Option<&[u8]> {
+    let b = text.get(..16)?;
+    let digits = |range: std::ops::Range<usize>| b[range].iter().all(u8::is_ascii_digit);
+    let ok = MONTHS.iter().any(|month| *month == &b[..3])
+        && b[3] == b' '
+        && (b[4] == b' ' || b[4].is_ascii_digit())
+        && b[5].is_ascii_digit()
+        && b[6] == b' '
+        && digits(7..9)
+        && b[9] == b':'
+        && digits(10..12)
+        && b[12] == b':'
+        && digits(13..15)
+        && b[15] == b' ';
+    ok.then(|| &text[16..])
+}
+
+fn logd_stamp_bytes(text: &[u8]) -> Option<&[u8]> {
+    let rest = text.strip_prefix(b"[")?;
+    let end = rest.windows(2).position(|window| window == b"] ")?;
+    let stamp = &rest[..end];
+    let dot = stamp.iter().position(|&byte| byte == b'.')?;
+    let (secs, ms) = stamp.split_at(dot);
+    let ms = &ms[1..];
+    if secs.is_empty()
+        || ms.len() != 3
+        || !secs.iter().all(u8::is_ascii_digit)
+        || !ms.iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    Some(&rest[end + 2..])
+}
+
+fn split_tag_bytes(rest: &[u8]) -> (Option<&[u8]>, &[u8]) {
+    let end = rest
+        .iter()
+        .position(|&byte| byte == b':' || byte == b'[' || byte.is_ascii_whitespace())
+        .unwrap_or(rest.len());
+    let name = &rest[..end];
+    let mut after = &rest[end..];
+    if let Some(body) = after.strip_prefix(b"[") {
+        let Some(close) = body.iter().position(|&byte| byte == b']') else {
+            return (None, rest);
+        };
+        let pid = &body[..close];
+        if std::str::from_utf8(pid)
+            .ok()
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .is_none()
+        {
+            return (None, rest);
+        }
+        after = &body[close + 1..];
+    }
+    let Some(text) = after.strip_prefix(b":") else {
+        return (None, rest);
+    };
+    if name.is_empty() || (!text.is_empty() && text[0] != b' ') {
+        return (None, rest);
+    }
+    let mut text = text;
+    while text.first().is_some_and(u8::is_ascii_whitespace) {
+        text = &text[1..];
+    }
+    (Some(name), text)
+}
+
+fn split_once_space(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let at = bytes.iter().position(|&byte| byte == b' ')?;
+    Some((&bytes[..at], &bytes[at + 1..]))
+}
+
+/// Whether a dnsmasq message's leading words are a query-log line, as the model's parser reads
+/// them: the extra form's `<serial> <address>/<port> ` prefix, or a query/answer/other line's
+/// leading shape (`query[...]`, `forwarded … to`, `cached … is`, `config … is`, `DHCP … is`, a
+/// path answer `/etc/hosts … is …`, or reply/validation/set/DNSSEC lines).
+fn looks_like_query_line(message: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(message) else {
         return false;
     };
-    let rest = &bytes[at + 7..];
-    QUERY_MARKERS
-        .iter()
-        .any(|marker| rest.windows(marker.len()).any(|window| window == *marker))
+    let (serial, message) = match extra_prefix(text) {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let mut words = message.split(' ');
+    let Some(first) = words.next() else {
+        return false;
+    };
+    if first
+        .strip_prefix("query[")
+        .and_then(|qtype| qtype.strip_suffix(']'))
+        .is_some()
+    {
+        let (Some(_name), Some(from), Some(ip)) = (words.next(), words.next(), words.next()) else {
+            return false;
+        };
+        if from != "from" {
+            return serial;
+        }
+        return serial || ip.parse::<std::net::IpAddr>().is_ok();
+    }
+    let name = words.next();
+    let verb = words.next();
+    let _value = words.next();
+    let answer = match first {
+        "forwarded" => verb == Some("to"),
+        "cached" | "cached-stale" | "config" | "DHCP" => verb == Some("is"),
+        path if path.starts_with('/') => verb == Some("is"),
+        _ => false,
+    };
+    if answer && name.is_some() {
+        return true;
+    }
+    serial
+        || matches!(first, "reply" | "validation" | "ipset" | "nftset")
+        || first.starts_with("dnssec-query[")
+        || first.starts_with("dnssec-retry[")
+}
+
+/// The query log's extra form: `<serial> <address>/<port> ` rest.
+fn extra_prefix(text: &str) -> Option<&str> {
+    let (serial, rest) = text.split_once(' ')?;
+    let (client, rest) = rest.split_once(' ')?;
+    let (address, port) = client.rsplit_once('/')?;
+    serial.parse::<u64>().ok()?;
+    port.parse::<u16>().ok()?;
+    address.parse::<std::net::IpAddr>().ok()?;
+    Some(rest)
 }
 
 async fn udp(socket: UdpSocket, shared: Arc<Shared>, mut stopped: watch::Receiver<bool>) {
@@ -973,6 +1188,102 @@ mod tests {
             ]
         );
         assert_eq!(receiver.parse_calls(), 2);
+        receiver.stop().await;
+    }
+
+    #[test]
+    fn pre_parse_classifies_query_log_lines_by_program_and_format() {
+        let query = |line: &str| super::looks_like_query(line.as_bytes());
+        for line in [
+            "<30>dnsmasq[9]: 1 10.0.0.2/1 query[A] a.example from 10.0.0.2",
+            "<30>dnsmasq[9]: 7 127.0.0.1/1 /etc/hosts localhost is 127.0.0.1",
+            "<30>dnsmasq[9]: /etc/hosts localhost is 127.0.0.1",
+            "<30>dnsmasq[9]: query[AAAA] example.com from 192.168.1.20",
+            "<30>dnsmasq[9]: forwarded example.com to 1.1.1.1",
+            "<30>dnsmasq[9]: cached example.com is 1.2.3.4",
+            "<30>dnsmasq[9]: config ads.test is NXDOMAIN",
+            "<30>dnsmasq[9]: DHCP laptop.lan is 192.168.1.30",
+            "<30>dnsmasq[9]: reply example.com is 1.2.3.4",
+            "<30>Oct 29 03:40:30 host dnsmasq[9]: 1 10.0.0.2/1 query[A] a.example from 10.0.0.2",
+            "<30>Nov  1 09:05:01 [1793533501.123] ap-hall dnsmasq[9]: query[A] a.example from 10.0.0.2",
+            "<30>1 2026-11-01T09:05:01Z host dnsmasq 4321 ID - query[A] a.example from 10.0.0.2",
+            "<30>Oct 29 03:40:30 host dnsmasq[9]: /etc/hosts localhost is 127.0.0.1",
+        ] {
+            assert!(query(line), "{line}");
+        }
+        for line in [
+            "<30>dnsmasq[9]: started, version 2.93 cachesize 150",
+            "<30>dnsmasq[9]: reading /etc/hosts - 8 names",
+            "<30>dnsmasq[9]: DHCPACK(br-lan) 192.168.1.20 02:00:00:00:10:01 laptop",
+            "<30>dnsmasq[9]: note dnsmasq query[A] a.example from 10.0.0.2",
+            "<30>dnsmasq[9]: hello /etc/hosts localhost is 127.0.0.1",
+            "<13>netifd: something dnsmasq query[A] a.example from 10.0.0.2",
+            "<13>odhcpd[9]: 1 10.0.0.2/1 query[A] a.example from 10.0.0.2",
+            "<30>1 2026-11-01T09:05:01Z host other 4321 ID - query[A] a.example from 10.0.0.2",
+            "<30>dnsmasq-dhcp[9]: DHCPACK(br-lan) 192.168.1.20 laptop",
+            // The extra prefix with a query line missing its words is not a query-log line in
+            // the parser either.
+            "<30>dnsmasq[9]: 1 10.0.0.2/1 query[A]",
+        ] {
+            assert!(!query(line), "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn path_answer_queries_spend_the_query_budget_and_other_programs_the_normal_budget() {
+        let config = ReceiverConfig {
+            rate: 10,
+            burst: 10,
+            query_rate: 1,
+            query_burst: 1,
+            queue: 32,
+            ..config()
+        };
+        let (receiver, mut rx) = Receiver::bind(
+            &config,
+            Arc::new(ManualClock::new(Timestamp::from_unix_ms(0))),
+        )
+        .await
+        .unwrap();
+        let mut stream = TcpStream::connect(receiver.tcp_addr().unwrap())
+            .await
+            .unwrap();
+        let mut flood = String::new();
+        for serial in 1..=10 {
+            writeln!(
+                flood,
+                "<30>dnsmasq[9]: {serial} 127.0.0.1/1 /etc/hosts h{serial} is 127.0.0.1"
+            )
+            .unwrap();
+        }
+        flood.push_str("<13>logger: a message mentioning dnsmasq query[A] is not a query\n");
+        stream.write_all(flood.as_bytes()).await.unwrap();
+        let mut messages = Vec::new();
+        for _ in 0..2 {
+            let Received::Message { message, .. } = next(&mut rx).await else {
+                panic!("a message");
+            };
+            messages.push(message.entry.message);
+        }
+        assert_eq!(
+            messages,
+            [
+                "1 127.0.0.1/1 /etc/hosts h1 is 127.0.0.1".to_owned(),
+                "a message mentioning dnsmasq query[A] is not a query".to_owned()
+            ]
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while receiver.dropped() < 9 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            receiver.parse_calls(),
+            2,
+            "both rejected path queries and the false query guess were not parsed"
+        );
         receiver.stop().await;
     }
 

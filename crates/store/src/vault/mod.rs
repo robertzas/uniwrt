@@ -3,11 +3,14 @@
 //!
 //! Opening the vault checks the key against every sealed row, so a wrong key fails at startup
 //! rather than at the first secret read, and reseals the rows that the M1.2 stub stored
-//! unencrypted (`alg = 'plain'`, D-032).
+//! unencrypted (`alg = 'plain'`, D-032). It also seals raw options in stored site revisions
+//! whose names became secrets, updating the revision documents and diffs in the same
+//! transaction.
 
 mod backup;
 mod config;
 mod key;
+mod raw_secrets;
 mod rekey;
 mod roaming;
 mod seal;
@@ -48,14 +51,15 @@ impl Vault {
     /// does not open with it, and seals the rows stored unencrypted before M1.6.
     pub async fn open(store: &Store, key: &MasterKey) -> Result<Self> {
         let sealer = Arc::new(Sealer::new(key));
-        let (resealed, config_resealed) = store
+        let now = store.now().as_unix_ms();
+        let (resealed, config_resealed, raw_resealed) = store
             .write({
                 let sealer = Arc::clone(&sealer);
                 move |conn| {
                     let previous: bool =
                         conn.pragma_query_value(None, "secure_delete", |row| row.get(0))?;
                     conn.pragma_update(None, "secure_delete", true)?;
-                    let result = open_and_reseal(conn, &sealer);
+                    let result = open_and_reseal(conn, &sealer, now);
                     let _ = conn.pragma_update(None, "secure_delete", previous);
                     result
                 }
@@ -68,6 +72,12 @@ impl Vault {
             info!(
                 config_resealed,
                 "sealed the configuration snapshots stored unencrypted before"
+            );
+        }
+        if raw_resealed > 0 {
+            info!(
+                raw_resealed,
+                "sealed raw options whose names became secrets"
             );
         }
         // Rebuilds the file and truncates the WAL so legacy plaintext no longer lingers in free
@@ -89,7 +99,11 @@ impl Vault {
 
 /// Verifies every sealed row under `sealer` and seals legacy plaintext rows, returning how many
 /// legacy rows were resealed and whether every sealed row opened.
-fn open_and_reseal(conn: &rusqlite::Connection, sealer: &Sealer) -> Result<(usize, usize)> {
+fn open_and_reseal(
+    conn: &rusqlite::Connection,
+    sealer: &Sealer,
+    now: i64,
+) -> Result<(usize, usize, usize)> {
     let (resealed, unreadable, total) = reseal_vault(conn, sealer)?;
     let (config_resealed, unreadable_config, total_config) = reseal_config(conn, sealer)?;
     let (unreadable_backups, total_backups) = verify_backups(conn, sealer)?;
@@ -101,7 +115,8 @@ fn open_and_reseal(conn: &rusqlite::Connection, sealer: &Sealer) -> Result<(usiz
             total: total + total_config + total_backups,
         });
     }
-    if resealed > 0 || config_resealed > 0 {
+    let raw_resealed = raw_secrets::reseal_revision_raw_secrets(conn, sealer, now)?;
+    if resealed > 0 || config_resealed > 0 || raw_resealed > 0 {
         let schema: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         conn.prepare_cached(
             "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, 0)
@@ -109,7 +124,7 @@ fn open_and_reseal(conn: &rusqlite::Connection, sealer: &Sealer) -> Result<(usiz
         )?
         .execute(params![PLAINTEXT_CLEANUP, schema.to_string()])?;
     }
-    Ok((resealed, config_resealed))
+    Ok((resealed, config_resealed, raw_resealed))
 }
 
 /// Finishes the cleanup a reseal may have left pending (or that an older uniwrt skipped):
@@ -291,25 +306,25 @@ fn reseal_config(conn: &rusqlite::Connection, sealer: &Sealer) -> Result<(usize,
 }
 
 /// Verifies the sealed node backups against their `backup/<sha256>` associated data; returns how
-/// many did not open under `sealer` and the total.
+/// many did not open under `sealer` and the total. Rows are streamed one at a time: node backups
+/// are the large blobs in the database (up to tens of MiB each), so collecting them first would
+/// make opening the vault hold every backup in memory at once.
 fn verify_backups(conn: &rusqlite::Connection, sealer: &Sealer) -> Result<(usize, usize)> {
-    let rows = conn
-        .prepare("SELECT sha256, alg, value FROM node_backups")?
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Vec<u8>>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let total = rows.len();
-    let mut unreadable = 0;
-    for (sha256, alg, value) in rows {
+    let mut statement = conn.prepare("SELECT sha256, alg, value FROM node_backups")?;
+    let mut rows = statement.query([])?;
+    let (mut unreadable, mut total) = (0, 0);
+    while let Some(row) = rows.next()? {
+        let sha256: String = row.get(0)?;
+        let alg: String = row.get(1)?;
+        total += 1;
         let name = backup::seal_name(&sha256);
         match alg.as_str() {
-            ALG if sealer.open(&name, &value).is_none() => unreadable += 1,
-            ALG => {}
+            ALG => {
+                let value = row.get_ref(2)?.as_blob().map_err(rusqlite::Error::from)?;
+                if sealer.open(&name, value).is_none() {
+                    unreadable += 1;
+                }
+            }
             _ => return Err(Error::UnknownSeal { name, alg }),
         }
     }

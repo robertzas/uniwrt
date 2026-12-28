@@ -252,20 +252,47 @@ async fn a_restore_is_staged_from_an_upload_once_its_passphrase_opens_it() {
 }
 
 #[tokio::test]
-async fn staging_sweeps_ready_part_and_migration_snapshots_on_state() {
+async fn staging_sweeps_upload_part_ready_part_and_migration_snapshots_on_state() {
     let data = tempfile::tempdir().unwrap();
     let root = data.path().join("restore");
     std::fs::create_dir_all(root.join("ready/migration-snapshots")).unwrap();
     std::fs::create_dir_all(root.join("ready.part")).unwrap();
+    std::fs::write(root.join("upload.age.part"), "partial upload").unwrap();
     std::fs::write(root.join("ready/migration-snapshots/old.db"), "secret").unwrap();
     std::fs::write(root.join("ready.part/partial.db"), "secret").unwrap();
     std::fs::write(root.join("apply.json.tmp"), "{}").unwrap();
     let staging = Staging::new(data.path());
     let _ = staging.state().await;
+    assert!(!root.join("upload.age.part").exists());
     assert!(!root.join("ready.part").exists());
     assert!(!root.join("ready/migration-snapshots").exists());
     assert!(!root.join("apply.json.tmp").exists());
     assert!(root.join("ready").is_dir());
+}
+
+#[tokio::test]
+async fn sweeping_leaves_an_active_upload_part_alone_and_discard_removes_it() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().join("restore");
+    std::fs::create_dir_all(&root).unwrap();
+    let staging = Staging::new(data.path());
+    std::fs::write(staging.upload_part_path(), "partial upload").unwrap();
+    let uploading = staging.uploading();
+    let _ = staging.state().await;
+    assert!(
+        staging.upload_part_path().is_file(),
+        "an active upload is untouched"
+    );
+    drop(uploading);
+    let _ = staging.state().await;
+    assert!(
+        !staging.upload_part_path().exists(),
+        "an interrupted upload is swept"
+    );
+
+    std::fs::write(staging.upload_part_path(), "partial upload").unwrap();
+    staging.discard().await;
+    assert!(!staging.upload_part_path().exists());
 }
 
 #[tokio::test]

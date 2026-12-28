@@ -453,3 +453,44 @@ async fn a_failed_set_password_does_not_leave_a_pending_secret() {
         "the pending secret is removed when passwd fails"
     );
 }
+
+#[tokio::test]
+async fn an_ambiguous_set_password_keeps_the_pending_secret() {
+    for no_exit_status in [false, true] {
+        let setup = setup(true).await;
+        setup.node.password.lock().unwrap().clear();
+        *setup.node.script.lock().unwrap() = Some(Box::new(move |argv| {
+            (argv == ["passwd", "root"]).then(|| {
+                if no_exit_status {
+                    Ok(ExecOutput {
+                        status: ExitStatus::Unknown,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                    })
+                } else {
+                    Err(uniwrt_node::Error::Disconnected {
+                        what: "passwd".to_owned(),
+                    })
+                }
+            })
+        }));
+        let (job, _) = setup.adopt(setup.request(Some(""))).await;
+        assert_eq!(job.state, JobState::Failed);
+        let set = job
+            .steps
+            .iter()
+            .find(|step| step.name == StepName::SetPassword)
+            .unwrap();
+        assert_eq!(set.state, StepState::Failed, "{set:?}");
+        let mac = "1e:09:3b:df:16:4c";
+        let kept = setup
+            .vault
+            .secret(&format!("adopt/{mac}/root_password"))
+            .await
+            .unwrap();
+        assert!(
+            kept.is_some(),
+            "the pending secret is kept when the command's outcome is unknown"
+        );
+    }
+}

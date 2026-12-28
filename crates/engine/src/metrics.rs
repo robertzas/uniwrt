@@ -173,6 +173,12 @@ impl MetricsRecorder {
         self.degraded.load(Ordering::Relaxed)
     }
 
+    /// A probe that follows whether the recorder degraded, for readiness reporting.
+    pub fn degraded_probe(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        let degraded = Arc::clone(&self.degraded);
+        move || degraded.load(Ordering::Relaxed)
+    }
+
     /// Writes every open window, and stops.
     pub async fn stop(self) {
         self.stopping.store(true, Ordering::Relaxed);

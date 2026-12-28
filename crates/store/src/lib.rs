@@ -30,8 +30,9 @@
 //!   [`VaultRepo`] (secrets by name) is implemented by [`Vault`], which [`Vault::open`] makes
 //!   from the store and the [`MasterKey`]; it also seals configuration backups
 //!   ([`Vault::seal_backup`], [`SealedBackup`], which [`BackupRepo::keep_backup`] keeps: the
-//!   newest 10 per node and the adoption's, one of the same files only marked seen, D-126) and
-//!   opens them, and seals configuration secrets
+//!   newest 10 per node, with only the newest adoption backup pinned and older adoption backups
+//!   counting against the same per-node count and byte budgets, one of the same files only
+//!   marked seen, D-126) and opens them, and seals configuration secrets
 //!   under new names ([`Vault::seal_config_secret`], [`SealedSecret`]). Errors are [`Error`].
 //! - **Vault:** each secret is sealed with XChaCha20-Poly1305 under an HKDF-SHA256 subkey of the
 //!   master key, with a random 192-bit nonce and the secret's name as associated data. Opening
@@ -54,7 +55,7 @@
 //!   `PRAGMA user_version`; a database from a newer uniwrt is refused ([`Error::TooNew`], naming
 //!   the snapshot location). Opening checks `PRAGMA quick_check` and, before applying pending
 //!   migrations to an existing database, takes a private `VACUUM INTO` snapshot in
-//!   `migration-snapshots/` beside it (the newest 3 kept). Never edit a released migration: add
+//!   `migration-snapshots/` beside it (the newest 1 kept). Never edit a released migration: add
 //!   one.
 //! - **Invariants:** SQL stays inside this crate. The database file is created with mode 0600
 //!   (SQLite gives the WAL the same mode). Foreign keys are enforced. `synchronous=NORMAL`: a

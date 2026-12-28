@@ -586,6 +586,287 @@ async fn opening_checks_node_backups_under_the_master_key() {
     );
 }
 
+#[tokio::test]
+async fn opening_verifies_many_large_node_backups_without_collecting_them() {
+    use uniwrt_model::{
+        inventory::BackupReason,
+        node::{NewNode, NodeRole},
+    };
+
+    let (_dir, store, _) = testing::open().await;
+    let key = MasterKey::generate().unwrap();
+    let vault = Vault::open(&store, &key).await.unwrap();
+    let node = store
+        .create_node(NewNode {
+            name: "ap3".to_owned(),
+            mac: uniwrt_core::MacAddr::new([2, 0, 0, 0, 0, 3]),
+            board_name: "x".to_owned(),
+            host: "10.0.0.3".to_owned(),
+            port: 22,
+            role: NodeRole::Ap,
+        })
+        .await
+        .unwrap();
+    let mut last = None;
+    for index in 0u8..8 {
+        let mut payload = vec![index; 256 << 10];
+        *payload.first_mut().unwrap() = index;
+        let backup = vault
+            .seal_backup(BackupReason::Manual, testing::START, &payload, None)
+            .unwrap();
+        let sha256 = backup.sha256().to_owned();
+        let crate::Kept::New(_) = store.keep_backup(node.id, backup).await.unwrap() else {
+            panic!("a new backup");
+        };
+        last = Some((sha256, payload));
+    }
+    let (sha256, payload) = last.unwrap();
+    // Corrupt only the last row: every earlier large blob must still be streamed and verified,
+    // and the counts must include every row.
+    let other = MasterKey::generate().unwrap();
+    let name = format!("backup/{sha256}");
+    let resealed = super::Sealer::new(&other).seal(&name, &payload).unwrap();
+    store
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE node_backups SET value = ?1 WHERE sha256 = ?2",
+                params![resealed, sha256],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let err = Vault::open(&store, &key).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::WrongMasterKey {
+                unreadable: 1,
+                total: 8
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(matches!(
+        Vault::open(&store, &other).await,
+        Err(Error::WrongMasterKey {
+            unreadable: 7,
+            total: 8
+        })
+    ));
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn opening_seals_raw_options_that_became_secrets_in_revisions_and_diffs() {
+    use std::collections::BTreeSet;
+
+    use uniwrt_core::MacAddr;
+    use uniwrt_model::{
+        node::{NewNode, NodeRole},
+        site::{
+            SiteConfig,
+            node::{NodeConfig, RawSection, RawValue},
+            revision::{NewRevision, RevisionKind},
+            validate::{has_errors, validate},
+        },
+    };
+
+    let (dir, store, _clock) = testing::open().await;
+    let key = MasterKey::generate().unwrap();
+    let _vault = Vault::open(&store, &key).await.unwrap();
+    let node = store
+        .create_node(NewNode {
+            name: "ap".to_owned(),
+            mac: MacAddr::new([2, 0, 0, 0, 0, 9]),
+            board_name: "x".to_owned(),
+            host: "10.0.0.9".to_owned(),
+            port: 22,
+            role: NodeRole::Ap,
+        })
+        .await
+        .unwrap();
+    let mut raw = RawSection::new("snmpd", "snmpd", Some("main".to_owned()));
+    raw.options.insert(
+        "community".to_owned(),
+        RawValue::Option("old-community".to_owned()),
+    );
+    raw.options.insert(
+        "pre_shared_key".to_owned(),
+        RawValue::Option("old-shared".to_owned()),
+    );
+    raw.options
+        .insert("ssid".to_owned(), RawValue::Option("home".to_owned()));
+    let mut entry = NodeConfig::new(node.id);
+    entry.raw.push(raw);
+    let mut config = SiteConfig::defaults(None);
+    config.nodes.push(entry);
+    let first = store
+        .commit_revision(
+            NewRevision {
+                base: None,
+                kind: RevisionKind::Defaults,
+                restored_from: None,
+                author_id: None,
+                author: None,
+                message: "old".to_owned(),
+                config: config.clone(),
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    let mut changed = config.clone();
+    changed.nodes[0].raw[0].options.insert(
+        "community".to_owned(),
+        RawValue::Option("new-community".to_owned()),
+    );
+    changed.nodes[0].raw[0].options.remove("pre_shared_key");
+    let second = store
+        .commit_revision(
+            NewRevision {
+                base: Some(first.id),
+                kind: RevisionKind::Edit,
+                restored_from: None,
+                author_id: None,
+                author: None,
+                message: "edit".to_owned(),
+                config: changed,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    store.close().await;
+
+    // Opening the vault migrates the existing plaintext raw secrets atomically.
+    let reopened = Store::open(
+        dir.path().join("test.db"),
+        std::sync::Arc::new(uniwrt_core::SystemClock),
+    )
+    .await
+    .unwrap();
+    let vault = Vault::open(&reopened, &key).await.unwrap();
+    let first_after = reopened.revision(first.id).await.unwrap().unwrap();
+    let second_after = reopened.revision(second.id).await.unwrap().unwrap();
+    let RawValue::Secret {
+        secret: old_community,
+    } = &first_after.config.nodes[0].raw[0].options["community"]
+    else {
+        panic!("community was not migrated");
+    };
+    assert_eq!(
+        vault.secret(old_community.name()).await.unwrap().as_deref(),
+        Some(&b"old-community".to_vec())
+    );
+    let RawValue::Secret { secret: old_shared } =
+        &first_after.config.nodes[0].raw[0].options["pre_shared_key"]
+    else {
+        panic!("pre_shared_key was not migrated");
+    };
+    assert_eq!(
+        vault.secret(old_shared.name()).await.unwrap().as_deref(),
+        Some(&b"old-shared".to_vec())
+    );
+    let RawValue::Secret {
+        secret: new_community,
+    } = &second_after.config.nodes[0].raw[0].options["community"]
+    else {
+        panic!("the second revision's community was not migrated");
+    };
+    assert_eq!(
+        vault.secret(new_community.name()).await.unwrap().as_deref(),
+        Some(&b"new-community".to_vec())
+    );
+    assert_ne!(old_community, new_community);
+    assert!(matches!(
+        second_after.config.nodes[0].raw[0].options["ssid"],
+        RawValue::Option(_)
+    ));
+    // The migrated documents validate, so saves and restores no longer fail with 422.
+    let adopted = BTreeSet::from([node.id]);
+    assert!(!has_errors(&validate(&second_after.config, &adopted)));
+    let head = reopened.head_revision().await.unwrap().unwrap();
+    assert_eq!(head.meta.id, second.id);
+    reopened
+        .commit_revision(
+            NewRevision {
+                base: Some(second.id),
+                kind: RevisionKind::Edit,
+                restored_from: None,
+                author_id: None,
+                author: None,
+                message: "after migration".to_owned(),
+                config: second_after.config.clone(),
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    let latest = reopened.head_revision().await.unwrap().unwrap();
+    reopened
+        .commit_revision(
+            NewRevision {
+                base: Some(latest.meta.id),
+                kind: RevisionKind::Restore,
+                restored_from: Some(first.id),
+                author_id: None,
+                author: None,
+                message: "restore old".to_owned(),
+                config: first_after.config.clone(),
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    // No plaintext remains in any revision document or stored diff.
+    reopened
+        .read(|conn| {
+            let mut statement = conn.prepare("SELECT config, diff FROM revisions")?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (config, diff) = row?;
+                for secret in ["old-community", "new-community", "old-shared"] {
+                    assert!(!config.contains(secret), "config kept {secret}");
+                    assert!(!diff.contains(secret), "diff kept {secret}");
+                }
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // Reopening again is a no-op: existing secret references stay as they are.
+    reopened.close().await;
+    let reopened = Store::open(
+        dir.path().join("test.db"),
+        std::sync::Arc::new(uniwrt_core::SystemClock),
+    )
+    .await
+    .unwrap();
+    let _vault = Vault::open(&reopened, &key).await.unwrap();
+    assert_eq!(
+        reopened.revision(first.id).await.unwrap().unwrap().config,
+        first_after.config
+    );
+    reopened.close().await;
+    // The database and WAL no longer hold the old plaintext.
+    for name in ["test.db", "test.db-wal"] {
+        let path = dir.path().join(name);
+        if let Ok(bytes) = std::fs::read(&path) {
+            for secret in ["old-community", "new-community", "old-shared"] {
+                assert!(
+                    !bytes
+                        .windows(secret.len())
+                        .any(|window| window == secret.as_bytes()),
+                    "{name} still contains {secret}"
+                );
+            }
+        }
+    }
+}
+
 async fn setting(store: &Store, key: &'static str) -> Option<String> {
     store
         .read(move |conn| {

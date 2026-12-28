@@ -35,7 +35,7 @@ use uniwrt_sim::{SimConfig, SimFleet};
 use uniwrt_store::{FactsRepo, HostKeyRepo, NodeRepo, Store, Vault};
 use uniwrt_syslog::{Receiver, ReceiverConfig};
 
-use crate::{demo::DemoDial, fleet_link::FleetLink, retention::RetentionConfig};
+use crate::{demo::DemoDial, fleet_link::FleetLink, retention::RetentionConfig, supervisor};
 
 /// How often each node's facts are saved: recent enough for a restart to show them, rarely
 /// enough to spare the disk (D-037).
@@ -241,6 +241,11 @@ impl Fleet {
             asu: None,
             retention,
         })
+    }
+
+    /// A probe following whether metrics collection has degraded.
+    pub(crate) fn metrics_degraded_probe(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        self.metrics.degraded_probe()
     }
 
     /// Demo mode's first revision: the import of the simulated nodes it adopted (`None` outside
@@ -587,6 +592,47 @@ impl Fleet {
     }
 }
 
+/// Watches whether the metrics recorder has degraded, failing readiness (`/api/v1/health`)
+/// when one of its tasks panicked or stopped so metrics collection is no longer running.
+pub(crate) fn watch_metrics<F>(
+    health: &uniwrt_api::HealthState,
+    degraded: F,
+) -> supervisor::Supervised
+where
+    F: Fn() -> bool + Send + Sync + 'static,
+{
+    let task_health = health.clone();
+    let degraded = Arc::new(degraded);
+    supervisor::spawn_observed("metrics", health, false, move |mut stopped| {
+        let health = task_health.clone();
+        let degraded = Arc::clone(&degraded);
+        async move {
+            let mut check = tokio::time::interval(Duration::from_secs(1));
+            check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut pulse = supervisor::pulse();
+            loop {
+                if degraded() {
+                    return;
+                }
+                tokio::select! {
+                    _ = check.tick() => {
+                        if degraded() {
+                            return;
+                        }
+                    }
+                    _ = pulse.tick() => {
+                        if degraded() {
+                            return;
+                        }
+                        health.beat("metrics");
+                    }
+                    () = supervisor::wait_stopped(&mut stopped) => return,
+                }
+            }
+        }
+    })
+}
+
 /// The syslog receiver on UDP and TCP at `addr`, when given.
 async fn receive_syslog(
     addr: Option<std::net::SocketAddr>,
@@ -794,5 +840,74 @@ mod tests {
             .await
             .unwrap();
         store.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_degraded_metrics_recorder_fails_readiness_and_a_clean_stop_does_not() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        use uniwrt_api::HealthState;
+
+        let health = HealthState::default();
+        let degraded = Arc::new(AtomicBool::new(false));
+        let task = crate::fleet::watch_metrics(&health, {
+            let degraded = Arc::clone(&degraded);
+            move || degraded.load(Ordering::Relaxed)
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if health
+                    .snapshot()
+                    .checks
+                    .iter()
+                    .any(|check| check.name == "metrics" && check.ok)
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the metrics task reports healthy at start");
+        assert!(health.snapshot().ready);
+
+        degraded.store(true, Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while health.snapshot().ready {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a degraded recorder fails readiness");
+        let snapshot = health.snapshot();
+        assert!(snapshot.checks.contains(&uniwrt_api::HealthCheck {
+            name: "metrics",
+            ok: false,
+        }));
+        task.stop().await;
+
+        // A clean stop does not leave readiness failed.
+        let health = HealthState::default();
+        let task = crate::fleet::watch_metrics(&health, || false);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if health
+                    .snapshot()
+                    .checks
+                    .iter()
+                    .any(|check| check.name == "metrics")
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the metrics task registers");
+        task.stop().await;
+        assert!(health.snapshot().ready);
     }
 }

@@ -41,7 +41,7 @@ use uniwrt_store::{
 use zeroize::Zeroizing;
 
 mod upload;
-use upload::{UploadError, receive_upload};
+use upload::{PartGuard, UploadError, receive_upload};
 
 use crate::{
     Api, ApiError, ApiResult, Client, CurrentUser, auth::setup::SetupState, extract::ApiPath,
@@ -367,7 +367,9 @@ pub(crate) async fn upload(
     };
     staging.discard().await;
     let path = upload_path;
-    let part = path.with_extension("age.part");
+    let part = staging.upload_part_path();
+    let _uploading = staging.uploading();
+    let mut part_guard = PartGuard::new(&part);
     let written = match receive_upload(body, &part, max, declared).await {
         Ok(written) => written,
         Err(err) => {
@@ -400,6 +402,7 @@ pub(crate) async fn upload(
             path.display()
         )));
     }
+    part_guard.disarm();
     let state = staging.state().await;
     audit(
         &api,
@@ -539,8 +542,9 @@ pub(crate) async fn discard(
     let backups = api.controller_backups()?;
     let user = restorer(&api, &headers).await?;
     let _one = backups.restoring.try_lock().map_err(|_| busy())?;
-    if backups.config.staging.state().await != RestoreState::None {
-        backups.config.staging.discard().await;
+    let staged = backups.config.staging.state().await != RestoreState::None;
+    backups.config.staging.discard().await;
+    if staged {
         audit(
             &api,
             user.as_ref(),

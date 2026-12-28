@@ -15,12 +15,13 @@ use std::{
 use tokio::sync::watch;
 use tracing::{info, warn};
 use uniwrt_api::HealthState;
-use uniwrt_core::{Clock, NodeId, Timestamp};
+use uniwrt_core::{Clock, JobId, NodeId, Timestamp};
 use uniwrt_engine::Engine;
 use uniwrt_jobs::Jobs;
 use uniwrt_model::{
     events::{EventKind, NewEvent},
     inventory::BackupReason,
+    job::{JobNodeState, JobState},
     status::NodeState,
 };
 use uniwrt_store::{BackupRepo as _, NodeRepo as _, Store};
@@ -53,9 +54,19 @@ struct Ctx {
 /// How one attempt to start the night's backup job ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Started {
-    Ok,
+    Ok(JobId),
     Busy,
     Failed,
+}
+
+/// How a started backup job is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JobResult {
+    Running,
+    /// The job ended; these nodes did not get their backup.
+    Done {
+        failed: BTreeSet<NodeId>,
+    },
 }
 
 /// What the scheduler reads and does, so tests can script it.
@@ -66,6 +77,7 @@ trait Backends: Sync {
     async fn seen(&self) -> Result<BTreeMap<NodeId, Timestamp>, String>;
     fn online(&self, node: NodeId) -> bool;
     async fn back_up(&self, due: Vec<NodeId>) -> Started;
+    async fn job(&self, id: JobId) -> Result<Option<JobResult>, String>;
     fn note(&self, kind: EventKind);
 }
 
@@ -75,6 +87,8 @@ struct State {
     night: Option<i64>,
     /// Nodes a backup job has taken this night.
     started: BTreeSet<NodeId>,
+    /// Backup jobs started this night whose outcomes have not been observed yet, by night.
+    running: BTreeMap<JobId, i64>,
     /// Due work still outstanding in the open window, emitted as an event only once it closes.
     pending: Option<Pending>,
 }
@@ -162,7 +176,7 @@ impl Backends for Ctx {
         match self.jobs.back_up(&due, BackupReason::Scheduled, None).await {
             Ok(job) => {
                 info!(job = %job.id, nodes = due.len(), "scheduled backups: started");
-                Started::Ok
+                Started::Ok(job.id)
             }
             Err(uniwrt_jobs::Error::Busy { target }) => {
                 info!(%target, "scheduled backups: waiting for the running job");
@@ -173,6 +187,21 @@ impl Backends for Ctx {
                 Started::Failed
             }
         }
+    }
+
+    async fn job(&self, id: JobId) -> Result<Option<JobResult>, String> {
+        let job = self.jobs.job(id).await.map_err(|err| err.to_string())?;
+        Ok(job.map(|job| match job.state {
+            JobState::Running => JobResult::Running,
+            JobState::Succeeded | JobState::Failed => JobResult::Done {
+                failed: job
+                    .nodes
+                    .iter()
+                    .filter(|node| node.state != JobNodeState::BackedUp)
+                    .map(|node| node.node)
+                    .collect(),
+            },
+        }))
     }
 
     fn note(&self, kind: EventKind) {
@@ -187,6 +216,10 @@ async fn look(state: &mut State, backend: &impl Backends) {
     let now = backend.now();
     let zone = backend.zone().await;
     let window = daily_window_in(zone, now, AT_MIN, WINDOW_MIN);
+    // Observe started jobs' outcomes before deciding whether a night's due work was missed: a
+    // backup job that started and later failed must be retried in the window, or count as missed
+    // when the window closes.
+    let job_failed = follow_jobs(state, backend, window).await;
     if state
         .pending
         .as_ref()
@@ -229,11 +262,13 @@ async fn look(state: &mut State, backend: &impl Backends) {
         .copied()
         .filter(|node| !offline.contains(node))
         .collect();
-    let mut failed = false;
+    let mut failed = job_failed;
     if !online.is_empty() {
         match backend.back_up(online.clone()).await {
-            Started::Ok => {
+            Started::Ok(job) => {
                 state.started.extend(online);
+                state.running.insert(job, night);
+                failed = false;
             }
             Started::Busy | Started::Failed => failed = true,
         }
@@ -247,6 +282,52 @@ async fn look(state: &mut State, backend: &impl Backends) {
             failed,
         });
     }
+}
+
+/// Observes started backup jobs and updates the night's state for the ones that ended: failed
+/// nodes leave `started` so they can be retried, or count as missed after the window. Returns
+/// whether a job for the open window ended with a failed node.
+async fn follow_jobs(state: &mut State, backend: &impl Backends, window: Option<i64>) -> bool {
+    let mut job_failed = false;
+    let jobs: Vec<(JobId, i64)> = state
+        .running
+        .iter()
+        .map(|(&job, &night)| (job, night))
+        .collect();
+    for (job, night) in jobs {
+        match backend.job(job).await {
+            Ok(Some(JobResult::Running)) => {}
+            Ok(Some(JobResult::Done { failed })) => {
+                state.running.remove(&job);
+                for node in &failed {
+                    state.started.remove(node);
+                }
+                if !failed.is_empty() {
+                    if window == Some(night) {
+                        job_failed = true;
+                    } else {
+                        match &mut state.pending {
+                            Some(pending) if pending.night == night => pending.failed = true,
+                            _ => {
+                                state.pending = Some(Pending {
+                                    night,
+                                    offline: BTreeSet::new(),
+                                    failed: true,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(None) => {
+                state.running.remove(&job);
+            }
+            Err(err) => {
+                warn!(%err, "scheduled backups: cannot read the backup job");
+            }
+        }
+    }
+    job_failed
 }
 
 /// Whether local day `day` (days since the epoch) is a Sunday: 1970-01-01 was a Thursday.
@@ -310,6 +391,8 @@ mod tests {
         now: Timestamp,
         nodes: Vec<(NodeId, bool)>,
         starts: VecDeque<Started>,
+        jobs: BTreeMap<JobId, JobResult>,
+        next_job: i64,
         attempts: Vec<Vec<NodeId>>,
         notes: Vec<EventKind>,
     }
@@ -322,6 +405,8 @@ mod tests {
                 now: Timestamp::parse_utc("2026-11-15T03:05:00Z").unwrap(),
                 nodes: vec![(NodeId::new(1), true)],
                 starts: VecDeque::new(),
+                jobs: BTreeMap::new(),
+                next_job: 1,
                 attempts: Vec::new(),
                 notes: Vec::new(),
             }))
@@ -363,8 +448,20 @@ mod tests {
         async fn back_up(&self, due: Vec<NodeId>) -> Started {
             self.with(|world| {
                 world.attempts.push(due);
-                world.starts.pop_front().unwrap_or(Started::Ok)
+                world.starts.pop_front().unwrap_or_else(|| {
+                    let id = JobId::new(world.next_job);
+                    world.next_job += 1;
+                    Started::Ok(id)
+                })
             })
+        }
+
+        async fn job(&self, id: JobId) -> Result<Option<JobResult>, String> {
+            Ok(self.with(|world| {
+                Some(world.jobs.get(&id).cloned().unwrap_or(JobResult::Done {
+                    failed: BTreeSet::new(),
+                }))
+            }))
         }
 
         fn note(&self, kind: EventKind) {
@@ -404,7 +501,7 @@ mod tests {
     async fn transient_start_errors_retry_within_the_window_and_note_missed_after_close() {
         let fake = Fake::new();
         fake.with(|world| {
-            world.starts = VecDeque::from([Started::Busy, Started::Ok]);
+            world.starts = VecDeque::from([Started::Busy, Started::Ok(JobId::new(1))]);
         });
         let mut state = State::default();
         look(&mut state, &fake).await;
@@ -462,6 +559,124 @@ mod tests {
                 [EventKind::ScheduledBackupMissed {
                     offline: 1,
                     failed: false
+                }]
+            );
+        });
+    }
+
+    #[tokio::test]
+    async fn a_started_backup_job_that_later_fails_is_retried_within_the_window() {
+        let fake = Fake::new();
+        let job1 = JobId::new(1);
+        let job2 = JobId::new(2);
+        fake.with(|world| {
+            world.starts = VecDeque::from([Started::Ok(job1), Started::Ok(job2)]);
+        });
+        let mut state = State::default();
+        look(&mut state, &fake).await;
+        fake.with(|world| {
+            assert_eq!(world.attempts, [vec![NodeId::new(1)]]);
+            assert_eq!(world.notes.len(), 0);
+        });
+        // The job started, then failed for the node; the next look sees it and retries.
+        fake.with(|world| {
+            world.now = Timestamp::parse_utc("2026-11-15T03:15:00Z").unwrap();
+            world.jobs.insert(
+                job1,
+                JobResult::Done {
+                    failed: BTreeSet::from([NodeId::new(1)]),
+                },
+            );
+        });
+        look(&mut state, &fake).await;
+        fake.with(|world| {
+            assert_eq!(world.attempts, [vec![NodeId::new(1)], vec![NodeId::new(1)]]);
+            assert_eq!(world.notes.len(), 0, "no event while the retry ran");
+        });
+        // The retry succeeded; the night closes without a missed event.
+        fake.with(|world| {
+            world.now = Timestamp::parse_utc("2026-11-15T03:20:00Z").unwrap();
+            world.jobs.insert(
+                job2,
+                JobResult::Done {
+                    failed: BTreeSet::new(),
+                },
+            );
+        });
+        look(&mut state, &fake).await;
+        fake.with(|world| world.now = Timestamp::parse_utc("2026-11-15T03:31:00Z").unwrap());
+        look(&mut state, &fake).await;
+        assert_eq!(fake.with(|world| world.notes.len()), 0);
+    }
+
+    #[tokio::test]
+    async fn a_started_backup_that_fails_and_is_not_retried_is_noted_missed() {
+        let fake = Fake::new();
+        let job1 = JobId::new(1);
+        fake.with(|world| {
+            world.starts = VecDeque::from([Started::Ok(job1), Started::Failed, Started::Failed]);
+        });
+        let mut state = State::default();
+        look(&mut state, &fake).await;
+        fake.with(|world| {
+            world.now = Timestamp::parse_utc("2026-11-15T03:10:00Z").unwrap();
+            world.jobs.insert(
+                job1,
+                JobResult::Done {
+                    failed: BTreeSet::from([NodeId::new(1)]),
+                },
+            );
+        });
+        look(&mut state, &fake).await;
+        fake.with(|world| {
+            assert_eq!(world.attempts.len(), 2, "the failed node was retried");
+            assert_eq!(world.notes.len(), 0);
+            world.now = Timestamp::parse_utc("2026-11-15T03:31:00Z").unwrap();
+        });
+        look(&mut state, &fake).await;
+        fake.with(|world| {
+            assert_eq!(
+                world.notes,
+                [EventKind::ScheduledBackupMissed {
+                    offline: 0,
+                    failed: true
+                }]
+            );
+        });
+    }
+
+    #[tokio::test]
+    async fn a_backup_job_that_fails_after_the_window_closes_is_still_noted_missed() {
+        let fake = Fake::new();
+        let job1 = JobId::new(1);
+        fake.with(|world| {
+            world.starts = VecDeque::from([Started::Ok(job1)]);
+            world.jobs.insert(job1, JobResult::Running);
+        });
+        let mut state = State::default();
+        look(&mut state, &fake).await;
+        // The window closes while the job still runs: nothing is known yet.
+        fake.with(|world| world.now = Timestamp::parse_utc("2026-11-15T03:31:00Z").unwrap());
+        look(&mut state, &fake).await;
+        assert_eq!(fake.with(|world| world.notes.len()), 0);
+        // Later the job ends with a failure for the node: the missed event is still emitted once.
+        fake.with(|world| {
+            world.now = Timestamp::parse_utc("2026-11-15T03:40:00Z").unwrap();
+            world.jobs.insert(
+                job1,
+                JobResult::Done {
+                    failed: BTreeSet::from([NodeId::new(1)]),
+                },
+            );
+        });
+        look(&mut state, &fake).await;
+        look(&mut state, &fake).await;
+        fake.with(|world| {
+            assert_eq!(
+                world.notes,
+                [EventKind::ScheduledBackupMissed {
+                    offline: 0,
+                    failed: true
                 }]
             );
         });

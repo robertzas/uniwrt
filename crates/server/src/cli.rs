@@ -350,6 +350,10 @@ pub(crate) struct ResetAdminArgs {
         default_value = "./data"
     )]
     pub(crate) data_dir: PathBuf,
+    /// The vault's master key file (default: `master.key` in the data directory).
+    /// `UNIWRT_MASTER_KEY` may hold the key itself (64 hexadecimal digits).
+    #[arg(long, env = "UNIWRT_MASTER_KEY_FILE", value_name = "FILE")]
+    pub(crate) master_key_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
