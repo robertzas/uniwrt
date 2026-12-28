@@ -56,7 +56,7 @@ test("adds a guest WLAN, edits roaming, shows the join code and saves steering",
   // The site's steering profile: a retry picks the other profile so it has a change to save.
   const steering = region(page, "Steering");
   if (info.retry === 0) {
-    await expect(steering.getByRole("radio", { name: "Balanced" })).toBeChecked();
+    await expect(steering.getByRole("radio", { name: "Off" })).toBeChecked();
   }
   const balanced = await steering.getByRole("radio", { name: "Balanced" }).isChecked();
   const profile = balanced ? "Conservative" : "Balanced";
@@ -76,7 +76,12 @@ test("moves the mesh to another band", async ({ page }, info) => {
   await expect(mesh.getByLabel("Mesh ID")).toHaveValue("uniwrt-demo-mesh");
   // A retry meets its first attempt's save: pick the band that isn't selected now.
   const auto = mesh.getByRole("button", { name: "Auto", exact: true });
-  if (info.retry === 0) await expect(auto).toHaveAttribute("aria-pressed", "true");
+  if (info.retry === 0) {
+    await expect(mesh.getByRole("button", { name: "5 GHz", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  }
   const band = (await auto.getAttribute("aria-pressed")) === "true" ? "5 GHz" : "Auto";
   await mesh.getByRole("button", { name: band, exact: true }).click();
   await mesh.getByRole("button", { name: "Save" }).click();

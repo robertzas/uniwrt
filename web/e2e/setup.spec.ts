@@ -88,7 +88,7 @@ test("sets up a factory-default router from the first run to the dashboard", asy
   await expect(page.getByText("This network is renumbered")).toBeVisible();
   await expect(page.getByText(/^Maple Street · /)).toBeVisible();
   await expect(page.getByText(/^Guest · VLAN \d+ · 10\./)).toBeVisible();
-  await expect(page.getByText("Maple Guests", { exact: true })).toBeVisible();
+  await expect(page.getByRole("definition").filter({ hasText: "Maple Guests" })).toBeVisible();
   await page.getByRole("button", { name: "Check with the router" }).click();
   const apply = page.getByRole("button", { name: "Apply", exact: true });
   await expect(apply).toBeVisible({ timeout: 60_000 });
