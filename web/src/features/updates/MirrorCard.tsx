@@ -76,6 +76,8 @@ export function MirrorCard(props: { admin: boolean }) {
   const [confirming, setConfirming] = createSignal(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let controller: AbortController | undefined;
+  // Bumped whenever a save or refresh starts or lands: a read from before its answer is dropped.
+  let generation = 0;
 
   const show = (found: FeedsView) => {
     setView(found);
@@ -85,12 +87,16 @@ export function MirrorCard(props: { admin: boolean }) {
   };
   const read = () => {
     controller?.abort();
-    controller = new AbortController();
+    const own = new AbortController();
+    controller = own;
+    const gen = generation;
     api.feeds
-      .view(controller.signal)
-      .then(show)
+      .view(own.signal)
+      .then((found) => {
+        if (!own.signal.aborted && gen === generation) show(found);
+      })
       .catch((err: unknown) => {
-        if (!controller?.signal.aborted) setError(errorText(err));
+        if (!own.signal.aborted && gen === generation) setError(errorText(err));
       });
   };
   onSettled(() => {
@@ -107,10 +113,14 @@ export function MirrorCard(props: { admin: boolean }) {
   onCleanup(() => clearTimeout(timer));
 
   const save = (settings: MirrorSettings) => {
+    generation += 1;
+    controller?.abort();
     setSaving(true);
     api.feeds
       .settings(settings)
       .then((found) => {
+        generation += 1;
+        controller?.abort();
         show(found);
         showToast({ title: t.saved, tone: "ok" });
       })
@@ -120,10 +130,14 @@ export function MirrorCard(props: { admin: boolean }) {
       .finally(() => setSaving(false));
   };
   const refresh = () => {
+    generation += 1;
+    controller?.abort();
     setStarting(true);
     api.feeds
       .refresh()
       .then((found) => {
+        generation += 1;
+        controller?.abort();
         // The sync starts as the answer leaves: read until it ends.
         show({ ...found, syncing: true });
         showToast({ title: t.refreshStarted, tone: "ok" });

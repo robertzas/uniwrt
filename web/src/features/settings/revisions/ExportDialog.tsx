@@ -11,7 +11,6 @@ import { TextField } from "../../../ui/TextField";
 import { MIN_PASSPHRASE } from "../backups/PassphraseCard";
 
 const t = strings.settings.revisions.export;
-const DISCARD = "Discard your unsaved changes?";
 
 type Kind = "plain" | "secret";
 
@@ -41,7 +40,7 @@ export function ExportDialog(props: {
     confirmDiscard({
       busy: sending(),
       dirty: saved() === undefined && dirty(),
-      message: DISCARD,
+      message: strings.common.discard,
     });
 
   const close = (open: boolean) => {

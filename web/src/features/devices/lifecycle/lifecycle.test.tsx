@@ -241,6 +241,11 @@ describe("Device › Config › Replace or remove", () => {
     await user.type(within(dialog).getByLabelText("Address"), "192.168.1.9");
     await user.click(within(dialog).getByRole("button", { name: "Continue" }));
     expect(await within(dialog).findByTestId("fingerprint")).toHaveTextContent("SHA256:new");
+    await waitFor(() =>
+      expect(screen.getAllByRole("status").map((el) => el.textContent)).toContain(
+        "Confirm the device's identity",
+      ),
+    );
     await user.click(within(dialog).getByRole("button", { name: "It matches, replace" }));
     await waitFor(() =>
       expect(calls).toContainEqual({
@@ -249,7 +254,14 @@ describe("Device › Config › Replace or remove", () => {
         body: { host: "192.168.1.9", host_key: "ssh-ed25519 AAAA" },
       }),
     );
-    expect(await within(dialog).findByText("Replacing gw's device")).toBeInTheDocument();
+    expect(
+      await within(dialog).findByRole("heading", { name: "Replacing gw's device" }),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getAllByRole("status").map((el) => el.textContent)).toContain(
+        "Replacing gw's device",
+      ),
+    );
     ws.receive({ type: "jobs_delta", topic: "jobs", jobs: [job("replace", "succeeded")] });
     expect(await within(dialog).findByText("No match: lan4")).toBeInTheDocument();
     expect(within(dialog).getByRole("link", { name: "Review changes" })).toHaveAttribute(

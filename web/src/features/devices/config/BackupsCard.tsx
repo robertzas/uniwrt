@@ -160,7 +160,10 @@ export function BackupsCard(props: { node: Node; admin: boolean }) {
                             icon={ArchiveRestore}
                             aria-label={b.restoreLabel(when())}
                             disabled={running()}
-                            onClick={() => setRestoring(backup)}
+                            onClick={() => {
+                              setError(undefined);
+                              setRestoring(backup);
+                            }}
                           >
                             {b.restore}
                           </Button>
@@ -183,7 +186,10 @@ export function BackupsCard(props: { node: Node; admin: boolean }) {
       <Dialog
         open={restoring() !== undefined}
         onOpenChange={(open) => {
-          if (!open) setRestoring(undefined);
+          if (!open) {
+            setRestoring(undefined);
+            setError(undefined);
+          }
         }}
         title={b.confirm.title(props.node.name)}
         description={b.confirm.body(formatDateTime(restoring()?.taken_at ?? 0))}
@@ -191,9 +197,17 @@ export function BackupsCard(props: { node: Node; admin: boolean }) {
         <div class="flex flex-col gap-2 px-5 text-fg-muted text-sm">
           <p>{b.confirm.rest}</p>
           <p>{b.confirm.drift}</p>
+          <RequestError text={error()} />
         </div>
         <DialogFooter class="px-5 pt-4 pb-5">
-          <Button variant="ghost" onClick={() => setRestoring(undefined)}>
+          <Button
+            variant="ghost"
+            disabled={sending()}
+            onClick={() => {
+              setRestoring(undefined);
+              setError(undefined);
+            }}
+          >
             {b.cancel}
           </Button>
           <Button
@@ -204,7 +218,7 @@ export function BackupsCard(props: { node: Node; admin: boolean }) {
               if (backup) void restore(backup);
             }}
           >
-            {b.confirm.action}
+            {sending() ? b.confirm.starting : b.confirm.action}
           </Button>
         </DialogFooter>
       </Dialog>

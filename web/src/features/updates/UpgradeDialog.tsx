@@ -20,7 +20,7 @@ import {
 import { formatBytes, formatDateTime } from "../../lib/format";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";
 import { BuildFailed, BuildRunning, ImageRow } from "../../ui/ImageBuild";
 import { JobSuccessNote, RequestError } from "../../ui/JobOutcome";
@@ -58,7 +58,8 @@ export function UpgradeDialog(props: {
   local?: boolean;
 }) {
   const [picked, setPicked] = createSignal<string>();
-  const [source, setSource] = createSignal<Source>(untrack(() => openwrtSource(props.source)));
+  const initialSource = untrack(() => openwrtSource(props.source));
+  const [source, setSource] = createSignal<Source>(initialSource);
   const [plan, setPlan] = createSignal<UpgradePlan>();
   const [planError, setPlanError] = createSignal<string>();
   const [build, setBuild] = createSignal<ImageBuild>();
@@ -181,11 +182,15 @@ export function UpgradeDialog(props: {
     };
   };
   const busy = () => build() !== undefined || starting() || install.busy();
+  const dirty = () => picked() !== undefined || source() !== initialSource;
+  const canClose = () =>
+    confirmDiscard({ busy: busy(), dirty: dirty(), message: strings.common.discard });
 
   return (
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
+      confirmClose={canClose}
       title={d.title(props.name)}
       description={d.description}
       size="lg"
@@ -294,7 +299,12 @@ export function UpgradeDialog(props: {
           official={plan()?.source === "official"}
         />
         <DialogFooter>
-          <Button size="sm" onClick={() => props.onOpenChange(false)}>
+          <Button
+            size="sm"
+            onClick={() => {
+              if (canClose()) props.onOpenChange(false);
+            }}
+          >
             {d.close}
           </Button>
           <Show when={!buildable() || build()?.state === "done"}>

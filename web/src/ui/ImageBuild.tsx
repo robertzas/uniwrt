@@ -56,9 +56,20 @@ export function BuildFailed(props: { build: ImageBuild }) {
   );
 }
 
+/** A download link only for the web's safe schemes: an upstream URL is untrusted text. */
+function safeHref(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** A built image: what it is for, its size (formatted by the caller), its download and its SHA-256. */
 export function ImageRow(props: { image: FirmwareImage; size: string }) {
   const kind = () => t.kind[props.image.kind] ?? props.image.kind;
+  const href = () => safeHref(props.image.url);
   return (
     <li class="flex flex-col gap-1.5 rounded-control border border-edge bg-canvas px-3 py-2.5">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -69,15 +80,26 @@ export function ImageRow(props: { image: FirmwareImage; size: string }) {
           </Show>
         </div>
         <span class="text-fg-muted text-xs tabular-nums">{props.size}</span>
-        <a
-          href={props.image.url}
-          rel="noopener noreferrer"
-          aria-label={`${t.download} ${kind()}`}
-          class="inline-flex h-7 items-center gap-1.5 rounded-control bg-accent-fill px-2.5 text-on-accent text-xs hover:brightness-110 focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2"
+        <Show
+          when={href()}
+          fallback={
+            <span class="text-fg-subtle text-xs" title={props.image.url}>
+              {t.downloadUnavailable}
+            </span>
+          }
         >
-          <Icon icon={Download} class="size-3.5" />
-          {t.download}
-        </a>
+          {(url) => (
+            <a
+              href={url()}
+              rel="noopener noreferrer"
+              aria-label={`${t.download} ${kind()}`}
+              class="inline-flex h-7 items-center gap-1.5 rounded-control bg-accent-fill px-2.5 text-on-accent text-xs hover:brightness-110 focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2"
+            >
+              <Icon icon={Download} class="size-3.5" />
+              {t.download}
+            </a>
+          )}
+        </Show>
       </div>
       <p class="truncate font-mono text-fg-subtle text-xs" title={props.image.name}>
         {props.image.name}

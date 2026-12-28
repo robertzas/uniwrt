@@ -184,6 +184,35 @@ describe("Device › Config › Backups", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("shows a restore failure inside its dialog and lets it be retried", async () => {
+    let fail = true;
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/nodes/1/backups/2/restore" && fail) {
+        fail = false;
+        return Response.json(
+          { title: "Error", detail: "device busy" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        );
+      }
+      return baseFetch(url, init);
+    });
+    const user = userEvent.setup();
+    const { card } = await renderBackups({ managed: true });
+    await user.click(
+      within(card).getByRole("button", {
+        name: `Restore the backup taken ${formatDateTime(T0)}`,
+      }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Restore a backup onto gw?" });
+    await user.click(within(dialog).getByRole("button", { name: "Restore" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("device busy");
+    expect(screen.getByRole("dialog", { name: "Restore a backup onto gw?" })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await within(card).findByRole("list", { name: "Restoring gw" })).toBeInTheDocument();
+  });
+
   it("shows viewers the backups without their actions", async () => {
     const { card } = await renderBackups({ role: "viewer", managed: true });
     expect(within(card).getAllByRole("listitem")).toHaveLength(2);

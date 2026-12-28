@@ -123,6 +123,32 @@ describe("Gate", () => {
     expect(screen.queryByText(/session ended/)).not.toBeInTheDocument();
   });
 
+  it("keeps the session when signing out fails for another reason than 401, and signs out on 401", async () => {
+    let logout: () => Response = () => problem(500, "logout failed");
+    const fetch = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url === "/api/v1/auth") return Response.json(authState({ user: admin }));
+      if (url === "/api/v1/auth/logout") return logout();
+      return Response.json({ status: "ok", version: "1.0.0", commit: "x", built_at: "y" });
+    });
+    vi.stubGlobal("fetch", fetch);
+    stubWebSocket();
+    const user = userEvent.setup();
+    render(() => <App />);
+    await screen.findByRole("navigation", { name: "Main" });
+    await user.click(screen.getByRole("button", { name: "Account: admin" }));
+    await user.click(await screen.findByRole("button", { name: "Sign out" }));
+    expect(await screen.findByText("Couldn't sign out")).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Main" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Sign in" })).not.toBeInTheDocument();
+    // A 401 means the server session is already gone: treat it as signed out.
+    logout = () => problem(401, "Not signed in");
+    await user.click(screen.getByRole("button", { name: "Account: admin" }));
+    const again = await screen.findByRole("button", { name: "Sign out" });
+    await waitFor(() => expect(again).toBeEnabled());
+    await user.click(again);
+    await screen.findByRole("heading", { name: "Sign in" });
+  });
+
   it("shows toasts before signing in", async () => {
     stubServer(authState({}));
     render(() => <App />);

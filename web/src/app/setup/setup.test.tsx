@@ -14,7 +14,7 @@ import { adoptJob, detail, facts, summary } from "../../test/fixtures";
 import { applyJob, applyPlan } from "../../test/plan";
 import { LUMEN, PPPOE } from "../../test/presets";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../test/providers";
-import { siteView } from "../../test/site";
+import { revisionMeta, siteView } from "../../test/site";
 import type { FakeWebSocket } from "../../test/socket";
 import { createAppRouter } from "../routes";
 
@@ -117,12 +117,16 @@ const saves = () =>
     .filter((c) => c.method === "PUT" && c.url === "/api/v1/site")
     .map((c) => c.body as SiteSave);
 
-async function renderSetup(role: "admin" | "viewer" = "admin", path = "/setup") {
+async function renderSetup(
+  role: "admin" | "viewer" = "admin",
+  path = "/setup",
+  client = new QueryClient(),
+) {
   const { socket, ws } = openTestSocket();
   const history = memoryHistory(path);
   const Router = createAppRouter(history);
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <SignedInProviders socket={socket} role={role}>
         <Router />
       </SignedInProviders>
@@ -694,6 +698,157 @@ describe("the first-run wizard", () => {
     const status = await screen.findByRole("status");
     expect(status).toHaveTextContent("Loading");
     expect(status.querySelector("[aria-hidden='true']")).not.toBeNull();
+  });
+
+  it("waits for fresh site data before seeding the wizard's drafts", async () => {
+    const old = siteView(1);
+    const client = new QueryClient();
+    client.setQueryData(["site", "setup"], old);
+    saved = { ...old.config, site: { ...old.config.site, name: "Fresh name" } };
+    let release: (() => void) | undefined;
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/site" && (init?.method ?? "GET") === "GET") {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      return baseFetch(url, init);
+    });
+    const { ws } = await renderSetup("admin", "/setup?step=system", client);
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.queryByRole("heading", { name: "Name your site" })).toBeNull();
+    release?.();
+    await screen.findByRole("heading", { name: "Name your site" }, { timeout: 10_000 });
+    expect(screen.getByLabelText("Name")).toHaveValue("Fresh name");
+  });
+
+  it("waits for the router's radios before saving Wi-Fi, and retries a failed save", async () => {
+    let ready = false;
+    let sitePuts = 0;
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/nodes/1" && (init?.method ?? "GET") === "GET" && !ready) {
+        return Response.json(
+          { title: "Error", detail: "node busy" },
+          { status: 503, headers: { "content-type": "application/problem+json" } },
+        );
+      }
+      if (url === "/api/v1/site" && init?.method === "PUT") {
+        sitePuts += 1;
+        if (sitePuts === 1) {
+          return Response.json(
+            { title: "Error", detail: "storage full" },
+            { status: 500, headers: { "content-type": "application/problem+json" } },
+          );
+        }
+      }
+      return baseFetch(url, init);
+    });
+    const user = userEvent.setup();
+    const { ws, history } = await renderSetup(
+      "admin",
+      "/setup?step=wifi",
+      new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+    );
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    expect(await screen.findByText("node busy")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Start your Wi-Fi" })).toBeNull();
+    ready = true;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByRole("heading", { name: "Start your Wi-Fi" }, { timeout: 10_000 });
+    await user.clear(screen.getByLabelText("Network name (SSID)"));
+    await user.type(screen.getByLabelText("Network name (SSID)"), "Maple");
+    await user.type(screen.getByLabelText("Passphrase"), "a long passphrase");
+    await user.selectOptions(screen.getByLabelText("Country"), "US");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByText("storage full")).toBeInTheDocument();
+    expect(history.get()).toBe("/setup?step=wifi");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { name: "Secure your networks" }, { timeout: 10_000 });
+    expect(
+      saves()
+        .at(-1)
+        ?.config.wlans.find((w) => w.id === "home")?.ssid,
+    ).toBe("Maple");
+  });
+
+  it("retries turning management on without adopting again after adoption succeeded", async () => {
+    let manageCalls = 0;
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/nodes/1/management" && init?.method === "PUT") {
+        manageCalls += 1;
+        if (manageCalls === 1) {
+          return Response.json(
+            { title: "Error", detail: "cannot install guard" },
+            { status: 500, headers: { "content-type": "application/problem+json" } },
+          );
+        }
+      }
+      return baseFetch(url, init);
+    });
+    const user = userEvent.setup();
+    const { ws } = await renderSetup();
+    sendFleet(ws, []);
+    expect(await screen.findByText("GL.iNet GL-MT6000")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Use this router" }));
+    await waitFor(() => expect(sent("POST", "/api/v1/adopt")).toBeDefined());
+    jobs(ws, adoptJob(11, "192.168.1.1", 9, "done", { state: "succeeded", node: 1 }));
+    expect(await screen.findByText("cannot install guard")).toBeInTheDocument();
+    expect(manageCalls).toBe(1);
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(manageCalls).toBe(2));
+    expect(await screen.findByText("Turning on management")).toBeInTheDocument();
+    jobs(
+      ws,
+      adoptJob(12, "192.168.1.1", 0, "failed", {
+        state: "failed",
+        error: { code: "unreachable", message: "node unreachable" },
+      }),
+    );
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(manageCalls).toBe(3));
+    expect(
+      calls.filter((call) => call.method === "POST" && call.url === "/api/v1/adopt"),
+    ).toHaveLength(1);
+  });
+
+  it("marks a checked plan stale when the site head moves or a 409 is refused", async () => {
+    let planRevision = 5;
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/apply/plan") {
+        return Response.json({ ...applyPlan(), revision: planRevision });
+      }
+      if (url === "/api/v1/apply" && init?.method === "POST") {
+        return Response.json(
+          { title: "Conflict", detail: "stale revision" },
+          { status: 409, headers: { "content-type": "application/problem+json" } },
+        );
+      }
+      return baseFetch(url, init);
+    });
+    const user = userEvent.setup();
+    const { ws } = await renderSetup("admin", "/setup?step=review");
+    sendFleet(ws, [summary(1, "OpenWrt", { role: "gateway", mode: "managed" })]);
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(5), applied: [] } as never);
+    await screen.findByRole("heading", { name: "Review and apply" }, { timeout: 10_000 });
+    await user.click(screen.getByRole("button", { name: "Check with the router" }));
+    await screen.findByRole("button", { name: "Apply" });
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(6), applied: [] } as never);
+    expect(await screen.findByText("The site changed since this plan was checked")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+    planRevision = 6;
+    await user.click(screen.getByRole("button", { name: "Check again" }));
+    const apply = await screen.findByRole("button", { name: "Apply" });
+    expect(screen.queryByText("The site changed since this plan was checked")).toBeNull();
+    await user.click(apply);
+    expect(await screen.findByText("stale revision")).toBeVisible();
+    expect(await screen.findByText("The site changed since this plan was checked")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeVisible();
   });
 
   it("is for admins", async () => {

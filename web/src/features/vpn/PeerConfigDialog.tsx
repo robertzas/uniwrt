@@ -3,11 +3,13 @@ import { createSignal, onSettled, Show } from "solid-js";
 import type { VpnPeer } from "../../api/gen/VpnPeer";
 import type { VpnPeerConfig } from "../../api/gen/VpnPeerConfig";
 import { api, errorText } from "../../lib/api";
+import { copyText } from "../../lib/clipboard";
 import { saveFile } from "../../lib/download";
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { RequestError } from "../../ui/JobOutcome";
 import { QrCode } from "../../ui/QrCode";
+import { showToast } from "../../ui/Toast";
 import * as strings from "./strings";
 
 const t = strings.vpn.wireguard.config;
@@ -30,9 +32,12 @@ export function PeerConfigDialog(props: { peer: VpnPeer; onClose: () => void }) 
   });
 
   const copy = async (text: string) => {
-    await navigator.clipboard?.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (await copyText(text)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } else {
+      showToast({ title: strings.common.copyFailed, tone: "crit" });
+    }
   };
 
   return (

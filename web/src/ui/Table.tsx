@@ -16,6 +16,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import * as strings from "../lib/strings";
 import { Icon } from "./Icon";
 
 export interface Column<T> {
@@ -97,12 +98,6 @@ export interface TableProps<T> {
 
 const VIRTUALIZE_ABOVE = 200;
 const ROW_ESTIMATE = 36;
-const TEXT = {
-  scrollHint:
-    "Scroll the table with the arrow keys, Page Up, Page Down, Home or End. Show all rows to browse them without scrolling.",
-  showAll: (count: number) => `Show all ${count.toLocaleString()} rows`,
-  showFewer: "Show fewer rows",
-};
 /** A data table with a sticky header; long tables render only the rows in view. */
 export function Table<T>(props: TableProps<T>) {
   const hintId = createUniqueId();
@@ -230,12 +225,12 @@ export function Table<T>(props: TableProps<T>) {
           class="mt-1 self-start rounded-control text-accent text-xs hover:underline focus-visible:outline-2 focus-visible:outline-accent"
           onClick={() => setPlain((all) => !all)}
         >
-          {plain() ? TEXT.showFewer : TEXT.showAll(rows().length)}
+          {plain() ? strings.table.showFewer : strings.table.showAll(rows().length)}
         </button>
       </Show>
       <Show when={virtual()}>
         <p id={hintId} class="sr-only">
-          {TEXT.scrollHint}
+          {strings.table.scrollHint}
         </p>
       </Show>
     </>

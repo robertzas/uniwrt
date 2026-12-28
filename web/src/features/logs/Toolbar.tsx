@@ -175,6 +175,8 @@ function SearchBox(props: { text: string | null; onSearch: (text: string | null)
     () => props.text,
     (text) => {
       if (text !== sent) {
+        clearTimeout(timer);
+        timer = undefined;
         sent = text;
         setDraft(text ?? "");
       }

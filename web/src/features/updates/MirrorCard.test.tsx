@@ -194,6 +194,59 @@ describe("MirrorCard", () => {
     expect(reads).toBe(after);
   });
 
+  it("ignores a poll that answers after a save, and keeps polling", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    let reads = 0;
+    let resolveSlow: ((response: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const key = `${init?.method ?? "GET"} ${url}`;
+        if (key === "GET /api/v1/feeds") {
+          reads += 1;
+          if (reads === 1) return Response.json(feedsView({ syncing: true }));
+          if (reads === 2) {
+            return await new Promise<Response>((resolve) => {
+              resolveSlow = resolve;
+            });
+          }
+          return Response.json(feedsView({ syncing: true }));
+        }
+        if (key === "PUT /api/v1/feeds/settings") {
+          return Response.json(
+            feedsView({ settings: { enabled: false, whole_feeds: false }, syncing: true }),
+          );
+        }
+        return Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" });
+      }),
+    );
+    render(() => <MirrorCard admin />);
+    const card = await screen.findByRole("region", { name: "Offline packages" });
+    const enabled = await within(card).findByRole("checkbox", {
+      name: "Serve packages to devices",
+    });
+    expect(enabled).toBeChecked();
+    await vi.advanceTimersByTimeAsync(MIRROR_POLL_MS);
+    await waitFor(() => expect(resolveSlow).toBeDefined());
+    await user.click(enabled);
+    await waitFor(() =>
+      expect(
+        within(card).getByRole("checkbox", { name: "Serve packages to devices" }),
+      ).not.toBeChecked(),
+    );
+    resolveSlow?.(
+      Response.json(feedsView({ settings: { enabled: true, whole_feeds: false }, syncing: false })),
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    expect(
+      within(card).getByRole("checkbox", { name: "Serve packages to devices" }),
+    ).not.toBeChecked();
+    const before = reads;
+    await vi.advanceTimersByTimeAsync(MIRROR_POLL_MS);
+    expect(reads).toBeGreaterThan(before);
+  });
+
   it("says why the mirror can't be read", async () => {
     stubFeeds(() => Response.json({ error: "the feed mirror isn't running" }, { status: 503 }));
     render(() => <MirrorCard admin />);

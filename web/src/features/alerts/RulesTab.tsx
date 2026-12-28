@@ -48,6 +48,7 @@ export function RulesTab(props: {
   const [editing, setEditing] = createSignal<RuleView | "new" | undefined>();
   const [removing, setRemoving] = createSignal<RuleView | undefined>();
   const [busy, setBusy] = createSignal<ReadonlySet<number>>(new Set());
+  const [announcement, setAnnouncement] = createSignal("");
 
   const load = (signal?: AbortSignal) => {
     setFailed(false);
@@ -80,7 +81,12 @@ export function RulesTab(props: {
         setEditing(rule);
         props.onFocusDone();
       } else if (rule) {
-        document.getElementById(`rule-${rule.id}`)?.scrollIntoView({ block: "center" });
+        const element = document.getElementById(`rule-${rule.id}`);
+        if (element) {
+          setAnnouncement(`${t.readingViewer} “${rule.name}”`);
+          element.scrollIntoView({ block: "center" });
+          element.focus({ preventScroll: true });
+        }
       }
     },
   );
@@ -117,8 +123,10 @@ export function RulesTab(props: {
   const row = (rule: RuleView) => (
     <li
       id={`rule-${rule.id}`}
+      tabindex={props.focus === rule.id && !props.admin ? -1 : undefined}
+      aria-current={props.focus === rule.id && !props.admin ? "true" : undefined}
       class={[
-        "flex items-start gap-3 border-edge/60 border-b px-4 py-3 last:border-b-0",
+        "flex items-start gap-3 border-edge/60 border-b px-4 py-3 outline-none last:border-b-0",
         { "bg-accent/5 ring-1 ring-accent/40 ring-inset": props.focus === rule.id && !props.admin },
       ]}
     >
@@ -197,6 +205,9 @@ export function RulesTab(props: {
 
   return (
     <div class="flex flex-col gap-4">
+      <p role="status" aria-live="polite" class="sr-only">
+        {announcement()}
+      </p>
       <Show
         when={rules()}
         fallback={

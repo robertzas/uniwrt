@@ -15,8 +15,8 @@ export const INPUT = [
   CONTROL_BORDER,
 ].join(" ");
 
-/** Focus the first field marked invalid, after Solid has applied the errors to the controls. */
-export function focusFirstInvalid(form: HTMLFormElement | null | undefined) {
+/** The first field marked invalid, after Solid has applied the errors to the controls. */
+export function focusFirstInvalid(form: HTMLElement | null | undefined) {
   setTimeout(() => {
     const invalid = form?.querySelector<HTMLElement>('[aria-invalid="true"]');
     invalid?.focus();

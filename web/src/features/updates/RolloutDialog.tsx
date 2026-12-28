@@ -17,7 +17,7 @@ import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
 import { RequestError } from "../../ui/JobOutcome";
 import { CONTROL_BORDER } from "../../ui/tokens";
 import { type PlanState, planKey, RolloutDevice } from "./RolloutDevice";
@@ -77,6 +77,35 @@ export function RolloutDialog(props: {
   const [asking, setAsking] = createSignal(false);
   const [sending, setSending] = createSignal(false);
   const [error, setError] = createSignal<string>();
+  const defaults = untrack(() => ({
+    selected: new Set(selected()),
+    choices: new Map(choices()),
+    canaryOn: canaryOn(),
+    canaryNode: canaryNode(),
+    soak: soak(),
+    windowOn: windowOn(),
+    start: start(),
+    end: end(),
+  }));
+  const dirty = () => {
+    const current = selected();
+    if (current.size !== defaults.selected.size) return true;
+    if ([...current].some((node) => !defaults.selected.has(node))) return true;
+    if (choices().size !== defaults.choices.size) return true;
+    for (const [node, choice] of choices()) {
+      if (JSON.stringify(choice) !== JSON.stringify(defaults.choices.get(node))) return true;
+    }
+    return (
+      canaryOn() !== defaults.canaryOn ||
+      canaryNode() !== defaults.canaryNode ||
+      soak() !== defaults.soak ||
+      windowOn() !== defaults.windowOn ||
+      start() !== defaults.start ||
+      end() !== defaults.end
+    );
+  };
+  const canClose = () =>
+    confirmDiscard({ busy: sending(), dirty: dirty(), message: strings.common.discard });
 
   /** The chosen devices with their images, as the dialog lists them. */
   const chosen = createMemo(() =>
@@ -142,6 +171,7 @@ export function RolloutDialog(props: {
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
+      confirmClose={canClose}
       title={r.title}
       description={r.description}
       size="lg"
@@ -285,7 +315,10 @@ export function RolloutDialog(props: {
         <DialogFooter>
           <Button
             size="sm"
-            onClick={() => (asking() ? setAsking(false) : props.onOpenChange(false))}
+            onClick={() => {
+              if (asking()) setAsking(false);
+              else if (canClose()) props.onOpenChange(false);
+            }}
           >
             {r.cancel}
           </Button>

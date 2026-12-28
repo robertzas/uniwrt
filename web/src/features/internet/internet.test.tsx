@@ -213,6 +213,10 @@ describe("Internet", () => {
     expect(lumen.className).toContain("focus-visible:outline-accent");
     expect(lumen.className).not.toContain("focus-visible:outline-none");
     await user.click(lumen);
+    await waitFor(() =>
+      expect(screen.getAllByRole("status").map((el) => el.textContent)).toContain("Settings"),
+    );
+    await waitFor(() => expect(document.activeElement).toHaveAttribute("tabindex", "-1"));
     expect(within(dialog).getByText(/tries native IPv6 first/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Test the connection" }));
     await waitFor(() => expect(calls.some((c) => c.url === "/api/v1/wan/test")).toBe(true));
@@ -382,6 +386,46 @@ describe("SQM, speed tests, failover and the timeline", () => {
     expect(await within(card).findByText("Internet down on gw (eth1)")).toBeInTheDocument();
     expect(within(card).getByText("Internet back on gw (eth1)")).toBeInTheDocument();
     expect(within(card).getByRole("img", { name: /^Up 5\dm/ })).toBeInTheDocument();
+  });
+
+  it("shows loading and a retryable error for the timeline and outages", async () => {
+    const baseFetch = globalThis.fetch;
+    const pending: ((response: Response) => void)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.startsWith("/api/v1/events?")) {
+          return await new Promise<Response>((resolve) => {
+            pending.push(resolve);
+          });
+        }
+        return baseFetch(url, init);
+      }),
+    );
+    await renderInternet();
+    const history = await screen.findByLabelText("Connection history");
+    expect(within(history).getByRole("status")).toHaveTextContent("Loading the connection history");
+    expect(
+      within(history).queryByRole("img", { name: /Up .* without a break/ }),
+    ).not.toBeInTheDocument();
+    const monitor = await screen.findByLabelText("Connection quality");
+    expect(await within(monitor).findByText(/Loading the outages/)).toBeInTheDocument();
+    for (const resolve of pending) {
+      resolve(
+        Response.json(
+          { title: "Error", detail: "events down" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        ),
+      );
+    }
+    expect(await within(history).findByRole("alert")).toHaveTextContent("events down");
+    expect(await within(monitor).findByRole("alert")).toHaveTextContent("events down");
+    expect(
+      within(history).queryByRole("img", { name: /Up .* without a break/ }),
+    ).not.toBeInTheDocument();
+    vi.stubGlobal("fetch", baseFetch);
+    await userEvent.setup().click(within(history).getByRole("button", { name: "Try again" }));
+    expect(await within(history).findByRole("img", { name: /^Up / })).toBeInTheDocument();
   });
 });
 

@@ -10,7 +10,8 @@ import { createJobsView } from "../../../lib/jobs";
 import { LiveContext } from "../../../lib/live";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../../ui/Dialog";
+import { createStepFocus } from "../../../ui/focus";
 import { JobErrorNote, JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
 import { JobSteps } from "../../../ui/JobSteps";
 import { TextField } from "../../../ui/TextField";
@@ -28,18 +29,26 @@ const r = l.replace;
  * settings that found no match on it. The moved settings are a revision, reviewed before an apply.
  */
 export function ReplaceDialog(props: { node: Node; open: boolean; onClose: () => void }) {
+  let canClose = () => true;
   return (
     <Dialog
       open={props.open}
       onOpenChange={(open) => {
         if (!open) props.onClose();
       }}
+      confirmClose={() => canClose()}
       title={r.title(props.node.name)}
       initialFocus={() =>
         document.querySelector<HTMLElement>("[data-autofocus] input") ?? undefined
       }
     >
-      <Wizard node={props.node} onClose={props.onClose} />
+      <Wizard
+        node={props.node}
+        onClose={props.onClose}
+        registerClose={(close) => {
+          canClose = close;
+        }}
+      />
     </Dialog>
   );
 }
@@ -49,7 +58,11 @@ type Stage =
   | { kind: "confirm"; probe: ProbeResult }
   | { kind: "progress"; probe: ProbeResult; job: JobId };
 
-function Wizard(props: { node: Node; onClose: () => void }) {
+function Wizard(props: {
+  node: Node;
+  onClose: () => void;
+  registerClose?: (close: () => boolean) => void;
+}) {
   const live = useContext(LiveContext);
   const [jobs, addJobs] = createJobsView(live);
   const [stage, setStage] = createSignal<Stage>({ kind: "address" });
@@ -59,6 +72,23 @@ function Wizard(props: { node: Node; onClose: () => void }) {
   const [remember, setRemember] = createSignal(false);
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal<string>();
+  const focus = createStepFocus(
+    () => stage().kind,
+    () => {
+      const current = stage();
+      if (current.kind === "confirm") return a.confirm.title;
+      if (current.kind === "progress") return r.progress(props.node.name);
+      return r.title(props.node.name);
+    },
+  );
+  const dirty = () =>
+    stage().kind !== "progress" && (address() !== "" || password() !== "" || remember());
+  const canClose = () =>
+    confirmDiscard({ busy: pending(), dirty: dirty(), message: strings.common.discard });
+  props.registerClose?.(canClose);
+  const close = () => {
+    if (canClose()) props.onClose();
+  };
 
   const run = async (work: () => Promise<void>) => {
     if (pending()) return;
@@ -137,139 +167,144 @@ function Wizard(props: { node: Node; onClose: () => void }) {
 
   return (
     <div class="px-5 pt-1 pb-5">
-      <Switch>
-        <Match when={stage().kind === "address"}>
-          <form
-            class="flex flex-col gap-4"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void readKey();
-            }}
-          >
-            <p class="text-fg-muted text-sm">{r.description}</p>
-            <RequestError text={error()} />
-            <div data-autofocus>
-              <TextField
-                label={a.address}
-                name="address"
-                value={address()}
-                onInput={setAddress}
-                hint={a.addressHint}
-                error={addressError()}
-                autocomplete="off"
-                required
-              />
-            </div>
-            <TextField
-              label={a.password}
-              name="password"
-              type="password"
-              autocomplete="off"
-              value={password()}
-              onInput={(value) => {
-                setPassword(value);
-                if (!value) setRemember(false);
-              }}
-              hint={a.passwordHint}
-            />
-            <Checkbox
-              label={a.remember}
-              hint={a.rememberHint}
-              checked={remember()}
-              onChange={setRemember}
-              disabled={!password()}
-            />
-            <Footer>
-              <Button variant="ghost" onClick={() => props.onClose()}>
-                {l.cancel}
-              </Button>
-              <Button type="submit" variant="primary" disabled={pending()}>
-                {pending() ? a.probing : a.next}
-              </Button>
-            </Footer>
-          </form>
-        </Match>
-        <Match when={confirming()}>
-          {(probe) => (
+      <p role="status" aria-live="polite" class="sr-only">
+        {focus.announcement()}
+      </p>
+      <div ref={focus.ref} tabindex="-1" class="outline-none">
+        <Switch>
+          <Match when={stage().kind === "address"}>
             <form
               class="flex flex-col gap-4"
               onSubmit={(event) => {
                 event.preventDefault();
-                void replace(probe());
+                void readKey();
               }}
             >
-              <div>
-                <h3 class="font-medium text-sm">{a.confirm.title}</h3>
-                <p class="mt-1 text-fg-muted text-sm">{a.confirm.description}</p>
-              </div>
+              <p class="text-fg-muted text-sm">{r.description}</p>
               <RequestError text={error()} />
-              <HostKey probe={probe()} />
+              <div data-autofocus>
+                <TextField
+                  label={a.address}
+                  name="address"
+                  value={address()}
+                  onInput={setAddress}
+                  hint={a.addressHint}
+                  error={addressError()}
+                  autocomplete="off"
+                  required
+                />
+              </div>
+              <TextField
+                label={a.password}
+                name="password"
+                type="password"
+                autocomplete="off"
+                value={password()}
+                onInput={(value) => {
+                  setPassword(value);
+                  if (!value) setRemember(false);
+                }}
+                hint={a.passwordHint}
+              />
+              <Checkbox
+                label={a.remember}
+                hint={a.rememberHint}
+                checked={remember()}
+                onChange={setRemember}
+                disabled={!password()}
+              />
               <Footer>
-                <Button
-                  onClick={() => {
-                    setError(undefined);
-                    setStage({ kind: "address" });
-                  }}
-                >
-                  {a.back}
+                <Button variant="ghost" onClick={() => close()}>
+                  {l.cancel}
                 </Button>
                 <Button type="submit" variant="primary" disabled={pending()}>
-                  {pending() ? a.confirm.starting : r.submit}
+                  {pending() ? a.probing : a.next}
                 </Button>
               </Footer>
             </form>
-          )}
-        </Match>
-        <Match when={progressing() && jobs.byId[progressing()?.job ?? -1]}>
-          {(job) => (
-            <div class="flex flex-col gap-4">
-              <h3 class="font-medium text-sm">{r.progress(props.node.name)}</h3>
-              <JobSteps job={job()} />
-              <RequestError text={error()} />
-              <Switch>
-                <Match when={job().state === "running"}>
-                  <p class="text-fg-subtle text-xs">{r.running}</p>
-                  <Footer>
-                    <Button onClick={() => props.onClose()}>{l.close}</Button>
-                  </Footer>
-                </Match>
-                <Match when={job().state === "succeeded"}>
-                  <JobSuccessNote text={r.succeeded} />
-                  <Footer>
-                    <Button onClick={() => props.onClose()}>{l.close}</Button>
-                    <a
-                      href="/changes"
-                      class="inline-flex h-8 items-center rounded-control bg-accent-fill px-3 font-medium text-on-accent text-sm hover:brightness-110"
-                    >
-                      {r.review}
-                    </a>
-                  </Footer>
-                </Match>
-                <Match when={job().error}>
-                  {(failure) => (
-                    <>
-                      <JobErrorNote error={failure()} />
-                      <Footer>
-                        <Button onClick={() => props.onClose()}>{l.close}</Button>
-                        <Button
-                          variant="primary"
-                          disabled={pending()}
-                          onClick={() => {
-                            const current = progressing();
-                            if (current) recover(failure().code, current.probe);
-                          }}
-                        >
-                          {strings.job.error[failure().code].action}
-                        </Button>
-                      </Footer>
-                    </>
-                  )}
-                </Match>
-              </Switch>
-            </div>
-          )}
-        </Match>
-      </Switch>
+          </Match>
+          <Match when={confirming()}>
+            {(probe) => (
+              <form
+                class="flex flex-col gap-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void replace(probe());
+                }}
+              >
+                <div>
+                  <h3 class="font-medium text-sm">{a.confirm.title}</h3>
+                  <p class="mt-1 text-fg-muted text-sm">{a.confirm.description}</p>
+                </div>
+                <RequestError text={error()} />
+                <HostKey probe={probe()} />
+                <Footer>
+                  <Button
+                    onClick={() => {
+                      setError(undefined);
+                      setStage({ kind: "address" });
+                    }}
+                  >
+                    {a.back}
+                  </Button>
+                  <Button type="submit" variant="primary" disabled={pending()}>
+                    {pending() ? a.confirm.starting : r.submit}
+                  </Button>
+                </Footer>
+              </form>
+            )}
+          </Match>
+          <Match when={progressing() && jobs.byId[progressing()?.job ?? -1]}>
+            {(job) => (
+              <div class="flex flex-col gap-4">
+                <h3 class="font-medium text-sm">{r.progress(props.node.name)}</h3>
+                <JobSteps job={job()} />
+                <RequestError text={error()} />
+                <Switch>
+                  <Match when={job().state === "running"}>
+                    <p class="text-fg-subtle text-xs">{r.running}</p>
+                    <Footer>
+                      <Button onClick={() => close()}>{l.close}</Button>
+                    </Footer>
+                  </Match>
+                  <Match when={job().state === "succeeded"}>
+                    <JobSuccessNote text={r.succeeded} />
+                    <Footer>
+                      <Button onClick={() => close()}>{l.close}</Button>
+                      <a
+                        href="/changes"
+                        class="inline-flex h-8 items-center rounded-control bg-accent-fill px-3 font-medium text-on-accent text-sm hover:brightness-110"
+                      >
+                        {r.review}
+                      </a>
+                    </Footer>
+                  </Match>
+                  <Match when={job().error}>
+                    {(failure) => (
+                      <>
+                        <JobErrorNote error={failure()} />
+                        <Footer>
+                          <Button onClick={() => close()}>{l.close}</Button>
+                          <Button
+                            variant="primary"
+                            disabled={pending()}
+                            onClick={() => {
+                              const current = progressing();
+                              if (current) recover(failure().code, current.probe);
+                            }}
+                          >
+                            {strings.job.error[failure().code].action}
+                          </Button>
+                        </Footer>
+                      </>
+                    )}
+                  </Match>
+                </Switch>
+              </div>
+            )}
+          </Match>
+        </Switch>
+      </div>
     </div>
   );
 }

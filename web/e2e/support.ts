@@ -81,6 +81,46 @@ export async function manage(page: Page, device: string, packages: string[] = []
   await expect(save).toBeDisabled();
 }
 
+/**
+ * A vertex's screen position, in page pixels, from the topology canvas's renderer hook. Waits
+ * until the drawn positions settle; pass `id` for one vertex, else a device is picked.
+ */
+export async function vertexPoint(
+  canvas: Locator,
+  id?: string,
+): Promise<{ x: number; y: number; id: string }> {
+  const point = await canvas.evaluate(async (element, wanted) => {
+    type Hook = HTMLCanvasElement & {
+      topologyPositions?: () => Record<string, { x: number; y: number }>;
+    };
+    const hook = element as Hook;
+    let previous = "";
+    let positions: Record<string, { x: number; y: number }> = {};
+    for (let frame = 0; frame < 90; frame++) {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+      positions = hook.topologyPositions?.() ?? {};
+      const now = JSON.stringify(positions);
+      if (now !== "" && now === previous) break;
+      previous = now;
+    }
+    const ids = Object.keys(positions);
+    const chosen = wanted
+      ? wanted in positions
+        ? wanted
+        : undefined
+      : (ids.find((key) => key.startsWith("node:")) ?? ids[0]);
+    if (!chosen) return null;
+    const at = positions[chosen];
+    if (!at) return null;
+    const box = hook.getBoundingClientRect();
+    return { x: box.left + at.x, y: box.top + at.y, id: chosen };
+  }, id ?? null);
+  if (!point) throw new Error(`no vertex${id ? ` ${id}` : ""} was drawn on the canvas`);
+  return point;
+}
+
 /** The paths in a `.tar.gz` (ustar: a 512-byte header before each file's padded content). */
 export function tarNames(gzipped: Buffer): string[] {
   const tar = gunzipSync(gzipped);

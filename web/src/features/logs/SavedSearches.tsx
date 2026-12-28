@@ -1,10 +1,10 @@
 import * as Popover from "@kobalte/core/popover";
 import { Bookmark, BookmarkPlus, Check, Trash2 } from "lucide";
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { SavedSearch } from "../../api/gen/SavedSearch";
 import { ApiError, api } from "../../lib/api";
 import { Button } from "../../ui/Button";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";
 import { TextField } from "../../ui/TextField";
 import { showToast } from "../../ui/Toast";
@@ -146,6 +146,18 @@ function SaveDialog(props: {
   const [name, setName] = createSignal("");
   const [error, setError] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
+  const canClose = () =>
+    confirmDiscard({ busy: busy(), dirty: name().trim() !== "", message: strings.common.discard });
+  // Closing clears the dialog, so the next opening starts empty and a cancelled name is gone.
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (!open) {
+        setName("");
+        setError(undefined);
+      }
+    },
+  );
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
     const text = name().trim();
@@ -170,10 +182,8 @@ function SaveDialog(props: {
   return (
     <Dialog
       open={props.open}
-      onOpenChange={(open) => {
-        if (!open) setError(undefined);
-        props.onOpenChange(open);
-      }}
+      onOpenChange={props.onOpenChange}
+      confirmClose={canClose}
       title={t.title}
       description={t.description}
     >
@@ -190,7 +200,12 @@ function SaveDialog(props: {
           required
         />
         <DialogFooter>
-          <Button variant="ghost" onClick={() => props.onOpenChange(false)}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              if (canClose()) props.onOpenChange(false);
+            }}
+          >
             {t.cancel}
           </Button>
           <Button type="submit" variant="primary" disabled={busy()}>

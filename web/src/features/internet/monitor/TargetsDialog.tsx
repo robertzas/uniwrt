@@ -24,7 +24,6 @@ import {
 
 const t = strings.internet.monitor;
 const ed = t.editor;
-const DISCARD = "Discard your unsaved changes?";
 
 /**
  * The monitor's targets (admins; D-144): on or off, and up to 12 pings, lookups and fetches.
@@ -75,7 +74,8 @@ export function TargetsDialog(props: {
     }
   };
 
-  const canClose = () => confirmDiscard({ busy: busy(), dirty: dirty(), message: DISCARD });
+  const canClose = () =>
+    confirmDiscard({ busy: busy(), dirty: dirty(), message: strings.common.discard });
 
   return (
     <Dialog

@@ -245,6 +245,14 @@ describe("Review & apply", () => {
     expect(progress).toHaveTextContent("Gateway failed its checks");
     expect(progress).toHaveTextContent("WAN down");
     expect(within(progress).getByRole("link", { name: "Open the history" })).toBeVisible();
+    // A newer apply started elsewhere replaces the ended one once it shows as running.
+    ws.receive({
+      type: "jobs_delta",
+      topic: "jobs",
+      jobs: [{ ...applyJob("running", [{ name: "Gateway", state: "applied" }]), id: 22 }],
+    });
+    expect(await within(progress).findByText(/You can leave this page/)).toBeVisible();
+    expect(within(progress).queryByText("The changes were rolled back")).toBeNull();
   });
 
   it("refuses to apply while a node can't, or once another revision is saved", async () => {
