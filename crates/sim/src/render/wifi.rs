@@ -223,22 +223,23 @@ pub(super) fn radios(
     })
 }
 
-/// The stations of node `n`'s interfaces; those of a BSS in `off` are gone with it.
+/// The stations of node `n`'s interfaces; those of a disabled radio or a BSS in `off` are gone
+/// with it.
 pub(super) fn stations(world: &World, n: usize, off: &BTreeSet<String>) -> Value {
     let now_ms = world.now_ms();
     let node = &world.nodes[n];
     let mesh_ifname = node.mesh_ifname();
-    let mut stations: Map<String, Value> = ["phy0-ap0", "phy1-ap0"]
-        .into_iter()
-        .map(|iface| (iface.to_owned(), json!([])))
-        .collect();
+    let enabled = node.radios.iter().filter(|radio| !radio.disabled);
+    let mut stations: Map<String, Value> = Map::new();
+    let mut clients: Map<String, Value> = Map::new();
+    for radio in enabled {
+        let iface = radio.band.ap_iface().to_owned();
+        stations.insert(iface.clone(), json!([]));
+        clients.insert(iface, json!({}));
+    }
     if let Some(ifname) = &mesh_ifname {
         stations.insert(ifname.clone(), json!([]));
     }
-    let mut clients: Map<String, Value> = ["phy0-ap0", "phy1-ap0"]
-        .into_iter()
-        .map(|iface| (iface.to_owned(), json!({})))
-        .collect();
     for (client, assoc) in world.stations(n) {
         let iface = assoc.band.ap_iface();
         if off.contains(iface) {
@@ -337,11 +338,14 @@ fn mesh_peers(world: &World, n: usize) -> Vec<Value> {
     }
     let channel = radio.channel;
     let width = radio.width_mhz;
+    let mesh_id = node.mesh_id.as_deref();
     let uptime_s = (world.now_ms() - node.booted_ms) / 1000;
     (0..world.nodes.len())
         .filter(|&peer| {
             let other = &world.nodes[peer];
             peer != n
+                && mesh_id.is_some()
+                && other.mesh_id.as_deref() == mesh_id
                 && other.on_air()
                 && other.mesh_radio == Some(radio_index)
                 && !other.radios[radio_index].disabled

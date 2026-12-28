@@ -276,7 +276,9 @@ impl SimLink {
         let Some((index, band)) = node
             .radios
             .iter()
-            .map(|radio| (radio.band.index(), radio.band))
+            .enumerate()
+            .filter(|(_, radio)| !radio.disabled)
+            .map(|(index, radio)| (index, radio.band))
             .find(|(index, _)| format!("phy{index}") == phy)
         else {
             return Err(Error::Remote {
@@ -312,8 +314,11 @@ impl SimLink {
         }
         let bans: Vec<Entry> = field(op, args, "bans")?;
         let off = lock(&self.shared.nodes[self.node].disk).bss_off();
-        let bsses: Vec<&str> = ["phy0-ap0", "phy1-ap0"]
-            .into_iter()
+        let bsses: Vec<&str> = world.nodes[self.node]
+            .radios
+            .iter()
+            .filter(|radio| !radio.disabled)
+            .map(|radio| radio.band.ap_iface())
             .filter(|ifname| !off.contains(*ifname))
             .collect();
         let kicked: Vec<Value> = bans

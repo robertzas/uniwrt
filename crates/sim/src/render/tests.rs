@@ -178,6 +178,171 @@ fn the_facts_agree_with_the_world() {
 }
 
 #[test]
+fn disabled_radios_have_no_clients_stations_mesh_devices_or_hardifs() {
+    let mut world = world();
+    let node = 1;
+    assert!(
+        world
+            .stations(node)
+            .any(|(_, assoc)| assoc.band == Band::G5),
+        "the node starts with 5 GHz clients"
+    );
+    world.nodes[node].radios[1].disabled = true;
+    let facts = facts_of(&world, node);
+    let five = facts.radios.iter().find(|r| r.name == "radio1").unwrap();
+    assert!(five.disabled && !five.up);
+    assert!(
+        facts
+            .stations
+            .iter()
+            .all(|s| s.iface != "phy1-ap0" && s.iface != "phy1-mesh0"),
+        "{:?}",
+        facts.stations
+    );
+    assert!(
+        facts
+            .devices
+            .iter()
+            .all(|d| d.name != "phy1-ap0" && d.name != "phy1-mesh0"),
+        "{:?}",
+        facts.devices.iter().map(|d| &d.name).collect::<Vec<_>>()
+    );
+    assert!(
+        facts.interfaces.iter().all(|i| i.name != "batmesh"),
+        "{:?}",
+        facts.interfaces.iter().map(|i| &i.name).collect::<Vec<_>>()
+    );
+    let mesh = &facts.batman[0];
+    assert!(
+        mesh.hard_ifs.iter().all(|h| h.name != "phy1-mesh0"),
+        "{:?}",
+        mesh.hard_ifs
+    );
+    assert!(
+        mesh.neighbors.iter().all(|n| n.hard_if != "phy1-mesh0"),
+        "{:?}",
+        mesh.neighbors
+    );
+
+    // Re-enabling the radio brings its AP, mesh point, devices, hard interface and peers back.
+    world.nodes[node].radios[1].disabled = false;
+    let facts = facts_of(&world, node);
+    assert!(
+        facts
+            .radios
+            .iter()
+            .any(|r| r.name == "radio1" && !r.disabled && r.up)
+    );
+    assert!(facts.devices.iter().any(|d| d.name == "phy1-ap0"));
+    assert!(facts.devices.iter().any(|d| d.name == "phy1-mesh0"));
+    assert!(facts.interfaces.iter().any(|i| i.name == "batmesh"));
+    assert!(
+        facts.batman[0]
+            .hard_ifs
+            .iter()
+            .any(|h| h.name == "phy1-mesh0")
+    );
+    assert!(facts.stations.iter().any(|s| s.iface == "phy1-mesh0"));
+}
+
+#[test]
+fn different_mesh_ids_form_no_links_peers_or_originators() {
+    let mut world = world();
+    let other = 2;
+    world.nodes[other].mesh_id = Some("other-mesh".to_owned());
+    let mac = world.nodes[other].mesh_mac();
+    let facts = facts_of(&world, other);
+    assert!(
+        facts.stations.iter().all(|s| s.iface != "phy1-mesh0"),
+        "{:?}",
+        facts.stations
+    );
+    let mesh = &facts.batman[0];
+    assert!(mesh.neighbors.is_empty(), "{:?}", mesh.neighbors);
+    assert!(mesh.originators.is_empty(), "{:?}", mesh.originators);
+    let gateway = facts_of(&world, 0);
+    let bat = &gateway.batman[0];
+    assert!(
+        bat.neighbors.iter().all(|n| n.mac != mac),
+        "{:?}",
+        bat.neighbors
+    );
+    assert!(
+        bat.originators.iter().all(|o| o.mac != mac),
+        "{:?}",
+        bat.originators
+    );
+    assert!(
+        gateway
+            .stations
+            .iter()
+            .filter(|s| s.iface == "phy1-mesh0")
+            .all(|s| s.mac != mac)
+    );
+
+    world.nodes[other].mesh_id = world.nodes[0].mesh_id.clone();
+    let facts = facts_of(&world, other);
+    assert_ne!(
+        facts.batman[0].neighbors.len(),
+        0,
+        "same mesh_id forms links again"
+    );
+    assert!(facts.stations.iter().any(|s| s.iface == "phy1-mesh0"));
+}
+
+#[test]
+fn without_bat0_there_are_no_batman_facts_interfaces_or_devices() {
+    let mut world = world();
+    let node = 1;
+    world.nodes[node].bat0 = false;
+    let facts = facts_of(&world, node);
+    assert!(facts.batman.is_empty(), "{:?}", facts.batman);
+    for name in ["bat0", "batmesh", "batwired"] {
+        assert!(
+            facts.interfaces.iter().all(|i| i.name != name),
+            "{name} in {:?}",
+            facts.interfaces.iter().map(|i| &i.name).collect::<Vec<_>>()
+        );
+    }
+    assert!(facts.devices.iter().all(|d| d.name != "bat0"));
+    assert!(
+        facts
+            .devices
+            .iter()
+            .all(|d| d.master.as_deref() != Some("bat0")),
+        "{:?}",
+        facts
+            .devices
+            .iter()
+            .filter(|d| d.master.is_some())
+            .map(|d| (&d.name, &d.master))
+            .collect::<Vec<_>>()
+    );
+
+    world.nodes[node].bat0 = true;
+    let facts = facts_of(&world, node);
+    assert_eq!(facts.batman.len(), 1);
+    assert!(facts.interfaces.iter().any(|i| i.name == "bat0"));
+    assert!(facts.devices.iter().any(|d| d.name == "bat0"));
+    assert!(
+        facts
+            .devices
+            .iter()
+            .any(|d| d.name == "phy1-mesh0" && d.master.as_deref() == Some("bat0"))
+    );
+}
+
+#[test]
+fn a_160_mhz_radio_reports_its_block_center() {
+    let mut world = world();
+    world.nodes[1].radios[1].channel = 36;
+    world.nodes[1].radios[1].width_mhz = 160;
+    let facts = facts_of(&world, 1);
+    let five = facts.radios.iter().find(|r| r.name == "radio1").unwrap();
+    assert_eq!(five.center_frequency_mhz, Some(5250));
+}
+
+#[test]
 fn the_far_access_point_routes_through_a_nearer_one() {
     let world = world();
     let garden = facts_of(&world, 3);

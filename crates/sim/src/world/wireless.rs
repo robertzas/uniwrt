@@ -115,13 +115,18 @@ fn mesh(node: &mut Node, package: &Package) {
 }
 
 fn batman(node: &mut Node, package: &Package) {
+    // Defaults when the config has no bat0, or a bat0 section omits an option: keep no stale
+    // setting from the config it replaced.
+    "BATMAN_IV".clone_into(&mut node.routing_algo);
+    "off".clone_into(&mut node.gw_mode);
     let Some(bat0) = package
         .sections_of("interface")
         .find(|section| section.name.as_deref() == Some("bat0"))
     else {
-        "off".clone_into(&mut node.gw_mode);
+        node.bat0 = false;
         return;
     };
+    node.bat0 = true;
     if let Some(algo) = bat0.option("routing_algo") {
         algo.clone_into(&mut node.routing_algo);
     }
@@ -189,5 +194,52 @@ config interface 'bat0'
         assert_eq!(node.mesh_network.as_deref(), Some("uw_mesh"));
         assert_eq!(node.routing_algo, "BATMAN_V");
         assert_eq!(node.gw_mode, "off");
+        assert!(node.bat0);
+    }
+
+    #[test]
+    fn removing_bat0_resets_batman_and_readding_restores_it() {
+        let mut world = World::new(
+            &SimConfig::default(),
+            Timestamp::from_unix_ms(1_793_245_539_000),
+        );
+        let node = &mut world.nodes[1];
+        let network = "
+config interface 'bat0'
+	option proto 'batadv'
+	option routing_algo 'BATMAN_V'
+	option gw_mode 'server'
+";
+        apply_config(node, None, Some(network));
+        assert!(node.bat0);
+        assert_eq!(
+            (node.routing_algo.as_str(), node.gw_mode.as_str()),
+            ("BATMAN_V", "server")
+        );
+
+        // A batch removal leaves no bat0 section: it is gone and no stale options remain.
+        let without = "
+config interface 'lan'
+	option device 'br-lan'
+	option proto 'static'
+";
+        apply_config(node, None, Some(without));
+        assert!(!node.bat0);
+        assert_eq!(
+            (node.routing_algo.as_str(), node.gw_mode.as_str()),
+            ("BATMAN_IV", "off")
+        );
+
+        // Re-adding bat0 without options uses batman-adv's defaults, not the old values.
+        apply_config(
+            node,
+            None,
+            Some("config interface 'bat0'\n\toption proto 'batadv'\n"),
+        );
+        assert!(node.bat0);
+        assert_eq!(
+            (node.routing_algo.as_str(), node.gw_mode.as_str()),
+            ("BATMAN_IV", "off")
+        );
     }
 }

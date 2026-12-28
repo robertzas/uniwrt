@@ -689,9 +689,10 @@ async fn probe_validates_targets_like_the_model_and_passes_argv_safely() {
     assert_ne!(trailing["error"], "bad name or server", "{trailing}");
 }
 
-/// BusyBox's nslookup prints rcodes uppercase (`REFUSED`, ...) and still prints a `Server:` /
-/// `Address:` header before them; a failed rcode isn't an answer, while NXDOMAIN (the server
-/// answered that the name doesn't exist) and a NOERROR answer are.
+/// BusyBox's nslookup prints rcodes uppercase (`REFUSED`, ...) on its `** server can't find
+/// <name>: <RCODE>` lines and still prints a `Server:` / `Address:` header before them; a failed
+/// rcode isn't an answer, while NXDOMAIN (the server answered that the name doesn't exist) and a
+/// NOERROR answer are, even for names containing rcode words (`nodata.example.com`).
 #[tokio::test]
 #[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
 #[allow(clippy::too_many_lines)]
@@ -744,6 +745,21 @@ nxdomain.test)
 	echo "** server can't find $1: NXDOMAIN"
 	exit 1
 	;;
+nodata-fail.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "** server can't find $1: NODATA"
+	exit 1
+	;;
+nodata.example.com|servfail.example.com|refused.example.com|formerr.example.com|notimp.example.com)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "Name: $1"
+	echo "Address: 192.0.2.53"
+	exit 0
+	;;
 ok.test)
 	echo "Server: 127.0.0.1"
 	echo "Address: 127.0.0.1:53"
@@ -774,6 +790,12 @@ esac
             {"key": "notimp", "server": "127.0.0.1", "name": "notimp.test"},
             {"key": "servfail", "server": "127.0.0.1", "name": "servfail.test"},
             {"key": "nxdomain", "server": "127.0.0.1", "name": "nxdomain.test"},
+            {"key": "nodata-fail", "server": "127.0.0.1", "name": "nodata-fail.test"},
+            {"key": "nodata-name", "server": "127.0.0.1", "name": "nodata.example.com"},
+            {"key": "servfail-name", "server": "127.0.0.1", "name": "servfail.example.com"},
+            {"key": "refused-name", "server": "127.0.0.1", "name": "refused.example.com"},
+            {"key": "formerr-name", "server": "127.0.0.1", "name": "formerr.example.com"},
+            {"key": "notimp-name", "server": "127.0.0.1", "name": "notimp.example.com"},
             {"key": "ok", "server": "127.0.0.1", "name": "ok.test"},
         ],
         "http": [],
@@ -800,14 +822,21 @@ esac
     );
     let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let results = answer["results"].as_array().unwrap();
-    assert_eq!(results.len(), 7, "{answer}");
+    assert_eq!(results.len(), 13, "{answer}");
     let by_key = |key: &str| {
         results
             .iter()
             .find(|result| result["key"] == key)
             .unwrap_or_else(|| panic!("{key} in {answer}"))
     };
-    for key in ["refused", "refused-lower", "formerr", "notimp", "servfail"] {
+    for key in [
+        "refused",
+        "refused-lower",
+        "formerr",
+        "notimp",
+        "servfail",
+        "nodata-fail",
+    ] {
         let result = by_key(key);
         assert_eq!(result["sent"], 1, "{key}: {result}");
         assert_eq!(
@@ -817,7 +846,15 @@ esac
         );
         assert!(!result["error"].is_null(), "{key}: {result}");
     }
-    for key in ["nxdomain", "ok"] {
+    for key in [
+        "nxdomain",
+        "ok",
+        "nodata-name",
+        "servfail-name",
+        "refused-name",
+        "formerr-name",
+        "notimp-name",
+    ] {
         let result = by_key(key);
         assert_eq!(result["sent"], 1, "{key}: {result}");
         assert_eq!(
