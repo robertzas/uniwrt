@@ -9,6 +9,7 @@ use std::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use uniwrt_core::{Clock, Timestamp};
@@ -30,6 +31,8 @@ use crate::{
 pub const RESERVE_BYTES: u64 = 16 << 20;
 /// How many downloads (pull-through and sync together) may run at once.
 const DEFAULT_FETCH_LIMIT: usize = 8;
+/// How long requested package names wait for more changes before the state is written.
+const STATE_SAVE_DEBOUNCE: Duration = Duration::from_millis(100);
 
 /// A free-space probe for the mirror's filesystem.
 pub(crate) type FreeSpace = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
@@ -94,6 +97,18 @@ pub(crate) struct Inner {
     pub sync: tokio::sync::Mutex<()>,
     /// Serializes writing `.state.json`, so a stale snapshot cannot overwrite a newer one.
     pub state_save: tokio::sync::Mutex<()>,
+    /// Whether the state changed since a background save started.
+    pub state_dirty: AtomicBool,
+    /// Whether a background state-save task is running.
+    pub state_saving: AtomicBool,
+    /// The running background state-save task, aborted when the mirror drops.
+    state_task: Mutex<Option<tokio::task::AbortHandle>>,
+    #[cfg(test)]
+    pub state_saves: AtomicU64,
+    #[cfg(test)]
+    pub sweep_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    #[cfg(test)]
+    pub fetch_before_keep: Mutex<Option<Arc<tokio::sync::Notify>>>,
     pub syncing: AtomicBool,
     pub reports: Mutex<BTreeMap<FeedSet, SetReport>>,
     pub kept: Mutex<HashMap<String, Kept>>,
@@ -121,6 +136,18 @@ pub(crate) struct Inner {
     pub keep_lock: tokio::sync::Mutex<()>,
     /// Serializes free-space reservations with the evictions that make room for them.
     pub reserve_lock: tokio::sync::Mutex<()>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let slot = self
+            .state_task
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(handle) = slot.take() {
+            handle.abort();
+        }
+    }
 }
 
 /// A package download's hold on the free-space accounting.
@@ -165,7 +192,49 @@ impl Inner {
     pub(crate) async fn save_state(&self) -> Result<(), Error> {
         let _save = self.state_save.lock().await;
         let state = self.state();
+        #[cfg(test)]
+        self.state_saves.fetch_add(1, Ordering::Relaxed);
         state::save(&self.root, &state).await
+    }
+
+    /// Marks the state changed and schedules one debounced background save, coalescing a burst
+    /// of requests into a single whole-file write without blocking them.
+    pub(crate) fn schedule_state_save(self: &Arc<Self>) {
+        self.state_dirty.store(true, Ordering::Release);
+        if self
+            .state_saving
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(STATE_SAVE_DEBOUNCE).await;
+                let Some(inner) = weak.upgrade() else { break };
+                inner.state_dirty.store(false, Ordering::Release);
+                if let Err(err) = inner.save_state().await {
+                    tracing::warn!(%err, "cannot save the feed mirror's state");
+                }
+                if inner.state_dirty.load(Ordering::Acquire) {
+                    continue;
+                }
+                inner.state_saving.store(false, Ordering::Release);
+                if inner.state_dirty.load(Ordering::Acquire) {
+                    if inner
+                        .state_saving
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_err()
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                break;
+            }
+        });
+        *lock(&self.state_task) = Some(task.abort_handle());
     }
 
     pub(crate) fn plan(&self) -> Arc<Plan> {
@@ -249,69 +318,6 @@ impl Inner {
     pub(crate) async fn acquire_fetch(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
         let semaphore = lock(&self.fetches).clone();
         semaphore.acquire_owned().await.ok()
-    }
-
-    /// Reserves `bytes` of free space for a download (the package budget aside, for images),
-    /// counting in-flight downloads so concurrent ones cannot all pass the same check.
-    #[allow(dead_code)]
-    pub(crate) fn reserve_space(&self, bytes: u64) -> Result<DownloadReservation<'_>, String> {
-        let free = self.free_space();
-        loop {
-            let reserved = self.inflight.load(std::sync::atomic::Ordering::Acquire);
-            if let Some(free) = free {
-                let usable = free.saturating_sub(RESERVE_BYTES).saturating_sub(reserved);
-                if bytes > usable {
-                    return Err(format!(
-                        "the feed mirror has {usable} bytes usable for downloads and needs {bytes}"
-                    ));
-                }
-            }
-            if self
-                .inflight
-                .compare_exchange(
-                    reserved,
-                    reserved.saturating_add(bytes),
-                    std::sync::atomic::Ordering::AcqRel,
-                    std::sync::atomic::Ordering::Acquire,
-                )
-                .is_ok()
-            {
-                return Ok(DownloadReservation { inner: self, bytes });
-            }
-        }
-    }
-
-    /// Reserves `bytes` of free space and package budget for a download before it starts, so
-    /// concurrent downloads cannot all pass the same free-space check. The reservation is
-    /// released when dropped (including on cancellation).
-    #[allow(dead_code)]
-    pub(crate) fn reserve_download(&self, bytes: u64) -> Result<DownloadReservation<'_>, String> {
-        loop {
-            let budget = self.effective_budget();
-            if bytes > budget {
-                return Err(format!(
-                    "the package is larger than the feed mirror's cache budget ({bytes}, {budget} bytes)"
-                ));
-            }
-            let reserved = self.inflight.load(std::sync::atomic::Ordering::Acquire);
-            if reserved.saturating_add(bytes) > budget {
-                return Err(format!(
-                    "the feed mirror's download budget is in use ({bytes} more bytes, {budget} total)"
-                ));
-            }
-            if self
-                .inflight
-                .compare_exchange(
-                    reserved,
-                    reserved.saturating_add(bytes),
-                    std::sync::atomic::Ordering::AcqRel,
-                    std::sync::atomic::Ordering::Acquire,
-                )
-                .is_ok()
-            {
-                return Ok(DownloadReservation { inner: self, bytes });
-            }
-        }
     }
 
     /// Reserves `bytes` of free space and package budget for a package download, evicting the
@@ -510,6 +516,15 @@ impl Mirror {
                 locks: Mutex::default(),
                 sync: tokio::sync::Mutex::new(()),
                 state_save: tokio::sync::Mutex::new(()),
+                state_dirty: AtomicBool::new(false),
+                state_saving: AtomicBool::new(false),
+                state_task: Mutex::default(),
+                #[cfg(test)]
+                state_saves: AtomicU64::new(0),
+                #[cfg(test)]
+                sweep_gate: Mutex::default(),
+                #[cfg(test)]
+                fetch_before_keep: Mutex::default(),
                 syncing: AtomicBool::new(false),
                 reports: Mutex::default(),
                 kept: Mutex::default(),

@@ -19,6 +19,7 @@ use crate::{
     feed::valid_segment,
     index::unhex32,
     mirror::Inner,
+    partial::PartialFile,
     source::{Fetched, Validators},
     state,
 };
@@ -86,18 +87,18 @@ pub(crate) async fn fetch(
         .reserve_space_evicting(max, Some(dest))
         .await
         .map_err(|why| format!("{}: {why}", image.name))?;
-    let temp = inner.partial();
+    let mut temp = PartialFile::new(inner.partial());
     let result = async {
         match inner
             .source
-            .fetch(&image.url, &Validators::default(), &temp, max)
+            .fetch(&image.url, &Validators::default(), temp.path(), max)
             .await
         {
             Ok(Fetched::Written { .. }) => {}
             Ok(Fetched::NotModified) => return Err("not modified to a plain request".to_owned()),
             Err(err) => return Err(err.to_string()),
         }
-        let path = temp.clone();
+        let path = temp.path().to_path_buf();
         let (size, hash) = tokio::task::spawn_blocking(move || sha256(&path))
             .await
             .map_err(|err| err.to_string())??;
@@ -111,13 +112,13 @@ pub(crate) async fn fetch(
                 .await
                 .map_err(|err| format!("{}: {err}", parent.display()))?;
         }
-        tokio::fs::rename(&temp, dest)
+        tokio::fs::rename(temp.path(), dest)
             .await
             .map_err(|err| format!("{}: {err}", dest.display()))
     }
     .await;
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(&temp).await;
+    if result.is_ok() {
+        temp.disarm();
     }
     result
 }

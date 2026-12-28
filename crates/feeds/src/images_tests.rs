@@ -165,20 +165,28 @@ async fn cancelling_an_image_download_releases_its_reservation_and_permit() {
     );
     h.upstream.put(&img.url, body);
     h.upstream.delay.store(5_000, Ordering::Relaxed);
+    h.upstream.partial_first.store(true, Ordering::Relaxed);
     h.mirror.set_fetch_limit(1);
     let dest = h.root.join("slow-image");
     let inner = Arc::clone(&h.mirror.inner);
     let task = tokio::spawn(async move { crate::images::fetch(&inner, &img, &dest).await });
     tokio::time::timeout(Duration::from_secs(5), async {
-        while h.mirror.inner.inflight.load(Ordering::Relaxed) == 0 {
+        while h.mirror.inner.inflight.load(Ordering::Relaxed) == 0
+            || std::fs::read_dir(h.root.join(".partial")).map_or(true, |read| read.count() == 0)
+        {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("the image download reserved space");
+    .expect("the image download wrote a partial file");
     task.abort();
     let _ = task.await;
     assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 0);
+    let leftovers: usize = std::fs::read_dir(h.root.join(".partial")).unwrap().count();
+    assert_eq!(
+        leftovers, 0,
+        "cancelling the image download left no partial"
+    );
     let semaphore = crate::mirror::lock(&h.mirror.inner.fetches).clone();
     assert_eq!(semaphore.available_permits(), 1);
 }

@@ -110,24 +110,20 @@ mod tests {
 
     #[test]
     fn dependencies_are_followed_across_feeds_through_provided_names() {
-        let base = Index {
-            entries: vec![
-                entry("libc", &[], &[]),
-                entry("libustream-mbedtls", &[&["libc"]], &["libustream-tls"]),
-                entry("libustream-openssl", &[&["libc"]], &["libustream-tls"]),
-                entry("unrelated", &[], &[]),
-            ],
-        };
-        let packages = Index {
-            entries: vec![
-                entry(
-                    "https-dns-proxy",
-                    &[&["libc"], &["libustream-tls"], &["kernel"]],
-                    &[],
-                ),
-                entry("tcpdump", &[&["libpcap1", "libc"]], &[]),
-            ],
-        };
+        let base = Index::new(vec![
+            entry("libc", &[], &[]),
+            entry("libustream-mbedtls", &[&["libc"]], &["libustream-tls"]),
+            entry("libustream-openssl", &[&["libc"]], &["libustream-tls"]),
+            entry("unrelated", &[], &[]),
+        ]);
+        let packages = Index::new(vec![
+            entry(
+                "https-dns-proxy",
+                &[&["libc"], &["libustream-tls"], &["kernel"]],
+                &[],
+            ),
+            entry("tcpdump", &[&["libpcap1", "libc"]], &[]),
+        ]);
         let indexes = [&base, &packages];
         let resolved = resolve(&indexes, ["https-dns-proxy", "tcpdump", "nope"]);
         assert_eq!(
@@ -147,9 +143,7 @@ mod tests {
 
     #[test]
     fn cycles_end() {
-        let index = Index {
-            entries: vec![entry("a", &[&["b"]], &[]), entry("b", &[&["a"]], &[])],
-        };
+        let index = Index::new(vec![entry("a", &[&["b"]], &[]), entry("b", &[&["a"]], &[])]);
         let resolved = resolve(&[&index], ["a"]);
         assert_eq!(resolved.files.len(), 2);
     }

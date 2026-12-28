@@ -270,7 +270,7 @@ pub fn parse(bytes: &[u8]) -> Result<Index, Error> {
             file,
         });
     }
-    Ok(Index { entries })
+    Ok(Index::new(entries))
 }
 
 /// A package's file name by the index's `pkgname_spec`; `None` when the spec uses another

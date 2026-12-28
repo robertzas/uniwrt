@@ -107,15 +107,15 @@ pub(crate) async fn save(root: &Path, state: &State) -> Result<(), Error> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
+    let mut guard = crate::partial::PartialFile::new(temp);
     let storage = |err: std::io::Error| Error::Storage(format!("{}: {err}", root.display()));
-    if let Err(err) = tokio::fs::write(&temp, bytes).await {
-        let _ = tokio::fs::remove_file(&temp).await;
+    if let Err(err) = tokio::fs::write(guard.path(), bytes).await {
         return Err(storage(err));
     }
-    if let Err(err) = tokio::fs::rename(&temp, root.join(STATE)).await {
-        let _ = tokio::fs::remove_file(&temp).await;
+    if let Err(err) = tokio::fs::rename(guard.path(), root.join(STATE)).await {
         return Err(storage(err));
     }
+    guard.disarm();
     Ok(())
 }
 

@@ -27,15 +27,17 @@ use axum::{
     response::{IntoResponse as _, Response},
 };
 use serde::Serialize;
-use tokio::{io::AsyncReadExt as _, time::Instant};
+use tokio::{io::AsyncReadExt as _, sync::broadcast::error::TryRecvError, time::Instant};
 use ts_rs::TS;
-use uniwrt_core::client_key;
+use uniwrt_core::{NodeId, client_key};
 use uniwrt_engine::FeedMirrorError;
 use uniwrt_feeds::{ServeError, Served};
 use uniwrt_model::{
+    facts::{InterfaceFacts, NodeFacts},
     feeds::{MirrorSettings, MirrorStatus},
     user::AuditAction,
 };
+use uniwrt_node::proto::ops::Set;
 use uniwrt_store::{FactsRepo as _, NodeRepo as _, SettingsRepo as _};
 
 use crate::{
@@ -165,6 +167,13 @@ struct FeedGate {
     addresses: tokio::sync::RwLock<Option<CachedAddresses>>,
     /// Serializes refreshing the address set; a stale set is served while it runs.
     refresh: Arc<tokio::sync::Mutex<()>>,
+    /// Engine events that can change the address set, subscribed on the first request.
+    watch: Mutex<Option<EventWatch>>,
+}
+
+struct EventWatch {
+    fleet: tokio::sync::broadcast::Receiver<uniwrt_engine::Event>,
+    nodes: tokio::sync::broadcast::Receiver<NodeId>,
 }
 
 impl Default for FeedGate {
@@ -173,6 +182,7 @@ impl Default for FeedGate {
             rate: Mutex::default(),
             addresses: tokio::sync::RwLock::new(None),
             refresh: Arc::new(tokio::sync::Mutex::new(())),
+            watch: Mutex::default(),
         }
     }
 }
@@ -221,6 +231,44 @@ impl FeedGate {
         Ok(())
     }
 
+    /// Drops the cached addresses when the engine announces a change that can move or remove a
+    /// node's addresses (interfaces facts, a node removed, a node record changed), so those
+    /// changes take effect at once instead of waiting for [`ADDRESS_TTL`].
+    async fn note_changes(&self, api: &Api) {
+        let changed = {
+            let mut slot = self.watch.lock().unwrap_or_else(PoisonError::into_inner);
+            if slot.is_none() {
+                *slot = Some(EventWatch {
+                    fleet: api.fleet().subscribe(),
+                    nodes: api.node_changes(),
+                });
+            }
+            let watch = slot.as_mut().expect("the address watcher is set");
+            let mut invalidated = false;
+            loop {
+                match watch.fleet.try_recv() {
+                    Ok(uniwrt_engine::Event::Facts { changed, .. })
+                        if changed.is_empty() || changed.contains(&Set::Interfaces) =>
+                    {
+                        invalidated = true;
+                    }
+                    Ok(uniwrt_engine::Event::Removed { .. }) | Err(TryRecvError::Lagged(_)) => {
+                        invalidated = true;
+                    }
+                    Ok(_) => {}
+                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                }
+            }
+            while let Ok(_) | Err(TryRecvError::Lagged(_)) = watch.nodes.try_recv() {
+                invalidated = true;
+            }
+            invalidated
+        };
+        if changed {
+            *self.addresses.write().await = None;
+        }
+    }
+
     /// The addresses of the adopted nodes and loopback, cached for [`ADDRESS_TTL`]. A stale
     /// set is served while a refresh runs in the background only up to [`STALE_GRACE`]; after
     /// that a refresh is awaited and failures fail closed (503 at the route). The store/DNS work
@@ -229,6 +277,7 @@ impl FeedGate {
         self: &Arc<Self>,
         api: &Api,
     ) -> Result<Arc<HashSet<IpAddr>>, uniwrt_store::Error> {
+        self.note_changes(api).await;
         let cached = self.addresses.read().await.clone();
         if let Some(cached) = cached {
             let age = cached.at.elapsed();
@@ -313,33 +362,52 @@ async fn resolve_hosts(hosts: Vec<String>, timeout: Duration, resolver: Resolver
     found
 }
 
+fn add_interfaces(addresses: &mut HashSet<IpAddr>, interfaces: &[InterfaceFacts]) {
+    for interface in interfaces {
+        for net in &interface.ipv4 {
+            addresses.insert(IpAddr::V4(net.addr()).to_canonical());
+        }
+        for net in &interface.ipv6 {
+            addresses.insert(IpAddr::V6(net.addr()).to_canonical());
+        }
+    }
+}
+
 /// Loopback, plus every adopted node's address: its management address (hostnames resolved
-/// concurrently under one shared timeout) and the addresses of its interfaces.
+/// concurrently under one shared timeout) and the addresses of its interfaces. Watched nodes'
+/// facts come from the engine in memory; only nodes the engine doesn't watch fall back to the
+/// stored snapshot.
 async fn load_node_addresses(api: &Api) -> Result<HashSet<IpAddr>, uniwrt_store::Error> {
     let store = api.store();
     let mut addresses = HashSet::new();
     addresses.insert(IpAddr::V4(Ipv4Addr::LOCALHOST));
     addresses.insert(IpAddr::V6(Ipv6Addr::LOCALHOST));
     let nodes = store.nodes().await?;
-    let facts =
-        futures_util::future::join_all(nodes.iter().map(|node| store.latest_facts(node.id))).await;
+    let live: HashMap<NodeId, Arc<NodeFacts>> = api
+        .fleet()
+        .all()
+        .into_iter()
+        .filter_map(|(node, view)| view.facts.map(|facts| (node, facts)))
+        .collect();
     let mut hostnames = Vec::new();
-    for (node, facts) in nodes.iter().zip(facts) {
+    let mut unwatched = Vec::new();
+    for node in &nodes {
         let host = node.host.trim();
         if let Ok(ip) = host.parse::<IpAddr>() {
             addresses.insert(ip.to_canonical());
         } else if !host.is_empty() {
             hostnames.push(host.to_owned());
         }
+        match live.get(&node.id) {
+            Some(facts) => add_interfaces(&mut addresses, &facts.interfaces),
+            None => unwatched.push(node.id),
+        }
+    }
+    let facts =
+        futures_util::future::join_all(unwatched.iter().map(|id| store.latest_facts(*id))).await;
+    for facts in facts {
         if let Some(facts) = facts? {
-            for interface in &facts.interfaces {
-                for net in &interface.ipv4 {
-                    addresses.insert(IpAddr::V4(net.addr()).to_canonical());
-                }
-                for net in &interface.ipv6 {
-                    addresses.insert(IpAddr::V6(net.addr()).to_canonical());
-                }
-            }
+            add_interfaces(&mut addresses, &facts.interfaces);
         }
     }
     hostnames.sort();
@@ -417,9 +485,10 @@ mod tests;
 #[cfg(test)]
 mod gate_tests {
     use std::{
+        collections::HashSet,
         net::{IpAddr, Ipv4Addr},
         sync::{
-            Arc,
+            Arc, Condvar, Mutex,
             atomic::{AtomicUsize, Ordering},
         },
         time::Duration,
@@ -429,7 +498,36 @@ mod gate_tests {
         ADDRESS_TTL, CachedAddresses, FEED_RATE_LIMIT, FeedGate, Resolver, STALE_GRACE,
         resolve_hosts,
     };
-    use uniwrt_store::NodeRepo as _;
+    use uniwrt_store::{FactsRepo as _, NodeRepo as _};
+
+    /// Blocks until the test releases it, with a safety timeout so a failed test can't leave a
+    /// blocking thread stuck.
+    #[derive(Default)]
+    struct Gate {
+        open: Mutex<bool>,
+        changed: Condvar,
+    }
+
+    impl Gate {
+        fn wait(&self) {
+            let mut open = self.open.lock().unwrap();
+            while !*open {
+                let (guard, timeout) = self
+                    .changed
+                    .wait_timeout(open, Duration::from_secs(5))
+                    .unwrap();
+                open = guard;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+        }
+
+        fn release(&self) {
+            *self.open.lock().unwrap() = true;
+            self.changed.notify_all();
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_client_is_rate_limited_and_recovers_after_the_window() {
@@ -469,65 +567,175 @@ mod gate_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn hostnames_resolve_concurrently_under_one_shared_timeout() {
+        // Every lookup meets at the barrier: if they ran serially, the first would wait out
+        // the timeout and the test would get no addresses at all.
+        let barrier = Arc::new(std::sync::Barrier::new(4));
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&calls);
         let resolver: Resolver = Arc::new(move |host| {
             let n = counter.fetch_add(1, Ordering::AcqRel);
-            std::thread::sleep(Duration::from_millis(100));
             let last = u8::try_from(n + 1).unwrap();
             let _ = host;
+            barrier.wait();
             Ok(vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, last))])
         });
-        let started = std::time::Instant::now();
         let found = resolve_hosts(
             ["a", "b", "c", "d"].map(String::from).to_vec(),
-            Duration::from_secs(2),
+            Duration::from_secs(5),
             Arc::clone(&resolver),
         )
         .await;
         assert_eq!(found.len(), 4);
-        assert!(
-            started.elapsed() < Duration::from_millis(350),
-            "four 100 ms lookups ran together, not serially: {:?}",
-            started.elapsed()
-        );
         assert_eq!(calls.load(Ordering::Acquire), 4);
 
-        let slow: Resolver = Arc::new(|_| {
-            std::thread::sleep(Duration::from_millis(150));
-            Ok(Vec::new())
-        });
-        let started = std::time::Instant::now();
+        // All lookups slow: the timeout returns nothing and releases no stale work.
+        let slow_gate = Arc::new(Gate::default());
+        let slow: Resolver = {
+            let gate = Arc::clone(&slow_gate);
+            Arc::new(move |_| {
+                gate.wait();
+                Ok(vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 99))])
+            })
+        };
         let found = resolve_hosts(
             ["a", "b", "c"].map(String::from).to_vec(),
-            Duration::from_millis(30),
+            Duration::from_millis(100),
             slow,
         )
         .await;
+        slow_gate.release();
         assert_eq!(found, Vec::<IpAddr>::new());
-        assert!(started.elapsed() < Duration::from_millis(120));
 
-        // One slow hostname must not discard the addresses of the fast ones that finished.
-        let mixed: Resolver = Arc::new(|host| {
-            if host == "slow" {
-                std::thread::sleep(Duration::from_millis(150));
-            } else {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let last = if host == "slow" { 99 } else { 7 };
-            Ok(vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, last))])
-        });
+        // Fast results are kept while one slow host blocks past the timeout; the slow host is
+        // released only after resolve_hosts has returned, so scheduling order can't race it.
+        let gate = Arc::new(Gate::default());
+        let mixed: Resolver = {
+            let gate = Arc::clone(&gate);
+            Arc::new(move |host| {
+                if host == "slow" {
+                    gate.wait();
+                    return Ok(vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 99))]);
+                }
+                Ok(vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7))])
+            })
+        };
         let found = resolve_hosts(
             vec!["fast1".to_owned(), "slow".to_owned(), "fast2".to_owned()],
-            Duration::from_millis(40),
+            Duration::from_secs(1),
             mixed,
         )
         .await;
+        gate.release();
         assert!(
             found.contains(&"192.0.2.7".parse::<IpAddr>().unwrap()),
             "fast results are kept: {found:?}"
         );
         assert!(!found.contains(&"192.0.2.99".parse::<IpAddr>().unwrap()));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn live_facts_feed_the_allowlist_without_decoding_stored_facts() {
+        let demo = crate::testing::Demo::start_with(false).await;
+        let gateway = demo.ids[0];
+        let hosts: HashSet<IpAddr> = demo
+            .store
+            .nodes()
+            .await
+            .unwrap()
+            .iter()
+            .filter_map(|node| node.host.parse::<IpAddr>().ok())
+            .map(|ip| ip.to_canonical())
+            .collect();
+        let live: IpAddr = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let found = demo.engine.node(gateway).and_then(|view| view.facts);
+                if let Some(ip) = found.and_then(|facts| {
+                    facts
+                        .interfaces
+                        .iter()
+                        .flat_map(|interface| {
+                            interface
+                                .ipv4
+                                .iter()
+                                .map(|net| IpAddr::V4(net.addr()))
+                                .chain(interface.ipv6.iter().map(|net| IpAddr::V6(net.addr())))
+                        })
+                        .map(|ip| ip.to_canonical())
+                        .find(|ip| !ip.is_loopback() && !hosts.contains(ip))
+                }) {
+                    return ip;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the simulator's live facts arrive");
+        // Drop the stored snapshot's interfaces: the allowlist must use the engine's copy.
+        demo.store
+            .save_facts(gateway, &uniwrt_model::facts::NodeFacts::default())
+            .await
+            .unwrap();
+        let gate = Arc::new(FeedGate::default());
+        let addresses = gate.node_addresses(&demo.api).await.unwrap();
+        assert!(
+            addresses.contains(&live.to_canonical()),
+            "live interface address {live} is allowed: {addresses:?}"
+        );
+        // A node the engine doesn't watch still falls back to its stored facts.
+        let unwatched = demo
+            .store
+            .create_node(uniwrt_model::node::NewNode {
+                name: "unwatched".to_owned(),
+                mac: uniwrt_core::MacAddr::new([2, 0, 0, 0, 0, 9]),
+                board_name: "x".to_owned(),
+                host: "192.0.2.1".to_owned(),
+                port: 22,
+                role: uniwrt_model::node::NodeRole::Ap,
+            })
+            .await
+            .unwrap();
+        let stored = uniwrt_model::facts::NodeFacts {
+            interfaces: vec![uniwrt_model::facts::InterfaceFacts {
+                name: "lan".to_owned(),
+                proto: "static".to_owned(),
+                up: true,
+                device: None,
+                uptime_s: None,
+                ipv4: vec!["192.0.2.88/24".parse().unwrap()],
+                ipv6: Vec::new(),
+                delegated_prefixes: Vec::new(),
+                ipv4_gateway: None,
+                ipv6_gateway: None,
+                dns_servers: Vec::new(),
+                errors: Vec::new(),
+            }],
+            ..uniwrt_model::facts::NodeFacts::default()
+        };
+        demo.store.save_facts(unwatched.id, &stored).await.unwrap();
+        let gate = Arc::new(FeedGate::default());
+        let addresses = gate.node_addresses(&demo.api).await.unwrap();
+        assert!(addresses.contains(&"192.0.2.88".parse::<IpAddr>().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn node_changes_invalidate_the_address_cache_before_its_ttl() {
+        let demo = crate::testing::Demo::start_with(false).await;
+        let gate = Arc::new(FeedGate::default());
+        let fresh = gate.node_addresses(&demo.api).await.unwrap();
+        let old: IpAddr = demo.store.nodes().await.unwrap()[0]
+            .host
+            .parse::<IpAddr>()
+            .expect("the demo node's address")
+            .to_canonical();
+        assert!(fresh.contains(&old));
+        demo.store.delete_node(demo.ids[0]).await.unwrap();
+        demo.api.node_changed(demo.ids[0]);
+        let refreshed = gate.node_addresses(&demo.api).await.unwrap();
+        assert!(
+            !refreshed.contains(&old),
+            "the removed node's address is no longer authorized before the TTL"
+        );
+        assert!(refreshed.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
     }
 
     #[tokio::test]
