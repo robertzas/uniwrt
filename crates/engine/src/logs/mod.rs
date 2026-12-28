@@ -51,6 +51,8 @@ pub struct LogsConfig {
     pub retention: Duration,
     pub max_bytes: u64,
     pub prune_every: Duration,
+    /// How long one prune round may spend deleting before leaving the rest for the next round.
+    pub prune_budget: Duration,
     /// How long a node's syslog over UDP may be quiet before its agent follows the log again.
     pub syslog_quiet: Duration,
     /// Pruning is skipped while the controller's clock is outside this window.
@@ -66,6 +68,7 @@ impl Default for LogsConfig {
             retention: Duration::from_hours(14 * 24),
             max_bytes: 1 << 30,
             prune_every: Duration::from_mins(15),
+            prune_budget: Duration::from_secs(2),
             syslog_quiet: Duration::from_mins(10),
             clock_guard: ClockGuard::default(),
             dns: DnsStatsConfig::default(),
@@ -75,8 +78,10 @@ impl Default for LogsConfig {
 
 /// Batches waiting for the writer; intake waits when they are all taken.
 const QUEUED_BATCHES: usize = 64;
-/// The most prunes in one round; a longer catch-up goes on next round.
-const PRUNES_PER_ROUND: usize = 20;
+/// The most prunes in one round even on a fast store; the time budget normally ends the round.
+const PRUNES_PER_ROUND: usize = 10_000;
+/// How often the retained size is checked for the byte high-water mark between scheduled prunes.
+const HIGH_WATER_CHECK: Duration = Duration::from_secs(30);
 /// How often quiet syslog is looked for.
 const QUIET_CHECK: Duration = Duration::from_secs(30);
 /// The most attempts to store one batch before dropping it.
@@ -605,28 +610,68 @@ async fn upkeep<S: LogRepo>(
     mut stopped: oneshot::Receiver<()>,
 ) {
     let mut prune = tokio::time::interval(config.prune_every);
-    prune.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut high_water = tokio::time::interval(config.prune_every.min(HIGH_WATER_CHECK));
+    for timer in [&mut prune, &mut high_water] {
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    }
     loop {
         tokio::select! {
-            _ = prune.tick() => {
-                let now = ctx.clock.now();
-                let Some(before) = config.clock_guard.prune_before(now, config.retention) else {
-                    warn!(%now, "clock is implausible; skipping the logs prune");
-                    continue;
-                };
-                let limits = LogsPrune { before, max_bytes: config.max_bytes };
-                for _ in 0..PRUNES_PER_ROUND {
-                    match repo.prune_logs(limits).await {
-                        Ok(0) => break,
-                        Ok(_) => {}
-                        Err(err) => {
-                            warn!(%err, "cannot prune the logs");
-                            break;
-                        }
-                    }
+            _ = prune.tick() => prune_logs_round(&ctx, &repo, config, true).await,
+            _ = high_water.tick() => prune_logs_round(&ctx, &repo, config, false).await,
+            _ = &mut stopped => return,
+        }
+    }
+}
+
+/// One bounded prune round: always when a scheduled prune is due, or when the retained logs
+/// exceed `max_bytes` at the high-water check. The elapsed time budget leaves any remaining
+/// backlog for the next round so a large cleanup never holds the writer.
+async fn prune_logs_round<S: LogRepo>(
+    ctx: &Context,
+    repo: &S,
+    config: LogsConfig,
+    scheduled: bool,
+) {
+    let now = ctx.clock.now();
+    let Some(before) = config.clock_guard.prune_before(now, config.retention) else {
+        if scheduled {
+            warn!(%now, "clock is implausible; skipping the logs prune");
+        }
+        return;
+    };
+    if !scheduled {
+        match repo.log_bytes().await {
+            Ok(bytes) if bytes <= config.max_bytes => return,
+            Ok(_) => {}
+            Err(err) => {
+                warn!(%err, "cannot read the retained log size");
+                return;
+            }
+        }
+    }
+    let limits = LogsPrune {
+        before,
+        max_bytes: config.max_bytes,
+    };
+    let started = Instant::now();
+    let mut pruned = 0usize;
+    for _ in 0..PRUNES_PER_ROUND {
+        match repo.prune_logs(limits).await {
+            Ok(0) => break,
+            Ok(deleted) => {
+                pruned = pruned.saturating_add(deleted);
+                if started.elapsed() >= config.prune_budget {
+                    warn!(
+                        pruned,
+                        "the logs prune used its time budget; the backlog continues next round"
+                    );
+                    break;
                 }
             }
-            _ = &mut stopped => return,
+            Err(err) => {
+                warn!(%err, "cannot prune the logs");
+                break;
+            }
         }
     }
 }

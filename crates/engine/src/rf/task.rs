@@ -24,7 +24,7 @@ use uniwrt_node::{
     proto::ops::{self, Scanned, code},
 };
 use uniwrt_rf::{Inputs, RadarHit, RfView};
-use uniwrt_store::{EventRepo, RfRepo, SettingsRepo};
+use uniwrt_store::{EventRepo, RfPrune, RfRepo, SettingsRepo};
 
 use super::{
     Command, RfConfig, RfError, Snapshot,
@@ -68,6 +68,7 @@ pub(super) struct Task<L, R> {
     dirty: bool,
     built: Option<Timestamp>,
     pruned: Option<Timestamp>,
+    warned_clock: bool,
     done: (mpsc::Sender<Done>, Option<mpsc::Receiver<Done>>),
 }
 
@@ -123,6 +124,7 @@ where
             dirty: true,
             built: None,
             pruned: None,
+            warned_clock: false,
         };
         for (node, view) in task.engine.all() {
             if let Some(facts) = view.facts {
@@ -311,17 +313,46 @@ where
         if self
             .pruned
             .is_none_or(|at| now >= at.saturating_add(PRUNE_EVERY))
+            && let Some(before) = self.config.clock_guard.prune_before(now, self.config.keep)
         {
             self.pruned = Some(now);
-            if let Err(err) = self
-                .repo
-                .prune_scans(now.saturating_sub(self.config.keep))
-                .await
-            {
-                warn!(%err, "cannot delete old scans");
+            self.warned_clock = false;
+            let prune = RfPrune {
+                before,
+                max_rows: self.config.max_scans,
+                max_bytes: self.config.max_bytes,
+            };
+            let started = tokio::time::Instant::now();
+            loop {
+                match self.repo.prune_scans(prune).await {
+                    Ok(0) => break,
+                    Ok(deleted) => {
+                        if started.elapsed() >= self.config.prune_budget {
+                            warn!(
+                                deleted,
+                                "the RF scan prune used its time budget; the backlog continues next round"
+                            );
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        warn!(%err, "cannot delete old scans");
+                        break;
+                    }
+                }
             }
             let since = now.saturating_sub(self.config.keep);
             self.radar.retain(|hit| hit.at >= since);
+        } else if self
+            .pruned
+            .is_none_or(|at| now >= at.saturating_add(PRUNE_EVERY))
+        {
+            if !self.warned_clock {
+                warn!(%now, "clock is implausible; skipping the RF scan prune");
+                self.warned_clock = true;
+            }
+        } else {
+            self.warned_clock = false;
         }
         if self.running.is_some()
             || self

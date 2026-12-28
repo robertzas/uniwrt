@@ -5,13 +5,15 @@ use serde::{Deserialize, Serialize};
 use uniwrt_core::{NodeId, ScanId, Timestamp};
 use uniwrt_model::rf::{Bss, ChannelSurvey, Heard, NewScan, Scan, ScanSummary};
 
-use super::RfRepo;
+use super::{RfPrune, RfRepo};
 use crate::{
     Error, Result, Store,
     codec::{enum_column, enum_text, timestamp_column},
 };
 
 const SUMMARY: &str = "id, node_id, radio, band, at, trigger, duration_ms, networks";
+/// The most scans one prune deletes, so a large backlog does not hold the writer.
+const PRUNE_BATCH: i64 = 500;
 
 /// The `heard` column.
 #[derive(Serialize, Deserialize)]
@@ -121,12 +123,56 @@ impl RfRepo for Store {
         .await
     }
 
-    async fn prune_scans(&self, before: Timestamp) -> Result<usize> {
-        let before = before.as_unix_ms();
+    async fn prune_scans(&self, prune: RfPrune) -> Result<usize> {
         self.write(move |conn| {
-            Ok(conn
-                .prepare_cached("DELETE FROM rf_scans WHERE at < ?1")?
-                .execute([before])?)
+            let (total_rows, total_bytes): (i64, i64) = conn.query_row(
+                "SELECT count(*), COALESCE(SUM(length(CAST(heard AS BLOB))), 0) FROM rf_scans",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let total_rows = u64::try_from(total_rows).unwrap_or(0);
+            let total_bytes = u64::try_from(total_bytes).unwrap_or(0);
+            let excess_rows = if prune.max_rows > 0 {
+                total_rows.saturating_sub(prune.max_rows)
+            } else {
+                0
+            };
+            let excess_bytes = if prune.max_bytes > 0 {
+                total_bytes.saturating_sub(prune.max_bytes)
+            } else {
+                0
+            };
+            let rows: Vec<(i64, i64, i64)> = conn
+                .prepare_cached(
+                    "SELECT id, at, length(CAST(heard AS BLOB)) FROM rf_scans
+                     ORDER BY at, id LIMIT ?1",
+                )?
+                .query_map([PRUNE_BATCH], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            let before = prune.before.as_unix_ms();
+            let mut delete = Vec::new();
+            let mut deleted_bytes = 0u64;
+            for (index, (id, at, size)) in rows.iter().enumerate() {
+                let old = *at < before;
+                let over_rows = u64::try_from(index).unwrap_or(u64::MAX) < excess_rows;
+                let over_bytes = deleted_bytes < excess_bytes;
+                if old || over_rows || over_bytes {
+                    delete.push(*id);
+                    deleted_bytes = deleted_bytes.saturating_add(u64::try_from(*size).unwrap_or(0));
+                } else {
+                    break;
+                }
+            }
+            let mut deleted = 0usize;
+            for chunk in delete.chunks(400) {
+                let marks = vec!["?"; chunk.len()].join(", ");
+                deleted += conn
+                    .prepare_cached(&format!("DELETE FROM rf_scans WHERE id IN ({marks})"))?
+                    .execute(rusqlite::params_from_iter(chunk.iter()))?;
+            }
+            Ok(deleted)
         })
         .await
     }

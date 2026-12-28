@@ -33,7 +33,7 @@ use uniwrt_node::NodeLink;
 use uniwrt_notify::{Item, Kind, Message, Names, Policy, Secrets, Send, SendError, Sender};
 use uniwrt_store::{AlertRepo, NodeRepo, NotifierRepo, SettingsRepo, VaultRepo};
 
-use self::worker::{Pending, Shared, Stats, Worker};
+use self::worker::{MAX_DIGEST, Pending, Shared, Stats, Worker};
 use crate::{Engine, Event, engine::Context};
 
 /// Where pending deliveries are kept across a stop, until the next start takes them over.
@@ -304,6 +304,7 @@ where
     /// Stops all workers, saves what was pending before trying to deliver it, and drains all
     /// notifiers together under one shared deadline; whatever did not go out stays persisted for
     /// the next start.
+    #[allow(clippy::too_many_lines)]
     async fn shutdown(mut self, mut restored_done: mpsc::UnboundedReceiver<usize>) {
         let workers = std::mem::take(&mut self.workers);
         let mut batches: Vec<(NotifierId, Started, Vec<Pending>)> = Vec::new();
@@ -330,45 +331,62 @@ where
         let mut drains = tokio::task::JoinSet::new();
         let mut reserved: HashMap<NotifierId, Vec<Pending>> = HashMap::new();
         for (id, started, taken) in batches {
-            let items: Vec<Item> = taken.iter().map(|pending| pending.item.clone()).collect();
-            let message = Message::new(items, started.link_url.as_deref(), self.ctx.clock.now());
             let spec = started.config.spec.clone();
             let secrets = started.secrets.clone();
+            let link_url = started.link_url.clone();
             let shared = Arc::clone(&self.shared);
-            reserved.insert(id, taken);
+            reserved.insert(id, taken.clone());
             drains.spawn(async move {
-                let sent = tokio::time::timeout_at(
-                    deadline,
-                    shared.sender.send(&spec, &secrets, &message),
-                )
-                .await;
-                (id, sent, shared)
+                let mut remaining = Vec::new();
+                let mut resolved_restored = 0usize;
+                let mut delivered = false;
+                let mut chunks = taken.chunks(MAX_DIGEST);
+                while let Some(chunk) = chunks.next() {
+                    let items: Vec<Item> =
+                        chunk.iter().map(|pending| pending.item.clone()).collect();
+                    let message = Message::new(items, link_url.as_deref(), shared.clock.now());
+                    let sent = tokio::time::timeout_at(
+                        deadline,
+                        shared.sender.send(&spec, &secrets, &message),
+                    )
+                    .await;
+                    if let Ok(Ok(())) = sent {
+                        delivered = true;
+                        resolved_restored +=
+                            chunk.iter().filter(|pending| pending.restored).count();
+                    } else {
+                        remaining.extend(chunk.iter().cloned());
+                        for rest in chunks {
+                            remaining.extend(rest.iter().cloned());
+                        }
+                        break;
+                    }
+                }
+                if delivered
+                    && remaining.is_empty()
+                    && let Err(err) = shared
+                        .repo
+                        .record_delivery(id, shared.clock.now(), None)
+                        .await
+                {
+                    warn!(%id, %err, "cannot record how a notification went");
+                }
+                (id, remaining, resolved_restored, shared)
             });
         }
         let mut remaining: Vec<(NotifierId, Pending)> = Vec::new();
         let mut resolved_restored = 0usize;
         while let Some(joined) = drains.join_next().await {
             match joined {
-                Ok((id, sent, shared)) => {
-                    let taken = reserved.remove(&id).unwrap_or_default();
-                    match sent {
-                        Ok(Ok(())) => {
-                            resolved_restored +=
-                                taken.iter().filter(|pending| pending.restored).count();
-                            if let Err(err) = shared
-                                .repo
-                                .record_delivery(id, self.ctx.clock.now(), None)
-                                .await
-                            {
-                                warn!(%id, %err, "cannot record how a notification went");
-                            }
-                        }
-                        _ => remaining.extend(taken.into_iter().map(|pending| (id, pending))),
-                    }
+                Ok((id, left, restored, _shared)) => {
+                    reserved.remove(&id);
+                    resolved_restored += restored;
+                    remaining.extend(left.into_iter().map(|pending| (id, pending)));
                 }
                 Err(err) => warn!(%err, "a notification drain task failed"),
             }
         }
+        // A drain task that failed before returning left its whole reservation persisted above.
         for (id, taken) in reserved {
             remaining.extend(taken.into_iter().map(|pending| (id, pending)));
         }

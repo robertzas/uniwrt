@@ -34,6 +34,12 @@ pub struct DnsStatsConfig {
     pub keep_queries: Duration,
     pub keep_hours: Duration,
     pub prune_every: Duration,
+    /// The most raw queries kept (the oldest go beyond it).
+    pub max_queries: u64,
+    /// The most estimated bytes of raw queries kept.
+    pub max_bytes: u64,
+    /// How long one prune round may spend deleting before leaving the rest for the next round.
+    pub prune_budget: Duration,
     /// Pruning is skipped while the controller's clock is outside this window.
     pub clock_guard: ClockGuard,
     /// How often the clients' addresses and the site's local domain are read again.
@@ -48,6 +54,9 @@ impl Default for DnsStatsConfig {
             keep_queries: Duration::from_hours(24),
             keep_hours: Duration::from_hours(30 * 24),
             prune_every: Duration::from_mins(15),
+            max_queries: 4_000_000,
+            max_bytes: 256 << 20,
+            prune_budget: Duration::from_secs(2),
             clock_guard: ClockGuard::default(),
             refresh_every: Duration::from_secs(30),
         }
@@ -60,8 +69,9 @@ const QUEUE: usize = 8_192;
 const WARN_EVERY: Duration = Duration::from_mins(1);
 /// A node's clock this far from the controller's isn't trusted for a query's time.
 const SKEW: Duration = Duration::from_mins(5);
-/// The most prunes in one round.
-const PRUNES_PER_ROUND: usize = 20;
+/// The most prune calls in one round even on a very fast store; the time budget normally ends
+/// the round first.
+const PRUNES_PER_ROUND: usize = 10_000;
 /// The site's local domain until a revision says otherwise.
 const DEFAULT_DOMAIN: &str = "lan";
 
@@ -264,15 +274,116 @@ async fn prune_old<S: DnsQueryRepo>(repo: &S, now: Timestamp, config: DnsStatsCo
     let prune = DnsPrune {
         queries_before,
         hours_before,
+        max_rows: config.max_queries,
+        max_bytes: config.max_bytes,
     };
+    let started = tokio::time::Instant::now();
     for _ in 0..PRUNES_PER_ROUND {
         match repo.prune_dns(prune).await {
             Ok(0) => break,
-            Ok(_) => {}
+            Ok(_) => {
+                if started.elapsed() >= config.prune_budget {
+                    warn!("the DNS prune used its time budget; the backlog continues next round");
+                    break;
+                }
+            }
             Err(err) => {
                 warn!(%err, "cannot prune the DNS queries");
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
+    use uniwrt_core::Timestamp;
+    use uniwrt_model::dns_queries::{DnsClientTotal, DnsHour, DnsHourTotal, DnsQuery, DomainCount};
+    use uniwrt_store::{DnsPrune, DnsQueryFilter, DnsQueryRepo, DnsTotals};
+
+    use super::{DnsStatsConfig, prune_old};
+
+    #[derive(Clone)]
+    struct AlwaysWork {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[allow(clippy::unused_async_trait_impl)]
+    impl DnsQueryRepo for AlwaysWork {
+        async fn record_dns(
+            &self,
+            _queries: Vec<DnsQuery>,
+            _hours: Vec<DnsHour>,
+        ) -> uniwrt_store::Result<()> {
+            Ok(())
+        }
+
+        async fn dns_queries(
+            &self,
+            _filter: DnsQueryFilter,
+            _before: Option<(Timestamp, i64)>,
+            _limit: usize,
+        ) -> uniwrt_store::Result<Vec<(i64, DnsQuery)>> {
+            Ok(Vec::new())
+        }
+
+        async fn dns_totals(&self, _since: Timestamp) -> uniwrt_store::Result<DnsTotals> {
+            Ok(DnsTotals {
+                hours: Vec::<DnsHourTotal>::new(),
+                clients: Vec::<DnsClientTotal>::new(),
+            })
+        }
+
+        async fn dns_top_domains(
+            &self,
+            _since: Timestamp,
+            _blocked: bool,
+            _limit: usize,
+        ) -> uniwrt_store::Result<Vec<DomainCount>> {
+            Ok(Vec::new())
+        }
+
+        async fn dns_hours(&self, _since: Timestamp) -> uniwrt_store::Result<Vec<DnsHour>> {
+            Ok(Vec::new())
+        }
+
+        async fn dns_hours_for(
+            &self,
+            _client: &str,
+            _since: Timestamp,
+        ) -> uniwrt_store::Result<Vec<DnsHour>> {
+            Ok(Vec::new())
+        }
+
+        async fn prune_dns(&self, _prune: DnsPrune) -> uniwrt_store::Result<usize> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok(1)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_prune_round_respects_its_time_budget() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let repo = AlwaysWork {
+            calls: Arc::clone(&calls),
+        };
+        prune_old(
+            &repo,
+            Timestamp::from_unix_secs(1_800_000_000),
+            DnsStatsConfig {
+                prune_budget: Duration::ZERO,
+                ..DnsStatsConfig::default()
+            },
+        )
+        .await;
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 }

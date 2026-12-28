@@ -465,9 +465,13 @@ impl Staging {
         let checked = async {
             // Migrates the copy to this uniwrt's schema; refuses a key that doesn't open it.
             let store = Store::open(part.join(DATABASE), Arc::new(SystemClock)).await?;
-            let opened = Vault::open(&store, &key).await;
+            let opened = async {
+                let vault = Vault::open(&store, &key).await?;
+                vault.verify_sealed().await
+            }
+            .await;
             store.close().await;
-            opened.map(|_| ())
+            opened
         }
         .await;
         let finished = checked.and_then(|()| {

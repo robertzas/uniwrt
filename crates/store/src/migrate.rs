@@ -59,6 +59,8 @@ const MIGRATIONS: &[Migration] = migrations![
     "0031_sealed_config",
     "0032_retention_indexes",
     "0033_logs_histogram",
+    "0034_dns_scale",
+    "0035_alerts_events_indexes",
 ];
 
 /// The schema version this uniwrt migrates to.

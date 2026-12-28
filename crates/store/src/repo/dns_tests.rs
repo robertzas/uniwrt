@@ -97,8 +97,11 @@ async fn pruning_drops_old_queries_and_hours() {
     let prune = DnsPrune {
         queries_before: START.saturating_sub(day),
         hours_before: START.saturating_sub(day * 30),
+        max_rows: 0,
+        max_bytes: 0,
     };
-    assert_eq!(store.prune_dns(prune).await.unwrap(), 2);
+    // The old query, its domain rollup and its hour row go.
+    assert_eq!(store.prune_dns(prune).await.unwrap(), 3);
     assert_eq!(store.prune_dns(prune).await.unwrap(), 0);
     let left = since(&store, old, 10).await;
     assert_eq!(
@@ -254,4 +257,153 @@ async fn totals_sum_hours_and_clients_and_top_domains_count_queries() {
         ]
     );
     assert_eq!(store.dns_top_domains(next, true, 10).await.unwrap(), []);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn client_filters_domain_search_and_client_hours_use_indexes() {
+    let (_dir, store, _clock) = open().await;
+    let mac = MacAddr::new([2, 0, 0, 0, 0x10, 2]);
+    let at = |s| START.saturating_add(Duration::from_secs(s));
+    store
+        .record_dns(
+            vec![
+                query(at(0), "ads.tracker.example", Some(mac), Outcome::Blocked),
+                query(at(1), "www.example.org", Some(mac), Outcome::Cached),
+                query(at(2), "a_b.example", None, Outcome::Forwarded),
+                query(at(3), "axb.example", None, Outcome::Forwarded),
+            ],
+            vec![hour(START, "c1", 2, 1), hour(START, "c2", 1, 0)],
+        )
+        .await
+        .unwrap();
+    let plan = |sql: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .read(move |conn| {
+                    let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                    let rows = statement.query_map([], |row| row.get::<_, String>(3))?;
+                    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+                })
+                .await
+                .unwrap()
+        }
+    };
+    let mac_plan = plan(
+        "SELECT id, at, client, mac, qtype, domain, outcome FROM dns_queries
+         WHERE mac = 'x' ORDER BY at DESC, id DESC LIMIT 100",
+    )
+    .await;
+    assert!(
+        mac_plan
+            .iter()
+            .any(|detail| detail.contains("dns_queries_client_at")),
+        "{mac_plan:?}"
+    );
+    assert!(
+        mac_plan
+            .iter()
+            .all(|detail| !detail.starts_with("SCAN dns_queries ")),
+        "{mac_plan:?}"
+    );
+    let address_plan = plan(
+        "SELECT id, at, client, mac, qtype, domain, outcome FROM dns_queries
+         WHERE client = 'x' AND mac IS NULL ORDER BY at DESC, id DESC LIMIT 100",
+    )
+    .await;
+    assert!(
+        address_plan
+            .iter()
+            .any(|detail| detail.contains("dns_queries_address_at")),
+        "{address_plan:?}"
+    );
+    let hours_plan = plan(
+        "SELECT hour, client, queries, blocked FROM dns_hours
+         WHERE client = 'x' AND hour >= 0 ORDER BY hour",
+    )
+    .await;
+    assert!(
+        hours_plan
+            .iter()
+            .any(|detail| detail.contains("dns_hours_client_hour")),
+        "{hours_plan:?}"
+    );
+    let domains_plan = plan(
+        "SELECT domain, SUM(queries) AS asked FROM dns_domains
+         WHERE outcome IN ('blocked') AND hour >= 0 GROUP BY domain
+         ORDER BY asked DESC, domain LIMIT 20",
+    )
+    .await;
+    assert!(
+        domains_plan
+            .iter()
+            .any(|detail| detail.contains("dns_domains_by_outcome")),
+        "{domains_plan:?}"
+    );
+
+    // A substring of three or more characters is answered by the trigram index; `A_B` is
+    // literal text, not a wildcard, and short filters still work through LIKE.
+    let read_domain = |text: &str| {
+        let store = store.clone();
+        let text = text.to_owned();
+        async move {
+            store
+                .dns_queries(
+                    DnsQueryFilter {
+                        domain: Some(text),
+                        ..DnsQueryFilter::default()
+                    },
+                    None,
+                    10,
+                )
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(_, query)| query.domain)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(read_domain("TRACK").await, ["ads.tracker.example"]);
+    assert_eq!(read_domain("A_B").await, ["a_b.example"]);
+    assert_eq!(read_domain("ww").await, ["www.example.org"]);
+    assert_eq!(read_domain("%").await, Vec::<String>::new());
+
+    let only_c1 = store.dns_hours_for("c1", START).await.unwrap();
+    assert_eq!(only_c1.len(), 1);
+    assert_eq!(only_c1[0].client, "c1");
+    assert_eq!((only_c1[0].queries, only_c1[0].blocked), (2, 1));
+}
+
+#[tokio::test]
+async fn pruning_enforces_raw_query_row_and_byte_caps_in_batches() {
+    let (_dir, store, _clock) = open().await;
+    let at = |s| START.saturating_add(Duration::from_secs(s));
+    let queries: Vec<DnsQuery> = (0..20)
+        .map(|i| query(at(i), "example.com", None, Outcome::Forwarded))
+        .collect();
+    store.record_dns(queries, Vec::new()).await.unwrap();
+    let prune = |max_rows, max_bytes| DnsPrune {
+        queries_before: START.saturating_sub(Duration::from_hours(24)),
+        hours_before: START.saturating_sub(Duration::from_hours(24 * 30)),
+        max_rows,
+        max_bytes,
+    };
+    assert_eq!(store.prune_dns(prune(5, 0)).await.unwrap(), 15);
+    assert_eq!(store.prune_dns(prune(5, 0)).await.unwrap(), 0);
+    let left = since(&store, START, 100).await;
+    assert_eq!(left.len(), 5);
+    assert_eq!(left[0].at, at(19), "the newest queries stay");
+    // The byte cap drops the oldest rows until the maintained total fits.
+    let mut big = Vec::new();
+    for i in 0..10u64 {
+        let mut query = query(at(100 + i), "large.example", None, Outcome::Forwarded);
+        query.qtype = "A".repeat(100);
+        big.push(query);
+    }
+    store.record_dns(big, Vec::new()).await.unwrap();
+    let deleted = store.prune_dns(prune(0, 600)).await.unwrap();
+    assert!(deleted > 0);
+    assert_eq!(store.prune_dns(prune(0, 600)).await.unwrap(), 0);
+    assert!(since(&store, START, 100).await.len() < 15);
 }

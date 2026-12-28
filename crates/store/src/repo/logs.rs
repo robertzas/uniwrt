@@ -330,6 +330,11 @@ impl LogRepo for Store {
         .await
     }
 
+    async fn log_bytes(&self) -> Result<u64> {
+        self.read(|conn| Ok(stored_log_bytes(conn)?.unwrap_or(sum_log_bytes(conn)?)))
+            .await
+    }
+
     async fn prune_logs(&self, prune: LogsPrune) -> Result<usize> {
         let now = self.now().as_unix_ms();
         self.write(move |conn| {

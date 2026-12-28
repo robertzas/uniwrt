@@ -12,7 +12,7 @@ use uniwrt_model::{
 };
 
 use super::{AP, World, phone, private, secs};
-use crate::{Book, BookConfig, ClientKind, Factor};
+use crate::{Book, BookConfig, Changes, ClientKind, Factor};
 
 fn session(node: i64, start: Timestamp, end: Option<(Timestamp, SessionEnd)>) -> ClientSession {
     ClientSession {
@@ -221,6 +221,58 @@ fn randomized_addresses_of_one_device_share_its_alias() {
     world.associate(1, private(3), secs(0));
     let changes = world.build(secs(10));
     assert_eq!(changes.clients[0].group, None);
+}
+
+#[test]
+fn failed_changes_stay_queued_until_acknowledged() {
+    let mut world = World::new();
+    world.lease(phone(), "Annas-iPhone", None);
+    world.associate(1, phone(), secs(-30));
+    let changes = world.build(secs(10));
+    assert_ne!(changes.records.len(), 0);
+    // A failed write requeues the record; unsaved includes it until acknowledged.
+    world.book.requeue_records(&changes.records);
+    let unsaved = world.book.unsaved();
+    assert!(unsaved.records.iter().any(|record| record.mac == phone()));
+    world.book.acknowledge_records(&changes.records);
+    let after = world.book.unsaved();
+    assert!(
+        !after.records.iter().any(|record| record.mac == phone()),
+        "{:?}",
+        after.records
+    );
+}
+
+#[test]
+fn requeued_sessions_are_retried_and_acknowledged() {
+    let mut world = World::new();
+    world.associate(1, phone(), secs(0));
+    let _ = world.build(secs(10));
+    let old = session(1, secs(-100), Some((secs(-60), SessionEnd::Left)));
+    let failed = Changes {
+        sessions: vec![old.clone()],
+        ..Changes::default()
+    };
+    world.book.requeue(&failed);
+    let pending = world.book.unsaved();
+    assert!(
+        pending
+            .sessions
+            .iter()
+            .any(|session| session.mac == old.mac && session.start == old.start),
+        "{:?}",
+        pending.sessions
+    );
+    world.book.acknowledge_sessions(&failed.sessions);
+    let after = world.book.unsaved();
+    assert!(
+        !after
+            .sessions
+            .iter()
+            .any(|session| session.mac == old.mac && session.start == old.start),
+        "{:?}",
+        after.sessions
+    );
 }
 
 #[test]

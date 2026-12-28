@@ -695,3 +695,123 @@ async fn several_hanging_notifiers_stop_bounded_and_persist_while_draining() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn shutdown_sends_large_pending_backlogs_in_bounded_digests() {
+    use std::sync::Mutex as StdMutex;
+
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(START));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+        .await
+        .unwrap();
+    // A slow webhook: each request waits briefly so the worker's first delivery is still in
+    // flight when stop begins, exercising the shutdown drain of a backlog above MAX_DIGEST.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (bodies_tx, mut bodies) = mpsc::unbounded_channel::<Value>();
+    let sizes = Arc::new(StdMutex::new(Vec::<usize>::new()));
+    let sizes_webhook = Arc::clone(&sizes);
+    tokio::spawn(async move {
+        loop {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let seen = bodies_tx.clone();
+            let sizes = Arc::clone(&sizes_webhook);
+            tokio::spawn(async move {
+                let mut data = Vec::new();
+                let mut chunk = [0; 8192];
+                let (end, length) = loop {
+                    let n = tcp.read(&mut chunk).await.unwrap();
+                    if n == 0 {
+                        return;
+                    }
+                    data.extend_from_slice(&chunk[..n]);
+                    if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&data[..end]).to_lowercase();
+                        let length = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length: ")?.trim().parse().ok())
+                            .unwrap_or(0);
+                        break (end, length);
+                    }
+                };
+                while data.len() < end + 4 + length {
+                    let n = tcp.read(&mut chunk).await.unwrap();
+                    data.extend_from_slice(&chunk[..n]);
+                }
+                let body: Value = serde_json::from_slice(&data[end + 4..]).unwrap();
+                let count = body["alerts"].as_array().map_or(0, Vec::len);
+                sizes.lock().unwrap().push(count);
+                let _ = seen.send(body);
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                let _ = tcp
+                    .write_all(
+                        b"HTTP/1.1 204 No Content\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    )
+                    .await;
+            });
+        }
+    });
+    let notifier = store
+        .create_notifier(config(WebhookFormat::Generic))
+        .await
+        .unwrap();
+    let mut secrets = Secrets::default();
+    secrets.url = Some(format!("http://{addr}/hook"));
+    vault
+        .put_secret(&Secrets::vault_name(notifier.id), secrets.to_json())
+        .await
+        .unwrap();
+    let engine = Engine::<crate::testing::SharedLink>::new(EngineConfig::default(), clock);
+    store
+        .put_setting(PENDING_KEY, encode_pending(&pending(notifier.id, 60)))
+        .await
+        .unwrap();
+    let notifications = Notifications::start(
+        &engine,
+        store.clone(),
+        vault,
+        Sender::new("uniwrt/test").unwrap(),
+        NotifyConfig {
+            tick_every: Duration::from_secs(60),
+            gather: Duration::from_millis(20),
+            retries: vec![Duration::from_mins(10)],
+            queue: 8,
+        },
+    )
+    .await;
+    // Wait for the worker's first request, then stop while it is still sleeping on the reply.
+    let _ = next(&mut bodies).await;
+    notifications.stop().await;
+    // Every request body, including the shutdown drain's chunks of the 60 pending items, has at
+    // most MAX_DIGEST alerts; the 60-item backlog is sent as several bounded messages.
+    let mut received = Vec::new();
+    while let Ok(body) = bodies.try_recv() {
+        received.push(body);
+    }
+    let mut all_sizes = sizes.lock().unwrap().clone();
+    assert!(
+        all_sizes.iter().all(|&n| n <= super::worker::MAX_DIGEST),
+        "oversized digest: {all_sizes:?}"
+    );
+    assert_eq!(
+        all_sizes.iter().copied().max(),
+        Some(super::worker::MAX_DIGEST),
+        "expected chunks of at most MAX_DIGEST: {all_sizes:?}"
+    );
+    assert!(all_sizes.iter().sum::<usize>() >= 60, "{all_sizes:?}");
+    let _ = received;
+    assert!(
+        store
+            .setting(PENDING_KEY)
+            .await
+            .unwrap()
+            .is_none_or(|value| value.is_null()),
+        "the drained pending list is cleared"
+    );
+    all_sizes.clear();
+}

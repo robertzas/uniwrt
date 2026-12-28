@@ -402,24 +402,24 @@ fn roll_up(conn: &Connection, into: Resolution, from: i64, to: i64) -> Result<()
         Resolution::Hour => ("metrics_1h", "metrics_1m", HOUR, "hour"),
         Resolution::Raw => return Ok(()),
     };
-    // Raw windows are single values; minutes carry their own envelope and weight.
+    // Raw windows are single values; minutes carry their own envelope and weight. Grouping
+    // computes the bucket's aggregates and its newest timestamp; joining back to the source by
+    // primary key reads that row's last value without a per-series window sort.
     let (low, mean, high, last, n) = match into {
         Resolution::Minute => ("value", "value", "value", "value", "1"),
         _ => ("low", "mean", "high", "last", "n"),
     };
     conn.prepare_cached(&format!(
-        "INSERT INTO {table} (series, ts, low, mean, high, last, n)
-         SELECT series, bucket, min(low), sum(mean * n) / sum(n), max(high), min(last), sum(n)
-         FROM (
-             SELECT series, ts - ts % {size} AS bucket, {low} AS low, {mean} AS mean,
-                 {high} AS high, {n} AS n,
-                 last_value({last}) OVER (
-                     PARTITION BY series, ts - ts % {size} ORDER BY ts
-                     ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-                 ) AS last
+        "WITH groups AS (
+             SELECT series, ts - ts % {size} AS bucket,
+                 min({low}) AS low, sum({mean} * {n}) / sum({n}) AS mean,
+                 max({high}) AS high, sum({n}) AS n, max(ts) AS last_ts
              FROM {source} WHERE {EVERY_SERIES} AND ts >= ?1 AND ts < ?2
+             GROUP BY series, bucket
          )
-         WHERE true GROUP BY series, bucket
+         INSERT INTO {table} (series, ts, low, mean, high, last, n)
+         SELECT g.series, g.bucket, g.low, g.mean, g.high, s.{last}, g.n
+         FROM groups g JOIN {source} s ON s.series = g.series AND s.ts = g.last_ts
          ON CONFLICT (series, ts) DO UPDATE SET low = excluded.low, mean = excluded.mean,
          high = excluded.high, last = excluded.last, n = excluded.n"
     ))?

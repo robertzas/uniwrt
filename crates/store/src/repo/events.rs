@@ -96,7 +96,7 @@ impl EventRepo for Store {
 
     async fn prune_events(&self, prune: EventsPrune) -> Result<usize> {
         self.write(move |conn| {
-            let Some(last) = conn.query_row("SELECT (SELECT max(id) FROM events)", [], |row| {
+            let Some(last) = conn.query_row("SELECT max(id) FROM events", [], |row| {
                 row.get::<_, Option<i64>>(0)
             })?
             else {
@@ -114,38 +114,54 @@ impl EventRepo for Store {
                 )?
                 .query_map([], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
+            let batch = usize::try_from(PRUNE_BATCH).unwrap_or(usize::MAX);
+            let fetch =
+                PRUNE_BATCH.saturating_add(i64::try_from(protected.len()).unwrap_or(i64::MAX));
+            let mut chosen = Vec::with_capacity(batch);
+            let mut selected = std::collections::HashSet::new();
+            // Age is by the event's latest repeat (`last_at`, updated by folding), not an id
+            // prefix: an old event that keeps folding stays fresh while newer old events go.
+            let age_rows = conn
+                .prepare_cached(
+                    "SELECT id FROM events WHERE last_at < ?1
+                     ORDER BY last_at, id LIMIT ?2",
+                )?
+                .query_map(params![prune.before.as_unix_ms(), fetch], |row| {
+                    row.get::<_, i64>(0)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for id in age_rows {
+                if protected.contains(&id) || !selected.insert(id) {
+                    continue;
+                }
+                chosen.push(id);
+                if chosen.len() == batch {
+                    break;
+                }
+            }
             let in_count = last
                 .saturating_sub(i64::try_from(prune.max_events).unwrap_or(i64::MAX))
                 .saturating_add(1);
-            // Ids grow in recording order. Inspect only enough of the oldest rows for this
-            // batch (plus the protected ones, which never delete), so a backlog is not rescanned.
-            let fetch =
-                PRUNE_BATCH.saturating_add(i64::try_from(protected.len()).unwrap_or(i64::MAX));
-            let rows: Vec<(i64, i64)> = conn
-                .prepare_cached("SELECT id, last_at FROM events ORDER BY id LIMIT ?1")?
-                .query_map([fetch], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()?;
-            if rows.is_empty() {
-                return Ok(0);
+            if chosen.len() < batch && in_count > 0 {
+                let count_rows = conn
+                    .prepare_cached(
+                        "SELECT id FROM events WHERE id < ?1 AND id > 0
+                         ORDER BY id LIMIT ?2",
+                    )?
+                    .query_map(params![in_count, fetch], |row| row.get::<_, i64>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for id in count_rows {
+                    if protected.contains(&id) || !selected.insert(id) {
+                        continue;
+                    }
+                    chosen.push(id);
+                    if chosen.len() == batch {
+                        break;
+                    }
+                }
             }
-            let before = prune.before.as_unix_ms();
-            let in_time = rows
-                .iter()
-                .find(|(_, last_at)| *last_at >= before)
-                .map_or_else(
-                    || rows.last().map_or(0, |(id, _)| id.saturating_add(1)),
-                    |(id, _)| *id,
-                );
-            let keep_from = in_time.max(in_count);
-            let batch = usize::try_from(PRUNE_BATCH).unwrap_or(usize::MAX);
-            let delete: Vec<i64> = rows
-                .iter()
-                .filter(|(id, _)| *id < keep_from && !protected.contains(id))
-                .map(|(id, _)| *id)
-                .take(batch)
-                .collect();
             let mut deleted = 0;
-            for chunk in delete.chunks(500) {
+            for chunk in chosen.chunks(500) {
                 let marks = vec!["?"; chunk.len()].join(", ");
                 deleted += conn
                     .prepare_cached(&format!("DELETE FROM events WHERE id IN ({marks})"))?

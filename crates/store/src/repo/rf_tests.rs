@@ -10,7 +10,7 @@ use uniwrt_model::{
 };
 
 use crate::{
-    NodeRepo as _, RfRepo as _,
+    NodeRepo as _, RfPrune, RfRepo as _,
     repo::nodes::tests::new_node,
     testing::{START, open},
 };
@@ -84,12 +84,51 @@ async fn scans_round_trip_and_the_latest_of_each_radio_is_found() {
     let page = store.scans(None, None, Some(second.id), 1).await.unwrap();
     assert_eq!(page, [first.summary()]);
 
-    assert_eq!(store.prune_scans(later).await.unwrap(), 2);
+    assert_eq!(
+        store
+            .prune_scans(RfPrune {
+                before: later,
+                max_rows: 0,
+                max_bytes: 0,
+            })
+            .await
+            .unwrap(),
+        2
+    );
     assert_eq!(store.scan(first.id).await.unwrap(), None);
     assert!(store.delete_node(node).await.unwrap());
     assert_eq!(
         store.scan(second.id).await.unwrap(),
         None,
         "gone with its node"
+    );
+}
+
+#[tokio::test]
+async fn pruning_enforces_scan_row_and_byte_caps() {
+    let (_dir, store, _clock) = open().await;
+    let node = store.create_node(new_node(2)).await.unwrap().id;
+    for hour in 0..5u64 {
+        let at = START.saturating_add(Duration::from_hours(hour));
+        store
+            .add_scan(new_scan(node, "radio0", at, -60))
+            .await
+            .unwrap();
+    }
+    let prune = |max_rows, max_bytes| RfPrune {
+        before: START,
+        max_rows,
+        max_bytes,
+    };
+    assert_eq!(store.prune_scans(prune(2, 0)).await.unwrap(), 3);
+    assert_eq!(store.prune_scans(prune(2, 0)).await.unwrap(), 0);
+    let left = store.scans(Some(node), None, None, 10).await.unwrap();
+    assert_eq!(left.len(), 2);
+    assert_eq!(left[0].at, START.saturating_add(Duration::from_hours(4)));
+    // A byte cap below any stored heard JSON eventually removes all scans.
+    assert_eq!(store.prune_scans(prune(0, 1)).await.unwrap(), 2);
+    assert_eq!(
+        store.scans(Some(node), None, None, 10).await.unwrap().len(),
+        0
     );
 }

@@ -111,7 +111,7 @@ async fn dns(
     }
     let store = api.store();
     let key = mac.to_string();
-    let hours = store.dns_hours(from);
+    let hours = store.dns_hours_for(&key, from);
     let failures = store.dns_queries(
         DnsQueryFilter {
             since: Some(from),
@@ -123,12 +123,9 @@ async fn dns(
         FAILURES_MAX,
     );
     let (hours, failures) = tokio::try_join!(hours, failures)?;
-    let (queries, blocked) = hours
-        .iter()
-        .filter(|hour| hour.client == key)
-        .fold((0, 0), |(queries, blocked), hour| {
-            (queries + hour.queries, blocked + hour.blocked)
-        });
+    let (queries, blocked) = hours.iter().fold((0, 0), |(queries, blocked), hour| {
+        (queries + hour.queries, blocked + hour.blocked)
+    });
     let failures: Vec<_> = failures.into_iter().map(|(_, query)| query).collect();
     Ok(DnsInput {
         logged,
