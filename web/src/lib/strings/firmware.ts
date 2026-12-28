@@ -113,7 +113,7 @@ export const firmware = {
     confirm: {
       title: "Keep whole feeds?",
       body: (sets: number) =>
-        `The controller downloads every package of every feed: about 3 GB for each of the ${sets} ${sets === 1 ? "release and architecture" : "releases and architectures"} it keeps, so make sure its disk has room. Turning it off again deletes what no device uses.`,
+        `The controller downloads every package of every feed: about 3 GB for each of the ${sets} ${sets === 1 ? "release and architecture" : "releases and architectures"} it keeps, so make sure its disk has room. All kept packages, whole feeds included, share one default 3 GiB budget (feeds_budget_bytes or UNIWRT_FEEDS_BUDGET_BYTES): a set over 3 GiB, or several sets, evicts the least recently used packages. Turning it off again deletes what no device uses.`,
       keep: "Keep whole feeds",
       cancel: "Cancel",
     },

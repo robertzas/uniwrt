@@ -201,7 +201,7 @@ The controller upgrades the gateway it runs on by itself (above). To flash it yo
 
 If either stops before it flashes, start the controller again: `/etc/init.d/uniwrt start`.
 
-sysupgrade keeps the controller's program, settings and data, and the feed's key and line, so the controller starts again with the new firmware. Then put its package back, so that the package manager knows it again and upgrades it:
+sysupgrade keeps the controller's program, settings and data (including the launcher's state, staged releases and rollback snapshot while a trial is pending), and the feed's key and line, so the controller starts again with the new firmware. Then put its package back, so that the package manager knows it again and upgrades it:
 
 - 25.12: `apk update && apk add uniwrt`
 - 24.10: `opkg update && opkg install --force-overwrite uniwrt` (without `--force-overwrite`, opkg won't write over the kept files)
@@ -320,7 +320,7 @@ Every flag of `uniwrt serve` has an environment variable. Lists are comma-separa
 | `--demo-clients` | `UNIWRT_DEMO_CLIENTS` | 30 | Clients in the demo (0 to 10,000; 12 with `--demo-factory`). |
 | `--demo-factory` | `UNIWRT_DEMO_FACTORY` | off | The demo as a brand-new network. |
 
-`UNIWRT_FEEDS_BUDGET_BYTES` sets the package mirror's cache budget (3 GiB by default; a byte count or a binary suffix such as `512MiB` or `2GiB`). When running the binary or container, `UNIWRT_DB_CHECK` chooses the startup database check (`quick` by default, `full`, or `off`). `UNIWRT_BACKUP_PASSPHRASE` gives `uniwrt restore` its passphrase. `TOKIO_WORKER_THREADS` overrides the number of worker threads (one per core, at most 4).
+`UNIWRT_FEEDS_BUDGET_BYTES` sets the feed mirror's total budget for all kept packages, whole-feed ones included (3 GiB by default; a byte count or a binary suffix such as `512MiB` or `2GiB`); raise it to keep a whole set over 3 GiB or several sets. When running the binary or container, `UNIWRT_DB_CHECK` chooses the startup database check (`quick` by default, `full`, or `off`). `UNIWRT_BACKUP_PASSPHRASE` gives `uniwrt restore` its passphrase. `TOKIO_WORKER_THREADS` overrides the number of worker threads (one per core, at most 4).
 
 On a small controller host (such as a 256 MB OpenWrt gateway, the minimum, or a small server), keep less history with, for example:
 

@@ -65,10 +65,11 @@ async fn fix_ip_keeps_the_current_address() {
 }
 
 #[tokio::test]
-async fn explicit_vlans_used_by_the_backhaul_or_a_line_are_refused() {
+async fn explicit_vlans_used_by_the_wan_backhaul_or_a_line_are_refused() {
     let demo = Demo::start().await;
     let head = demo.store.head_revision().await.unwrap().unwrap();
     let mut config = head.config;
+    config.wan.vlan = Some(30);
     config.mesh.wired_vlan = 77;
     config.wan.lines = vec![ApLine {
         id: 1,
@@ -85,14 +86,14 @@ async fn explicit_vlans_used_by_the_backhaul_or_a_line_are_refused() {
         restored_from: None,
         author_id: None,
         author: None,
-        message: "lines and backhaul".to_owned(),
+        message: "WAN, lines and backhaul".to_owned(),
         config,
     };
     demo.store
         .commit_revision(revision, Vec::new())
         .await
         .unwrap();
-    for vlan in [77, 88] {
+    for vlan in [30, 77, 88] {
         let (status, body) = get(
             &demo,
             &format!("/v1/ipam/network?purpose=guest&vlan={vlan}"),
@@ -100,4 +101,9 @@ async fn explicit_vlans_used_by_the_backhaul_or_a_line_are_refused() {
         .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
     }
+    // The usual IoT VLAN 30 is the WAN's now: the suggestion takes the next free one.
+    let (status, iot) = get(&demo, "/v1/ipam/network?purpose=iot").await;
+    assert_eq!(status, StatusCode::OK, "{iot}");
+    assert_eq!(iot["vlan"], 31);
+    assert_eq!(iot["ipv4"]["address"], "10.0.31.1/24");
 }

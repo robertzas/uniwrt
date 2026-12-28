@@ -69,7 +69,7 @@ New networks start with sensible settings for their purpose: **Guest** gets **Cl
 Notes on the **General** fields:
 
 - **Interface name** names the network's interface, firewall zone and DHCP pool. You choose it when you create the network; it is fixed once saved.
-- **VLAN ID** empty means untagged. Only one network can be untagged. A VLAN ID is 1 to 4094, and no two networks can share one. When the mesh runs over cables, its wired backhaul takes one VLAN, which no network can use.
+- **VLAN ID** empty means untagged. Only one network can be untagged. A VLAN ID is 1 to 4094, and no two networks can share one. The WAN's ISP VLAN is reserved for the WAN, and no network can take it. When the mesh runs over cables, its wired backhaul takes one VLAN, which no network can use; backup lines at access points reserve theirs too.
 
 ### To delete a network
 

@@ -6,8 +6,11 @@
 //! lends the port to the management network ([`uniwrt_node::adoption_port::lend`]) until a
 //! deadline a tenth of its timer before the transaction's own, so a device that rolls back is never
 //! on the LAN; the job finds the device's lease by MAC in the gateway's leases, logs in there,
-//! confirms, keeps the lend and records the node at that address. Any failure after the lend
-//! gives the port back to the segment, and the device's timer rolls it back. Last, on the LAN,
+//! confirms, records the node at that address, and keeps the lend only once it is recorded. A
+//! failure after the lend before the confirm gives the port back to the segment and leaves the
+//! device's timer to roll it back; one recording the node after the confirm also gives the port
+//! back, but the confirmed staging config needs recovery (unplug the device or adopt it over
+//! the LAN). Last, on the LAN,
 //! the device gets the mesh's packages its image lacks ([`super::prepare`], D-108), then an
 //! apply job of its own gives the node the revision the gateway holds ([`apply::adopted`]);
 //! the device stays adopted whatever their outcome (the Configure step says so).

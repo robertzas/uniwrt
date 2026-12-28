@@ -19,7 +19,7 @@ Usual VLANs: IoT 30, Guest 40, Management 99, others 50, 60, … (the next free 
 
 IPAM guarantees:
 - No overlapping subnets; gateways and pools sit inside their subnet; reservations are unique (validation).
-- No collision with the WAN side: CGNAT 100.64.0.0/10 and a static WAN's subnet (validation), and the subnet the gateway's uplinks hold now, such as an ISP modem's (render refuses the plan).
+- No collision with the WAN side: CGNAT 100.64.0.0/10 and a static WAN's subnet (validation), and the subnet the gateway's uplinks hold now, such as an ISP modem's (render refuses the plan). The WAN's ISP VLAN is reserved too: validation refuses a network on it, and the IPAM's suggestions skip it as they do the wired backhaul's and backup lines' VLANs.
 - 192.168.1.0/24 stays free for adopting factory-default devices (a warning).
 
 ## Networks

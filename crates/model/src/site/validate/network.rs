@@ -169,11 +169,7 @@ pub(super) fn networks(config: &SiteConfig, issues: &mut Issues) {
                 format!("Two networks are named {name}"),
             );
         }
-        if let Some(vlan) = network.vlan
-            && !(1..=4094).contains(&vlan)
-        {
-            issues.error(format!("{at}/vlan"), "A VLAN ID is 1 to 4094");
-        }
+        network_vlan(config, network, &at, issues);
         if let Some(other) = vlans.insert(network.vlan, network.id.as_str()) {
             let what = network
                 .vlan
@@ -195,6 +191,18 @@ pub(super) fn networks(config: &SiteConfig, issues: &mut Issues) {
             subnets.push((network.id.as_str(), subnet));
         }
         ipv6(config, network, &at, issues);
+    }
+}
+
+/// Checks a network's VLAN range and that it isn't the WAN's.
+fn network_vlan(config: &SiteConfig, network: &Network, at: &str, issues: &mut Issues) {
+    let Some(vlan) = network.vlan else {
+        return;
+    };
+    if !(1..=4094).contains(&vlan) {
+        issues.error(format!("{at}/vlan"), "A VLAN ID is 1 to 4094");
+    } else if config.wan.vlan == Some(vlan) {
+        issues.error(format!("{at}/vlan"), format!("VLAN {vlan} is the WAN's"));
     }
 }
 

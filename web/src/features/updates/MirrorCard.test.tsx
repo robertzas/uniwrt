@@ -131,6 +131,7 @@ describe("MirrorCard", () => {
     await user.click(await within(card).findByRole("checkbox", { name: "Keep whole feeds" }));
     const dialog = await screen.findByRole("dialog", { name: "Keep whole feeds?" });
     expect(dialog.textContent).toContain("about 3 GB for each of the 1 release and architecture");
+    expect(dialog.textContent).toContain("share one default 3 GiB budget");
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(calls.filter(([key]) => key.startsWith("PUT"))).toEqual([]);

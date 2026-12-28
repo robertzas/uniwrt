@@ -85,6 +85,9 @@ pub(crate) async fn network(
                 other.name
             )));
         }
+        if config.wan.vlan == Some(vlan) {
+            return Err(ApiError::Conflict(format!("VLAN {vlan} is the WAN's")));
+        }
         if config.mesh.wired_vlan == vlan {
             return Err(ApiError::Conflict(format!(
                 "VLAN {vlan} carries the wired backhaul"

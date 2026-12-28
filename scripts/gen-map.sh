@@ -25,6 +25,7 @@ summary() {
     index($0, marker) == 1 {
       line = substr($0, length(marker) + 1)
       sub(/^ /, "", line)
+      if (line ~ /^shellcheck( |$)/) next
       if (line == "") { if (text != "") exit; next }
       text = text (text == "" ? "" : " ") line
       next

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests scripts/package.sh's version mapping and the packages' install check
-# (packaging/openwrt/scripts/preinst) on a fake router, without Docker. scripts/test-package.sh
-# installs the packages on OpenWrt.
+# (packaging/openwrt/scripts/preinst) and postinst restart policy on a fake router, without Docker.
+# scripts/test-package.sh installs the packages on OpenWrt.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=scripts/package.sh
@@ -75,6 +75,58 @@ outcome "forced" 0
 rm "$tmp/root/var/run/uniwrt/force"
 status_got=$(IPKG_INSTROOT=/build router aarch64 mips 0 0 '')
 outcome "an image build" 0
+
+# postinst: a service that was running before the package's postinst is restarted after
+# default_postinst; a fresh install is only started (not immediately restarted); a refusal
+# marker leaves it off and is removed.
+pkgroot=$tmp/pkgroot
+mkdir -p "$pkgroot/lib" "$pkgroot/etc/init.d" "$pkgroot/var/run/uniwrt"
+cat >"$pkgroot/etc/init.d/uniwrt" <<'EOF'
+#!/bin/sh
+case $1 in
+running) [ -e "$UNIWRT_TEST_ROOT/running" ] ;;
+start)
+  echo start >>"$UNIWRT_TEST_ROOT/init.log"
+  : >"$UNIWRT_TEST_ROOT/running"
+  ;;
+restart)
+  echo restart >>"$UNIWRT_TEST_ROOT/init.log"
+  : >"$UNIWRT_TEST_ROOT/running"
+  ;;
+*) exit 1 ;;
+esac
+EOF
+chmod +x "$pkgroot/etc/init.d/uniwrt"
+cat >"$pkgroot/lib/functions.sh" <<'EOF'
+default_postinst() {
+  echo default_postinst >>"$root/calls"
+  "$root/etc/init.d/uniwrt" start
+}
+EOF
+run_postinst() {
+  : >"$pkgroot/calls"
+  : >"$pkgroot/init.log"
+  local postinst_status=0
+  IPKG_INSTROOT='' UNIWRT_TEST_ROOT=$pkgroot sh packaging/openwrt/scripts/postinst \
+    2>"$tmp/posterr" || postinst_status=$?
+  echo "$postinst_status"
+}
+rm -f "$pkgroot/running"
+status_got=$(run_postinst)
+expect "a fresh install's postinst" 0 "$status_got"
+expect "a fresh install's init calls" "start" "$(tr '\n' ' ' <"$pkgroot/init.log" | sed 's/ $//')"
+grep -qx default_postinst "$pkgroot/calls" || expect "default_postinst ran" present missing
+: >"$pkgroot/running"
+status_got=$(run_postinst)
+expect "an upgrade's postinst" 0 "$status_got"
+expect "an upgrade's init calls" "start restart" "$(tr '\n' ' ' <"$pkgroot/init.log" | sed 's/ $//')"
+touch "$pkgroot/var/run/uniwrt/refused"
+status_got=$(run_postinst)
+expect "a refused postinst" 1 "$status_got"
+[[ ! -e $pkgroot/var/run/uniwrt/refused ]] || expect "a refused postinst's marker" absent present
+expect "a refused postinst's init calls" "" "$(tr '\n' ' ' <"$pkgroot/init.log" | sed 's/ $//')"
+grep -q "failed the install check" "$tmp/posterr" ||
+  expect "a refused postinst's message" "failed the install check" "$(cat "$tmp/posterr")"
 
 # The staged scripts and the apk hooks: the install check runs on install and upgrade, and the
 # post-upgrade script is the postinst with PKG_UPGRADE=1.

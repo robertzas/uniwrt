@@ -77,6 +77,23 @@ fn vlans_follow_the_purpose_then_the_next_free() {
 }
 
 #[test]
+fn wan_vlan_is_never_offered_or_taken_by_a_network() {
+    let mut config = site();
+    config.wan.vlan = Some(30);
+    assert_eq!(free_vlan(&config, Purpose::Iot), Some(31));
+    let iot = network(&config, Purpose::Iot, None).unwrap();
+    assert_eq!(iot.vlan, Some(31));
+    config.networks[0].vlan = Some(30);
+    let issues = validate(&config, &BTreeSet::new());
+    assert!(
+        issues.iter().any(|issue| issue.path == "networks/lan/vlan"
+            && issue.severity == Severity::Error
+            && issue.message == "VLAN 30 is the WAN's"),
+        "{issues:?}"
+    );
+}
+
+#[test]
 fn subnets_skip_taken_and_factory_space() {
     let mut config = site();
     config.addressing.ipv4 = "192.168.0.0/16".parse().unwrap();
