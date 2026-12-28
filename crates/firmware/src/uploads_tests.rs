@@ -78,6 +78,25 @@ async fn what_isnt_an_image_leaves_nothing_behind() {
 }
 
 #[tokio::test]
+async fn full_disks_and_quotas_are_reported_as_no_space() {
+    let path = Path::new("/firmware/upload.part");
+    for err in [
+        std::io::Error::from(std::io::ErrorKind::StorageFull),
+        std::io::Error::from(std::io::ErrorKind::QuotaExceeded),
+        std::io::Error::from_raw_os_error(28),
+        std::io::Error::from_raw_os_error(122),
+    ] {
+        assert!(matches!(storage(path, &err), Error::NoSpace(_)), "{err:?}");
+    }
+    for err in [
+        std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        std::io::Error::from_raw_os_error(5),
+    ] {
+        assert!(matches!(storage(path, &err), Error::Storage(_)), "{err:?}");
+    }
+}
+
+#[tokio::test]
 async fn hashes_that_cant_be_a_file_name_find_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let uploads = Uploads::open(dir.path().to_owned()).await.unwrap();

@@ -291,7 +291,8 @@ async fn configure(shared: &Arc<Shared>, gateway: NodeId, node: Node, progress: 
         return;
     }
     progress.start(StepName::Configure).await;
-    match apply::adopted(shared, &revision, node, progress.created_by()).await {
+    let parent = progress.job_id();
+    match apply::adopted_in_job(shared, &revision, node, progress.created_by(), parent).await {
         Ok(Configured {
             job,
             revision,

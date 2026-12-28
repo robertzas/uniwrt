@@ -126,9 +126,6 @@ async fn releases(
     Path((owner, repo)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    if !delay.is_zero() {
-        tokio::time::sleep(delay).await;
-    }
     let token = headers
         .get("authorization")
         .and_then(|value| value.to_str().ok())
@@ -136,6 +133,9 @@ async fn releases(
     seen.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push((format!("{owner}/{repo}"), token.clone()));
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
     let b = base.as_str();
     match (owner.as_str(), repo.as_str()) {
         ("owner", "images") => Json(json!([

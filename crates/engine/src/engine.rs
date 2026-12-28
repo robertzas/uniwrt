@@ -52,6 +52,8 @@ pub(crate) struct Context {
     roams: Mutex<RoamTracker>,
     pub(crate) topology: TopologyState,
     clients: Mutex<Book>,
+    /// Bumped when a node starts or stops being watched; the feed mirror reloads its plan.
+    nodes_changed: watch::Sender<u64>,
 }
 
 impl Context {
@@ -125,6 +127,7 @@ impl<L: NodeLink> Engine<L> {
             roams,
             topology: TopologyState::default(),
             clients,
+            nodes_changed: watch::channel(0).0,
         };
         Self {
             inner: Arc::new(Inner {
@@ -184,6 +187,8 @@ impl<L: NodeLink> Engine<L> {
                 task,
             },
         );
+        ctx.nodes_changed
+            .send_modify(|version| *version = version.wrapping_add(1));
     }
 
     /// Stops watching a node: its actor ends, its live state goes, and
@@ -204,6 +209,8 @@ impl<L: NodeLink> Engine<L> {
         ctx.roams().forget(node);
         ctx.topology.forget(node);
         ctx.publish(Event::Removed { node });
+        ctx.nodes_changed
+            .send_modify(|version| *version = version.wrapping_add(1));
         true
     }
 
@@ -275,6 +282,11 @@ impl<L: NodeLink> Engine<L> {
     /// so that nothing falls between.
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.inner.ctx.bus.subscribe()
+    }
+
+    /// A receiver that changes whenever a node starts or stops being watched.
+    pub(crate) fn watch_nodes(&self) -> watch::Receiver<u64> {
+        self.inner.ctx.nodes_changed.subscribe()
     }
 
     /// The latest topology of the fleet, built a moment after its nodes changed

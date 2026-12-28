@@ -29,12 +29,13 @@
 //! looks for every [`FeedMirrorConfig::tick_every`] and when the settings change
 //! ([`FeedMirror::reload`]). While it is off only the settings and `via` follow the setting:
 //! inventories, facts, feeds and releases are not read or looked up, and nothing is planned or
-//! synced until it is enabled again. While it is on, the inventories and stored facts are cached
-//! and read again only when an engine event, an explicit reload or the store interval asks for
-//! them. One sync runs at a time. With the mirror off nothing syncs and nothing is served; the
-//! copies stay. [`FeedMirrorConfig::via`] follows the setting, so the nodes' package commands
-//! go through the controller only while it serves. No plan is made before the inventories and
-//! facts were read, so a start never sweeps the copies for want of them.
+//! synced until it is enabled again. While it is on, each tick re-reads the settings, inventories
+//! and stored facts, and engine events (a new node, changed facts or a removal) reload at once;
+//! an explicit reload does too. One sync runs at a time. With the mirror off nothing syncs and
+//! nothing is served; the copies stay. [`FeedMirrorConfig::via`] follows the setting, so the
+//! nodes' package commands go through the controller only while it serves. No plan is made
+//! before the inventories and facts were read, so a start never sweeps the copies for want of
+//! them.
 
 mod next;
 mod plan;
@@ -162,6 +163,9 @@ impl FeedMirrorSync {
     pub async fn stop(self) {
         let _ = self.stop.send(());
         let _ = self.task.await;
+        if let Err(err) = self.handle.mirror.flush_state().await {
+            tracing::warn!(%err, "cannot flush the feed mirror's state while stopping");
+        }
     }
 }
 
