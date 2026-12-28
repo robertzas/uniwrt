@@ -418,10 +418,28 @@ describe("a client's page", () => {
       client: detail().client,
       samples: [],
       sessions: [],
-      removed: true,
+      removed: false,
     });
     expect(await screen.findByRole("heading", { name: "Annas-iPhone" })).toBeVisible();
     expect(screen.queryByText("Client not found")).not.toBeInTheDocument();
+  });
+
+  it("treats a removal as authoritative even when a delta also carries the client", async () => {
+    const { ws } = await renderAt(`/clients/${MAC}`, `client:${MAC}`, {
+      type: "client_snapshot",
+      client: detail(),
+    });
+    expect(await screen.findByRole("heading", { name: "Annas-iPhone" })).toBeVisible();
+    ws.receive({
+      type: "client_delta",
+      topic: `client:${MAC}`,
+      client: detail().client,
+      samples: [],
+      sessions: [],
+      removed: true,
+    });
+    expect(await screen.findByText("Client not found")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Annas-iPhone" })).not.toBeInTheDocument();
   });
 
   it("says so when the client is unknown", async () => {
