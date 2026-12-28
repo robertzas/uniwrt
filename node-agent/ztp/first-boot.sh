@@ -183,29 +183,58 @@ bridge_wan() {
 				done
 				[ "$current" = "$ports" ] || uci set "network.$section.ports=$current"
 			done
+			# The WAN's CPU VLAN device must not stay in the LAN bridge either (render's
+			# staging removes it); drop it from the bridge ports as a list or plain option.
+			ports=$(uci -q get "network.$bridge.ports")
+			kept=''
+			dropped=''
+			for bp in $ports; do
+				if [ "$bp" = "$wan" ]; then
+					dropped=1
+				else
+					kept="${kept:+$kept }$bp"
+				fi
+			done
+			if [ -n "$dropped" ]; then
+				uci -q del_list "network.$bridge.ports=$wan" 2>/dev/null || true
+				left=$(uci -q get "network.$bridge.ports")
+				still=''
+				for bp in $left; do
+					[ "$bp" = "$wan" ] && still=1
+				done
+				if [ -n "$still" ]; then
+					if [ -n "$kept" ]; then
+						uci -q set "network.$bridge.ports=$kept"
+					else
+						uci -q delete "network.$bridge.ports"
+					fi
+				elif [ -z "$left" ]; then
+					uci -q delete "network.$bridge.ports"
+				fi
+			fi
 			uci -q delete "network.$wan_vlan"
 			uci -q delete network.wan
 			uci -q delete network.wan6
 			return 0
 		fi
-		# Not a swconfig WAN VLAN: a DSA or other 802.1q device. Bridge the port it sits on
-		# (the `ifname` of its `config device`, else the part before the dot), never the
-		# dotted VLAN device itself.
-		for section in $(uci -q show network | sed -n 's/^network\.\([^.=]*\)=device$/\1/p'); do
-			[ "$(uci -q get "network.$section.name")" = "$wan" ] || continue
-			t=$(uci -q get "network.$section.type")
-			p=$(uci -q get "network.$section.ifname")
-			if [ -n "$p" ] && [ "$t" != bridge ]; then
-				wan=$p
-				break
-			fi
-		done
-		case $wan in
-		*.*) wan=${wan%.*} ;;
-		esac
-		[ -n "$wan" ] || return 0
 		;;
 	esac
+	# Not a swconfig WAN VLAN: on a plain or DSA device, a declared non-bridge device's
+	# `ifname` is the physical port (else the device itself), and a dotted VLAN device's
+	# parent is bridged, never the VLAN device itself.
+	for section in $(uci -q show network | sed -n 's/^network\.\([^.=]*\)=device$/\1/p'); do
+		[ "$(uci -q get "network.$section.name")" = "$wan" ] || continue
+		t=$(uci -q get "network.$section.type")
+		p=$(uci -q get "network.$section.ifname")
+		if [ -n "$p" ] && [ "$t" != bridge ]; then
+			wan=$p
+			break
+		fi
+	done
+	case $wan in
+	*.*) wan=${wan%.*} ;;
+	esac
+	[ -n "$wan" ] || return 0
 	uci add_list "network.$bridge.ports=$wan"
 	uci -q delete network.wan
 	uci -q delete network.wan6

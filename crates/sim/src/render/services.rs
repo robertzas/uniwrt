@@ -12,9 +12,11 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use uniwrt_model::site::blocking::{BLOCKLIST_CONF, BLOCKLIST_FILE};
+use uniwrt_model::site::blocking::{
+    BLOCKLIST_CONF, BLOCKLIST_FILE, CONF_DIR_OPTION, LEGACY_CONF_DIRS,
+};
 
-use super::tmp::Tmp;
+use super::tmp::{RESTART_MARKER, Tmp};
 use crate::{isp, world::World};
 
 pub(super) fn services(
@@ -58,11 +60,31 @@ pub(super) fn services(
         }
     });
     let dot = parse("stubby").map(|_| u32::from(on("stubby")));
-    let head = tmp.file(node.booted_ms, BLOCKLIST_FILE).map(|text| {
-        let line = text.split(|&b| b == b'\n').next().unwrap_or_default();
-        String::from_utf8_lossy(line).into_owned()
-    });
-    let conf = tmp.file(node.booted_ms, BLOCKLIST_CONF).is_some();
+    let active = parse("dhcp")
+        .and_then(|dhcp| {
+            dhcp.sections_of("dnsmasq")
+                .next()
+                .and_then(|s| s.option("confdir").map(str::to_owned))
+        })
+        .is_some_and(|confdir| confdir == CONF_DIR_OPTION)
+        && !tmp.exists(node.booted_ms, RESTART_MARKER);
+    let (head, conf) = if active {
+        let head = tmp.file(node.booted_ms, BLOCKLIST_FILE).map(|text| {
+            let line = text.split(|&b| b == b'\n').next().unwrap_or_default();
+            String::from_utf8_lossy(line).into_owned()
+        });
+        let conf = tmp.exists(node.booted_ms, BLOCKLIST_CONF);
+        (head, conf)
+    } else {
+        let mut stale = tmp.exists(node.booted_ms, BLOCKLIST_FILE)
+            || tmp.exists(node.booted_ms, BLOCKLIST_CONF);
+        for dir in LEGACY_CONF_DIRS {
+            stale = stale
+                || tmp.exists(node.booted_ms, &format!("{dir}/blocklist.servers"))
+                || tmp.exists(node.booted_ms, &format!("{dir}/blocklist.conf"));
+        }
+        (None, stale)
+    };
     let network = parse("network");
     let ssh = super::ssh::instances(files, network.as_ref());
     let wireguard = super::wireguard::wireguard(network.as_ref(), now, uptime);

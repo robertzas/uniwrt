@@ -16,14 +16,14 @@ add_tls_name() {
 }
 
 start_service() {
-	local enabled data_dir https_listen http_listen syslog_listen log self_upgrade tls_names=''
+	local enabled data_dir data_path https_listen http_listen syslog_listen log self_upgrade tls_names=''
 	local log_retention_days log_max_bytes event_retention_days event_max_events
 	local metrics_raw_hours metrics_minute_days metrics_hour_days client_retention_days
-	local backup_dir feeds_budget_bytes name is_set value
+	local backup_dir feeds_budget_bytes name value
 	# An optional root-owned env file for UNIWRT_* overrides (KEY=value lines). Only the
 	# documented runtime variables are forwarded to the controller (see the allowlist below);
-	# UCI options take precedence over the file, and unset variables are omitted so the
-	# controller's own defaults apply.
+	# UCI options take precedence over the file through the command flags, and unset or empty
+	# variables are omitted so the controller's own defaults apply.
 	unset UNIWRT_HTTP_LISTEN UNIWRT_HTTPS_LISTEN UNIWRT_TLS_NAMES UNIWRT_TRUSTED_PROXIES \
 		UNIWRT_SYSLOG_LISTEN UNIWRT_IPERF3_LISTEN UNIWRT_ASU_URL UNIWRT_DATA_DIR \
 		UNIWRT_BACKUP_DIR UNIWRT_MASTER_KEY_FILE UNIWRT_MASTER_KEY UNIWRT_SELF_UPGRADE \
@@ -39,12 +39,12 @@ start_service() {
 	config_load uniwrt
 	config_get_bool enabled main enabled 1
 	[ "$enabled" -eq 1 ] || return 0
-	config_get data_dir main data_dir /opt/uniwrt
-	config_get https_listen main https_listen 0.0.0.0:8443
-	config_get http_listen main http_listen 0.0.0.0:8080
-	config_get syslog_listen main syslog_listen 0.0.0.0:5514
-	config_get log main log info
-	config_get self_upgrade main self_upgrade on
+	config_get data_dir main data_dir ''
+	config_get https_listen main https_listen ''
+	config_get http_listen main http_listen ''
+	config_get syslog_listen main syslog_listen ''
+	config_get log main log ''
+	config_get self_upgrade main self_upgrade ''
 	config_get log_retention_days main log_retention_days ''
 	config_get log_max_bytes main log_max_bytes ''
 	config_get event_retention_days main event_retention_days ''
@@ -56,10 +56,17 @@ start_service() {
 	config_get backup_dir main backup_dir ''
 	config_get feeds_budget_bytes main feeds_budget_bytes ''
 	config_list_foreach main tls_name add_tls_name
-	mkdir -p "$data_dir" && chmod 0700 "$data_dir"
+	# Prepare the effective data directory (UCI, else UNIWRT_DATA_DIR from the env file, else
+	# the controller's own default) before starting; only a UCI option becomes a flag.
+	data_path=$data_dir
+	[ -n "$data_path" ] || data_path=${UNIWRT_DATA_DIR:-}
+	[ -n "$data_path" ] && mkdir -p "$data_path" && chmod 0700 "$data_path"
 
 	# UCI options take precedence over /etc/default/uniwrt; leave a variable unset when neither
-	# sets it, so the binary's default applies.
+	# sets it, so the binary's default applies. The CLI-backed options (data_dir, the listens,
+	# log) are passed as flags only when UCI sets them, so the env file takes effect when the
+	# option is absent; self_upgrade has no on/off command flag, so a UCI value overrides the
+	# file's variable (and an absent option leaves the file's value alone).
 	[ -n "$log_retention_days" ] && UNIWRT_LOG_RETENTION_DAYS="$log_retention_days"
 	[ -n "$log_max_bytes" ] && UNIWRT_LOG_MAX_BYTES="$log_max_bytes"
 	[ -n "$event_retention_days" ] && UNIWRT_EVENT_RETENTION_DAYS="$event_retention_days"
@@ -70,10 +77,11 @@ start_service() {
 	[ -n "$client_retention_days" ] && UNIWRT_CLIENT_RETENTION_DAYS="$client_retention_days"
 	[ -n "$backup_dir" ] && UNIWRT_BACKUP_DIR="$backup_dir"
 	[ -n "$feeds_budget_bytes" ] && UNIWRT_FEEDS_BUDGET_BYTES="$feeds_budget_bytes"
-	UNIWRT_SELF_UPGRADE=$self_upgrade
+	[ -n "$self_upgrade" ] && UNIWRT_SELF_UPGRADE="$self_upgrade"
 
-	# Explicit allowlist: the documented runtime UNIWRT_* variables. Every variable that is set
-	# is passed to procd; unset ones are omitted.
+	# Explicit allowlist: the documented runtime UNIWRT_* variables. Every variable with a
+	# non-empty value is passed to procd; unset or empty ones are omitted so an empty
+	# assignment in the env file cannot break startup.
 	set --
 	for name in UNIWRT_HTTP_LISTEN UNIWRT_HTTPS_LISTEN UNIWRT_TLS_NAMES \
 		UNIWRT_TRUSTED_PROXIES UNIWRT_SYSLOG_LISTEN UNIWRT_IPERF3_LISTEN UNIWRT_ASU_URL \
@@ -83,15 +91,17 @@ start_service() {
 		UNIWRT_METRICS_MINUTE_DAYS UNIWRT_METRICS_HOUR_DAYS UNIWRT_CLIENT_RETENTION_DAYS \
 		UNIWRT_FEEDS_BUDGET_BYTES UNIWRT_DB_CHECK UNIWRT_DEMO UNIWRT_DEMO_SEED \
 		UNIWRT_DEMO_ACCESS_POINTS UNIWRT_DEMO_CLIENTS UNIWRT_DEMO_FACTORY; do
-		eval "is_set=\${$name+x}"
-		[ -n "$is_set" ] || continue
-		eval "value=\${$name}"
+		eval "value=\${$name-}"
+		[ -n "$value" ] || continue
 		set -- "$@" "$name=$value"
 	done
 	procd_open_instance
-	procd_set_param command "$PROG" serve --data-dir "$data_dir" \
-		--https-listen "$https_listen" --http-listen "$http_listen" \
-		--syslog-listen "$syslog_listen" --log "$log"
+	procd_set_param command "$PROG" serve
+	[ -n "$data_dir" ] && procd_append_param command --data-dir "$data_dir"
+	[ -n "$https_listen" ] && procd_append_param command --https-listen "$https_listen"
+	[ -n "$http_listen" ] && procd_append_param command --http-listen "$http_listen"
+	[ -n "$syslog_listen" ] && procd_append_param command --syslog-listen "$syslog_listen"
+	[ -n "$log" ] && procd_append_param command --log "$log"
 	[ -n "$tls_names" ] && procd_append_param command --tls-names "$tls_names"
 	procd_set_param env "$@"
 	# Respawned forever, 5 s apart; a stop gets 15 s (the controller drains requests for 5).

@@ -542,6 +542,33 @@ config switch_vlan
     }
 
     #[test]
+    fn a_swconfig_wan_drops_its_cpu_vlan_device_from_the_bridge() {
+        let text = SWCONFIG_NETWORK.replace(
+            "list ports 'eth0.1'",
+            "list ports 'eth0.1'\n\tlist ports 'eth0.2'",
+        );
+        let mut current = BTreeMap::new();
+        current.insert(
+            "network".to_owned(),
+            uniwrt_uci::parse("network", &text).unwrap(),
+        );
+        let staged = staging(&current).unwrap().packages;
+        let network = &staged["network"];
+        // The WAN CPU VLAN device is removed from br-lan, as first-boot.sh does, and its user
+        // port still moves into the LAN VLAN.
+        let bridge = network.sections_of("device").next().unwrap();
+        assert_eq!(
+            bridge.get("ports"),
+            Some(&Value::List(vec!["eth0.1".to_owned()]))
+        );
+        let vlans: Vec<_> = network.sections_of("switch_vlan").collect();
+        assert_eq!(vlans.len(), 1);
+        assert_eq!(vlans[0].option("vlan"), Some("1"));
+        assert_eq!(vlans[0].option("ports"), Some("2 3 4 5 0t 1"));
+        network.validate().unwrap();
+    }
+
+    #[test]
     fn a_swconfig_wan_port_is_tagged_only_in_tagged_lan_vlans() {
         let text = "
 config device

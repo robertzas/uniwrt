@@ -42,6 +42,20 @@ add_list)
     printf '%s' "$value" >"$state/$sec.$opt"
   fi
   ;;
+del_list)
+  key=${1%%=*}; value=${1#*=}
+  key_of "$key"; sec=${rest%%.*}; opt=${rest#*.}
+  [ -f "$state/$sec.$opt" ] || exit 0
+  keep=''
+  for item in $(cat "$state/$sec.$opt"); do
+    [ "$item" = "$value" ] || keep="${keep:+$keep }$item"
+  done
+  if [ -n "$keep" ]; then
+    printf '%s' "$keep" >"$state/$sec.$opt"
+  else
+    rm -f "$state/$sec.$opt"
+  fi
+  ;;
 delete)
   key_of "$1"
   case $rest in
@@ -90,7 +104,8 @@ fn a_swconfig_wan_port_moves_into_the_lan_vlan_and_not_the_bridge() {
     )
     .unwrap();
     write_prop(&state, "dev_lan.name", "br-lan");
-    write_prop(&state, "dev_lan.ports", "eth0.1");
+    // A stock-style bridge that still lists the WAN CPU VLAN device: it must be dropped.
+    write_prop(&state, "dev_lan.ports", "eth0.1 eth0.2");
     write_prop(&state, "lan.device", "br-lan");
     write_prop(&state, "wan.device", "eth0.2");
     write_prop(&state, "wan6.device", "eth0.2");
@@ -126,8 +141,8 @@ fn a_swconfig_wan_port_moves_into_the_lan_vlan_and_not_the_bridge() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    // The CPU VLAN device is not bridged; the WAN user port joins VLAN 1, and the WAN VLAN,
-    // wan and wan6 go.
+    // The CPU VLAN device is removed from the bridge; the WAN user port joins VLAN 1, and the
+    // WAN VLAN, wan and wan6 go.
     assert_eq!(
         fs::read_to_string(state.join("dev_lan.ports")).unwrap(),
         "eth0.1"
@@ -318,6 +333,40 @@ fn config_modes_preserve_existing_files_without_stat_and_make_new_ones_readable(
     );
     assert_eq!(mode("wireless"), 0o640, "an existing mode is kept exactly");
     assert_eq!(mode("created"), 0o644, "a new config file is readable");
+}
+
+#[test]
+fn a_dotless_declared_non_bridge_wan_bridges_its_ifname() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    fs::write(
+        state.join("sections"),
+        "dev_lan device\ndev_wan device\nlan interface\nwan interface\nwan6 interface\n",
+    )
+    .unwrap();
+    write_prop(&state, "dev_lan.name", "br-lan");
+    write_prop(&state, "dev_lan.ports", "lan1");
+    write_prop(&state, "dev_wan.name", "wan");
+    write_prop(&state, "dev_wan.type", "macvlan");
+    write_prop(&state, "dev_wan.ifname", "eth1");
+    write_prop(&state, "lan.device", "br-lan");
+    write_prop(&state, "wan.device", "wan");
+    write_prop(&state, "wan6.device", "wan");
+
+    run_bridge_wan(root.path(), &state);
+    assert_eq!(
+        fs::read_to_string(state.join("dev_lan.ports")).unwrap(),
+        "lan1 eth1",
+        "as in staging.rs: the declared device's ifname is the port"
+    );
+    let sections = fs::read_to_string(state.join("sections")).unwrap();
+    for gone in ["wan ", "wan6 "] {
+        assert!(
+            !sections.lines().any(|line| line.starts_with(gone)),
+            "{sections}"
+        );
+    }
 }
 
 #[test]

@@ -25,8 +25,11 @@
 //! then `mkdir -p` the conf directory and upload the list. It signals dnsmasq (`SIGHUP` through
 //! procd: it reads the servers-file again; a restart when procd finds no dnsmasq running) when
 //! the conf file is there and the directory was already current, else uploads the conf file and
-//! restarts dnsmasq once. The old directory's two files are removed safely on migration and on
-//! removal, never written through `/tmp`. The same file isn't pushed again within
+//! restarts dnsmasq once. The migration leaves a pending-restart marker (`/var/run/
+//! uniwrt-dnsmasq.d/.restarting`) from the commit until that restart succeeds, so `services`
+//! reports no active list if the push fails in between and the retry restarts dnsmasq. The old
+//! directory's two files are removed safely on migration and on removal, never written through
+//! `/tmp`. The same file isn't pushed again within
 //! [`BlocklistConfig::repush`] (the set reports the new one within a minute), and a failed push
 //! is tried again after it. The compiled text is kept only until it is pushed (a later push,
 //! after a reboot emptied the gateway's `/tmp`, compiles it again), so the controller holds no
@@ -161,5 +164,7 @@ impl Blocklist {
     }
 }
 
+#[cfg(test)]
+mod sim_tests;
 #[cfg(test)]
 mod tests;

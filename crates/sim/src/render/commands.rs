@@ -11,6 +11,7 @@ use std::{
     fmt::Write as _,
 };
 
+use uniwrt_model::site::blocking::{CONF_DIR_OPTION, LEGACY_CONF_DIRS};
 use uniwrt_node::{ExecOutput, ExecRequest, ExitStatus, proto::ops::NeighborReport};
 
 use crate::{
@@ -382,6 +383,89 @@ fn software(node: &Node, argv: &[&str], disk: &mut Disk) -> Option<ExecOutput> {
             let services = &mut disk.tool.services;
             super::tmp::exec(argv, &mut disk.tmp, node.booted_ms, services)
         })
+        .or_else(|| blocklist_script(argv, node.booted_ms, &mut disk.tmp, &mut disk.tool))
+}
+
+/// The DNS blocklist push's shell scripts: the migration that points dnsmasq at the new
+/// confdir and the safe cleanup of the legacy directories' controller files.
+fn blocklist_script(
+    argv: &[&str],
+    booted_ms: i64,
+    tmp: &mut super::tmp::Tmp,
+    tool: &mut Tool,
+) -> Option<ExecOutput> {
+    let ["sh", "-c", script] = argv else {
+        return None;
+    };
+    if script.contains("uci -q get dhcp.@dnsmasq[0].confdir") {
+        return Some(migrate_blocklist(tmp, tool, booted_ms));
+    }
+    if script.contains("cleanup_legacy") {
+        for dir in LEGACY_CONF_DIRS {
+            for name in ["blocklist.conf", "blocklist.servers"] {
+                tmp.remove(booted_ms, &format!("{dir}/{name}"));
+            }
+        }
+        return Some(ok(Vec::new()));
+    }
+    None
+}
+
+/// Answers the engine's migration script against the node's `dhcp` package: a legacy confdir is
+/// committed to [`CONF_DIR_OPTION`] with the pending-restart marker; anything else is refused
+/// as the script does.
+fn migrate_blocklist(tmp: &mut super::tmp::Tmp, tool: &mut Tool, booted_ms: i64) -> ExecOutput {
+    let mut package = tool
+        .files
+        .get("dhcp")
+        .and_then(|text| uniwrt_uci::parse("dhcp", text).ok());
+    let conf = package
+        .as_ref()
+        .and_then(|package| package.sections_of("dnsmasq").next())
+        .and_then(|section| section.option("confdir"))
+        .unwrap_or_default()
+        .to_owned();
+    if conf == CONF_DIR_OPTION {
+        return ok(b"current\n".to_vec());
+    }
+    let legacy = LEGACY_CONF_DIRS
+        .iter()
+        .any(|dir| format!("{dir},*.conf") == conf);
+    if !legacy {
+        let conf = if conf.is_empty() { "none" } else { &conf };
+        return failed(
+            1,
+            format!(
+                "the gateway uses dnsmasq confdir {conf}; apply the configuration to migrate it\n"
+            ),
+        );
+    }
+    if tool.open().is_some() {
+        return failed(
+            1,
+            "a node transaction is open; the blocklist directory will be migrated after it ends\n"
+                .to_owned(),
+        );
+    }
+    let Some(section) = package
+        .as_mut()
+        .and_then(|package| package.sections.iter_mut().find(|s| s.kind == "dnsmasq"))
+    else {
+        return failed(1, "cannot migrate the blocklist directory\n".to_owned());
+    };
+    section.set("confdir", CONF_DIR_OPTION);
+    // The real script creates the root-owned directory and writes the pending marker inside
+    // it before committing the option.
+    tmp.mkdir_p(booted_ms, uniwrt_model::site::blocking::CONF_DIR);
+    if let Err(err) = tmp.write(booted_ms, super::tmp::RESTART_MARKER, Vec::new()) {
+        return failed(
+            1,
+            format!("cannot migrate the blocklist directory: {err}\n"),
+        );
+    }
+    let text = package.expect("a parsed package").to_file();
+    tool.files.insert("dhcp".to_owned(), text);
+    ok(b"migrated\n".to_vec())
 }
 
 /// The feed configuration's read (D-147): the release's official feeds.

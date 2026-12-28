@@ -28,6 +28,11 @@ const BLOCKLIST_CONF = "/var/run/uniwrt-dnsmasq.d/blocklist.conf";
 // option. Never report the new path as loaded while dnsmasq points elsewhere.
 const CONF_DIR_OPTION = "/var/run/uniwrt-dnsmasq.d,*.conf";
 const LEGACY_DIRS = ["/tmp/dnsmasq.uniwrt.d", "/var/run/uniwrt/dnsmasq.d"];
+// The migration commit leaves this marker inside the root-owned blocklist directory (engine
+// blocklist push) until dnsmasq has been restarted with the new confdir. While it exists the
+// files at BLOCKLIST are not loaded yet: report no active list so the controller retries the
+// restart instead of calling it synced.
+const RESTART_MARKER = "/var/run/uniwrt-dnsmasq.d/.restarting";
 const WG = "/usr/bin/wg";
 // netifd names the tunnel's device after its interface (render's `interface vpn`). The command is
 // a constant and is read through a pipe rather than `exec`, whose output files would hold the
@@ -214,11 +219,13 @@ function collect() {
 	});
 	let uptime = split(read("/proc/uptime") ?? "", " ")[0];
 	// The blocklist facts say what dnsmasq actually reads: when its main section points at a
-	// legacy confdir, the files at the new path are not loaded, so report no list (the
-	// controller migrates/pushes) and `blocklist_conf` only says stale controlled files exist so
-	// turning filtering off still removes them. This keeps an upgraded gateway from looking
-	// synced while dnsmasq reads another directory.
-	let active = cursor.get("dhcp", "@dnsmasq[0]", "confdir") == CONF_DIR_OPTION;
+	// legacy confdir (or a migration's restart marker is still pending), the files at the new
+	// path are not loaded, so report no list (the controller migrates/pushes) and
+	// `blocklist_conf` only says stale controlled files exist so turning filtering off still
+	// removes them. This keeps an upgraded gateway from looking synced while dnsmasq reads
+	// another directory.
+	let active = cursor.get("dhcp", "@dnsmasq[0]", "confdir") == CONF_DIR_OPTION &&
+		fs.access(RESTART_MARKER) != true;
 	let head = active ? fs.readfile(BLOCKLIST, 128) : null;
 	let blocklist_conf = fs.access(BLOCKLIST_CONF) == true;
 	if (!active) {
