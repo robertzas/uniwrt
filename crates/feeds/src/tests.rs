@@ -587,32 +587,97 @@ async fn free_space_clamps_the_budget_reserves_downloads_and_evicts() {
     let h = harness().await;
     h.upstream.publish(FEED, None);
     h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    // a and b are kept (9 bytes each). With reserve + 5 bytes free, the effective budget is
+    // kept (18) + free (reserve + 5) - reserve = 23, so a 9-byte package fits by evicting the
+    // least recently used old package instead of being refused.
     let free = Arc::new(AtomicU64::new(crate::RESERVE_BYTES + 5));
     let probe = Arc::clone(&free);
     h.mirror
         .set_free_space(move |_| Some(probe.load(Ordering::Relaxed)));
-    // Five bytes beyond the reserve: no nine-byte package fits.
+    assert_eq!(h.mirror.inner.effective_budget(), 23);
+    assert_eq!(
+        body(&h.mirror, "c_1_x86_64.ipk").await.unwrap(),
+        b"package c"
+    );
+    let status = h.mirror.status();
+    assert_eq!(status.sets[0].kept, 2, "{status:?}");
+    assert_eq!(status.sets[0].bytes, 18);
+    assert_eq!(
+        h.mirror.inner.kept_bytes(),
+        18,
+        "the evicted package left the kept accounting"
+    );
+    let files = kept(&h.root);
+    assert!(files.contains("c_1_x86_64.ipk"));
+    assert_eq!(
+        u8::from(files.contains("a_1_x86_64.ipk")) + u8::from(files.contains("b_1_x86_64.ipk")),
+        1,
+        "one old package was evicted: {files:?}"
+    );
+
+    // A package larger than the configured budget is refused instead of emptying the cache.
+    let evicted = if kept(&h.root).contains("a_1_x86_64.ipk") {
+        "b_1_x86_64.ipk"
+    } else {
+        "a_1_x86_64.ipk"
+    };
+    h.mirror.set_budget(5);
     assert!(matches!(
-        body(&h.mirror, "c_1_x86_64.ipk").await,
+        body(&h.mirror, evicted).await,
         Err(ServeError::Unavailable(why)) if why.contains("budget")
     ));
-    // Enforcement clamps the effective budget to the five bytes and evicts both kept packages.
-    crate::cache::enforce(&h.mirror.inner, None).await;
-    assert_eq!(h.mirror.status().sets[0].kept, 0);
-    assert_eq!(h.mirror.status().bytes, 0);
-    assert!(!kept(&h.root).contains("a_1_x86_64.ipk"));
+    assert_eq!(
+        kept(&h.root)
+            .iter()
+            .filter(|name| std::path::Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext == "ipk"))
+            .count(),
+        2
+    );
 
-    // Nine usable bytes: one nine-byte reservation fits, a second does not, and dropping it
-    // releases the accounting.
+    // Enforcement keeps the reserve: free below the reserve evicts packages until it fits.
+    h.mirror.set_budget(100);
+    free.store(crate::RESERVE_BYTES - 5, Ordering::Relaxed);
+    assert_eq!(h.mirror.inner.effective_budget(), 13);
+    crate::cache::enforce(&h.mirror.inner, None).await;
+    assert_eq!(h.mirror.status().sets[0].kept, 1);
+    assert_eq!(h.mirror.status().sets[0].bytes, 9);
+    assert_eq!(h.mirror.inner.kept_bytes(), 9);
+
+    // A 9-byte reservation fits the 9 usable bytes, a second does not, and dropping it
+    // releases the accounting; reservations count against the budget too.
     free.store(crate::RESERVE_BYTES + 9, Ordering::Relaxed);
+    assert_eq!(h.mirror.inner.effective_budget(), 18);
     let reservation = h.mirror.inner.reserve_download(9).unwrap();
-    assert!(h.mirror.inner.reserve_download(1).is_err());
-    assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 9);
+    let extra = h.mirror.inner.reserve_download(1).unwrap();
+    assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 10);
+    assert!(h.mirror.inner.reserve_download(18).is_err());
     drop(reservation);
-    assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 0);
+    assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 1);
     assert!(h.mirror.inner.reserve_download(9).is_ok());
+    drop(extra);
 }
 
+#[tokio::test]
+async fn a_known_free_space_budget_does_not_refuse_a_package_that_eviction_makes_room_for() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    // Free is only 5 bytes beyond the reserve, but evicting one old package makes room.
+    let free = Arc::new(AtomicU64::new(crate::RESERVE_BYTES + 5));
+    let probe = Arc::clone(&free);
+    h.mirror
+        .set_free_space(move |_| Some(probe.load(Ordering::Relaxed)));
+    assert_eq!(h.mirror.inner.effective_budget(), 23);
+    assert_eq!(
+        body(&h.mirror, "c_1_x86_64.ipk").await.unwrap(),
+        b"package c"
+    );
+    assert!(kept(&h.root).contains("c_1_x86_64.ipk"));
+    assert_eq!(h.mirror.inner.kept_bytes(), 18);
+    assert_eq!(h.mirror.status().sets[0].kept, 2);
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_global_fetch_limit_bounds_concurrent_downloads() {
     let h = harness().await;
@@ -686,5 +751,69 @@ async fn concurrent_same_path_serves_survive_eviction_under_a_tight_budget() {
         while let Some(task) = tasks.join_next().await {
             task.unwrap();
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_an_index_refresh_releases_its_reservation_and_permit() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.upstream.delay.store(5_000, Ordering::Relaxed);
+    h.mirror.set_fetch_limit(1);
+    let feed = Feed::parse(BASE).unwrap();
+    let inner = h.mirror.inner.clone();
+    let task = tokio::spawn(async move {
+        crate::sync::refresh_index(&inner, &feed, PackageManager::Opkg).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while h.mirror.inner.inflight.load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the index download reserved space");
+    task.abort();
+    let _ = task.await;
+    assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 0);
+    let semaphore = crate::mirror::lock(&h.mirror.inner.fetches).clone();
+    assert_eq!(semaphore.available_permits(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pull_through_downloads_and_sync_sweeps_keep_the_accounting_consistent() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    let dir = h.root.join(PATH);
+    for iteration in 0..12 {
+        h.mirror.inner.with_state(|state| state.requested.clear());
+        let _ = std::fs::remove_file(dir.join("c_1_x86_64.ipk"));
+        let mirror = h.mirror.clone();
+        let fetch = tokio::spawn(async move { body(&mirror, "c_1_x86_64.ipk").await });
+        tokio::task::yield_now().await;
+        h.mirror.sync(plan(&["a"]), false).await.unwrap();
+        let fetched = fetch.await.unwrap();
+        assert!(fetched.is_ok() || matches!(fetched, Err(ServeError::Unavailable(_))));
+        let files = kept(&h.root);
+        let packages: Vec<&String> = files
+            .iter()
+            .filter(|name| {
+                std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext == "ipk")
+            })
+            .collect();
+        let bytes: u64 = packages
+            .iter()
+            .map(|name| std::fs::metadata(dir.join(name)).unwrap().len())
+            .sum();
+        let status = h.mirror.status();
+        assert_eq!(
+            status.sets[0].kept as usize,
+            packages.len(),
+            "iteration {iteration}: {packages:?}"
+        );
+        assert_eq!(status.sets[0].bytes, bytes, "iteration {iteration}");
+        assert_eq!(h.mirror.inner.kept_bytes(), bytes, "iteration {iteration}");
     }
 }

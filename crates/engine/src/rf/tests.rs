@@ -154,6 +154,7 @@ async fn the_schedule_scans_each_radio_and_the_report_shows_what_they_heard() {
     let view = h
         .view(|v| v.radios.len() == 2 && v.radios.iter().all(|r| r.last.is_some()))
         .await;
+    assert!(view.version > 0, "a published view carries a sequence");
     for radio in &view.radios {
         assert_eq!(radio.state, ScanState::Scheduled, "{radio:?}");
         assert_eq!(radio.last.as_ref().unwrap().trigger, ScanTrigger::Scheduled);
@@ -243,12 +244,17 @@ async fn with_scanning_off_only_an_admin_s_scans_run_and_unsupported_ones_wait_a
     let handle = h.scanner.handle();
     let queued = handle.scan(Some(h.node), None).await.unwrap();
     assert_eq!(queued.len(), 2);
+    let before = view.version;
     let view = h
         .view(|v| {
             state(v, "radio1") == Some(ScanState::Unsupported)
                 && v.radios.iter().any(|r| r.last.is_some())
         })
         .await;
+    assert!(
+        view.version > before,
+        "a changed view advances its sequence"
+    );
     let radio0 = view.radios.iter().find(|r| r.radio == "radio0").unwrap();
     assert_eq!(radio0.last.as_ref().unwrap().trigger, ScanTrigger::Manual);
     let radio1 = view.radios.iter().find(|r| r.radio == "radio1").unwrap();

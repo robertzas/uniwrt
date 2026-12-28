@@ -9,19 +9,21 @@ use uniwrt_model::diag::{DiagEnd, DiagLine, DiagRun, RunState};
 
 use super::message::ServerMessage;
 
-/// The most lines a `diag` topic keeps between flushes; older ones are dropped.
+/// The most lines a `diag` topic keeps between flushes; a delta that would exceed this asks for
+/// a snapshot instead of silently dropping lines.
 const MAX_LINES: usize = 2_000;
 
 pub(super) struct DiagPending {
     id: u32,
-    /// The index of the next line the client lacks (every line produced before it was sent or
-    /// dropped).
-    next: u64,
+    /// The produced-index range `[flushed_start, flushed_next)` the client currently has.
+    flushed_start: u64,
+    flushed_next: u64,
+    /// Lines queued for the next delta, contiguous from `flushed_next` onward.
     lines: VecDeque<DiagLine>,
     /// The lines the engine dropped from the run's start (`DiagRun::dropped`).
     engine_dropped: u32,
-    /// The lines this topic dropped from its pending buffer before they could be sent.
-    pending_dropped: u32,
+    /// A gap or an overflow occurred: the next flush sends a fresh snapshot instead of a delta.
+    snapshot: bool,
     end: Option<DiagEnd>,
     /// Whether the client knows how it ended.
     ended: bool,
@@ -34,10 +36,11 @@ impl DiagPending {
     pub(super) fn new(run: &DiagRun, watch: Watch) -> Self {
         Self {
             id: run.id,
-            next: produced_by(run),
+            flushed_start: u64::from(run.dropped),
+            flushed_next: produced_by(run),
             lines: VecDeque::new(),
             engine_dropped: run.dropped,
-            pending_dropped: 0,
+            snapshot: false,
             end: None,
             ended: run.state != RunState::Running,
             dirty: false,
@@ -45,63 +48,141 @@ impl DiagPending {
         }
     }
 
+    pub(super) fn id(&self) -> u32 {
+        self.id
+    }
+
     /// Notes what `update` adds, if it is about this run and the client lacks it.
     pub(super) fn apply(&mut self, update: &DiagUpdate) {
-        if update.id != self.id {
+        if update.id != self.id || self.snapshot {
             return;
         }
-        // A gap happens when the engine dropped lines before this one: the update's indices
-        // start later than our next expected line.
-        if update.first > self.next {
-            self.next = update.first;
-        }
-        let skip = self.next.saturating_sub(update.first);
-        let fresh = update
-            .lines
-            .iter()
-            .skip(usize::try_from(skip).unwrap_or(usize::MAX));
-        for line in fresh {
-            if self.lines.len() == MAX_LINES {
-                self.lines.pop_front();
-                self.pending_dropped = self.pending_dropped.saturating_add(1);
+        let first = update.first;
+        let end = first.saturating_add(update.lines.len() as u64);
+        let pending_end = self.flushed_next.saturating_add(self.lines.len() as u64);
+        let dropped = update.dropped;
+        let mut changed = false;
+
+        // The engine dropping lines the client still holds (or lines not even sent yet) can
+        // leave a gap the delta protocol cannot express: send a fresh snapshot.
+        if u64::from(dropped) > self.flushed_next {
+            self.snapshot = true;
+            self.lines.clear();
+            self.engine_dropped = dropped;
+            self.dirty = true;
+            if let Some(end) = &update.end
+                && !self.ended
+            {
+                self.end = Some(end.clone());
+                self.ended = true;
             }
-            self.lines.push_back(line.clone());
-            self.next += 1;
-            self.dirty = true;
+            return;
         }
-        if update.dropped != self.engine_dropped {
-            self.engine_dropped = update.dropped;
-            self.dirty = true;
+
+        if end > pending_end {
+            if first > pending_end {
+                // Lines between what the client has and this update were never sent: snapshot.
+                self.snapshot = true;
+                self.lines.clear();
+                self.engine_dropped = dropped;
+                self.dirty = true;
+                if let Some(end) = &update.end
+                    && !self.ended
+                {
+                    self.end = Some(end.clone());
+                    self.ended = true;
+                }
+                return;
+            }
+            let skip = usize::try_from(pending_end - first).unwrap_or(usize::MAX);
+            for line in update.lines.iter().skip(skip) {
+                if self.lines.len() >= MAX_LINES {
+                    self.snapshot = true;
+                    self.lines.clear();
+                    self.engine_dropped = dropped;
+                    self.dirty = true;
+                    if let Some(end) = &update.end
+                        && !self.ended
+                    {
+                        self.end = Some(end.clone());
+                        self.ended = true;
+                    }
+                    return;
+                }
+                self.lines.push_back(line.clone());
+                changed = true;
+            }
+        }
+
+        if dropped > self.engine_dropped {
+            self.engine_dropped = dropped;
+            changed = true;
         }
         if let Some(end) = &update.end
             && !self.ended
         {
             self.end = Some(end.clone());
             self.ended = true;
+            changed = true;
+        }
+        if changed {
             self.dirty = true;
         }
     }
 
-    pub(super) fn flush(&mut self, topic: &str) -> Option<ServerMessage> {
+    pub(super) fn flush(
+        &mut self,
+        topic: &str,
+        current: Option<&DiagRun>,
+    ) -> Option<ServerMessage> {
+        if self.snapshot {
+            let run = current?;
+            self.snapshot = false;
+            self.flushed_start = u64::from(run.dropped);
+            self.flushed_next = produced_by(run);
+            self.lines.clear();
+            self.engine_dropped = run.dropped;
+            self.end = None;
+            self.ended = run.state != RunState::Running;
+            self.dirty = false;
+            return Some(ServerMessage::DiagSnapshot {
+                topic: topic.to_owned(),
+                run: run.clone(),
+            });
+        }
         if !std::mem::take(&mut self.dirty) {
             return None;
         }
+        // `dropped` counts only lines the client already has: trim those from the pre-delta view.
+        let dropped = u64::from(self.engine_dropped);
+        let trim = if dropped > self.flushed_start {
+            dropped
+                .min(self.flushed_next)
+                .saturating_sub(self.flushed_start)
+        } else {
+            0
+        };
+        let lines: Vec<DiagLine> = self.lines.drain(..).collect();
+        let end = self.end.take();
+        if trim == 0 && lines.is_empty() && end.is_none() {
+            return None;
+        }
+        self.flushed_start = self.flushed_start.saturating_add(trim);
+        self.flushed_next = self.flushed_next.saturating_add(lines.len() as u64);
         Some(ServerMessage::DiagDelta {
             topic: topic.to_owned(),
-            lines: self.lines.drain(..).collect(),
-            dropped: self.engine_dropped.saturating_add(self.pending_dropped),
-            end: self.end.take(),
+            lines,
+            dropped: u32::try_from(trim).unwrap_or(u32::MAX),
+            end,
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-
-    use uniwrt_core::Timestamp;
+    use uniwrt_core::{NodeId, Timestamp};
     use uniwrt_engine::DiagUpdate;
-    use uniwrt_model::diag::DiagLine;
+    use uniwrt_model::diag::{DiagLine, DiagRun, DiagTool, RunState};
 
     use super::{DiagPending, MAX_LINES};
     use crate::ws::message::ServerMessage;
@@ -114,13 +195,34 @@ mod tests {
         }
     }
 
-    fn pending(next: u64) -> DiagPending {
+    fn run(lines: Vec<DiagLine>, dropped: u32) -> DiagRun {
+        DiagRun {
+            id: 7,
+            node: NodeId::new(1),
+            tool: DiagTool::Ping {
+                target: "1.1.1.1".to_owned(),
+                family: None,
+                count: 1,
+            },
+            state: RunState::Running,
+            by: None,
+            started_at: Timestamp::UNIX_EPOCH,
+            ended_at: None,
+            exit_code: None,
+            error: None,
+            lines,
+            dropped,
+        }
+    }
+
+    fn pending_at(start: u64, next: u64) -> DiagPending {
         DiagPending {
             id: 7,
-            next,
-            lines: VecDeque::new(),
-            engine_dropped: 0,
-            pending_dropped: 0,
+            flushed_start: start,
+            flushed_next: next,
+            lines: std::collections::VecDeque::new(),
+            engine_dropped: u32::try_from(start).unwrap(),
+            snapshot: false,
             end: None,
             ended: false,
             dirty: false,
@@ -129,8 +231,8 @@ mod tests {
     }
 
     #[test]
-    fn overflow_of_the_pending_buffer_is_reported_as_dropped() {
-        let mut pending = pending(0);
+    fn overflow_of_the_pending_buffer_asks_for_a_snapshot() {
+        let mut pending = pending_at(0, 0);
         let lines: Vec<_> = (0..MAX_LINES + 5)
             .map(|i| line(&format!("line {i}")))
             .collect();
@@ -141,40 +243,28 @@ mod tests {
             dropped: 0,
             end: None,
         });
-        let Some(ServerMessage::DiagDelta {
-            lines,
-            dropped,
-            end,
-            ..
-        }) = pending.flush("diag:7")
+        let current = run(
+            (0..MAX_LINES + 5)
+                .map(|i| line(&format!("line {i}")))
+                .collect(),
+            0,
+        );
+        let Some(ServerMessage::DiagSnapshot { topic, run }) =
+            pending.flush("diag:7", Some(&current))
         else {
-            panic!("expected a delta");
+            panic!("expected a snapshot");
         };
-        assert_eq!(lines.len(), MAX_LINES);
-        assert_eq!(lines[0].text, "line 5");
-        assert_eq!(dropped, 5);
-        assert_eq!(end, None);
-        assert_eq!(pending.next, (MAX_LINES + 5) as u64);
+        assert_eq!(topic, "diag:7");
+        assert_eq!(run.lines.len(), MAX_LINES + 5);
+        assert_eq!(run.lines[0].text, "line 0");
+        assert!(pending.flush("diag:7", Some(&current)).is_none());
     }
 
     #[test]
-    fn a_gap_advances_next_to_the_update_s_end() {
-        let mut pending = pending(3);
-        let lines = vec![line("a"), line("b"), line("c")];
-        pending.apply(&DiagUpdate {
-            id: 7,
-            first: 10,
-            lines,
-            dropped: 10,
-            end: None,
-        });
-        let Some(ServerMessage::DiagDelta { lines, dropped, .. }) = pending.flush("diag:7") else {
-            panic!("expected a delta");
-        };
-        assert_eq!(lines.len(), 3);
-        assert_eq!(dropped, 10);
-        assert_eq!(pending.next, 13);
-        // An already-seen update is ignored, and an overlapping one only appends the rest.
+    fn a_gap_asks_for_a_snapshot_and_only_held_lines_are_trimmed() {
+        // A gap between what the client has (indices 0..3) and the next update (10..) is
+        // filled by a snapshot.
+        let mut pending = pending_at(0, 3);
         pending.apply(&DiagUpdate {
             id: 7,
             first: 10,
@@ -182,19 +272,54 @@ mod tests {
             dropped: 10,
             end: None,
         });
-        assert!(pending.flush("diag:7").is_none());
+        let current = run(vec![line("a"), line("b"), line("c")], 10);
+        assert!(matches!(
+            pending.flush("diag:7", Some(&current)),
+            Some(ServerMessage::DiagSnapshot { .. })
+        ));
+
+        // No gap: the engine dropped the five lines the client held, and the delta asks to
+        // trim those five pre-delta lines only.
+        let mut pending = pending_at(0, 5);
         pending.apply(&DiagUpdate {
             id: 7,
-            first: 12,
-            lines: vec![line("c"), line("d")],
-            dropped: 10,
+            first: 5,
+            lines: (5..10).map(|i| line(&format!("new {i}"))).collect(),
+            dropped: 5,
             end: None,
         });
-        let Some(ServerMessage::DiagDelta { lines, .. }) = pending.flush("diag:7") else {
+        let Some(ServerMessage::DiagDelta { lines, dropped, .. }) = pending.flush("diag:7", None)
+        else {
             panic!("expected a delta");
         };
+        assert_eq!(dropped, 5);
+        assert_eq!(lines.len(), 5);
+        assert_eq!(pending.flushed_start, 5);
+        assert_eq!(pending.flushed_next, 10);
+
+        // An already-seen update is ignored, and an overlapping one only appends the rest.
+        pending.apply(&DiagUpdate {
+            id: 7,
+            first: 5,
+            lines: (5..10).map(|i| line(&format!("new {i}"))).collect(),
+            dropped: 5,
+            end: None,
+        });
+        assert!(pending.flush("diag:7", None).is_none());
+        pending.apply(&DiagUpdate {
+            id: 7,
+            first: 8,
+            lines: vec![line("new 8"), line("new 9"), line("new 10")],
+            dropped: 5,
+            end: None,
+        });
+        let Some(ServerMessage::DiagDelta { lines, dropped, .. }) = pending.flush("diag:7", None)
+        else {
+            panic!("expected a delta");
+        };
+        assert_eq!(dropped, 0);
         assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].text, "d");
-        assert_eq!(pending.next, 14);
+        assert_eq!(lines[0].text, "new 10");
+        assert_eq!(pending.flushed_next, 11);
     }
 }

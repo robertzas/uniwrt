@@ -146,6 +146,9 @@ const RATE_TRACKED: usize = 1024;
 /// How long the adopted nodes' addresses (with loopback) are cached before the store is read
 /// again.
 const ADDRESS_TTL: Duration = Duration::from_secs(10);
+/// How long past [`ADDRESS_TTL`] a cached set may still be served while background refreshes
+/// fail; after this the gate answers 503 instead of trusting an unbounded stale allowlist.
+const STALE_GRACE: Duration = Duration::from_secs(30);
 /// How long resolving all adopted nodes' hostnames may take, together.
 const RESOLVE_TIMEOUT: Duration = Duration::from_millis(500);
 /// The longest `/feeds/…` path served; a real feed file path is far shorter.
@@ -219,37 +222,41 @@ impl FeedGate {
     }
 
     /// The addresses of the adopted nodes and loopback, cached for [`ADDRESS_TTL`]. A stale
-    /// set is served while a refresh runs in the background; the store/DNS work never holds the
-    /// cache lock, and only one refresh runs at a time.
+    /// set is served while a refresh runs in the background only up to [`STALE_GRACE`]; after
+    /// that a refresh is awaited and failures fail closed (503 at the route). The store/DNS work
+    /// never holds the cache lock, and only one refresh runs at a time.
     async fn node_addresses(
         self: &Arc<Self>,
         api: &Api,
     ) -> Result<Arc<HashSet<IpAddr>>, uniwrt_store::Error> {
         let cached = self.addresses.read().await.clone();
         if let Some(cached) = cached {
-            if cached.at.elapsed() < ADDRESS_TTL {
+            let age = cached.at.elapsed();
+            if age < ADDRESS_TTL {
                 return Ok(cached.addresses);
             }
-            if let Ok(guard) = Arc::clone(&self.refresh).try_lock_owned() {
-                let gate = Arc::clone(self);
-                let api = api.clone();
-                tokio::spawn(async move {
-                    let _guard = guard;
-                    match load_node_addresses(&api).await {
-                        Ok(addresses) => {
-                            *gate.addresses.write().await = Some(CachedAddresses {
-                                at: Instant::now(),
-                                addresses: Arc::new(addresses),
-                            });
+            if age < ADDRESS_TTL + STALE_GRACE {
+                if let Ok(guard) = Arc::clone(&self.refresh).try_lock_owned() {
+                    let gate = Arc::clone(self);
+                    let api = api.clone();
+                    tokio::spawn(async move {
+                        let _guard = guard;
+                        match load_node_addresses(&api).await {
+                            Ok(addresses) => {
+                                *gate.addresses.write().await = Some(CachedAddresses {
+                                    at: Instant::now(),
+                                    addresses: Arc::new(addresses),
+                                });
+                            }
+                            Err(err) => tracing::warn!(
+                                %err,
+                                "cannot refresh the adopted nodes' addresses for the feed mirror"
+                            ),
                         }
-                        Err(err) => tracing::warn!(
-                            %err,
-                            "cannot refresh the adopted nodes' addresses for the feed mirror"
-                        ),
-                    }
-                });
+                    });
+                }
+                return Ok(cached.addresses);
             }
-            return Ok(cached.addresses);
         }
         let guard = Arc::clone(&self.refresh).lock_owned().await;
         if let Some(cached) = self.addresses.read().await.clone()
@@ -279,7 +286,8 @@ fn system_resolver() -> Resolver {
     })
 }
 
-/// Resolves every hostname at once and waits at most `timeout` for all of them together.
+/// Resolves every hostname concurrently within `timeout`, merging the results that arrived in
+/// time: one slow lookup must not discard the other hostnames' addresses.
 async fn resolve_hosts(hosts: Vec<String>, timeout: Duration, resolver: Resolver) -> Vec<IpAddr> {
     if hosts.is_empty() {
         return Vec::new();
@@ -289,18 +297,20 @@ async fn resolve_hosts(hosts: Vec<String>, timeout: Duration, resolver: Resolver
         let resolver = Arc::clone(&resolver);
         tasks.spawn_blocking(move || resolver(&host));
     }
-    let collect = async {
-        let mut found = Vec::new();
-        while let Some(result) = tasks.join_next().await {
-            if let Ok(Ok(addresses)) = result {
-                found.extend(addresses);
+    let deadline = Instant::now() + timeout;
+    let mut found = Vec::new();
+    loop {
+        match tokio::time::timeout_at(deadline, tasks.join_next()).await {
+            Ok(Some(Ok(Ok(addresses)))) => found.extend(addresses),
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(_) => {
+                tasks.abort_all();
+                break;
             }
         }
-        found
-    };
-    tokio::time::timeout(timeout, collect)
-        .await
-        .unwrap_or_default()
+    }
+    found
 }
 
 /// Loopback, plus every adopted node's address: its management address (hostnames resolved
@@ -415,7 +425,11 @@ mod gate_tests {
         time::Duration,
     };
 
-    use super::{ADDRESS_TTL, CachedAddresses, FEED_RATE_LIMIT, FeedGate, Resolver, resolve_hosts};
+    use super::{
+        ADDRESS_TTL, CachedAddresses, FEED_RATE_LIMIT, FeedGate, Resolver, STALE_GRACE,
+        resolve_hosts,
+    };
+    use uniwrt_store::NodeRepo as _;
 
     #[tokio::test(start_paused = true)]
     async fn a_client_is_rate_limited_and_recovers_after_the_window() {
@@ -492,5 +506,76 @@ mod gate_tests {
         .await;
         assert_eq!(found, Vec::<IpAddr>::new());
         assert!(started.elapsed() < Duration::from_millis(120));
+
+        // One slow hostname must not discard the addresses of the fast ones that finished.
+        let mixed: Resolver = Arc::new(|host| {
+            if host == "slow" {
+                std::thread::sleep(Duration::from_millis(150));
+            } else {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let last = if host == "slow" { 99 } else { 7 };
+            Ok(vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, last))])
+        });
+        let found = resolve_hosts(
+            vec!["fast1".to_owned(), "slow".to_owned(), "fast2".to_owned()],
+            Duration::from_millis(40),
+            mixed,
+        )
+        .await;
+        assert!(
+            found.contains(&"192.0.2.7".parse::<IpAddr>().unwrap()),
+            "fast results are kept: {found:?}"
+        );
+        assert!(!found.contains(&"192.0.2.99".parse::<IpAddr>().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn stale_addresses_are_bounded_and_fail_closed_when_refreshes_fail() {
+        let demo = crate::testing::Demo::start_with(false).await;
+        let gate = Arc::new(FeedGate::default());
+        let fresh = gate.node_addresses(&demo.api).await.unwrap();
+        let marker: IpAddr = "192.0.2.55".parse().unwrap();
+        let mut previous = (*fresh).clone();
+        previous.insert(marker);
+        demo.store.close().await;
+        // Within the grace window a stale set is still served while refresh fails.
+        *gate.addresses.write().await = Some(CachedAddresses {
+            at: tokio::time::Instant::now() - ADDRESS_TTL - Duration::from_secs(1),
+            addresses: Arc::new(previous.clone()),
+        });
+        let stale = gate.node_addresses(&demo.api).await.unwrap();
+        assert!(stale.contains(&marker));
+        // Past it, the failed refresh fails closed (the route answers 503) instead of trusting
+        // the stale allowlist forever.
+        *gate.addresses.write().await = Some(CachedAddresses {
+            at: tokio::time::Instant::now() - ADDRESS_TTL - STALE_GRACE - Duration::from_secs(1),
+            addresses: Arc::new(previous),
+        });
+        assert!(gate.node_addresses(&demo.api).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_refresh_drops_the_addresses_of_removed_nodes() {
+        let demo = crate::testing::Demo::start_with(false).await;
+        let gate = Arc::new(FeedGate::default());
+        let fresh = gate.node_addresses(&demo.api).await.unwrap();
+        let old: IpAddr = demo.store.nodes().await.unwrap()[0]
+            .host
+            .parse()
+            .expect("the demo node's address");
+        assert!(fresh.contains(&old.to_canonical()));
+        demo.store.delete_node(demo.ids[0]).await.unwrap();
+        // Expire the cache past the stale grace so the next read rebuilds from the store.
+        *gate.addresses.write().await = Some(CachedAddresses {
+            at: tokio::time::Instant::now() - ADDRESS_TTL - STALE_GRACE - Duration::from_secs(1),
+            addresses: fresh,
+        });
+        let refreshed = gate.node_addresses(&demo.api).await.unwrap();
+        assert!(
+            !refreshed.contains(&old.to_canonical()),
+            "the removed node's address is no longer authorized: {refreshed:?}"
+        );
+        assert!(refreshed.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
     }
 }

@@ -618,13 +618,15 @@ impl Pending {
             Self::Alerts(pending) => pending.apply(event),
             Self::Rf { sent, latest } => {
                 if let Event::Rf { view } = event {
-                    if **view == **sent {
-                        // The client already has this view; cancelling any pending change that
-                        // returned to it avoids replaying a stale duplicate.
-                        *latest = None;
-                    } else {
-                        *latest = Some(Arc::clone(view));
+                    // When RF insight is running, its watch holds the newest view: reject an
+                    // event that is already older than the live view (a pre-snapshot race).
+                    if let Ok(rf) = api.rf() {
+                        let current = rf.view();
+                        if view.as_ref() != current.as_ref() {
+                            return;
+                        }
                     }
+                    apply_rf(sent, latest, view);
                 }
             }
             Self::Jobs { .. } | Self::Config | Self::Diag(_) => {}
@@ -725,8 +727,33 @@ impl Pending {
                 }
             }),
             Self::Config => None,
-            Self::Diag(pending) => pending.flush(topic),
+            Self::Diag(pending) => {
+                let run = api.diag().get(pending.id());
+                pending.flush(topic, run.as_ref())
+            }
         }
+    }
+}
+
+/// Applies an RF event to a topic's pending state, ignoring views no newer than what the client
+/// already has or has queued, so a pre-snapshot event can never roll the client back.
+fn apply_rf(sent: &Arc<RfView>, latest: &mut Option<Arc<RfView>>, view: &Arc<RfView>) {
+    if sent.version != 0 || view.version != 0 {
+        if view.version <= sent.version {
+            return;
+        }
+        if let Some(latest) = latest.as_ref()
+            && view.version <= latest.version
+        {
+            return;
+        }
+    }
+    if **view == **sent {
+        // The client already has this content; cancelling any pending change that returned to
+        // it avoids replaying a stale duplicate.
+        *latest = None;
+    } else {
+        *latest = Some(Arc::clone(view));
     }
 }
 
@@ -777,4 +804,44 @@ pub(super) fn push_capped<T>(queue: &mut VecDeque<T>, item: T) {
         queue.pop_front();
     }
     queue.push_back(item);
+}
+
+#[cfg(test)]
+mod rf_apply_tests {
+    use std::sync::Arc;
+
+    use uniwrt_rf::RfView;
+
+    use super::apply_rf;
+
+    fn view(version: u64, scanning: bool) -> Arc<RfView> {
+        Arc::new(RfView {
+            version,
+            settings: uniwrt_model::rf::RfSettings {
+                scanning,
+                ..uniwrt_model::rf::RfSettings::default()
+            },
+            ..RfView::default()
+        })
+    }
+
+    #[test]
+    fn rf_events_never_roll_back_a_snapshot_or_a_newer_pending_view() {
+        let sent = view(5, true);
+        let mut latest = None;
+        // A pre-snapshot event is ignored even though its content differs from the snapshot.
+        apply_rf(&sent, &mut latest, &view(4, false));
+        assert!(latest.is_none());
+        // The same version as the snapshot is already applied.
+        apply_rf(&sent, &mut latest, &view(5, false));
+        assert!(latest.is_none());
+        // A newer event queues, and an older pending event cannot replace it.
+        apply_rf(&sent, &mut latest, &view(7, false));
+        apply_rf(&sent, &mut latest, &view(6, true));
+        assert_eq!(latest.as_ref().unwrap().version, 7);
+        // A view returning to the snapshot content cancels the duplicate.
+        let mut latest = Some(view(7, false));
+        apply_rf(&sent, &mut latest, &view(8, true));
+        assert!(latest.is_none());
+    }
 }

@@ -24,19 +24,61 @@ pub const DEFAULT_BUDGET_BYTES: u64 = 3 << 30;
 /// Evicts the least recently used packages until the total package bytes are within the
 /// configured budget. `protect` is the file being served now, which is never evicted.
 pub(crate) async fn enforce(inner: &Arc<Inner>, protect: Option<&Path>) {
+    let _keep = inner.keep_lock.lock().await;
     let budget = inner.effective_budget();
     // Fast path: the tracked kept total is authoritative after a sweep and updated on every
     // fetch and eviction; within budget there is nothing to scan or clone.
     if inner.kept_known.load(std::sync::atomic::Ordering::Acquire) && inner.kept_bytes() <= budget {
         return;
     }
+    let Some(mut candidates) = scan_cache(inner).await else {
+        return;
+    };
+    let total: u64 = candidates.iter().map(|candidate| candidate.size).sum();
+    if total <= budget {
+        return;
+    }
+    candidates.sort_by(|a, b| (a.tick, a.mtime, &a.path).cmp(&(b.tick, b.mtime, &b.path)));
+    let excess = total.saturating_sub(budget);
+    let protect = protect.map(Path::to_path_buf);
+    let inner = Arc::clone(inner);
+    let evicted = tokio::task::spawn_blocking(move || {
+        evict(&inner, candidates, excess, protect.as_deref());
+    })
+    .await;
+    if evicted.is_err() {
+        tracing::warn!("the feed mirror cannot evict from its cache to enforce the budget");
+    }
+}
+
+/// Evicts the least recently used packages until at least `need` bytes have been freed, to make
+/// room for a download. Returns the bytes removed (or known missing).
+pub(crate) async fn reclaim(inner: &Arc<Inner>, protect: Option<&Path>, need: u64) -> u64 {
+    if need == 0 {
+        return 0;
+    }
+    let _keep = inner.keep_lock.lock().await;
+    let Some(mut candidates) = scan_cache(inner).await else {
+        return 0;
+    };
+    candidates.sort_by(|a, b| (a.tick, a.mtime, &a.path).cmp(&(b.tick, b.mtime, &b.path)));
+    let protect = protect.map(Path::to_path_buf);
+    let inner = Arc::clone(inner);
+    tokio::task::spawn_blocking(move || evict(&inner, candidates, need, protect.as_deref()))
+        .await
+        .unwrap_or(0)
+}
+
+/// Scans every planned feed directory for evictable packages, excluding indexes, protected
+/// images and files protected by active requests.
+async fn scan_cache(inner: &Arc<Inner>) -> Option<Vec<Candidate>> {
     let mut feeds = Vec::new();
     for (path, planned) in inner.planned().iter() {
         let dir = state::feed_dir(&inner.root, path);
         feeds.push((path.clone(), dir, planned.set.manager));
     }
     if feeds.is_empty() {
-        return;
+        return Some(Vec::new());
     }
     let mut protected: HashSet<PathBuf> = lock(&inner.active).keys().cloned().collect();
     for image in &inner.plan().images {
@@ -45,39 +87,24 @@ pub(crate) async fn enforce(inner: &Arc<Inner>, protect: Option<&Path>) {
         }
     }
     let access = lock(&inner.access).clone();
-    let scanned = tokio::task::spawn_blocking(move || scan(&feeds, &access, &protected)).await;
-    let Ok(mut candidates) = scanned else {
+    if let Ok(candidates) =
+        tokio::task::spawn_blocking(move || scan(&feeds, &access, &protected)).await
+    {
+        Some(candidates)
+    } else {
         tracing::warn!("the feed mirror cannot scan its cache to enforce the budget");
-        return;
-    };
-    let total: u64 = candidates.iter().map(|candidate| candidate.size).sum();
-    if total <= budget {
-        return;
-    }
-    candidates.sort_by(|a, b| (a.tick, a.mtime, &a.path).cmp(&(b.tick, b.mtime, &b.path)));
-    let protect = protect.map(Path::to_path_buf);
-    let inner = Arc::clone(inner);
-    let evicted = tokio::task::spawn_blocking(move || {
-        evict(&inner, candidates, total, budget, protect.as_deref());
-    })
-    .await;
-    if evicted.is_err() {
-        tracing::warn!("the feed mirror cannot evict from its cache to enforce the budget");
+        None
     }
 }
 
-/// Evicts candidates oldest first until `total` fits `budget`. The active check and the file
-/// removal happen under the active map's lock, so a concurrent `protect` either happens before
-/// this check (and the file is kept) or after the removal (and the request fetches it again).
-fn evict(
-    inner: &Arc<Inner>,
-    candidates: Vec<Candidate>,
-    mut total: u64,
-    budget: u64,
-    protect: Option<&Path>,
-) {
+/// Evicts candidates oldest first until at least `need` bytes are freed. The active check and
+/// the file removal happen under the active map's lock, so a concurrent `protect` either happens
+/// before this check (and the file is kept) or after the removal (and the request fetches it
+/// again). Returns the bytes removed.
+fn evict(inner: &Arc<Inner>, candidates: Vec<Candidate>, need: u64, protect: Option<&Path>) -> u64 {
+    let mut freed = 0u64;
     for candidate in candidates {
-        if total <= budget {
+        if freed >= need {
             break;
         }
         if protect == Some(candidate.path.as_path()) {
@@ -92,12 +119,12 @@ fn evict(
         };
         match removed {
             Ok(()) => {
-                total = total.saturating_sub(candidate.size);
+                freed = freed.saturating_add(candidate.size);
                 lock(&inner.access).remove(&candidate.path);
                 inner.remove_kept(&candidate.feed, candidate.size);
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                total = total.saturating_sub(candidate.size);
+                freed = freed.saturating_add(candidate.size);
                 lock(&inner.access).remove(&candidate.path);
                 inner.remove_kept(&candidate.feed, candidate.size);
             }
@@ -110,6 +137,7 @@ fn evict(
             }
         }
     }
+    freed
 }
 
 struct Candidate {
@@ -222,7 +250,6 @@ mod tests {
             inner,
             vec![candidate(missing.clone(), 1), candidate(kept.clone(), 2)],
             18,
-            0,
             None,
         );
         assert!(!kept.exists());
@@ -285,12 +312,22 @@ mod tests {
         // Tracked total (10) is within budget: the fast path leaves the file alone.
         enforce(inner, None).await;
         assert!(file.exists());
-        // Free space drops below the reserve plus five bytes: the effective budget is 5, so
-        // the slow path evicts the ten-byte file.
+        // Five bytes beyond the reserve: kept + free - reserve leaves a budget of 15, still
+        // holding the ten-byte file (the old formula wrongly evicted it).
         free.store(
             super::super::RESERVE_BYTES + 5,
             std::sync::atomic::Ordering::Relaxed,
         );
+        assert_eq!(inner.effective_budget(), 15);
+        enforce(inner, None).await;
+        assert!(file.exists());
+        // Free space below the reserve: the effective budget is 10 + (reserve - 5) - reserve
+        // = 5, so the slow path evicts the ten-byte file to restore the reserve.
+        free.store(
+            super::super::RESERVE_BYTES - 5,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        assert_eq!(inner.effective_budget(), 5);
         enforce(inner, None).await;
         assert!(!file.exists());
         assert_eq!(inner.kept_bytes(), 0);

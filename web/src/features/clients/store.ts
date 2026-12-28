@@ -58,29 +58,25 @@ export function applyClient(state: ClientViewState, message: ServerMessage): boo
       state.detail = null;
       return true;
     case "client_delta": {
+      // A removal always wins: a forgotten client must never remain visible, even if a delta
+      // somehow carries both a view and `removed`.
+      if (message.removed) {
+        state.missing = true;
+        state.detail = null;
+        state.ready = true;
+        return true;
+      }
       const incoming = message.client;
       if (!state.detail) {
-        if (!incoming) {
-          if (message.removed) {
-            state.ready = true;
-            state.missing = true;
-            return true;
-          }
-          return false;
-        }
-        // A client that reappears (or a combined delta after missing) rebuilds the detail from
-        // the client it carries; a later snapshot replaces the telemetry it lacks.
+        if (!incoming) return false;
+        // A client that reappears after missing rebuilds the detail from the client it carries;
+        // a later snapshot replaces the telemetry it lacks.
         state.detail = { client: incoming, samples: [], sessions: [] };
         state.ready = true;
         state.missing = false;
       } else if (incoming) {
         reconcile(incoming)(state.detail.client);
         state.missing = false;
-      } else if (message.removed) {
-        state.missing = true;
-        state.detail = null;
-        state.ready = true;
-        return true;
       }
       const detail = state.detail;
       if (!detail) return true;

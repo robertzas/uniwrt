@@ -482,14 +482,20 @@ where
         let report = uniwrt_rf::report(&inputs, |mac| {
             uniwrt_clients::vendor(mac).map(str::to_owned)
         });
-        let view = RfView {
+        let mut view = RfView {
             report,
             radios: self.radio_views(),
             settings: self.settings,
+            version: 0,
         };
-        if **self.view.borrow() == view {
-            return;
-        }
+        let next = {
+            let current = self.view.borrow();
+            if **current == view {
+                return;
+            }
+            current.version.wrapping_add(1).max(1)
+        };
+        view.version = next;
         let view = Arc::new(view);
         self.view.send_replace(Arc::clone(&view));
         self.engine.context().publish(Event::Rf { view });

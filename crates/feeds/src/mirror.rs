@@ -116,6 +116,11 @@ pub(crate) struct Inner {
     /// Files a request is fetching or has just opened, with how many requests hold each;
     /// eviction leaves them alone.
     pub active: Mutex<HashMap<PathBuf, usize>>,
+    /// Serializes sweeping/evicting the package cache with adding or removing a kept file, so
+    /// the kept accounting cannot lose a concurrent pull-through download.
+    pub keep_lock: tokio::sync::Mutex<()>,
+    /// Serializes free-space reservations with the evictions that make room for them.
+    pub reserve_lock: tokio::sync::Mutex<()>,
 }
 
 /// A package download's hold on the free-space accounting.
@@ -220,12 +225,18 @@ impl Inner {
         provider(&self.root)
     }
 
-    /// The package budget in force: the configured one clamped to the free space beyond the
-    /// reserve, when free space is known.
+    /// The package budget in force: the configured one clamped so that the packages kept plus
+    /// the free space beyond the reserve limit the cache total (`kept + free - reserve`), when
+    /// free space is known. Free space already excludes the kept packages, so this is the total
+    /// bytes the kept packages may reach without crossing the reserve.
     pub(crate) fn effective_budget(&self) -> u64 {
         let configured = self.budget.load(std::sync::atomic::Ordering::Relaxed);
         match self.free_space() {
-            Some(free) => configured.min(free.saturating_sub(RESERVE_BYTES)),
+            Some(free) => configured.min(
+                self.kept_bytes()
+                    .saturating_add(free)
+                    .saturating_sub(RESERVE_BYTES),
+            ),
             None => configured,
         }
     }
@@ -242,10 +253,11 @@ impl Inner {
 
     /// Reserves `bytes` of free space for a download (the package budget aside, for images),
     /// counting in-flight downloads so concurrent ones cannot all pass the same check.
+    #[allow(dead_code)]
     pub(crate) fn reserve_space(&self, bytes: u64) -> Result<DownloadReservation<'_>, String> {
         let free = self.free_space();
         loop {
-            let reserved = self.inflight.load(std::sync::atomic::Ordering::Relaxed);
+            let reserved = self.inflight.load(std::sync::atomic::Ordering::Acquire);
             if let Some(free) = free {
                 let usable = free.saturating_sub(RESERVE_BYTES).saturating_sub(reserved);
                 if bytes > usable {
@@ -254,14 +266,13 @@ impl Inner {
                     ));
                 }
             }
-            let next = reserved.saturating_add(bytes);
             if self
                 .inflight
-                .compare_exchange_weak(
+                .compare_exchange(
                     reserved,
-                    next,
+                    reserved.saturating_add(bytes),
                     std::sync::atomic::Ordering::AcqRel,
-                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Acquire,
                 )
                 .is_ok()
             {
@@ -273,14 +284,109 @@ impl Inner {
     /// Reserves `bytes` of free space and package budget for a download before it starts, so
     /// concurrent downloads cannot all pass the same free-space check. The reservation is
     /// released when dropped (including on cancellation).
+    #[allow(dead_code)]
     pub(crate) fn reserve_download(&self, bytes: u64) -> Result<DownloadReservation<'_>, String> {
-        let budget = self.effective_budget();
-        if bytes > budget {
-            return Err(format!(
-                "the package is larger than the feed mirror's cache budget ({bytes}, {budget} bytes)"
-            ));
+        loop {
+            let budget = self.effective_budget();
+            if bytes > budget {
+                return Err(format!(
+                    "the package is larger than the feed mirror's cache budget ({bytes}, {budget} bytes)"
+                ));
+            }
+            let reserved = self.inflight.load(std::sync::atomic::Ordering::Acquire);
+            if reserved.saturating_add(bytes) > budget {
+                return Err(format!(
+                    "the feed mirror's download budget is in use ({bytes} more bytes, {budget} total)"
+                ));
+            }
+            if self
+                .inflight
+                .compare_exchange(
+                    reserved,
+                    reserved.saturating_add(bytes),
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                return Ok(DownloadReservation { inner: self, bytes });
+            }
         }
-        self.reserve_space(bytes)
+    }
+
+    /// Reserves `bytes` of free space and package budget for a package download, evicting the
+    /// least recently used packages when needed so the download fits and the reserve stays free.
+    pub(crate) async fn reserve_download_evicting(
+        self: &Arc<Self>,
+        bytes: u64,
+        protect: Option<&Path>,
+    ) -> Result<DownloadReservation<'_>, String> {
+        self.reserve_evicting(bytes, protect, true).await
+    }
+
+    /// Reserves `bytes` of free space for an image or index download (not counted in the package
+    /// budget), evicting packages when needed to make room.
+    pub(crate) async fn reserve_space_evicting(
+        self: &Arc<Self>,
+        bytes: u64,
+        protect: Option<&Path>,
+    ) -> Result<DownloadReservation<'_>, String> {
+        self.reserve_evicting(bytes, protect, false).await
+    }
+
+    async fn reserve_evicting(
+        self: &Arc<Self>,
+        bytes: u64,
+        protect: Option<&Path>,
+        budgeted: bool,
+    ) -> Result<DownloadReservation<'_>, String> {
+        let _lock = self.reserve_lock.lock().await;
+        let initial_free = self.free_space();
+        let mut reclaimed = 0u64;
+        loop {
+            let configured = self.budget.load(std::sync::atomic::Ordering::Relaxed);
+            if budgeted && bytes > configured {
+                return Err(format!(
+                    "the package is larger than the feed mirror's cache budget ({bytes}, {configured} bytes)"
+                ));
+            }
+            let reserved = self.inflight.load(std::sync::atomic::Ordering::Acquire);
+            let observed = self.free_space();
+            let free = match (initial_free, observed) {
+                (Some(start), Some(now)) => Some(now.max(start.saturating_add(reclaimed))),
+                (Some(start), None) => Some(start.saturating_add(reclaimed)),
+                (None, _) => None,
+            };
+            let need = match free {
+                Some(free) => RESERVE_BYTES
+                    .saturating_add(reserved)
+                    .saturating_add(bytes)
+                    .saturating_sub(free),
+                None => 0,
+            };
+            if need > 0 {
+                let freed = crate::cache::reclaim(self, protect, need).await;
+                if freed == 0 {
+                    return Err(format!(
+                        "the feed mirror has no room for the download ({bytes} bytes needed)"
+                    ));
+                }
+                reclaimed = reclaimed.saturating_add(freed);
+                continue;
+            }
+            if self
+                .inflight
+                .compare_exchange(
+                    reserved,
+                    reserved.saturating_add(bytes),
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                return Ok(DownloadReservation { inner: self, bytes });
+            }
+        }
     }
 
     pub(crate) fn add_kept(&self, mirror_path: &str, bytes: u64) {
@@ -417,6 +523,8 @@ impl Mirror {
                 access: Mutex::default(),
                 access_tick: AtomicU64::new(0),
                 active: Mutex::default(),
+                keep_lock: tokio::sync::Mutex::new(()),
+                reserve_lock: tokio::sync::Mutex::new(()),
             }),
         })
     }

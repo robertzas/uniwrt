@@ -67,7 +67,11 @@ fn holds(dest: &Path, image: &FirmwareImage) -> bool {
 }
 
 /// Downloads `image` to `dest` unless it is there; under the file's lock.
-async fn fetch(inner: &Inner, image: &FirmwareImage, dest: &Path) -> Result<(), String> {
+pub(crate) async fn fetch(
+    inner: &Arc<Inner>,
+    image: &FirmwareImage,
+    dest: &Path,
+) -> Result<(), String> {
     let guard = inner.guard(format!("file:{}", dest.display()));
     let _held = guard.lock().await;
     if holds(dest, image) {
@@ -75,14 +79,13 @@ async fn fetch(inner: &Inner, image: &FirmwareImage, dest: &Path) -> Result<(), 
     }
     let expected = unhex32(&image.sha256).ok_or("its release lists no valid SHA-256")?;
     let max = image.size_bytes.unwrap_or(MAX_IMAGE).min(MAX_IMAGE);
-    let _reservation = match image.size_bytes {
-        Some(size) => Some(
-            inner
-                .reserve_space(size.min(MAX_IMAGE))
-                .map_err(|why| format!("{}: {why}", image.name))?,
-        ),
-        None => None,
-    };
+    // Images share the global download limit and reserve the bounded maximum they may write
+    // (even when the release lists no size), releasing both on completion or cancellation.
+    let _permit = inner.acquire_fetch().await;
+    let _reservation = inner
+        .reserve_space_evicting(max, Some(dest))
+        .await
+        .map_err(|why| format!("{}: {why}", image.name))?;
     let temp = inner.partial();
     let result = async {
         match inner
