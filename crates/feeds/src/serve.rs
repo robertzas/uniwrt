@@ -72,11 +72,7 @@ impl Mirror {
             .index(dir, manager)
             .await
             .ok_or_else(|| ServeError::Unavailable("the feed's index isn't kept yet".to_owned()))?;
-        let entry = index
-            .entries
-            .iter()
-            .find(|entry| entry.file == file)
-            .ok_or(ServeError::NotFound)?;
+        let entry = index.entry_by_file(file).ok_or(ServeError::NotFound)?;
         if entry.size > inner.effective_budget() {
             return Err(ServeError::Unavailable(
                 "the package is larger than the feed mirror's cache budget".to_owned(),
@@ -84,8 +80,8 @@ impl Mirror {
         }
         let key = state::set_key(&planned.set);
         let new = inner.with_state(|state| state::remember_requested(state, key, &entry.name));
-        if new && let Err(err) = inner.save_state().await {
-            tracing::warn!(%err, "cannot save the feed mirror's state");
+        if new {
+            inner.schedule_state_save();
         }
         // Keep the fetched file from another request's eviction until this one has opened it.
         // The protection is refcounted, and retrying a NotFound once after fetching covers a

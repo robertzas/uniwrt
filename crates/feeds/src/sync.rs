@@ -21,6 +21,7 @@ use crate::{
     images,
     index::{self, Entry, MAX_INDEX},
     mirror::{Inner, Kept, Mirror, Plan, SetPlan, SetReport},
+    partial::PartialFile,
     source::{Fetched, Validators},
     state::{self, FeedState, PARTIAL, STATE, SyncRecord},
     verify,
@@ -96,6 +97,14 @@ async fn run(
         tokio::task::spawn_blocking(move || sweep(&root, &keep, &planned, started))
             .await
             .map_err(|err| Error::Storage(err.to_string()))?;
+    #[cfg(test)]
+    {
+        let gate = crate::mirror::lock(&inner.sweep_gate).clone();
+        if let Some((entered, release)) = gate {
+            entered.notify_one();
+            release.notified().await;
+        }
+    }
     inner.forget_access(&removed);
     inner.set_kept(kept);
     drop(keep_guard);
@@ -263,10 +272,10 @@ async fn refresh_locked(
     tokio::fs::create_dir_all(dir)
         .await
         .map_err(|err| format!("{}: {err}", dir.display()))?;
-    let mut written = Vec::new();
+    let mut written: Vec<(PartialFile, PathBuf)> = Vec::new();
     let mut fresh = None;
     for (n, file) in files.iter().enumerate() {
-        let temp = inner.partial();
+        let temp = PartialFile::new(inner.partial());
         // Only the index proper is asked conditionally: its signature follows it.
         let ask = if n == 0 {
             validators.clone()
@@ -278,23 +287,17 @@ async fn refresh_locked(
         let _permit = inner.acquire_fetch().await;
         let _reservation = match inner.reserve_space_evicting(MAX_INDEX, None).await {
             Ok(reservation) => reservation,
-            Err(why) => {
-                for (temp, _) in &written {
-                    let _ = tokio::fs::remove_file(temp).await;
-                }
-                let _ = tokio::fs::remove_file(&temp).await;
-                return Err(format!("{file}: {why}"));
-            }
+            Err(why) => return Err(format!("{file}: {why}")),
         };
         let fetched = inner
             .source
-            .fetch(&feed.file_url(file), &ask, &temp, MAX_INDEX)
+            .fetch(&feed.file_url(file), &ask, temp.path(), MAX_INDEX)
             .await;
         match fetched {
             Ok(Fetched::NotModified) if n == 0 => return Ok(None),
             Ok(Fetched::Written { validators, .. }) => {
                 if n == 0 {
-                    let bytes = tokio::fs::read(&temp)
+                    let bytes = tokio::fs::read(temp.path())
                         .await
                         .map_err(|err| err.to_string())?;
                     let index = tokio::task::spawn_blocking(move || index::parse(manager, &bytes))
@@ -306,26 +309,17 @@ async fn refresh_locked(
                 written.push((temp, dir.join(file)));
             }
             Ok(Fetched::NotModified) => {
-                for (temp, _) in &written {
-                    let _ = tokio::fs::remove_file(temp).await;
-                }
-                let _ = tokio::fs::remove_file(&temp).await;
                 return Err(format!("{file} answered not modified to a plain request"));
             }
-            Err(err) => {
-                for (temp, _) in &written {
-                    let _ = tokio::fs::remove_file(temp).await;
-                }
-                let _ = tokio::fs::remove_file(&temp).await;
-                return Err(err.to_string());
-            }
+            Err(err) => return Err(err.to_string()),
         }
     }
     // The signature first: an index is never served beside an older signature.
-    for (temp, dest) in written.iter().rev() {
-        tokio::fs::rename(temp, dest)
+    for (temp, dest) in written.iter_mut().rev() {
+        tokio::fs::rename(temp.path(), &*dest)
             .await
             .map_err(|err| format!("{}: {err}", dest.display()))?;
+        temp.disarm();
     }
     Ok(fresh)
 }
@@ -350,12 +344,12 @@ pub(crate) async fn fetch_package(
         .reserve_download_evicting(max, Some(&dest))
         .await
         .map_err(|why| format!("{} {}: {why}", entry.name, entry.version))?;
-    let temp = inner.partial();
+    let temp = PartialFile::new(inner.partial());
     let url = feed.file_url(&entry.file);
     let fetched = async {
         match inner
             .source
-            .fetch(&url, &Validators::default(), &temp, max)
+            .fetch(&url, &Validators::default(), temp.path(), max)
             .await
         {
             Ok(Fetched::Written { .. }) => {}
@@ -364,20 +358,27 @@ pub(crate) async fn fetch_package(
             }
             Err(err) => return Err(err.to_string()),
         }
-        let (check, entry_copy, temp_copy) = (verify::check, entry.clone(), temp.clone());
+        let (check, entry_copy, temp_copy) =
+            (verify::check, entry.clone(), temp.path().to_path_buf());
         tokio::task::spawn_blocking(move || check(&entry_copy, &temp_copy))
             .await
             .map_err(|err| err.to_string())??;
         Ok(())
     }
     .await;
+    let mut temp = temp;
     let result = match fetched {
         Ok(()) => {
+            #[cfg(test)]
+            if let Some(notify) = crate::mirror::lock(&inner.fetch_before_keep).clone() {
+                notify.notify_one();
+            }
             // Rename and account the kept file under the cache lock, so a concurrent sweep
             // either sees it or runs before it, never replacing its accounting.
             let _keep = inner.keep_lock.lock().await;
-            match tokio::fs::rename(&temp, &dest).await {
+            match tokio::fs::rename(temp.path(), &dest).await {
                 Ok(()) => {
+                    temp.disarm();
                     inner.add_kept(&path, entry.size);
                     inner.touch(&dest);
                     Ok(())
@@ -387,9 +388,6 @@ pub(crate) async fn fetch_package(
         }
         Err(why) => Err(why),
     };
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(&temp).await;
-    }
     result.map_err(|why| format!("{} {}: {why}", entry.name, entry.version))
 }
 

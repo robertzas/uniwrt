@@ -28,7 +28,7 @@ pub fn parse_text(text: &str) -> Index {
             entries.push(entry);
         }
     }
-    Index { entries }
+    Index::new(entries)
 }
 
 fn stanza_entry(stanza: &str) -> Option<Entry> {

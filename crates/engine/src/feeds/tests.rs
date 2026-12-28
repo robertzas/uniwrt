@@ -5,7 +5,10 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -14,14 +17,14 @@ use uniwrt_core::{MacAddr, ManualClock, NodeId, Timestamp};
 use uniwrt_feeds::{BoxFuture, Fetched, Mirror, ServeError, Source, Validators};
 use uniwrt_model::{
     facts::{NodeFacts, PackageManager},
-    feeds::MirrorSettings,
+    feeds::{MirrorSettings, NextRelease},
     inventory::{Inventory, NodeFeed, Package},
     node::{NewNode, NodeRole},
 };
 use uniwrt_node::pkg::via::Via;
-use uniwrt_store::{FactsRepo as _, InventoryRepo as _, NodeRepo as _, SettingsRepo as _, Store};
+use uniwrt_store::{FactsRepo, InventoryRepo, NodeRepo as _, SettingsRepo, Store};
 
-use super::{FeedMirrorConfig, FeedMirrorError, FeedMirrorSync, plan};
+use super::{FeedMirrorConfig, FeedMirrorError, FeedMirrorSync, NextReleases, NextSource, plan};
 use crate::{
     Engine, EngineConfig, Identity,
     testing::{self, hello, running},
@@ -189,13 +192,13 @@ impl Source for Unreachable {
 }
 
 struct Harness {
-    _dir: tempfile::TempDir,
     clock: Arc<ManualClock>,
     store: Store,
     engine: Engine<testing::SharedLink>,
     sync: FeedMirrorSync,
     source: Arc<Unreachable>,
     node: NodeId,
+    _dir: tempfile::TempDir,
 }
 
 impl Harness {
@@ -206,11 +209,26 @@ impl Harness {
 
     /// [`Self::start`], the upgrades on offer from `next`.
     async fn start_with(feeds: Option<&[&str]>, next: Option<super::NextSource>) -> Self {
+        Self::start_full(feeds, next, None).await
+    }
+
+    /// [`Self::start_with`] and an explicit initial setting.
+    async fn start_full(
+        feeds: Option<&[&str]>,
+        next: Option<super::NextSource>,
+        settings: Option<MirrorSettings>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let clock = Arc::new(ManualClock::new(NOW));
         let store = Store::open(dir.path().join("test.db"), clock.clone())
             .await
             .unwrap();
+        if let Some(settings) = settings {
+            store
+                .put_setting(MirrorSettings::KEY, serde_json::to_value(settings).unwrap())
+                .await
+                .unwrap();
+        }
         let node = store
             .create_node(NewNode {
                 name: "ap".to_owned(),
@@ -247,13 +265,13 @@ impl Harness {
         };
         let sync = FeedMirrorSync::start(&engine, store.clone(), mirror, config);
         Self {
-            _dir: dir,
             clock,
             store,
             engine,
             sync,
             source,
             node,
+            _dir: dir,
         }
     }
 
@@ -318,6 +336,7 @@ async fn the_mirror_refreshes_at_start_after_a_failure_on_demand_and_never_while
         url: BASE.to_owned(),
     });
     h.store.set_inventory(h.node, inventory).await.unwrap();
+    h.sync.handle().reload().await.unwrap();
     h.until("the new feed", |h| {
         h.source.0.lock().unwrap()[asked..]
             .iter()
@@ -408,6 +427,212 @@ async fn a_watched_node_without_an_inventory_is_planned_from_its_feeds_read_now(
         "held in memory"
     );
     h.sync.stop().await;
+}
+
+struct CountingNext {
+    asked: AtomicUsize,
+}
+
+impl NextReleases for CountingNext {
+    fn next<'a>(
+        &'a self,
+        _node: NodeId,
+        _facts: &'a NodeFacts,
+        _inventory: &'a Inventory,
+    ) -> BoxFuture<'a, Result<Vec<NextRelease>, String>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+#[tokio::test]
+async fn the_mirror_off_reads_no_inventories_feeds_or_releases_until_enabled() {
+    let offers = Arc::new(CountingNext {
+        asked: AtomicUsize::new(0),
+    });
+    let h = Harness::start_full(
+        None,
+        Some(NextSource(offers.clone())),
+        Some(MirrorSettings {
+            enabled: false,
+            whole_feeds: false,
+        }),
+    )
+    .await;
+    let (link, script) = testing::link();
+    let execs = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&execs);
+    script.answer(move |op, args| {
+        (op == "exec" && args[0] == "sh").then(|| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({
+                "code": 0,
+                "stdout": "https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/packages/packages.adb\n",
+            }))
+        })
+    });
+    let identity = Identity {
+        role: NodeRole::Ap,
+        mac: MacAddr::new([2, 0, 0, 0, 0, 2]),
+    };
+    h.engine.add(h.node, identity, link, None).await;
+    script.set_state(running(hello(true)));
+    tokio::time::sleep(QUIET).await;
+    assert!(!h.sync.handle().settings().enabled);
+    assert_eq!(h.sync.handle().via().port(), None);
+    assert_eq!(h.source.asked(), 0, "no index is fetched while off");
+    assert_eq!(
+        offers.asked.load(Ordering::SeqCst),
+        0,
+        "no lookup while off"
+    );
+    assert_eq!(execs.load(Ordering::SeqCst), 0, "no feed read while off");
+    assert_eq!(h.sync.handle().status().sets.len(), 0);
+
+    let on = MirrorSettings {
+        enabled: true,
+        whole_feeds: false,
+    };
+    h.store
+        .put_setting(MirrorSettings::KEY, serde_json::to_value(on).unwrap())
+        .await
+        .unwrap();
+    h.sync.handle().reload().await.unwrap();
+    assert!(h.sync.handle().settings().enabled);
+    assert_eq!(h.sync.handle().via().port(), Some(8443));
+    h.until("the lookup on enable", |_| {
+        offers.asked.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+    h.until("the feed read on enable", |_| {
+        execs.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+    h.until("the set planned", |h| {
+        !h.sync.handle().status().sets.is_empty()
+    })
+    .await;
+    h.sync.stop().await;
+}
+
+#[derive(Clone)]
+struct CountingRepo {
+    store: Store,
+    inventories: Arc<AtomicUsize>,
+}
+
+impl InventoryRepo for CountingRepo {
+    async fn inventory(&self, node: NodeId) -> Result<Option<Inventory>, uniwrt_store::Error> {
+        self.store.inventory(node).await
+    }
+
+    async fn inventories(&self) -> Result<Vec<(NodeId, Inventory)>, uniwrt_store::Error> {
+        self.inventories.fetch_add(1, Ordering::SeqCst);
+        self.store.inventories().await
+    }
+
+    async fn set_inventory(
+        &self,
+        node: NodeId,
+        inventory: Inventory,
+    ) -> Result<(), uniwrt_store::Error> {
+        self.store.set_inventory(node, inventory).await
+    }
+}
+
+impl FactsRepo for CountingRepo {
+    async fn save_facts(&self, node: NodeId, facts: &NodeFacts) -> Result<(), uniwrt_store::Error> {
+        self.store.save_facts(node, facts).await
+    }
+
+    async fn latest_facts(&self, node: NodeId) -> Result<Option<NodeFacts>, uniwrt_store::Error> {
+        self.store.latest_facts(node).await
+    }
+}
+
+impl SettingsRepo for CountingRepo {
+    async fn setting(
+        &self,
+        key: &'static str,
+    ) -> Result<Option<serde_json::Value>, uniwrt_store::Error> {
+        self.store.setting(key).await
+    }
+
+    async fn put_setting(
+        &self,
+        key: &'static str,
+        value: serde_json::Value,
+    ) -> Result<(), uniwrt_store::Error> {
+        self.store.put_setting(key, value).await
+    }
+}
+
+#[tokio::test]
+async fn enabled_ticks_reuse_inventories_until_a_change_or_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(NOW));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    let node = store
+        .create_node(NewNode {
+            name: "ap".to_owned(),
+            mac: MacAddr::new([2, 0, 0, 0, 0, 2]),
+            board_name: "x".to_owned(),
+            host: "10.0.0.2".to_owned(),
+            port: 22,
+            role: NodeRole::Ap,
+        })
+        .await
+        .unwrap()
+        .id;
+    let stored = facts("24.10.4", Some(PackageManager::Opkg));
+    store.save_facts(node, &stored).await.unwrap();
+    store
+        .set_inventory(node, inventory(&[CORE], vec![package("luci", true)]))
+        .await
+        .unwrap();
+    let source = Arc::new(Unreachable::default());
+    let mirror = Mirror::open(dir.path().join("feeds"), source, clock.clone())
+        .await
+        .unwrap();
+    let engine: Engine<testing::SharedLink> = Engine::new(EngineConfig::default(), clock.clone());
+    let repo = CountingRepo {
+        store: store.clone(),
+        inventories: Arc::new(AtomicUsize::new(0)),
+    };
+    let config = FeedMirrorConfig {
+        tick_every: Duration::from_millis(20),
+        timeout: WAIT,
+        via: Via::new(8443),
+        ..FeedMirrorConfig::default()
+    };
+    let sync = FeedMirrorSync::start(&engine, repo.clone(), mirror, config);
+    tokio::time::timeout(WAIT, async {
+        while repo.inventories.load(Ordering::SeqCst) == 0 || sync.handle().status().sets.is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first plan is made");
+    let reads = repo.inventories.load(Ordering::SeqCst);
+    assert_eq!(reads, 1);
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(
+        repo.inventories.load(Ordering::SeqCst),
+        reads,
+        "ticks reuse the cached inventories while nothing changed"
+    );
+    clock.advance(Duration::from_mins(6));
+    tokio::time::timeout(WAIT, async {
+        while repo.inventories.load(Ordering::SeqCst) == reads {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the fallback interval reads the store again");
+    sync.stop().await;
 }
 
 #[path = "next_tests.rs"]

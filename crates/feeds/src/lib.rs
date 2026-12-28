@@ -37,6 +37,7 @@ mod images;
 pub mod index;
 mod mirror;
 pub mod next;
+mod partial;
 mod serve;
 mod source;
 mod state;
