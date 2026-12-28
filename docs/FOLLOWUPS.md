@@ -159,3 +159,7 @@ Known gaps, untested paths and flakes, one section per area, moved out of STATUS
 ## Node agent
 
 - Synchronous mode (`node-agent/main.uc --sync`, used by images without `ucode-mod-uloop` before 25.12) serves one request at a time and cannot cancel a running long request: only the event-loop agent runs commands in tasks that can be killed and cancelled, so a slow op waits out its own timeout and holds the next request. Cancelling sync-mode commands and their children is a follow-up.
+
+## Test environment pins (round 4, 2026-12-28)
+
+- OpenWrt 25.12.7 is released but the test matrix, wifi-lab role releases and captured hwsim/x86 fixtures remain at 25.12.6 (and 24.10.8): bumping the pins requires recapturing the fixtures and rechecking platform/ASU/e2e expectations (deferred in D-174).
