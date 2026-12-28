@@ -80,6 +80,15 @@ impl Fleet for FakeFleet {
         self.book().clients()
     }
 
+    fn clients_generation(&self) -> u64 {
+        self.book().generation()
+    }
+
+    fn clients_snapshot(&self) -> (u64, Vec<Arc<Client>>) {
+        let book = self.book();
+        (book.generation(), book.clients())
+    }
+
     fn client(&self, mac: MacAddr) -> Option<Detail> {
         self.book().detail(mac)
     }

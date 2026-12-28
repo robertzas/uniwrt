@@ -289,6 +289,17 @@ impl<L: NodeLink> Engine<L> {
         self.inner.ctx.clients().clients()
     }
 
+    /// The client book's generation: every announced change carries the sequence it got.
+    pub fn clients_generation(&self) -> u64 {
+        self.inner.ctx.clients().generation()
+    }
+
+    /// Every client and the book generation they are as of, read together.
+    pub fn clients_snapshot(&self) -> (u64, Vec<Arc<Client>>) {
+        let book = self.inner.ctx.clients();
+        (book.generation(), book.clients())
+    }
+
     /// One client now, with its recent samples and open session.
     pub fn client(&self, mac: MacAddr) -> Option<Detail> {
         self.inner.ctx.clients().detail(mac)

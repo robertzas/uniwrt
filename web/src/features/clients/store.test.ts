@@ -96,7 +96,8 @@ describe("one client", () => {
     expect(state.detail?.client.alias).toBe("Back again");
     expect(state.detail?.samples).toHaveLength(1);
 
-    // A delta carrying both a client and removed still shows the returned client.
+    // A removal wins even if a delta somehow carries both a client and `removed`: a forgotten
+    // client must never remain visible.
     applyClient(state, {
       type: "client_delta",
       topic: "client:x",
@@ -109,13 +110,14 @@ describe("one client", () => {
       type: "client_delta",
       topic: "client:x",
       client: updated,
-      samples: [],
+      samples: [sample(NOW, -55)],
       sessions: [],
       removed: true,
     });
     expect(combined).toBe(true);
-    expect(state.missing).toBe(false);
-    expect(state.detail?.client.alias).toBe("Back again");
+    expect(state.missing).toBe(true);
+    expect(state.detail).toBeNull();
+    expect(state.ready).toBe(true);
   });
 
   it("asks for a fresh snapshot when telemetry arrives without a detail", () => {

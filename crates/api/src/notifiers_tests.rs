@@ -167,6 +167,14 @@ async fn webhooks_keep_their_url_and_headers() {
             .unwrap()
             .is_none()
     );
+    let audit = demo.store.audit_log(50).await.unwrap();
+    assert!(
+        audit.iter().any(|entry| {
+            entry.action == AuditAction::Notifier
+                && entry.detail.as_deref() == Some(&*format!("deleted notifier {hook_id}"))
+        }),
+        "a notifier deletion is audited: {audit:?}"
+    );
     let (status, _) = send(&demo, Method::DELETE, &hook_uri, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

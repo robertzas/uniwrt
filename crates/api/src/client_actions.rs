@@ -266,29 +266,42 @@ async fn set_block(
     let unknown = || ApiError::NotFound(format!("There is no client {mac}"));
     let view = api.fleet().client(mac).ok_or_else(unknown)?;
     let own_alias = api.fleet().client_own_alias(mac).ok_or_else(unknown)?;
-    // Persist the choice before changing the live book and announcing it: a failed write must
-    // leave the client as it was.
+    // Persist the choice before changing the live book and announcing it: a failed write or
+    // audit must leave the client and its stored choice as they were.
     let blocked_at = if blocked {
         view.client.blocked.or_else(|| Some(api.now()))
     } else {
         None
     };
-    api.store()
-        .save_choices(ClientRecord {
-            mac,
-            alias: own_alias,
-            hostname: view.client.hostname.clone(),
-            first_seen: view.client.first_seen,
-            last_seen: view.client.last_seen,
-            blocked: blocked_at,
-            wifi: view.client.wifi.clone(),
-        })
-        .await?;
-    api.fleet()
-        .block_client(mac, blocked, by)
-        .ok_or_else(unknown)?;
+    let previous = ClientRecord {
+        mac,
+        alias: own_alias.clone(),
+        hostname: view.client.hostname.clone(),
+        first_seen: view.client.first_seen,
+        last_seen: view.client.last_seen,
+        blocked: view.client.blocked,
+        wifi: view.client.wifi.clone(),
+    };
+    let desired = ClientRecord {
+        blocked: blocked_at,
+        ..previous.clone()
+    };
+    api.store().save_choices(desired).await?;
     let detail = format!("{mac} {}", if blocked { "blocked" } else { "unblocked" });
-    audit(&api, &user, &client, AuditAction::BlockClient, detail).await?;
+    if let Err(err) = audit(&api, &user, &client, AuditAction::BlockClient, detail).await {
+        if let Err(rollback) = api.store().save_choices(previous.clone()).await {
+            tracing::warn!(%rollback, %mac, "cannot roll back a client's block choice after an audit failure");
+        }
+        return Err(err);
+    }
+    if api.fleet().block_client(mac, blocked, by).is_none() {
+        // The client disappeared between the check and the live mutation; undo the stored
+        // choice so no block is left persisted for a gone client.
+        if let Err(rollback) = api.store().save_choices(previous).await {
+            tracing::warn!(%rollback, %mac, "cannot roll back a client's block choice for a gone client");
+        }
+        return Err(unknown());
+    }
     let view = api.fleet().client(mac).ok_or_else(unknown)?;
     Ok(Json(view.client))
 }

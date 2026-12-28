@@ -262,6 +262,16 @@ pub(crate) async fn delete(
         return Err(not_found(id));
     }
     let old_secrets = stored_secrets(vault, id).await?;
+    // Audit before deleting: if the audit cannot be written, nothing is removed (retrying
+    // works rather than 404ing on a permanently unaudited deletion).
+    audit(
+        &api,
+        &user,
+        &client,
+        AuditAction::Notifier,
+        format!("deleted notifier {id}"),
+    )
+    .await?;
     // Remove the secrets first; if the store refuses the delete, put them back.
     vault.delete_secret(&Secrets::vault_name(id)).await?;
     match api.store().delete_notifier(id).await {
@@ -280,14 +290,6 @@ pub(crate) async fn delete(
         }
     }
     reload(notify).await;
-    audit(
-        &api,
-        &user,
-        &client,
-        AuditAction::Notifier,
-        format!("deleted notifier {id}"),
-    )
-    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

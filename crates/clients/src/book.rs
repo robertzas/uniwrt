@@ -53,6 +53,10 @@ impl Default for BookConfig {
 /// What a call changed.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Changes {
+    /// The book's monotonic generation for this change set, starting at 1; 0 for changes not
+    /// produced by a [`Book`]. A newer generation always supersedes older ones, even for the
+    /// same client, including removals and re-adds.
+    pub seq: u64,
     /// Views that changed, as they are now.
     pub clients: Vec<Arc<Client>>,
     /// Clients forgotten.
@@ -94,6 +98,8 @@ pub struct Book {
     active: BTreeSet<MacAddr>,
     /// A group or alias changed since the aliases were computed.
     aliases_dirty: bool,
+    /// Incremented for each non-empty change set returned by the book.
+    generation: u64,
 }
 
 impl Book {
@@ -105,7 +111,22 @@ impl Book {
             alias_seen: BTreeMap::new(),
             active: BTreeSet::new(),
             aliases_dirty: false,
+            generation: 0,
         }
+    }
+
+    /// The newest change generation; every announced change carries the generation it got.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Stamps a non-empty change set with the next generation.
+    fn stamp(&mut self, mut changes: Changes) -> Changes {
+        if !changes.is_empty() {
+            self.generation = self.generation.wrapping_add(1).max(1);
+            changes.seq = self.generation;
+        }
+        changes
     }
 
     /// Takes in what the controller stored: the records and each client's latest session. A
@@ -156,7 +177,7 @@ impl Book {
         self.aliases_dirty = true;
         let mut changes = Changes::default();
         self.refresh(&touched, &mut changes);
-        changes
+        self.stamp(changes)
     }
 
     /// Takes in a topology build and the members it was built from.
@@ -234,7 +255,7 @@ impl Book {
             entry.expire(topology.at, &self.config);
         }
         self.refresh(&touched, &mut changes);
-        changes
+        self.stamp(changes)
     }
 
     /// Gives a client an alias, or takes it away (`None`); `None` for an unknown client. The
@@ -250,6 +271,7 @@ impl Book {
         self.aliases_dirty = true;
         let mut changes = Changes::default();
         self.refresh(&BTreeSet::from([mac]), &mut changes);
+        let changes = self.stamp(changes);
         Some((record, changes))
     }
 
@@ -279,6 +301,7 @@ impl Book {
         self.aliases_dirty = true;
         let mut changes = Changes::default();
         self.refresh(&BTreeSet::from([mac]), &mut changes);
+        let changes = self.stamp(changes);
         Some((record, changes))
     }
 
@@ -294,6 +317,7 @@ impl Book {
         let record = entry.record.clone();
         let mut changes = Changes::default();
         self.refresh(&BTreeSet::from([mac]), &mut changes);
+        let changes = self.stamp(changes);
         Some((record, changes))
     }
 
@@ -307,7 +331,7 @@ impl Book {
         let mut changes = Changes::default();
         entry.save(&mut changes);
         self.refresh(&BTreeSet::from([mac]), &mut changes);
-        Some(changes)
+        Some(self.stamp(changes))
     }
 
     /// The blocked clients' addresses.
@@ -339,7 +363,7 @@ impl Book {
             }
             keep
         });
-        changes
+        self.stamp(changes)
     }
 
     /// The records whose `last_seen` was not saved yet, and the open sessions: what to write

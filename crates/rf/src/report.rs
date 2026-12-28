@@ -163,10 +163,23 @@ pub enum MatrixSource {
 
 /// What the API and the WS topic `rf` send: the report, where each radio's scanning stands and
 /// the settings.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct RfView {
     pub report: RfReport,
     pub radios: Vec<uniwrt_model::rf::RadioScan>,
     pub settings: uniwrt_model::rf::RfSettings,
+    /// Monotonic version incremented whenever the content changes, so subscribers can ignore
+    /// stale events racing a snapshot. Local to the controller and the bus (not serialized).
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub version: u64,
+}
+
+impl PartialEq for RfView {
+    fn eq(&self, other: &Self) -> bool {
+        self.report == other.report
+            && self.radios == other.radios
+            && self.settings == other.settings
+    }
 }

@@ -89,12 +89,16 @@ async fn run(
         .iter()
         .flat_map(|set| set.feeds.iter().map(Feed::mirror_path))
         .collect();
+    // Exclude concurrent pull-through adds and evictions from the sweep, so the snapshot the
+    // sweep returns cannot overwrite a file added meanwhile.
+    let keep_guard = inner.keep_lock.lock().await;
     let (kept, removed) =
         tokio::task::spawn_blocking(move || sweep(&root, &keep, &planned, started))
             .await
             .map_err(|err| Error::Storage(err.to_string()))?;
     inner.forget_access(&removed);
     inner.set_kept(kept);
+    drop(keep_guard);
     crate::cache::enforce(inner, None).await;
     inner.set_reports(reports);
     inner.set_image_errors(image_errors);
@@ -194,7 +198,7 @@ async fn sync_set(
 /// Asks upstream for `feed`'s index, keeping the new one once it reads (opkg's signature
 /// with it). Under the feed's lock, so serving never sees half of a refresh.
 pub(crate) async fn refresh_index(
-    inner: &Inner,
+    inner: &Arc<Inner>,
     feed: &Feed,
     manager: PackageManager,
 ) -> Result<(), String> {
@@ -249,7 +253,7 @@ pub(crate) async fn refresh_index(
 }
 
 async fn refresh_locked(
-    inner: &Inner,
+    inner: &Arc<Inner>,
     feed: &Feed,
     manager: PackageManager,
     dir: &Path,
@@ -268,6 +272,19 @@ async fn refresh_locked(
             validators.clone()
         } else {
             Validators::default()
+        };
+        // Index downloads share the global fetch limit and free-space reservations with
+        // packages and images; the guard releases them on cancellation too.
+        let _permit = inner.acquire_fetch().await;
+        let _reservation = match inner.reserve_space_evicting(MAX_INDEX, None).await {
+            Ok(reservation) => reservation,
+            Err(why) => {
+                for (temp, _) in &written {
+                    let _ = tokio::fs::remove_file(temp).await;
+                }
+                let _ = tokio::fs::remove_file(&temp).await;
+                return Err(format!("{file}: {why}"));
+            }
         };
         let fetched = inner
             .source
@@ -289,6 +306,10 @@ async fn refresh_locked(
                 written.push((temp, dir.join(file)));
             }
             Ok(Fetched::NotModified) => {
+                for (temp, _) in &written {
+                    let _ = tokio::fs::remove_file(temp).await;
+                }
+                let _ = tokio::fs::remove_file(&temp).await;
                 return Err(format!("{file} answered not modified to a plain request"));
             }
             Err(err) => {
@@ -311,7 +332,11 @@ async fn refresh_locked(
 
 /// Downloads `entry` of `feed` and keeps it once it matches its index. Under the file's lock,
 /// so a package is downloaded once however many ask for it.
-pub(crate) async fn fetch_package(inner: &Inner, feed: &Feed, entry: &Entry) -> Result<(), String> {
+pub(crate) async fn fetch_package(
+    inner: &Arc<Inner>,
+    feed: &Feed,
+    entry: &Entry,
+) -> Result<(), String> {
     let path = feed.mirror_path();
     let dest = state::feed_dir(&inner.root, &path).join(&entry.file);
     let guard = inner.guard(format!("file:{}", dest.display()));
@@ -322,11 +347,12 @@ pub(crate) async fn fetch_package(inner: &Inner, feed: &Feed, entry: &Entry) -> 
     let max = entry.size.min(MAX_PACKAGE);
     let _permit = inner.acquire_fetch().await;
     let _reservation = inner
-        .reserve_download(max)
+        .reserve_download_evicting(max, Some(&dest))
+        .await
         .map_err(|why| format!("{} {}: {why}", entry.name, entry.version))?;
     let temp = inner.partial();
     let url = feed.file_url(&entry.file);
-    let result = async {
+    let fetched = async {
         match inner
             .source
             .fetch(&url, &Validators::default(), &temp, max)
@@ -342,16 +368,27 @@ pub(crate) async fn fetch_package(inner: &Inner, feed: &Feed, entry: &Entry) -> 
         tokio::task::spawn_blocking(move || check(&entry_copy, &temp_copy))
             .await
             .map_err(|err| err.to_string())??;
-        tokio::fs::rename(&temp, &dest)
-            .await
-            .map_err(|err| format!("{}: {err}", dest.display()))
+        Ok(())
     }
     .await;
+    let result = match fetched {
+        Ok(()) => {
+            // Rename and account the kept file under the cache lock, so a concurrent sweep
+            // either sees it or runs before it, never replacing its accounting.
+            let _keep = inner.keep_lock.lock().await;
+            match tokio::fs::rename(&temp, &dest).await {
+                Ok(()) => {
+                    inner.add_kept(&path, entry.size);
+                    inner.touch(&dest);
+                    Ok(())
+                }
+                Err(err) => Err(format!("{}: {err}", dest.display())),
+            }
+        }
+        Err(why) => Err(why),
+    };
     if result.is_err() {
         let _ = tokio::fs::remove_file(&temp).await;
-    } else {
-        inner.add_kept(&path, entry.size);
-        inner.touch(&dest);
     }
     result.map_err(|why| format!("{} {}: {why}", entry.name, entry.version))
 }

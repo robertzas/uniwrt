@@ -215,6 +215,49 @@ describe("a run's topic", () => {
     expect(state.run?.dropped).toBe(3);
   });
 
+  it("trims only pre-delta lines when the controller reports dropped lines", () => {
+    const state = emptyRunView();
+    const old = ["a", "b", "c", "d", "e"].map(line);
+    applyDiag(state, { type: "diag_snapshot", topic: "diag:7", run: run({ lines: old }) });
+    // Scenario A: five old lines held, a gap in produced indices, ten new lines and a large
+    // dropped count must never trim the lines in this delta.
+    const fresh = Array.from({ length: 10 }, (_, i) => line(`new ${i}`));
+    applyDiag(state, {
+      type: "diag_delta",
+      topic: "diag:7",
+      lines: fresh,
+      dropped: 95,
+      end: null,
+    });
+    expect(state.run?.lines.map((l) => l.text)).toEqual(fresh.map((l) => l.text));
+    // Scenario B: lines dropped before ever reaching the client do not remove old valid lines.
+    const again = emptyRunView();
+    applyDiag(again, {
+      type: "diag_snapshot",
+      topic: "diag:7",
+      run: run({ lines: [line("old 1"), line("old 2")] }),
+    });
+    const burst = Array.from({ length: 2000 }, (_, i) => line(`burst ${i}`));
+    applyDiag(again, {
+      type: "diag_delta",
+      topic: "diag:7",
+      lines: burst,
+      dropped: 0,
+      end: null,
+    });
+    expect(again.run?.lines.length).toBe(2002);
+    expect(again.run?.lines[0]?.text).toBe("old 1");
+    // A fresh snapshot on a gap replaces the view with the controller's held lines.
+    applyDiag(again, {
+      type: "diag_snapshot",
+      topic: "diag:7",
+      run: run({ lines: burst, dropped: 5 }),
+    });
+    expect(again.run?.lines.length).toBe(2000);
+    expect(again.run?.lines[0]?.text).toBe("burst 0");
+    expect(again.run?.dropped).toBe(5);
+  });
+
   it("knows a run the controller forgot", () => {
     const state = emptyRunView();
     applyDiag(state, { type: "error", topic: "diag:7", message: "no such run" });

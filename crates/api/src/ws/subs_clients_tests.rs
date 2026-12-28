@@ -4,9 +4,10 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use uniwrt_clients::Changes;
+use uniwrt_clients::{Changes, ClientSample};
 use uniwrt_core::Timestamp;
 use uniwrt_engine::Event;
+use uniwrt_model::client::{ClientMedium, ClientSession};
 use uniwrt_model::{facts::NodeFacts, node::NodeRole, status::NodeState};
 use uniwrt_topo::Member;
 
@@ -249,4 +250,188 @@ async fn client_summaries_snapshot_and_only_changed_projections() {
     assert_eq!(delta[0]["clients"], serde_json::json!([]));
     assert_eq!(delta[0]["removed"][0], mac.to_string());
     assert_eq!(h.flush(), Vec::<Value>::new());
+}
+
+fn sample(at: i64) -> ClientSample {
+    ClientSample {
+        at: Timestamp::from_unix_secs(at),
+        signal_dbm: Some(-60),
+        snr_db: Some(30),
+        tx_kbps: None,
+        rx_kbps: None,
+        down_bps: None,
+        up_bps: None,
+        score: Some(80),
+    }
+}
+
+fn session(mac: uniwrt_core::MacAddr, start: i64) -> ClientSession {
+    ClientSession {
+        mac,
+        node: Some(uniwrt_core::NodeId::new(1)),
+        port: Some("br-lan".to_owned()),
+        medium: ClientMedium::Wired,
+        band: None,
+        ssid: None,
+        start: Timestamp::from_unix_secs(start),
+        end: None,
+        ended_by: None,
+    }
+}
+
+#[tokio::test]
+async fn a_removal_clears_the_pending_client_view_and_keeps_tombstones() {
+    let mut h = harness().await;
+    let first = collect(&h.fleet, 1_000);
+    let mac = first.clients[0].mac;
+    let topic = format!("client:{mac}");
+    h.set(&["clients", "client-summaries", &topic]).await;
+    assert_eq!(h.flush(), Vec::<Value>::new());
+    let floor = h.fleet.book().generation();
+    let current = h
+        .fleet
+        .book()
+        .clients()
+        .into_iter()
+        .find(|client| client.mac == mac)
+        .unwrap();
+    let mut changed = (*current).clone();
+    changed.alias = Some("Pending".to_owned());
+    let changed = Arc::new(changed);
+
+    // A view change, a sample and a session are queued, then the client is forgotten before the
+    // flush: the delta must carry only the removal, with no pending client data alongside it.
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            seq: floor + 1,
+            clients: vec![Arc::clone(&changed)],
+            samples: vec![(mac, sample(1_001))],
+            sessions: vec![session(mac, 1_000)],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            seq: floor + 2,
+            removed: vec![mac],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    let deltas = h.flush();
+    let client = deltas
+        .iter()
+        .find(|delta| delta["type"] == "client_delta")
+        .expect("a client delta");
+    assert_eq!(client["removed"], true, "{client}");
+    assert!(client.get("client").is_none_or(Value::is_null), "{client}");
+    assert_eq!(client["samples"], serde_json::json!([]), "{client}");
+    assert_eq!(client["sessions"], serde_json::json!([]), "{client}");
+    let clients = deltas
+        .iter()
+        .find(|delta| delta["type"] == "clients_delta")
+        .expect("a clients delta");
+    assert_eq!(clients["removed"][0], mac.to_string());
+    assert_eq!(clients["clients"], serde_json::json!([]));
+    let summaries = deltas
+        .iter()
+        .find(|delta| delta["type"] == "client_summaries_delta")
+        .expect("a summaries delta");
+    assert_eq!(summaries["removed"][0], mac.to_string());
+    assert_eq!(summaries["clients"], serde_json::json!([]));
+
+    // A delayed older view with no newer watermark cannot resurrect the forgotten client.
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            seq: floor + 1,
+            clients: vec![Arc::clone(&changed)],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    assert_eq!(h.flush(), Vec::<Value>::new());
+
+    // Re-adding it with a newer sequence clears the removal and shows the client again.
+    let mut back = (*current).clone();
+    back.alias = Some("Back".to_owned());
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            seq: floor + 3,
+            clients: vec![Arc::new(back)],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    let deltas = h.flush();
+    let client = deltas
+        .iter()
+        .find(|delta| delta["type"] == "client_delta")
+        .expect("a client delta");
+    assert_eq!(client["removed"], false, "{client}");
+    assert_eq!(client["client"]["alias"], "Back");
+    for delta in &deltas {
+        if delta["type"] == "clients_delta" || delta["type"] == "client_summaries_delta" {
+            assert_eq!(delta["removed"], serde_json::json!([]), "{delta}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn alias_changes_with_the_same_last_seen_are_ordered_by_book_sequence() {
+    let mut h = harness().await;
+    let first = collect(&h.fleet, 1_000);
+    let mac = first.clients[0].mac;
+    let topic = format!("client:{mac}");
+    h.set(&["clients", "client-summaries", &topic]).await;
+    assert_eq!(h.flush(), Vec::<Value>::new());
+    let floor = h.fleet.book().generation();
+    let current = h
+        .fleet
+        .book()
+        .clients()
+        .into_iter()
+        .find(|client| client.mac == mac)
+        .unwrap();
+    let mut newer = (*current).clone();
+    newer.alias = Some("New".to_owned());
+    let mut older = (*current).clone();
+    older.alias = Some("Old".to_owned());
+    assert_eq!(newer.last_seen, older.last_seen);
+
+    // The newer publish arrives first; the older one with the same last_seen must be ignored.
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            seq: floor + 2,
+            clients: vec![Arc::new(newer)],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    h.apply(Event::Clients {
+        changes: Arc::new(Changes {
+            seq: floor + 1,
+            clients: vec![Arc::new(older)],
+            ..Changes::default()
+        }),
+    })
+    .await;
+    let deltas = h.flush();
+    let clients = deltas
+        .iter()
+        .find(|delta| delta["type"] == "clients_delta")
+        .expect("a clients delta");
+    assert_eq!(clients["clients"].as_array().unwrap().len(), 1);
+    assert_eq!(clients["clients"][0]["alias"], "New");
+    let summaries = deltas
+        .iter()
+        .find(|delta| delta["type"] == "client_summaries_delta")
+        .expect("a summaries delta");
+    assert_eq!(summaries["clients"].as_array().unwrap().len(), 1);
+    assert_eq!(summaries["clients"][0]["alias"], "New");
+    let client = deltas
+        .iter()
+        .find(|delta| delta["type"] == "client_delta")
+        .expect("a client delta");
+    assert_eq!(client["client"]["alias"], "New");
 }

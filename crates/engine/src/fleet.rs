@@ -30,6 +30,14 @@ pub trait Fleet: Send + Sync + 'static {
     fn topology(&self) -> Arc<Topology>;
     /// See [`Engine::clients`].
     fn clients(&self) -> Vec<Arc<Client>>;
+    /// See [`Engine::clients_generation`].
+    fn clients_generation(&self) -> u64 {
+        0
+    }
+    /// See [`Engine::clients_snapshot`].
+    fn clients_snapshot(&self) -> (u64, Vec<Arc<Client>>) {
+        (self.clients_generation(), self.clients())
+    }
     /// See [`Engine::client`].
     fn client(&self, mac: MacAddr) -> Option<Detail>;
     /// See [`Engine::rename_client`].
@@ -109,6 +117,14 @@ impl<L: NodeLink> Fleet for Engine<L> {
 
     fn clients(&self) -> Vec<Arc<Client>> {
         Self::clients(self)
+    }
+
+    fn clients_generation(&self) -> u64 {
+        Self::clients_generation(self)
+    }
+
+    fn clients_snapshot(&self) -> (u64, Vec<Arc<Client>>) {
+        Self::clients_snapshot(self)
     }
 
     fn client(&self, mac: MacAddr) -> Option<Detail> {
