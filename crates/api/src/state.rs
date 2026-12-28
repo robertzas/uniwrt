@@ -75,6 +75,8 @@ pub struct ApiConfig {
     pub first_site: Option<FirstSite>,
     /// How long the metrics tiers are kept, for query resolution and span checks.
     pub metrics_retention: Retention,
+    /// The overall deadline of a firmware catalog read's outbound calls.
+    pub firmware_deadline: Duration,
     /// Readiness state shared with the server's monitors and supervisors.
     pub health: HealthState,
     pub password_cost: PasswordCost,
@@ -119,6 +121,7 @@ impl ApiConfig {
             local_host: None,
             first_site: None,
             metrics_retention: Retention::default(),
+            firmware_deadline: Duration::from_secs(10),
             health: HealthState::default(),
             password_cost: PasswordCost::default(),
             setup_window: SETUP_WINDOW,
@@ -172,6 +175,8 @@ struct Inner {
     local_host: Option<uniwrt_jobs::LocalHost>,
     /// How long the metrics tiers are kept.
     metrics_retention: Retention,
+    /// The overall deadline of a firmware catalog read's outbound calls.
+    firmware_deadline: Duration,
     /// Readiness reported by the health route.
     health: HealthState,
     vault: Option<Vault>,
@@ -257,6 +262,7 @@ impl Api {
                 self_update: config.self_update,
                 local_host: config.local_host,
                 metrics_retention: config.metrics_retention,
+                firmware_deadline: config.firmware_deadline,
                 health: config.health,
                 controller_backups: config
                     .controller_backups
@@ -308,6 +314,11 @@ impl Api {
     /// store and stops the jobs.
     pub async fn drain_writes(&self, timeout: Duration) -> bool {
         self.inner.writes.drain(timeout).await
+    }
+
+    /// Like [`Self::drain_writes`], bounded by one absolute shutdown deadline.
+    pub async fn drain_writes_until(&self, deadline: tokio::time::Instant) -> bool {
+        self.inner.writes.drain_until(deadline).await
     }
 
     /// The writes currently in flight (after their client may have gone).
@@ -396,6 +407,10 @@ impl Api {
 
     pub(crate) fn metrics_retention(&self) -> Retention {
         self.inner.metrics_retention
+    }
+
+    pub(crate) fn firmware_deadline(&self) -> Duration {
+        self.inner.firmware_deadline
     }
 
     pub(crate) fn build(&self) -> BuildInfo {

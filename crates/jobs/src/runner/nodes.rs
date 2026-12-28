@@ -11,14 +11,14 @@ use uniwrt_model::{
     packages::{PackageChanges, valid_name},
 };
 use uniwrt_node::{HostKey, Target};
-use uniwrt_store::{BackupRepo as _, FactsRepo as _, NodeRepo as _};
+use uniwrt_store::{BackupRepo as _, FactsRepo as _, NodeRepo as _, ZtpRepo as _};
 use zeroize::Zeroizing;
 
 use super::{Jobs, managed};
 use crate::{
     AdoptRequest, Error, Result, UpgradeRequest,
     adopt::{self, STEPS, local::LocalHost},
-    backup, manage, packages, reboot, restart, rollout, upgrade, wpad,
+    apply, backup, manage, packages, reboot, restart, rollout, upgrade, wpad,
 };
 
 impl Jobs {
@@ -34,10 +34,36 @@ impl Jobs {
         self.reaches_nodes()?;
         let target = request.target.to_string();
         let mut keys = vec![target.to_lowercase()];
+        let mut add = |key: String| {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        };
+        if let Some(replace) = &request.replace {
+            add(manage::target(replace.node));
+            add(apply::TARGET.to_owned());
+        }
+        if let Some(claim) = &request.ztp {
+            // A device reset to its defaults awaits its record with a pre-approval of its MAC:
+            // claim the record's targets (and the site configuration) like the record's own jobs.
+            let approvals = self
+                .shared
+                .store
+                .ztp_approvals(self.shared.clock.now())
+                .await?;
+            if let Some(node) = approvals
+                .iter()
+                .find(|approval| approval.mac == claim.mac && approval.node.is_some())
+                .and_then(|approval| approval.node)
+            {
+                add(manage::target(node));
+                add(apply::TARGET.to_owned());
+            }
+        }
         let steps = match &request.port {
             // The lend changes the gateway's network: no other job there meanwhile.
             Some(path) => {
-                keys.push(manage::target(path.gateway));
+                add(manage::target(path.gateway));
                 adopt::PORT_STEPS.to_vec()
             }
             None => STEPS.to_vec(),

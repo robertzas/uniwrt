@@ -20,7 +20,7 @@ use uniwrt_core::NodeId;
 use uniwrt_model::{
     facts::{NodeFacts, PackageManager},
     firmware::FirmwareImage,
-    job::{JobError, JobErrorCode, JobResume, StepName},
+    job::{JobError, JobErrorCode, JobResume, StepName, StepState},
     node::Node,
 };
 use uniwrt_node::{ExecRequest, pkg};
@@ -315,7 +315,21 @@ async fn resumed(
         )
     })?;
     let remote = back(shared, &node, boot_id, shared.timing.upgrade.back).await?;
-    if progress.running() == Some(StepName::Reboot) {
+    // Finish whatever step the controller's stop left running (Reboot normally, or Flash if
+    // it stopped in the window before Flash ended), then record Reboot done if it was still
+    // pending when the controller stopped between the flash and its reboot step.
+    if let Some(running) = progress.running() {
+        let detail = match running {
+            StepName::Reboot => Some("Back on the new firmware, with this controller".to_owned()),
+            StepName::Flash => {
+                Some("This controller stopped, then sysupgrade wrote the image".to_owned())
+            }
+            _ => None,
+        };
+        progress.done(detail).await;
+    }
+    if progress.state(StepName::Reboot) == Some(StepState::Pending) {
+        progress.start(StepName::Reboot).await;
         progress
             .done(Some(
                 "Back on the new firmware, with this controller".to_owned(),

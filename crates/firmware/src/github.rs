@@ -6,6 +6,7 @@
 mod fit;
 
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -13,6 +14,7 @@ use std::{
 
 use hyper::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use serde::Deserialize;
+use tokio::sync::OnceCell;
 use uniwrt_core::Timestamp;
 use uniwrt_model::firmware::{FirmwareImage, GitHubRelease};
 
@@ -22,8 +24,14 @@ use crate::{Error, ImageCache, http::Http, valid_sha256};
 
 /// How long a repo's releases are kept: GitHub allows 60 requests an hour without a token.
 const TTL: Duration = Duration::from_mins(10);
+/// How long a failed read is remembered, so repeated page views don't hammer GitHub.
+const FAILURE_TTL: Duration = Duration::from_secs(30);
+/// A releases read is metadata, not a download: bound it shorter than other exchanges.
+const RELEASES_TIMEOUT: Duration = Duration::from_secs(5);
 /// The repos kept.
 const MAX_REPOS: usize = 8;
+/// The failed repos kept.
+const MAX_FAILURES: usize = 16;
 /// The releases read (one page, newest first).
 const PER_PAGE: usize = 30;
 /// The releases offered per node: the newest, to pin or roll back (D-122).
@@ -37,14 +45,26 @@ pub struct GitHub {
     pub(crate) inner: Arc<Inner>,
 }
 
+type Flight = Arc<OnceCell<Result<Arc<Releases>, Error>>>;
+
 pub(crate) struct Inner {
     pub(crate) base: String,
     pub(crate) http: Http,
     cache: Mutex<Vec<Kept>>,
+    failures: Mutex<Vec<Failed>>,
+    flights: Mutex<BTreeMap<(String, bool), Flight>>,
 }
 
 /// A repo's releases kept: the repo, whether a token read them, and when.
 type Kept = (String, bool, Instant, Arc<Releases>);
+
+/// A failed fetch remembered briefly: the repo, whether a token was used, when, and why.
+struct Failed {
+    repo: String,
+    with_token: bool,
+    at: Instant,
+    error: Error,
+}
 
 /// A repo's releases, newest first, drafts left out.
 #[derive(Debug)]
@@ -87,11 +107,15 @@ impl GitHub {
                 base: base.to_owned(),
                 http: Http::new(client)?,
                 cache: Mutex::default(),
+                failures: Mutex::default(),
+                flights: Mutex::default(),
             }),
         })
     }
 
-    /// `repo`'s releases ([`parse_repo`]'s form), read with `token` when one is kept.
+    /// `repo`'s releases ([`parse_repo`]'s form), read with `token` when one is kept. Successes
+    /// are cached for [`TTL`], failures for [`FAILURE_TTL`]; concurrent reads of the same repo
+    /// share one request.
     pub async fn releases(&self, repo: &str, token: Option<&str>) -> Result<Arc<Releases>, Error> {
         if !valid_repo(repo) {
             return Err(Error::Invalid(format!(
@@ -100,33 +124,110 @@ impl GitHub {
         }
         let now = Instant::now();
         let with_token = token.is_some();
-        let cached = self
-            .cache()
-            .iter()
-            .find_map(|(known, token, at, releases)| {
+        {
+            let cache = self.cache();
+            if let Some(releases) = cache.iter().find_map(|(known, token, at, releases)| {
                 (known == repo && *token == with_token && now.duration_since(*at) < TTL)
                     .then(|| Arc::clone(releases))
-            });
-        if let Some(releases) = cached {
-            return Ok(releases);
+            }) {
+                return Ok(releases);
+            }
         }
+        {
+            let failures = self.failures();
+            if let Some(failed) = failures.iter().find(|failed| {
+                failed.repo == repo
+                    && failed.with_token == with_token
+                    && now.duration_since(failed.at) < FAILURE_TTL
+            }) {
+                return Err(failed.error.clone());
+            }
+        }
+        let key = (repo.to_owned(), with_token);
+        let flight = {
+            let mut flights = self.flights();
+            if let Some(flight) = flights.get(&key) {
+                Arc::clone(flight)
+            } else {
+                let flight = Arc::new(OnceCell::new());
+                flights.insert(key.clone(), Arc::clone(&flight));
+                flight
+            }
+        };
+        let result = flight
+            .get_or_try_init(|| async {
+                let outcome = self.fetch(repo, token, with_token).await;
+                match &outcome {
+                    Ok(releases) => self.keep(repo, with_token, Arc::clone(releases)),
+                    Err(err) => self.keep_failure(repo, with_token, err),
+                }
+                Ok::<_, ()>(outcome)
+            })
+            .await
+            .expect("the flight's initializer cannot fail")
+            .clone();
+        self.finish_flight(&key, &flight);
+        result
+    }
+
+    async fn fetch(
+        &self,
+        repo: &str,
+        token: Option<&str>,
+        with_token: bool,
+    ) -> Result<Arc<Releases>, Error> {
         let headers = api_headers(token)?;
         let url = format!(
             "{}/repos/{repo}/releases?per_page={PER_PAGE}",
             self.inner.base
         );
-        let answer = self.inner.http.get_with(&url, &headers, MAX_ANSWER).await?;
-        let releases = match answer.status {
-            200 => Arc::new(parse(repo, &answer.body)?),
-            status => return Err(refusal(repo, with_token, status, &answer)),
-        };
+        let answer = self
+            .inner
+            .http
+            .get_within(&url, &headers, MAX_ANSWER, RELEASES_TIMEOUT)
+            .await?;
+        match answer.status {
+            200 => Ok(Arc::new(parse(repo, &answer.body)?)),
+            status => Err(refusal(repo, with_token, status, &answer)),
+        }
+    }
+
+    fn keep(&self, repo: &str, with_token: bool, releases: Arc<Releases>) {
         let mut cache = self.cache();
         cache.retain(|(known, token, _, _)| !(known == repo && *token == with_token));
-        cache.push((repo.to_owned(), with_token, now, Arc::clone(&releases)));
+        cache.push((repo.to_owned(), with_token, Instant::now(), releases));
         if cache.len() > MAX_REPOS {
             cache.remove(0);
         }
-        Ok(releases)
+        let mut failures = self.failures();
+        failures.retain(|failed| !(failed.repo == repo && failed.with_token == with_token));
+    }
+
+    fn keep_failure(&self, repo: &str, with_token: bool, error: &Error) {
+        let mut failures = self.failures();
+        failures.retain(|failed| {
+            !(failed.repo == repo && failed.with_token == with_token)
+                && failed.at.elapsed() < FAILURE_TTL
+        });
+        failures.push(Failed {
+            repo: repo.to_owned(),
+            with_token,
+            at: Instant::now(),
+            error: error.clone(),
+        });
+        if failures.len() > MAX_FAILURES {
+            failures.remove(0);
+        }
+    }
+
+    fn finish_flight(&self, key: &(String, bool), flight: &Flight) {
+        let mut flights = self.flights();
+        if flights
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, flight))
+        {
+            flights.remove(key);
+        }
     }
 
     /// Forgets the releases kept: the token or a repo changed.
@@ -171,11 +272,26 @@ impl GitHub {
 
     pub fn forget(&self) {
         self.cache().clear();
+        self.failures().clear();
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, Vec<Kept>> {
         self.inner
             .cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn failures(&self) -> std::sync::MutexGuard<'_, Vec<Failed>> {
+        self.inner
+            .failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn flights(&self) -> std::sync::MutexGuard<'_, BTreeMap<(String, bool), Flight>> {
+        self.inner
+            .flights
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }

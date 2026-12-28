@@ -2,9 +2,7 @@
 //! a GitHub repo (its own, or the site's) is offered the repo's newest releases with an image
 //! for it instead of OpenWrt's; its plan names the release's images, flashed as they are.
 
-use std::{collections::BTreeMap, sync::Arc};
-
-use uniwrt_firmware::{Device, Error, Releases};
+use uniwrt_firmware::{Device, Error};
 use uniwrt_model::{
     facts::NodeFacts,
     firmware::{FirmwareSources, ImageSource, NodeFirmware, UpgradePlan},
@@ -14,11 +12,10 @@ use zeroize::Zeroizing;
 
 use crate::{Api, ApiError, ApiResult, firmware::firmware_error, firmware_sources};
 
-/// What one catalog read knows of GitHub: the sources, the token, and each repo read once.
+/// What one catalog read knows of GitHub: the sources and the token.
 pub(crate) struct Sources {
     pub(crate) kept: FirmwareSources,
     token: Option<Zeroizing<String>>,
-    read: BTreeMap<String, Result<Arc<Releases>, String>>,
 }
 
 impl Sources {
@@ -26,7 +23,6 @@ impl Sources {
         Ok(Self {
             kept: firmware_sources::load(api).await?,
             token: firmware_sources::token(api).await?,
-            read: BTreeMap::new(),
         })
     }
 
@@ -35,9 +31,10 @@ impl Sources {
     }
 
     /// Lists the releases of the node's repo with an image for it in `entry` (or why none);
-    /// `profile` is its image builder profile, when known.
+    /// `profile` is its image builder profile, when known. GitHub itself caches successes and
+    /// failures and shares concurrent reads of one repo.
     pub(crate) async fn fill(
-        &mut self,
+        &self,
         api: &Api,
         entry: &mut NodeFirmware,
         facts: &NodeFacts,
@@ -47,18 +44,12 @@ impl Sources {
             return;
         };
         entry.repo = Some(repo.clone());
-        let releases = if let Some(read) = self.read.get(&repo) {
-            read.clone()
-        } else {
-            let read = match api.github() {
-                Ok(github) => github
-                    .releases(&repo, self.token.as_deref().map(String::as_str))
-                    .await
-                    .map_err(|err| note(&repo, err)),
-                Err(err) => Err(err.to_string()),
-            };
-            self.read.insert(repo, read.clone());
-            read
+        let releases = match api.github() {
+            Ok(github) => github
+                .releases(&repo, self.token.as_deref().map(String::as_str))
+                .await
+                .map_err(|err| note(&repo, err)),
+            Err(err) => Err(err.to_string()),
         };
         match releases {
             Ok(releases) => {

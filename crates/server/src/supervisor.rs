@@ -49,11 +49,16 @@ pub(crate) struct Supervised {
 }
 
 impl Supervised {
-    pub(crate) async fn stop(mut self) {
+    pub(crate) async fn stop(self) {
+        // Covers a parent that is itself stuck; the shared shutdown deadline can stop sooner.
+        let deadline = tokio::time::Instant::now() + STOP_TIMEOUT + Duration::from_secs(1);
+        self.stop_by(deadline).await;
+    }
+
+    /// Stops the task, aborting it at `deadline` when a stuck child ignores its stop signal.
+    pub(crate) async fn stop_by(mut self, deadline: tokio::time::Instant) {
         let _ = self.stop.send(true);
-        // The parent already bounds its child's stop; this outer bound only covers a parent
-        // that is itself stuck.
-        if tokio::time::timeout(STOP_TIMEOUT + Duration::from_secs(1), &mut self.task)
+        if tokio::time::timeout_at(deadline, &mut self.task)
             .await
             .is_err()
         {
@@ -493,6 +498,31 @@ mod tests {
                 .checks
                 .iter()
                 .all(|check| check.name != "stuck-task")
+        );
+    }
+
+    #[tokio::test]
+    async fn stopping_by_a_shared_deadline_gives_up_at_the_deadline() {
+        let health = HealthState::default();
+        let task = spawn_observed(
+            "stuck-by-deadline",
+            &health,
+            false,
+            move |_stopped| async move {
+                std::future::pending::<()>().await;
+            },
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let started = tokio::time::Instant::now();
+        task.stop_by(started + Duration::from_millis(20)).await;
+        assert!(started.elapsed() >= Duration::from_millis(20));
+        assert!(started.elapsed() < Duration::from_millis(300));
+        assert!(
+            health
+                .snapshot()
+                .checks
+                .iter()
+                .all(|check| check.name != "stuck-by-deadline")
         );
     }
 }

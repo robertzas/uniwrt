@@ -48,12 +48,18 @@ impl WriteTracker {
 
     /// Waits up to `timeout` for every write in flight to finish; true when none is left.
     pub(crate) async fn drain(&self, timeout: Duration) -> bool {
+        self.drain_until(tokio::time::Instant::now() + timeout)
+            .await
+    }
+
+    /// Waits until an absolute `deadline` for every write in flight to finish.
+    pub(crate) async fn drain_until(&self, deadline: tokio::time::Instant) -> bool {
         if self.in_flight() == 0 {
             return true;
         }
         let mut changed = self.in_flight.subscribe();
         matches!(
-            tokio::time::timeout(timeout, changed.wait_for(|count| *count == 0)).await,
+            tokio::time::timeout_at(deadline, changed.wait_for(|count| *count == 0)).await,
             Ok(Ok(_))
         )
     }
@@ -192,6 +198,9 @@ mod tests {
         client.abort();
         let _ = client.await;
         // A bounded drain times out while the write is stuck, then succeeds once it finishes.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(20);
+        assert!(!api.drain_writes_until(deadline).await);
+        assert!(tokio::time::Instant::now() >= deadline);
         assert!(!api.drain_writes(Duration::from_millis(20)).await);
         let drain = tokio::spawn({
             let api = api.clone();

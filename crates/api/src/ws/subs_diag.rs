@@ -136,7 +136,23 @@ impl DiagPending {
         current: Option<&DiagRun>,
     ) -> Option<ServerMessage> {
         if self.snapshot {
-            let run = current?;
+            let Some(run) = current else {
+                // The run was pruned or vanished before the snapshot could be read: clear the
+                // pending snapshot so the topic does not stay stuck sending nothing forever.
+                self.snapshot = false;
+                self.lines.clear();
+                self.end = None;
+                self.ended = true;
+                self.dirty = false;
+                return Some(ServerMessage::Error {
+                    topic: Some(topic.to_owned()),
+                    message: format!(
+                        "The diagnostics run {} is no longer kept: runs are kept for 15 minutes \
+                         after they end, and not across restarts",
+                        self.id
+                    ),
+                });
+            };
             self.snapshot = false;
             self.flushed_start = u64::from(run.dropped);
             self.flushed_next = produced_by(run);
@@ -321,5 +337,26 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "new 10");
         assert_eq!(pending.flushed_next, 11);
+    }
+
+    #[test]
+    fn a_snapshot_for_a_vanished_run_reports_an_error_and_clears() {
+        let mut pending = pending_at(0, 0);
+        pending.snapshot = true;
+        pending.dirty = true;
+        pending.lines.push_back(line("pending"));
+        let Some(ServerMessage::Error {
+            topic: Some(topic),
+            message,
+        }) = pending.flush("diag:7", None)
+        else {
+            panic!("expected an error for the vanished run");
+        };
+        assert_eq!(topic, "diag:7");
+        assert!(message.contains("no longer kept"), "{message}");
+        assert!(!pending.snapshot);
+        assert!(!pending.dirty);
+        assert!(pending.lines.is_empty());
+        assert!(pending.flush("diag:7", None).is_none());
     }
 }

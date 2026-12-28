@@ -272,6 +272,58 @@ async fn the_controller_stops_for_the_flash_and_finishes_the_upgrade_once_back()
 }
 
 #[tokio::test]
+async fn resuming_after_a_crash_before_reboot_was_started_finishes_both_steps() {
+    for crash in [StepName::Flash, StepName::Reboot] {
+        let setup = setup_timed(true, timing()).await;
+        let router = Router {
+            refuses: false,
+            unkept: None,
+        };
+        let (id, state) = local(&setup, router).await;
+        let dir = tempfile::tempdir().unwrap();
+        let started = flash(&setup, id, &dir).await;
+        setup.jobs.shutdown().await;
+
+        // A crash point before Reboot was marked running: Flash still running (stopped before
+        // Flash ended) or Flash done and Reboot pending (stopped between the two).
+        let mut job = setup.store.job(started.id).await.unwrap().unwrap();
+        assert_eq!(job.state, JobState::Running, "{job:#?}");
+        for step in &mut job.steps {
+            if crash == StepName::Flash && step.name == StepName::Flash {
+                step.state = StepState::Running;
+                step.finished_at = None;
+                step.detail = None;
+            }
+            if step.name == StepName::Reboot {
+                step.state = StepState::Pending;
+                step.started_at = None;
+                step.finished_at = None;
+                step.detail = None;
+            }
+        }
+        setup.store.update_job(&job).await.unwrap();
+
+        *state.boot.lock().unwrap() = "boot-2".to_owned();
+        let _jobs = restarted(&setup, &OWN_FILES).await;
+        let job = ended(&setup, started.id).await;
+        assert_eq!(job.state, JobState::Succeeded, "{crash:?}: {job:#?}");
+        assert!(
+            job.steps
+                .iter()
+                .all(|step| !matches!(step.state, StepState::Running | StepState::Failed)),
+            "{crash:?}: {job:#?}"
+        );
+        for name in [StepName::Flash, StepName::Reboot, StepName::Install] {
+            assert_eq!(
+                step(&job, name).0,
+                StepState::Done,
+                "{crash:?} {name:?}: {job:#?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_package_that_restarts_the_controller_resumes_the_job_again() {
     // The reinstall's newer package restarts the controller: the next start finds it installed.
     let setup = setup_timed(true, timing()).await;

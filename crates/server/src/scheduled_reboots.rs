@@ -315,9 +315,11 @@ fn decide(nodes: &[Seen], zone: &str, now: Timestamp, memory: &Memory) -> Look {
 }
 
 /// When the `system` facts (the uptime evidence) were collected: a partial refresh of another
-/// set updates `NodeFacts::collected_at` but leaves this timestamp alone.
+/// set updates `NodeFacts::collected_at` but leaves this timestamp alone. Stored facts from
+/// before the field existed fell back to the whole snapshot's time; `decide` still bounds its
+/// age to the reboot window.
 fn system_facts_at(facts: Option<&uniwrt_model::facts::NodeFacts>) -> Option<Timestamp> {
-    facts.and_then(|facts| facts.system.collected_at)
+    facts.map(|facts| facts.system.collected_at.unwrap_or(facts.collected_at))
 }
 
 /// Seconds since the most recent scheduled occurrence of `time` at or before `now`, in `zone`;
@@ -517,6 +519,45 @@ mod tests {
             facts_at: system_facts_at(Some(&facts)),
         };
         let look = decide(&[node], UTC, sunday_at(4, 5), &Memory::default());
+        assert_eq!(look.due, [NodeId::new(1)]);
+        assert_eq!(look.done, Vec::<NodeId>::new());
+    }
+
+    #[test]
+    fn legacy_facts_without_a_system_timestamp_fall_back_but_only_within_the_window() {
+        let legacy = |at: Timestamp| uniwrt_model::facts::NodeFacts {
+            collected_at: at,
+            system: uniwrt_model::facts::SystemFacts {
+                uptime_s: 60,
+                collected_at: None,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let at = sunday_at(4, 5);
+        let fresh = legacy(at);
+        assert_eq!(system_facts_at(Some(&fresh)), Some(at));
+        let node = Seen {
+            id: NodeId::new(1),
+            time: RebootTime {
+                days: vec![Weekday::Sun],
+                at: SUNDAY_4AM,
+            },
+            online: true,
+            busy: false,
+            uptime_s: Some(60),
+            facts_at: system_facts_at(Some(&fresh)),
+        };
+        let look = decide(std::slice::from_ref(&node), UTC, at, &Memory::default());
+        assert_eq!(look.done, [NodeId::new(1)]);
+
+        // Collected before the window opened: its uptime cannot prove a restart in this window.
+        let before = legacy(sunday_at(3, 59));
+        let node = Seen {
+            facts_at: system_facts_at(Some(&before)),
+            ..node
+        };
+        let look = decide(&[node], UTC, at, &Memory::default());
         assert_eq!(look.due, [NodeId::new(1)]);
         assert_eq!(look.done, Vec::<NodeId>::new());
     }

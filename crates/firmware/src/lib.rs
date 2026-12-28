@@ -86,10 +86,12 @@ pub use asu::{Asu, ImageRequest, Upgrade};
 pub use cache::{ImageCache, MAX_CACHED};
 pub use controller::{CONTROLLER_REPO, ControllerRelease, Staged, Version, binary_name};
 pub use github::{Device, GitHub, MAX_OFFERS, Releases, parse_repo, valid_repo, valid_token};
-pub use uploads::{MAX_UPLOAD_BYTES, MAX_UPLOADS, Receiving, Uploads, upload_fits, valid_sha256};
+pub use uploads::{
+    FreeBytes, MAX_UPLOAD_BYTES, MAX_UPLOADS, Receiving, Uploads, upload_fits, valid_sha256,
+};
 
 /// What went wrong talking to ASU, the download server or GitHub.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {
     #[error("cannot reach {url}: {why}")]
     Unreachable { url: String, why: String },
@@ -119,6 +121,12 @@ pub enum Error {
     /// A controller release whose attestation doesn't hold (D-123).
     #[error("the release isn't verified: {0}")]
     Untrusted(String),
+    /// A file is larger than uniwrt takes (the upload limit).
+    #[error("{0}")]
+    TooLarge(String),
+    /// There isn't enough free storage for the operation.
+    #[error("{0}")]
+    NoSpace(String),
 }
 
 impl From<sigstore::Untrusted> for Error {

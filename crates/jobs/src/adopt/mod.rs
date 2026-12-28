@@ -44,8 +44,9 @@ pub use self::port::PortPath;
 pub(crate) use self::port::STEPS as PORT_STEPS;
 pub use self::takeover::Replace;
 use crate::{
-    Dial, Remote,
+    Dial, Remote, apply,
     errors::{chain, internal, node_error, unsupported},
+    manage,
     progress::Progress,
     runner::Shared,
 };
@@ -476,7 +477,9 @@ async fn check(
         .map_err(|err| node_error(&err, "The agent cannot collect the node's facts"))?;
     let mut facts = NodeFacts::default();
     let errors = uniwrt_node::facts::apply(&collected, &mut facts);
-    facts.collected_at = shared.clock.now();
+    let now = shared.clock.now();
+    facts.collected_at = now;
+    facts.system.collected_at = Some(now);
     if let Some(err) = errors
         .iter()
         .find(|err| matches!(err.set, Set::Board | Set::System))
@@ -508,6 +511,27 @@ async fn check(
         &adopted,
     )
     .await?;
+    if let Some(id) = into {
+        let name = adopted
+            .iter()
+            .find(|node| node.id == id)
+            .map_or_else(|| id.to_string(), |node| node.name.clone());
+        shared
+            .claim_targets(
+                progress.job_id(),
+                &[manage::target(id), apply::TARGET.to_owned()],
+            )
+            .map_err(|err| match err {
+                crate::Error::Busy { .. } => JobError {
+                    code: JobErrorCode::Refused,
+                    message: format!(
+                        "Another job is running on {name} or the site configuration: wait for it \
+                         to end and adopt again"
+                    ),
+                },
+                other => internal("claiming the node's record", &other),
+            })?;
+    }
     let board = &facts.board;
     let mut detail = format!(
         "{release} on {} ({}, {})",

@@ -74,7 +74,7 @@ impl Http {
     }
 
     pub(crate) async fn get(&self, url: &str, max: usize) -> Result<Answer, Error> {
-        self.exchange(url, None, &[], max).await
+        self.exchange(url, None, &[], max, TIMEOUT).await
     }
 
     /// A GET with more headers (GitHub's version, a token).
@@ -84,7 +84,19 @@ impl Http {
         headers: &[(HeaderName, HeaderValue)],
         max: usize,
     ) -> Result<Answer, Error> {
-        self.exchange(url, None, headers, max).await
+        self.exchange(url, None, headers, max, TIMEOUT).await
+    }
+
+    /// [`Self::get_with`] bounded by `timeout`, for status reads that must not hold a page load
+    /// for the full exchange timeout.
+    pub(crate) async fn get_within(
+        &self,
+        url: &str,
+        headers: &[(HeaderName, HeaderValue)],
+        max: usize,
+        timeout: Duration,
+    ) -> Result<Answer, Error> {
+        self.exchange(url, None, headers, max, timeout).await
     }
 
     pub(crate) async fn post_json(
@@ -93,7 +105,7 @@ impl Http {
         body: Vec<u8>,
         max: usize,
     ) -> Result<Answer, Error> {
-        self.exchange(url, Some(body), &[], max).await
+        self.exchange(url, Some(body), &[], max, TIMEOUT).await
     }
 
     async fn exchange(
@@ -102,6 +114,7 @@ impl Http {
         body: Option<Vec<u8>>,
         headers: &[(HeaderName, HeaderValue)],
         max: usize,
+        timeout: Duration,
     ) -> Result<Answer, Error> {
         let uri: Uri = url
             .parse()
@@ -144,9 +157,9 @@ impl Http {
                 body,
             })
         };
-        tokio::time::timeout(TIMEOUT, exchange)
+        tokio::time::timeout(timeout, exchange)
             .await
-            .map_err(|_| unreachable(format!("no answer within {} s", TIMEOUT.as_secs())))?
+            .map_err(|_| unreachable(format!("no answer within {} s", timeout.as_secs())))?
     }
 }
 

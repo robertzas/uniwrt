@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -27,6 +27,11 @@ pub const MAX_UPLOAD_BYTES: u64 = 256 << 20;
 pub const MAX_UPLOADS: usize = 16;
 /// The first bytes kept to tell a gzipped image.
 const HEAD: usize = 16;
+/// Room left on the filesystem beside an upload, as for controller backups.
+pub(crate) const SPACE_MARGIN: u64 = 16 << 20;
+
+/// Free bytes on the filesystem holding a path, if the server can tell (`None` skips preflight).
+pub type FreeBytes = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 
 /// The uploaded images. Clones share the directory.
 #[derive(Clone)]
@@ -39,6 +44,12 @@ struct Inner {
     next: AtomicU64,
     /// Held while an upload is kept or one deleted, so the count holds.
     lock: tokio::sync::Mutex<()>,
+    /// Free bytes on the directory's filesystem, when known.
+    free_bytes: Option<FreeBytes>,
+    /// Uploads being received, counted against [`MAX_UPLOADS`].
+    reserved_slots: AtomicUsize,
+    /// Bytes in progress uploads may write, counted against free space.
+    reserved_bytes: AtomicU64,
 }
 
 impl Uploads {
@@ -64,8 +75,20 @@ impl Uploads {
                 dir,
                 next: AtomicU64::new(0),
                 lock: tokio::sync::Mutex::new(()),
+                free_bytes: None,
+                reserved_slots: AtomicUsize::new(0),
+                reserved_bytes: AtomicU64::new(0),
             }),
         })
+    }
+
+    /// Checks free space before uploads, as the controller backups do. Before any clone.
+    #[must_use]
+    pub fn with_free_bytes(mut self, free_bytes: FreeBytes) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.free_bytes = Some(free_bytes);
+        }
+        self
     }
 
     /// Every image, newest first. A description that can't be read is skipped.
@@ -139,12 +162,50 @@ impl Uploads {
     /// Starts receiving an image named `name` (the file's name, for people and for an x86
     /// image's target).
     pub async fn receive(&self, name: &str) -> Result<Receiving, Error> {
+        self.receive_with_size(name, None).await
+    }
+
+    /// [`Self::receive`] with the body's declared size, when known, to reserve room exactly.
+    pub async fn receive_with_size(
+        &self,
+        name: &str,
+        declared: Option<u64>,
+    ) -> Result<Receiving, Error> {
         let name = image::file_name(name)?;
-        if self.list().await?.len() >= MAX_UPLOADS {
+        if declared.is_some_and(|declared| declared > MAX_UPLOAD_BYTES) {
+            return Err(too_large());
+        }
+        let _held = self.inner.lock.lock().await;
+        let kept = self.list().await?.len();
+        let receiving = self.inner.reserved_slots.load(Ordering::Relaxed);
+        if kept + receiving >= MAX_UPLOADS {
             return Err(Error::Invalid(format!(
                 "{MAX_UPLOADS} images are kept at most: delete one first"
             )));
         }
+        let (reserved_bytes, limit) = match &self.inner.free_bytes {
+            Some(free) => match free(&self.inner.dir) {
+                Some(free_now) => {
+                    let already = self.inner.reserved_bytes.load(Ordering::Relaxed);
+                    let usable = free_now
+                        .saturating_sub(SPACE_MARGIN)
+                        .saturating_sub(already);
+                    if usable == 0 {
+                        return Err(no_room(free_now, SPACE_MARGIN));
+                    }
+                    let cap = MAX_UPLOAD_BYTES.min(usable);
+                    let want = declared.unwrap_or(cap);
+                    if want > cap {
+                        return Err(no_room(free_now, want.saturating_add(SPACE_MARGIN)));
+                    }
+                    // Without a declared size reserve the most the filesystem allows this upload;
+                    // otherwise reserve exactly what it declared.
+                    (declared.unwrap_or(cap), cap)
+                }
+                None => (0, MAX_UPLOAD_BYTES),
+            },
+            None => (0, MAX_UPLOAD_BYTES),
+        };
         let serial = self.inner.next.fetch_add(1, Ordering::Relaxed);
         let path = self
             .inner
@@ -153,6 +214,10 @@ impl Uploads {
         let file = tokio::fs::File::create(&path)
             .await
             .map_err(|err| storage(&path, &err))?;
+        self.inner.reserved_slots.fetch_add(1, Ordering::Relaxed);
+        self.inner
+            .reserved_bytes
+            .fetch_add(reserved_bytes, Ordering::Relaxed);
         Ok(Receiving {
             uploads: self.clone(),
             name,
@@ -162,6 +227,8 @@ impl Uploads {
             size: 0,
             head: Vec::with_capacity(HEAD),
             tail: VecDeque::with_capacity(TAIL),
+            limit,
+            reserved_bytes,
         })
     }
 
@@ -181,17 +248,26 @@ pub struct Receiving {
     size: u64,
     head: Vec<u8>,
     tail: VecDeque<u8>,
+    /// The most this upload may write on the available storage.
+    limit: u64,
+    /// The bytes reserved for it in [`Inner::reserved_bytes`].
+    reserved_bytes: u64,
 }
 
 impl Receiving {
     pub async fn write(&mut self, part: &[u8]) -> Result<(), Error> {
-        self.size += part.len() as u64;
-        if self.size > MAX_UPLOAD_BYTES {
-            return Err(Error::Invalid(format!(
-                "The image is larger than {} MiB",
-                MAX_UPLOAD_BYTES >> 20
-            )));
+        let size = self.size.saturating_add(part.len() as u64);
+        if size > MAX_UPLOAD_BYTES {
+            return Err(too_large());
         }
+        if size > self.limit {
+            return Err(Error::NoSpace(
+                "The controller's storage filled before the image finished: free some room \
+                 there and upload it again"
+                    .to_owned(),
+            ));
+        }
+        self.size = size;
         self.hash.update(part);
         let room = HEAD.saturating_sub(self.head.len());
         self.head.extend_from_slice(&part[..room.min(part.len())]);
@@ -232,6 +308,11 @@ impl Receiving {
         if let Some(kept) = uploads.get(&sha256).await? {
             return Ok(kept);
         }
+        if uploads.list().await?.len() >= MAX_UPLOADS {
+            return Err(Error::Invalid(format!(
+                "{MAX_UPLOADS} images are kept at most: delete one first"
+            )));
+        }
         let upload = FirmwareUpload {
             sha256: sha256.clone(),
             name: self.name.clone(),
@@ -263,9 +344,36 @@ impl Receiving {
 
 impl Drop for Receiving {
     fn drop(&mut self) {
+        let _ = self.uploads.inner.reserved_slots.try_update(
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+            |count| count.checked_sub(1),
+        );
+        let _ = self.uploads.inner.reserved_bytes.try_update(
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+            |bytes| bytes.checked_sub(self.reserved_bytes),
+        );
         // After `finish` renamed it, the part is gone and this fails quietly.
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+fn too_large() -> Error {
+    Error::TooLarge(format!(
+        "The image is larger than {} MiB",
+        MAX_UPLOAD_BYTES >> 20
+    ))
+}
+
+fn no_room(free: u64, need: u64) -> Error {
+    Error::NoSpace(format!(
+        "The controller's storage has {} MiB free, and the image needs about {} MiB (with {} MiB \
+         to spare). Free some room there",
+        free >> 20,
+        need.div_ceil(1 << 20),
+        SPACE_MARGIN >> 20
+    ))
 }
 
 async fn write_atomic(path: &Path, body: &[u8]) -> Result<(), Error> {
