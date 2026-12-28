@@ -147,12 +147,20 @@ impl TryFrom<String> for SecretRef {
     }
 }
 
+impl std::str::FromStr for SecretRef {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::new(name)
+            .ok_or_else(|| "a secret reference is config/<32 lowercase hex digits>".to_owned())
+    }
+}
+
 impl TryFrom<&str> for SecretRef {
     type Error = String;
 
     fn try_from(name: &str) -> Result<Self, Self::Error> {
-        Self::new(name)
-            .ok_or_else(|| "a secret reference is config/<32 lowercase hex digits>".to_owned())
+        name.parse()
     }
 }
 
