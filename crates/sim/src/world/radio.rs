@@ -20,6 +20,14 @@ impl Band {
         }
     }
 
+    pub(crate) const fn from_index(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::G2),
+            1 => Some(Self::G5),
+            _ => None,
+        }
+    }
+
     pub(crate) const fn ap_iface(self) -> &'static str {
         match self {
             Self::G2 => "phy0-ap0",
@@ -61,6 +69,25 @@ impl Band {
                 };
                 self.freq(first + 6)
             }
+        }
+    }
+
+    /// The centre of a `width_mhz` channel whose primary is `channel`.
+    pub(crate) fn center_freq_for(self, channel: u8, width_mhz: u32) -> u32 {
+        match width_mhz {
+            80 | 160 if self == Self::G5 => self.center_freq(channel),
+            40 => {
+                let above = match self {
+                    Self::G2 => channel <= 7,
+                    Self::G5 => (channel / 4) % 2 == 1,
+                };
+                if above {
+                    self.freq(channel) + 10
+                } else {
+                    self.freq(channel) - 10
+                }
+            }
+            _ => self.freq(channel),
         }
     }
 

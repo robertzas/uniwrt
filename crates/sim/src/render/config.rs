@@ -129,25 +129,47 @@ pub(crate) fn static_addresses(files: &BTreeMap<String, String>, interface: &str
         })
 }
 
-/// The access points `wireless` sets up, as `(section, device, ssid)`, in its order.
-pub(crate) fn aps(files: &BTreeMap<String, String>) -> Vec<(String, String, String)> {
+/// The access points `wireless` sets up, as `(section, device, ssid)`, in its order; an
+/// anonymous `wifi-iface` gets a stable synthetic section name.
+pub(crate) fn aps(files: &BTreeMap<String, String>) -> AccessPoints {
     let Some(wireless) = files
         .get("wireless")
         .and_then(|text| uniwrt_uci::parse("wireless", text).ok())
     else {
-        return Vec::new();
+        return AccessPoints::default();
     };
-    wireless
-        .sections_of("wifi-iface")
-        .filter(|iface| iface.option("mode") == Some("ap") && iface.option("disabled") != Some("1"))
-        .filter_map(|iface| {
-            Some((
-                iface.name.clone()?,
-                iface.option("device")?.to_owned(),
-                iface.option("ssid")?.to_owned(),
-            ))
-        })
-        .collect()
+    let mut aps = AccessPoints::default();
+    for (position, iface) in wireless.sections_of("wifi-iface").enumerate() {
+        aps.any_iface = true;
+        if iface.option("mode") != Some("ap") || iface.option("disabled") == Some("1") {
+            continue;
+        }
+        let (Some(device), Some(ssid)) = (iface.option("device"), iface.option("ssid")) else {
+            continue;
+        };
+        aps.list.push((
+            iface_name(iface, position),
+            device.to_owned(),
+            ssid.to_owned(),
+        ));
+    }
+    aps
+}
+
+/// A `wifi-iface` section's name, or a stable synthetic one for an anonymous section.
+pub(crate) fn iface_name(iface: &uniwrt_uci::Section, position: usize) -> String {
+    iface
+        .name
+        .clone()
+        .unwrap_or_else(|| format!("wifi_iface_{position}"))
+}
+
+/// The access points a node's `wireless` configures, and whether it has any `wifi-iface`
+/// section at all (no sections at all falls back to the demo's WLAN).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AccessPoints {
+    pub(crate) list: Vec<(String, String, String)>,
+    pub(crate) any_iface: bool,
 }
 
 /// The `config` set: each file's SHA-256, as `node-agent/collect/config.uc` reports it.
@@ -321,6 +343,26 @@ mod tests {
 
     use super::*;
     use crate::SimConfig;
+
+    #[test]
+    fn anonymous_wifi_iface_sections_get_a_stable_name() {
+        let files = BTreeMap::from([(
+            "wireless".to_owned(),
+            "config wifi-iface\n\toption device 'radio0'\n\toption mode 'ap'\n\
+             \toption ssid 'Anonymous'\n"
+                .to_owned(),
+        )]);
+        let aps = aps(&files);
+        assert!(aps.any_iface);
+        assert_eq!(
+            aps.list,
+            [(
+                "wifi_iface_0".to_owned(),
+                "radio0".to_owned(),
+                "Anonymous".to_owned()
+            )]
+        );
+    }
 
     #[test]
     fn every_package_parses_and_describes_the_simulated_network() {

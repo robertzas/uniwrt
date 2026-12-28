@@ -300,6 +300,35 @@ fn import_remaps_or_drops_every_node_reference() {
 }
 
 #[test]
+fn an_export_names_every_node_referenced_by_the_document() {
+    let mut site = head();
+    // Drop the garden's overrides: it is only referenced by WLAN scopes, lines and RF plans.
+    site.nodes.retain(|entry| entry.node != NodeId::new(2));
+    site.wlans[0].nodes = NodeScope::Only(vec![NodeId::new(1), NodeId::new(2)]);
+    site.wlans[1].nodes = NodeScope::Except(vec![NodeId::new(2)]);
+    site.wan.lines = vec![ApLine {
+        id: 1,
+        node: NodeId::new(2),
+        vlan: 4093,
+        uplink: Uplink::Usb {
+            device: "usb0".to_owned(),
+        },
+        proto: BackupProto::Dhcp,
+    }];
+    site.radio.plan.radios = vec![planned(2, "radio0"), planned(1, "radio0")];
+    let file = exported(&site, &adopted());
+    let named: Vec<(NodeId, &str)> = file
+        .nodes
+        .iter()
+        .map(|n| (n.node, n.name.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [(NodeId::new(1), "gateway"), (NodeId::new(2), "garden")]
+    );
+}
+
+#[test]
 fn an_export_drops_references_to_nodes_it_cannot_name() {
     let mut site = head();
     site.wlans[0].nodes = NodeScope::Only(vec![NodeId::new(1), NodeId::new(9)]);

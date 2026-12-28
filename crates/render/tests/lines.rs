@@ -192,6 +192,40 @@ fn another_ap_carries_the_line_s_vlan_only() {
 }
 
 #[test]
+fn gateway_swconfig_auto_wan_vlan_avoids_line_and_wired_vlans() {
+    let mut site = pppoe_site();
+    site.wan.lines = vec![line(1, AP, 2, wifi(Band::G2))];
+    site.mesh.wired_vlan = 3;
+    let rendered = ok(run(&site, GATEWAY, NodeRole::Gateway, &swconfig_facts()));
+    let network = &rendered.packages[&ManagedPackage::Network];
+    let device = network.section("wan").unwrap().option("device").unwrap();
+    assert_eq!(
+        device, "eth0.4",
+        "skips the networks, line 2 and wired VLAN 3"
+    );
+    let mut seen = std::collections::BTreeSet::new();
+    for section in network.sections_of("switch_vlan") {
+        let vid = section.option("vid").unwrap();
+        assert!(seen.insert(vid.to_owned()), "duplicate switch VLAN {vid}");
+    }
+    assert_eq!(
+        seen.len(),
+        5,
+        "three networks, the line and the WAN: {seen:?}"
+    );
+}
+
+#[test]
+fn gateway_swconfig_explicit_wan_vlan_colliding_with_a_line_is_refused() {
+    let mut site = pppoe_site();
+    site.wan.lines = vec![line(1, AP, 2, wifi(Band::G2))];
+    site.wan.vlan = Some(2);
+    let issues = run(&site, GATEWAY, NodeRole::Gateway, &swconfig_facts()).unwrap_err();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].path, "wan/vlan");
+}
+
+#[test]
 fn a_wifi_line_maps_pmf_like_an_ap_s_wlan() {
     let facts = gateway_facts();
     for (security, encryption, pmf) in [

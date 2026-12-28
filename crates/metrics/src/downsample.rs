@@ -142,8 +142,31 @@ fn lttb(points: &[Point], threshold: usize, out: &mut Downsampled) {
         return;
     }
     if threshold == 2 {
-        out.push(points[0]);
-        out.push(points[points.len() - 1]);
+        // Two columns stand for the run's two halves, each keeping its whole envelope.
+        let mid = points.len() / 2;
+        let envelope = |slice: &[Point]| {
+            let mut min = f64::INFINITY;
+            let mut max = f64::NEG_INFINITY;
+            for point in slice {
+                min = min.min(point.min);
+                max = max.max(point.max);
+            }
+            (min, max)
+        };
+        let first = points[0];
+        let (min, max) = envelope(&points[..mid]);
+        out.push(Point {
+            min: min.min(first.avg),
+            max: max.max(first.avg),
+            ..first
+        });
+        let last = points[points.len() - 1];
+        let (min, max) = envelope(&points[mid..]);
+        out.push(Point {
+            min: min.min(last.avg),
+            max: max.max(last.avg),
+            ..last
+        });
         return;
     }
     let x = |point: &Point| point.at.as_unix_ms() as f64;
@@ -295,6 +318,42 @@ mod tests {
         assert!(out.at.len() <= 20, "{}", out.at.len());
         assert!(out.avg.contains(&None), "gap markers stay");
         assert_eq!(out.at.len(), out.avg.len());
+    }
+
+    #[test]
+    fn two_columns_keep_the_envelope_of_both_halves() {
+        let points = [
+            Point {
+                at: Timestamp::from_unix_ms(0),
+                min: 8.0,
+                avg: 10.0,
+                max: 12.0,
+            },
+            Point {
+                at: Timestamp::from_unix_ms(15_000),
+                min: 85.0,
+                avg: 90.0,
+                max: 95.0,
+            },
+            Point {
+                at: Timestamp::from_unix_ms(30_000),
+                min: 9.0,
+                avg: 10.0,
+                max: 11.0,
+            },
+            Point {
+                at: Timestamp::from_unix_ms(45_000),
+                min: 2.0,
+                avg: 3.0,
+                max: 4.0,
+            },
+        ];
+        let out = downsample(&points, Resolution::Raw, 2);
+        assert_eq!(out.at.len(), 2);
+        assert_eq!(out.max[0], Some(95.0), "the interior peak is kept");
+        assert_eq!(out.min[0], Some(8.0));
+        assert_eq!(out.min[1], Some(2.0));
+        assert_eq!(out.max[1], Some(11.0));
     }
 
     #[test]

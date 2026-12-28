@@ -87,6 +87,7 @@ pub(crate) fn hello(world: &World, node: usize) -> Hello {
 pub(crate) fn collect(world: &World, node: usize, sets: &[Set], disk: &Disk) -> Value {
     let files = &disk.tool.files;
     let off = &disk.bss_off();
+    let aps = config::aps(files);
     let sets: Map<_, _> = sets
         .iter()
         .map(|&set| {
@@ -94,13 +95,7 @@ pub(crate) fn collect(world: &World, node: usize, sets: &[Set], disk: &Disk) -> 
                 Set::Config => config::hashes(files),
                 Set::Interfaces => net::interfaces(world, node, files),
                 Set::Leases => l2::leases(world, node, files),
-                Set::Radios => wifi::radios(
-                    world,
-                    node,
-                    &config::aps(files),
-                    off,
-                    &disk.netifd_channels(),
-                ),
+                Set::Radios => wifi::radios(world, node, &aps, off, &disk.netifd_channels()),
                 Set::Stations => wifi::stations(world, node, off),
                 Set::Services => {
                     services::services(world, node, files, &disk.tool.services, &disk.tmp)
@@ -128,7 +123,13 @@ fn set_of(world: &World, n: usize, set: Set) -> Value {
         Set::Leases => l2::leases(world, n, &BTreeMap::new()),
         Set::Neighbors => l2::neighbors(world, n),
         Set::Phys => wifi::phys(),
-        Set::Radios => wifi::radios(world, n, &[], &BTreeSet::new(), &BTreeMap::new()),
+        Set::Radios => wifi::radios(
+            world,
+            n,
+            &config::AccessPoints::default(),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+        ),
         Set::Stations => wifi::stations(world, n, &BTreeSet::new()),
         Set::Services => services::services(
             world,

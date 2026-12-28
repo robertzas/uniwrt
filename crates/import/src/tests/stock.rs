@@ -86,6 +86,84 @@ fn the_hwsim_gateway_imports() {
 }
 
 #[test]
+fn anonymous_rendered_singletons_import_without_duplicates() {
+    let mut packages = release!("25.12");
+    let system = include_str!("../../../uci/fixtures/openwrt/25.12/system")
+        .replace("config timeserver 'ntp'", "config timeserver")
+        .replacen(
+            "option enabled '1'",
+            "option enabled '1'\n\toption kept_note 'yes'",
+            1,
+        );
+    packages.extend(parse(&[("system", &system)]));
+    packages.extend(parse(&[
+        (
+            "usteer",
+            "config usteer\n\toption network 'lan'\n\toption vendor_knob '1'\n",
+        ),
+        (
+            "mdns_repeater",
+            "config mdns_repeater\n\toption note 'kept'\n",
+        ),
+        (
+            "dropbear",
+            "config dropbear\n\toption enable '1'\n\toption Port '22'\n\
+             \toption BannerFile '/etc/banner'\n",
+        ),
+    ]));
+    let found = [Found {
+        node: GATEWAY,
+        role: NodeRole::Gateway,
+        facts: x86_facts(),
+        packages,
+    }];
+    let import = run(&SiteConfig::defaults(None), &found);
+    let node = &import.nodes[0];
+    assert!(node.issues.is_empty(), "{:?}", node.issues);
+    let raw = &import.site.nodes[0].raw;
+    assert!(
+        raw.iter().all(|raw| {
+            raw.merge
+                || !matches!(
+                    raw.kind.as_str(),
+                    "usteer" | "dropbear" | "mdns_repeater" | "timeserver"
+                )
+        }),
+        "anonymous singletons are merged, not kept whole: {raw:#?}"
+    );
+    let rendered = rendered(&import, &found[0]);
+    let count = |package: &str, kind: &str| rendered[package].sections_of(kind).count();
+    assert_eq!(count("usteer", "usteer"), 1);
+    assert_eq!(count("mdns_repeater", "mdns_repeater"), 1);
+    assert_eq!(count("dropbear", "dropbear"), 1);
+    assert_eq!(count("system", "timeserver"), 1);
+    assert_eq!(
+        rendered["usteer"]
+            .sections_of("usteer")
+            .next()
+            .unwrap()
+            .option("vendor_knob"),
+        Some("1")
+    );
+    assert_eq!(
+        rendered["dropbear"]
+            .sections_of("dropbear")
+            .next()
+            .unwrap()
+            .option("BannerFile"),
+        Some("/etc/banner")
+    );
+    assert_eq!(
+        rendered["system"]
+            .sections_of("timeserver")
+            .next()
+            .unwrap()
+            .option("kept_note"),
+        Some("yes")
+    );
+}
+
+#[test]
 fn secret_named_options_are_sealed_and_render_back() {
     let mut packages = release!("25.12");
     let network = format!(

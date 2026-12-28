@@ -442,10 +442,18 @@ impl SimLink {
                 return output;
             }
         }
+        let reload = request.argv == ["wifi", "reload"];
         let mut disk = lock(&self.shared.nodes[self.node].disk);
         let output =
             render::commands::exec(&world.nodes[self.node], request, &mut disk, world.now_ms());
         crate::fleet::follow_bounces(world, self.node, &mut disk);
+        if reload && let Some((wireless, network)) = disk.configured() {
+            crate::world::apply_config(
+                &mut world.nodes[self.node],
+                wireless.as_deref(),
+                network.as_deref(),
+            );
+        }
         output
     }
 

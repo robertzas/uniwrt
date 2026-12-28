@@ -319,12 +319,17 @@ fn wan(
         (!s.wan_ports.is_empty() && port.starts_with(&format!("{}.", cpu.device))).then_some(cpu)
     });
     if let Some(cpu) = switched {
-        let taken: BTreeSet<u16> = nets.iter().map(|n| n.vid).collect();
+        let taken: BTreeSet<u16> = nets
+            .iter()
+            .map(|n| n.vid)
+            .chain(crate::lines::vids(site))
+            .chain(std::iter::once(site.mesh.wired_vlan))
+            .collect();
         let vid = isp_vlan.or_else(|| (2..4095).find(|vid| !taken.contains(vid)))?;
         if taken.contains(&vid) {
             errors.push(Issue::new(
                 "wan/vlan",
-                format!("The WAN's VLAN {vid} is also a network's VLAN on the gateway's switch"),
+                format!("The WAN's VLAN {vid} is also used on the gateway's switch"),
             ));
         }
         return Some(Wan {
@@ -377,13 +382,15 @@ fn uplink(
 /// The networks, in document order, with their VLAN on the bridge: the untagged one takes the
 /// lowest VLAN ID no network is tagged with.
 pub(crate) fn nets(site: &SiteConfig) -> Vec<Net<'_>> {
-    let tagged: BTreeSet<u16> = site
+    let mut tagged: BTreeSet<u16> = site
         .networks
         .iter()
         .filter_map(|n| n.vlan)
         .chain(site.wan.lines.iter().map(|line| line.vlan))
         .chain(std::iter::once(site.mesh.wired_vlan))
         .collect();
+    // A WAN VLAN of its own isn't a network's, but leave one untagged ID out of its way too.
+    tagged.extend(site.wan.vlan);
     let untagged_vid = (1..4095).find(|vid| !tagged.contains(vid)).unwrap_or(1);
     site.networks
         .iter()

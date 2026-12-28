@@ -277,3 +277,25 @@ fn drops_while_both_ends_are_online_make_a_link_flap() {
     let id = link_id("ap1", "ap2", Medium::Mesh);
     assert!(!watch.links.contains_key(&id), "nothing left to remember");
 }
+
+#[test]
+fn degraded_ends_count_as_online_for_drops() {
+    let mut watch = LinkWatch::default();
+    assert_eq!(
+        watched(&mut watch, at(0, Some(true), NodeState::Degraded)),
+        Some((0, 100, None))
+    );
+    assert_eq!(
+        watched(&mut watch, at(1, Some(false), NodeState::Degraded)),
+        Some((1, 0, Some(LinkFactor::Down)))
+    );
+    assert_eq!(
+        watched(&mut watch, at(2, Some(true), NodeState::Degraded)),
+        Some((1, 100, None))
+    );
+    assert_eq!(watched(&mut watch, at(3, None, NodeState::Degraded)), None);
+    assert_eq!(
+        watched(&mut watch, at(4, Some(true), NodeState::Degraded)),
+        Some((2, 70, Some(LinkFactor::Flapping)))
+    );
+}

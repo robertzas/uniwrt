@@ -31,6 +31,7 @@ pub use blocking::{MAX_BYPASS, MAX_CUSTOM, MAX_DOMAINS, is_list_url};
 pub use dhcp::is_dhcp_option;
 pub use names::{is_hostname, is_id};
 pub use network::is_reserved_id;
+pub(super) use network::{failover_subnet, line_subnets, wan_subnet};
 pub use services::{doh_host, is_spki_pin, needs_secret};
 pub use uniwrt_uci::{
     is_name as is_uci_name, is_package as is_uci_package, is_type as is_uci_type,

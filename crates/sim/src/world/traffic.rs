@@ -78,8 +78,8 @@ impl World {
                 if let Some(port) = at.ports.get_mut(wan) {
                     port.add(down, up);
                 }
-            } else {
-                at.radios[Band::G5.index()].mesh.add(down, up);
+            } else if let Some(radio) = at.mesh_radio {
+                at.radios[radio].mesh.add(down, up);
             }
         }
         if let Some(wan) = self.nodes[0].ports.get_mut(gateway_wan) {

@@ -147,10 +147,12 @@ impl World {
             ),
             (30, "procd: - init -".to_owned()),
         ];
-        if !at.bench {
+        if !at.bench
+            && let Some(mesh) = at.mesh_ifname()
+        {
             lines.push((
                 6,
-                "kernel: batman_adv: bat0: Adding interface: phy1-mesh0".to_owned(),
+                format!("kernel: batman_adv: bat0: Adding interface: {mesh}"),
             ));
         }
         if at.wired {

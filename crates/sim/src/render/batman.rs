@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use crate::world::{World, catalog::GATEWAY_BACKHAUL_PORT, radio::tq};
 
 const HOP_PENALTY: u32 = 30;
-const MESH_IF: &str = "phy1-mesh0";
 /// The ifindex of a VLAN device on a cable.
 const CABLE_IFINDEX: u32 = 20;
 
@@ -33,10 +32,19 @@ fn links(world: &World, from: usize) -> Vec<Link> {
         let phase = (world.now_s as f64 / 47.0) + (from * to) as f64;
         let signal = world.mesh_signal(from, to) + 2.0 * phase.sin();
         let tq = u32::from(tq(signal));
-        if tq > 0 {
+        let mesh = nodes[from].mesh_radio.filter(|&radio| {
+            nodes[to].mesh_radio == Some(radio)
+                && !nodes[from].radios[radio].disabled
+                && !nodes[to].radios[radio].disabled
+                && nodes[from].radios[radio].channel == nodes[to].radios[radio].channel
+        });
+        if let Some(ifname) = nodes[from].mesh_ifname()
+            && tq > 0
+            && mesh.is_some()
+        {
             links.push(Link {
                 to,
-                ifname: MESH_IF.to_owned(),
+                ifname,
                 ifindex: 12,
                 neigh: nodes[to].mesh_mac().to_string(),
                 tq,
@@ -247,7 +255,14 @@ pub(super) fn batman(world: &World, n: usize) -> Value {
         .collect();
     let gateways = gateways(world, n, &links, &best);
     let (local, global) = translations(world, n);
-    let mut hardifs = vec![hardif(MESH_IF, 12, &node.mesh_mac().to_string())];
+    let mut hardifs = Vec::new();
+    if let Some(ifname) = node.mesh_ifname()
+        && node
+            .mesh_radio
+            .is_none_or(|index| !node.radios[index].disabled)
+    {
+        hardifs.push(hardif(&ifname, 12, &node.mesh_mac().to_string()));
+    }
     if node.wired {
         let port = if node.gateway {
             GATEWAY_BACKHAUL_PORT
@@ -263,13 +278,13 @@ pub(super) fn batman(world: &World, n: usize) -> Value {
     json!({"bat0": {
         "mesh": {
             "version": node.release.kernel,
-            "algo_name": "BATMAN_IV",
+            "algo_name": node.routing_algo.as_str(),
             "mesh_ifindex": 14,
             "mesh_ifname": "bat0",
             "mesh_address": node.mac_at(5).to_string(),
-            "hard_ifname": MESH_IF,
+            "hard_ifname": node.mesh_ifname().unwrap_or_default(),
             "hard_address": node.mesh_mac().to_string(),
-            "gw_mode": if node.gateway { "server" } else { "client" },
+            "gw_mode": node.gw_mode.as_str(),
             "gw_bandwidth_down": 1000,
             "gw_bandwidth_up": 200,
             "hop_penalty": HOP_PENALTY,

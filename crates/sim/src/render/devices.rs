@@ -105,6 +105,10 @@ impl Dev {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one device inventory listing every simulated interface"
+)]
 pub(super) fn devices(world: &World, n: usize) -> Value {
     let node = &world.nodes[n];
     let port = |name: &str| node.ports.get(name).copied().unwrap_or_default();
@@ -190,12 +194,16 @@ pub(super) fn devices(world: &World, n: usize) -> Value {
         );
         bridged = sum([bridged, radio.ap]);
     }
-    let mesh = node.radios[1].mesh;
-    devs.push(
-        Dev::new("phy1-mesh0", node.mesh_mac(), "wlan", mesh)
-            .wireless()
-            .master("bat0"),
-    );
+    let mesh = node
+        .mesh_radio
+        .map_or(Counters::default(), |index| node.radios[index].mesh);
+    if let Some(ifname) = node.mesh_ifname() {
+        devs.push(
+            Dev::new(ifname, node.mesh_mac(), "wlan", mesh)
+                .wireless()
+                .master("bat0"),
+        );
+    }
     let backhaul = match (node.wired, node.gateway) {
         (false, _) => Counters::default(),
         (true, true) => port(GATEWAY_BACKHAUL_PORT),
