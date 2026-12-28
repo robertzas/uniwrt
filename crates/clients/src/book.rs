@@ -426,6 +426,11 @@ impl Book {
         self.stamp(changes)
     }
 
+    /// Whether any record or session whose store write failed is still waiting for retry.
+    pub fn has_pending(&self) -> bool {
+        !self.pending_records.is_empty() || !self.pending_sessions.is_empty()
+    }
+
     /// The records whose `last_seen` was not saved yet, the records and sessions a failed write
     /// requeued, and the open sessions: what to write before stopping, after missing changes,
     /// or when retrying a failed store write.

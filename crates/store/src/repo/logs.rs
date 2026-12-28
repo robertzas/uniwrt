@@ -31,6 +31,86 @@ const MAX_TERMS: usize = 16;
 /// The most histogram buckets one call may allocate (the API asks for at most 500).
 const MAX_HISTOGRAM_BUCKETS: usize = 100_000;
 
+/// One bounded prune pass: delete what arrived before `before` when given, then more while the
+/// retained logs exceed `max_bytes`.
+fn prune_logs_tx(
+    conn: &Connection,
+    before: Option<Timestamp>,
+    max_bytes: u64,
+    now: i64,
+) -> Result<usize> {
+    let (first, last): (Option<i64>, Option<i64>) = conn.query_row(
+        "SELECT (SELECT min(id) FROM logs), (SELECT max(id) FROM logs)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let (Some(first), Some(_last)) = (first, last) else {
+        return Ok(0);
+    };
+    // Ids grow in arrival order: the first that arrived in time, found by walking up from the
+    // oldest, but only within this batch so a backlog is not rescanned.
+    let window_end = first.saturating_add(PRUNE_BATCH);
+    let in_time = match before {
+        Some(before) => conn
+            .query_row(
+                "SELECT id FROM logs WHERE id < ?1 AND received >= ?2 ORDER BY id LIMIT 1",
+                [window_end, before.as_unix_ms()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(window_end),
+        None => first,
+    };
+    // Actual byte sizes of the oldest rows in this batch, against the maintained total.
+    let rows: Vec<(i64, u64)> = conn
+        .prepare_cached(&format!(
+            "SELECT id, {ROW_BYTES_SQL} FROM logs WHERE id >= ?1 AND id < ?2 ORDER BY id"
+        ))?
+        .query_map(params![first, window_end], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let total = load_log_bytes(conn, now)?;
+    let target = total.saturating_sub(max_bytes);
+    let size_cut = if target == 0 {
+        first
+    } else {
+        let mut bytes = 0u64;
+        let mut cut = window_end;
+        for &(id, size) in &rows {
+            bytes = bytes.saturating_add(size);
+            if bytes >= target {
+                cut = id.saturating_add(1);
+                break;
+            }
+        }
+        cut
+    };
+    let keep_from = in_time.max(size_cut).min(window_end);
+    let deleted_bytes = rows
+        .iter()
+        .filter(|(id, _)| *id < keep_from)
+        .fold(0u64, |sum, (_, size)| sum.saturating_add(*size));
+    let deleted = if keep_from > first {
+        conn.execute("DELETE FROM logs WHERE id < ?1", [keep_from])?
+    } else {
+        0
+    };
+    if deleted_bytes > 0 {
+        store_log_bytes(conn, total.saturating_sub(deleted_bytes), now)?;
+    }
+    if let Some(before) = before {
+        conn.execute(
+            "DELETE FROM log_sources WHERE last_seen < ?1",
+            [before.as_unix_ms()],
+        )?;
+    }
+    Ok(deleted)
+}
+
 fn entry_bytes(
     message: &str,
     program: Option<&str>,
@@ -337,74 +417,14 @@ impl LogRepo for Store {
 
     async fn prune_logs(&self, prune: LogsPrune) -> Result<usize> {
         let now = self.now().as_unix_ms();
-        self.write(move |conn| {
-            let (first, last): (Option<i64>, Option<i64>) = conn.query_row(
-                "SELECT (SELECT min(id) FROM logs), (SELECT max(id) FROM logs)",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            let (Some(first), Some(_last)) = (first, last) else {
-                return Ok(0);
-            };
-            // Ids grow in arrival order: the first that arrived in time, found by walking up
-            // from the oldest, but only within this batch so a backlog is not rescanned.
-            let window_end = first.saturating_add(PRUNE_BATCH);
-            let in_time = conn
-                .query_row(
-                    "SELECT id FROM logs WHERE id < ?1 AND received >= ?2 ORDER BY id LIMIT 1",
-                    [window_end, prune.before.as_unix_ms()],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?
-                .unwrap_or(window_end);
-            // Actual byte sizes of the oldest rows in this batch, against the maintained total.
-            let rows: Vec<(i64, u64)> = conn
-                .prepare_cached(&format!(
-                    "SELECT id, {ROW_BYTES_SQL} FROM logs WHERE id >= ?1 AND id < ?2 ORDER BY id"
-                ))?
-                .query_map(params![first, window_end], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
-                    ))
-                })?
-                .collect::<rusqlite::Result<_>>()?;
-            let total = load_log_bytes(conn, now)?;
-            let target = total.saturating_sub(prune.max_bytes);
-            let size_cut = if target == 0 {
-                first
-            } else {
-                let mut bytes = 0u64;
-                let mut cut = window_end;
-                for &(id, size) in &rows {
-                    bytes = bytes.saturating_add(size);
-                    if bytes >= target {
-                        cut = id.saturating_add(1);
-                        break;
-                    }
-                }
-                cut
-            };
-            let keep_from = in_time.max(size_cut).min(window_end);
-            let deleted_bytes = rows
-                .iter()
-                .filter(|(id, _)| *id < keep_from)
-                .fold(0u64, |sum, (_, size)| sum.saturating_add(*size));
-            let deleted = if keep_from > first {
-                conn.execute("DELETE FROM logs WHERE id < ?1", [keep_from])?
-            } else {
-                0
-            };
-            if deleted_bytes > 0 {
-                store_log_bytes(conn, total.saturating_sub(deleted_bytes), now)?;
-            }
-            conn.execute(
-                "DELETE FROM log_sources WHERE last_seen < ?1",
-                [prune.before.as_unix_ms()],
-            )?;
-            Ok(deleted)
-        })
-        .await
+        self.write(move |conn| prune_logs_tx(conn, Some(prune.before), prune.max_bytes, now))
+            .await
+    }
+
+    async fn prune_logs_by_size(&self, max_bytes: u64) -> Result<usize> {
+        let now = self.now().as_unix_ms();
+        self.write(move |conn| prune_logs_tx(conn, None, max_bytes, now))
+            .await
     }
 
     async fn saved_searches(&self) -> Result<Vec<SavedSearch>> {

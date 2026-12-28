@@ -461,6 +461,55 @@ async fn an_implausible_clock_skips_the_log_prune() {
 }
 
 #[tokio::test]
+async fn an_implausible_clock_still_enforces_the_log_byte_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(Timestamp::from_unix_secs(7_258_118_400)));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    store
+        .record_logs(vec![NewLog {
+            received: START,
+            node: Some(NODE),
+            host: None,
+            via: LogVia::Agent,
+            entry: entry("over the cap"),
+            pattern: None,
+        }])
+        .await
+        .unwrap();
+    let engine = Engine::<SharedLink>::new(EngineConfig::default(), clock);
+    let recorder = LogRecorder::start(
+        &engine,
+        store.clone(),
+        None,
+        LogsConfig {
+            max_bytes: 1,
+            prune_every: Duration::from_millis(10),
+            ..LogsConfig::default()
+        },
+    )
+    .await;
+    let wait = async {
+        loop {
+            if store
+                .logs(LogFilter::default(), None, 10)
+                .await
+                .unwrap()
+                .is_empty()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(2), wait)
+        .await
+        .expect("the byte cap prunes even while the clock guards age retention");
+    recorder.stop().await;
+}
+
+#[tokio::test]
 async fn high_water_prune_runs_in_bounded_time_rounds() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(ManualClock::new(START));

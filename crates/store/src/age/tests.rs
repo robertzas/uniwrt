@@ -3,8 +3,8 @@ use std::io::{Read as _, Write as _};
 use super::{CHUNK_FOR_TESTS as CHUNK, Decryptor, Encryptor};
 use crate::Error;
 
-/// A cheap work factor: the format is the same, only scrypt's cost differs.
-const LOG_N: u8 = 4;
+/// The lowest work factor a seal may use: the format is the same, only scrypt's cost differs.
+const LOG_N: u8 = super::MIN_SEAL_LOG_N;
 
 fn encrypt(plain: &[u8], passphrase: &str) -> Vec<u8> {
     let mut age = Encryptor::new(Vec::new(), passphrase.as_bytes(), LOG_N).unwrap();
@@ -47,7 +47,8 @@ fn the_header_is_age_s_scrypt_stanza() {
     assert_eq!(lines.next(), Some("age-encryption.org/v1"));
     let stanza: Vec<_> = lines.next().unwrap().split(' ').collect();
     assert_eq!(stanza[..2], ["->", "scrypt"]);
-    assert_eq!((stanza[2].len(), stanza[3]), (22, "4"));
+    assert_eq!(stanza[2].len(), 22);
+    assert_eq!(stanza[3].parse::<u8>().unwrap(), LOG_N);
     assert_eq!(lines.next().unwrap().len(), 43);
     assert!(lines.next().unwrap().starts_with("--- "));
     // Two files of the same plaintext share nothing.
@@ -74,7 +75,7 @@ fn a_wrong_passphrase_is_told_apart_from_a_bad_file() {
     }
     // A costlier work factor than a small controller affords.
     let text = String::from_utf8(file[..file.len() - 16 - 6 - 16].to_vec()).unwrap();
-    let costly = text.replacen(" 4\n", " 21\n", 1);
+    let costly = text.replacen(&format!(" {LOG_N}\n"), " 21\n", 1);
     assert!(matches!(
         Decryptor::new(costly.as_bytes(), b"right"),
         Err(Error::NotAge(why)) if why.contains("work factor")
@@ -217,7 +218,7 @@ fn an_over_budget_crafted_header_is_refused_before_allocating() {
     let file = encrypt(b"secret", "right");
     // Claim the maximum work factor (2^20, ~1 GiB) on a tiny file, then offer a host with
     // only 64 MiB free: the header is refused without ever calling scrypt.
-    let crafted = String::from_utf8_lossy(&file).replacen(" 4\n", " 20\n", 1);
+    let crafted = String::from_utf8_lossy(&file).replacen(&format!(" {LOG_N}\n"), " 20\n", 1);
     let started = std::time::Instant::now();
     let result = open_header_within(
         &mut Cursor::new(crafted.as_bytes()),
@@ -235,7 +236,7 @@ fn an_over_budget_crafted_header_is_refused_before_allocating() {
 fn writing_on_a_small_host_lowers_the_work_factor_and_opens_again() {
     use std::io::Cursor;
 
-    use super::{LOG_N, open_header_within, seal_header_within, sealing_log_n};
+    use super::{LOG_N, MIN_SEAL_LOG_N, open_header_within, seal_header_within, sealing_log_n};
     // A 256 MB router has less than the 336 MiB budget of age's default 2^18; sealing picks
     // the highest factor that fits (2^17, 176 MiB) instead of failing the backup or export.
     let available = Some(256 << 20);
@@ -247,13 +248,93 @@ fn writing_on_a_small_host_lowers_the_work_factor_and_opens_again() {
         .expect("the lowered factor opens on the same host");
 
     // Reading an untrusted header that asks for 2^18 on the same host is still refused.
-    let (good, _) = seal_header_within(b"right", 4, available).unwrap();
-    let crafted = String::from_utf8_lossy(&good).replacen(" 4\n", " 18\n", 1);
+    let (good, _) = seal_header_within(b"right", MIN_SEAL_LOG_N, available).unwrap();
+    let crafted =
+        String::from_utf8_lossy(&good).replacen(&format!(" {MIN_SEAL_LOG_N}\n"), " 18\n", 1);
     let refused = open_header_within(&mut Cursor::new(crafted.as_bytes()), b"right", available);
     assert!(
         matches!(&refused, Err(Error::NotAge(why)) if why.contains("scrypt work factor") && why.contains("memory")),
         "{refused:?}"
     );
+}
+
+#[test]
+fn sealing_never_goes_below_the_work_factor_floor() {
+    use std::io::Cursor;
+
+    use super::{
+        LOG_N, MIN_SEAL_LOG_N, open_header_within, scrypt_budget, seal_header_within, sealing_log_n,
+    };
+    // A low request is raised to the floor instead of emitting a trivially weak header.
+    let roomy = Some(1 << 30);
+    assert_eq!(sealing_log_n(1, roomy), MIN_SEAL_LOG_N);
+    assert_eq!(
+        sealing_log_n(MIN_SEAL_LOG_N.saturating_sub(1), roomy),
+        MIN_SEAL_LOG_N
+    );
+
+    // Below even the floor's budget, sealing fails clearly instead of emitting log_n = 1.
+    let too_small = Some(scrypt_budget(MIN_SEAL_LOG_N, super::SCRYPT_R).unwrap() - 1);
+    assert_eq!(sealing_log_n(LOG_N, too_small), MIN_SEAL_LOG_N);
+    let refused = seal_header_within(b"right", LOG_N, too_small);
+    assert!(
+        matches!(&refused, Err(Error::NotAge(why)) if why.contains("cannot seal") && why.contains("work factor") && why.contains("memory")),
+        "{refused:?}"
+    );
+    // The floor itself still works and opens on a host with exactly its budget.
+    let floor = Some(scrypt_budget(MIN_SEAL_LOG_N, super::SCRYPT_R).unwrap());
+    let (header, _) = seal_header_within(b"right", 1, floor).expect("the floor fits");
+    let text = String::from_utf8_lossy(&header);
+    assert!(
+        text.lines()
+            .nth(1)
+            .unwrap()
+            .ends_with(&format!(" {MIN_SEAL_LOG_N}")),
+        "{text}"
+    );
+    open_header_within(&mut Cursor::new(header.as_slice()), b"right", floor)
+        .expect("the floor opens on the same host");
+}
+
+#[test]
+fn scrypt_derivations_reserve_memory_under_the_gate() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::{ScryptGate, scrypt_budget};
+
+    let run = |available: Option<u64>| {
+        let gate = Arc::new(ScryptGate::new(2));
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let (gate, active, peak) =
+                    (Arc::clone(&gate), Arc::clone(&active), Arc::clone(&peak));
+                std::thread::spawn(move || {
+                    gate.with_memory(17, 8, available, || {
+                        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                    .unwrap();
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        peak.load(Ordering::SeqCst)
+    };
+    // 2^17 reserves 128 MiB; its budget is 176 MiB. With 300 MiB free only one fits at a time
+    // even though two permits exist, while 512 MiB allows both permits.
+    assert!(2 * scrypt_budget(17, 8).unwrap() > 300 << 20);
+    assert_eq!(run(Some(300 << 20)), 1);
+    assert_eq!(run(Some(512 << 20)), 2);
 }
 
 #[test]

@@ -236,6 +236,7 @@ async fn alerts_during_a_job_are_silenced_and_resume_after_a_restart() {
 struct FlakyAlerts {
     store: Store,
     fail: Arc<std::sync::atomic::AtomicBool>,
+    attempts: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl uniwrt_store::AlertRepo for FlakyAlerts {
@@ -280,6 +281,8 @@ impl uniwrt_store::AlertRepo for FlakyAlerts {
         &self,
         writes: Vec<uniwrt_model::alerts::AlertWrite>,
     ) -> uniwrt_store::Result<Vec<AlertRecord>> {
+        self.attempts
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.fail.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(uniwrt_store::Error::VaultLocked);
         }
@@ -340,6 +343,7 @@ impl uniwrt_store::AlertRepo for FlakyAlerts {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 #[tokio::test]
 async fn refused_alert_writes_are_retried_when_the_store_recovers() {
     let dir = tempfile::tempdir().unwrap();
@@ -348,9 +352,11 @@ async fn refused_alert_writes_are_retried_when_the_store_recovers() {
         .await
         .unwrap();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let repo = FlakyAlerts {
         store: store.clone(),
         fail: Arc::clone(&fail),
+        attempts: Arc::clone(&attempts),
     };
     let engine = Engine::<crate::testing::SharedLink>::new(EngineConfig::default(), clock.clone());
     let alerts = AlertEngine::start(
@@ -384,12 +390,26 @@ async fn refused_alert_writes_are_retried_when_the_store_recovers() {
         });
     };
     offline(1, true);
-    // While the store refuses the write the evaluator keeps the batch and retries it.
+    // Wait for the first refused write, then stay inside its 250 ms backoff while the 5 s
+    // tick runs every 5 ms: the failing store must not be retried before retry_at.
+    let wait_attempt = async {
+        while attempts.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(2), wait_attempt)
+        .await
+        .expect("the first alert write was attempted");
     tokio::time::sleep(Duration::from_millis(100)).await;
     let active = AlertFilter {
         active: true,
         ..AlertFilter::default()
     };
+    assert_eq!(
+        attempts.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "the backoff must not be bypassed by ticks or events"
+    );
     assert_eq!(
         store.alerts(active.clone(), None, 10).await.unwrap().len(),
         0

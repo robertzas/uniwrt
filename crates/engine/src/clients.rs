@@ -156,16 +156,32 @@ async fn try_save<S: ClientRepo>(
     retry_delay: &mut Duration,
 ) {
     if changes.records.is_empty() && changes.sessions.is_empty() {
-        *retry_at = None;
-        *retry_delay = SAVE_RETRY_MIN;
+        settle_retry(ctx, retry_at, retry_delay);
         return;
     }
     if save(ctx, repo, changes).await {
-        *retry_at = None;
-        *retry_delay = SAVE_RETRY_MIN;
+        settle_retry(ctx, retry_at, retry_delay);
     } else {
         *retry_at = Some(tokio::time::Instant::now() + *retry_delay);
         *retry_delay = (*retry_delay * 2).min(SAVE_RETRY_MAX);
+    }
+}
+
+/// Clears the retry timer and backoff when nothing is pending any more; keeps (or arms) the
+/// retry while an earlier failed write is still pending, so a later successful save cannot
+/// strand it without a scheduled retry.
+fn settle_retry(
+    ctx: &Context,
+    retry_at: &mut Option<tokio::time::Instant>,
+    retry_delay: &mut Duration,
+) {
+    if ctx.clients().has_pending() {
+        if retry_at.is_none() {
+            *retry_at = Some(tokio::time::Instant::now() + *retry_delay);
+        }
+    } else {
+        *retry_at = None;
+        *retry_delay = SAVE_RETRY_MIN;
     }
 }
 
@@ -200,7 +216,8 @@ async fn save<S: ClientRepo>(ctx: &Context, repo: &S, changes: &Changes) -> bool
 mod tests {
     use std::{sync::Arc, time::Duration};
 
-    use uniwrt_core::{Clock as _, ManualClock, NodeId, Timestamp};
+    use uniwrt_clients::Changes;
+    use uniwrt_core::{Clock as _, MacAddr, ManualClock, NodeId, Timestamp};
     use uniwrt_model::client::{ClientMedium, ClientRecord, ClientSession, ClientWifi};
     use uniwrt_store::{ClientRepo, Store};
 
@@ -270,6 +287,7 @@ mod tests {
     struct FlakyClients {
         store: Store,
         fail: Arc<std::sync::atomic::AtomicBool>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl ClientRepo for FlakyClients {
@@ -278,6 +296,8 @@ mod tests {
         }
 
         async fn save_clients(&self, records: Vec<ClientRecord>) -> uniwrt_store::Result<()> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if self.fail.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(uniwrt_store::Error::VaultLocked);
             }
@@ -325,6 +345,7 @@ mod tests {
         let repo = FlakyClients {
             store: store.clone(),
             fail: Arc::clone(&fail),
+            calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
         let engine: Engine<SharedLink> =
             Engine::new(EngineConfig::default(), Arc::new(clock.clone()));
@@ -392,6 +413,98 @@ mod tests {
                 .capabilities
                 .contains(&StationCapability::FastTransition)
         );
+        recorder.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_later_successful_save_does_not_strand_an_earlier_failed_clients_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = ManualClock::new(Timestamp::from_unix_secs(1_800_000_000));
+        let store = Store::open(dir.path().join("test.db"), Arc::new(clock.clone()))
+            .await
+            .unwrap();
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let repo = FlakyClients {
+            store: store.clone(),
+            fail: Arc::clone(&fail),
+            calls: Arc::clone(&calls),
+        };
+        let engine: Engine<SharedLink> =
+            Engine::new(EngineConfig::default(), Arc::new(clock.clone()));
+        let recorder = ClientRecorder::start(&engine, repo, RecorderConfig::default()).await;
+        let a_mac: MacAddr = "f0:18:98:00:00:11".parse().unwrap();
+        let b_mac: MacAddr = "f0:18:98:00:00:12".parse().unwrap();
+        let record = |mac| ClientRecord {
+            mac,
+            alias: None,
+            hostname: None,
+            first_seen: clock.now(),
+            last_seen: clock.now(),
+            blocked: None,
+            wifi: ClientWifi::default(),
+        };
+        let session = ClientSession {
+            mac: a_mac,
+            node: Some(NodeId::new(1)),
+            port: Some("phy1-ap0".to_owned()),
+            medium: ClientMedium::Wifi,
+            band: None,
+            ssid: None,
+            start: clock.now(),
+            end: None,
+            ended_by: None,
+        };
+        // A's record and session fail; both stay pending in the book with a retry armed.
+        engine.context().publish_clients(Changes {
+            records: vec![record(a_mac)],
+            sessions: vec![session.clone()],
+            ..Changes::default()
+        });
+        let wait = async {
+            while calls.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(2), wait)
+            .await
+            .expect("A's save was attempted");
+        assert!(engine.context().clients().has_pending());
+        // B succeeds before A's retry timer fires; A's retry must still be scheduled.
+        fail.store(false, std::sync::atomic::Ordering::Relaxed);
+        engine.context().publish_clients(Changes {
+            records: vec![record(b_mac)],
+            ..Changes::default()
+        });
+        let wait = async {
+            loop {
+                let clients = store.clients().await.unwrap();
+                if clients.iter().any(|client| client.mac == b_mac) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(2), wait)
+            .await
+            .expect("B was saved successfully");
+        // An empty change set must not clear the pending retry either.
+        engine.context().publish(crate::Event::Clients {
+            changes: Arc::new(Changes::default()),
+        });
+        let wait = async {
+            loop {
+                let clients = store.clients().await.unwrap();
+                let sessions = store.latest_sessions().await.unwrap();
+                if clients.len() == 2 && sessions == [session.clone()] {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(3), wait)
+            .await
+            .expect("the pending client record and session were retried after B succeeded");
         recorder.stop().await;
     }
 }

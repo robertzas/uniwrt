@@ -562,6 +562,32 @@ async fn a_burst_of_huge_old_rows_is_pruned_within_the_byte_budget() {
 }
 
 #[tokio::test]
+async fn size_only_pruning_deletes_the_oldest_rows_without_an_age_cutoff() {
+    let (_dir, store, _clock) = open().await;
+    let logs: Vec<_> = (0..100)
+        .map(|i| log(Some(GW), i, Severity::Info, "p", &"x".repeat(100)))
+        .collect();
+    store.record_logs(logs).await.unwrap();
+    // Each entry is 2 × 101 bytes of text plus 96 bytes of overhead; capping at 20 entries'
+    // worth removes the oldest 80 rows.
+    assert_eq!(store.prune_logs_by_size(298 * 20).await.unwrap(), 80);
+    let left = store.logs(LogFilter::default(), None, 1_000).await.unwrap();
+    assert_eq!(left.len(), 20);
+    assert_eq!(left.last().unwrap().entry.seq, Some(80));
+    assert_eq!(store.prune_logs_by_size(298 * 20).await.unwrap(), 0);
+    // A zero byte cap removes the rest.
+    assert_eq!(store.prune_logs_by_size(0).await.unwrap(), 20);
+    assert_eq!(
+        store
+            .logs(LogFilter::default(), None, 10)
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn pruning_bounds_use_scalar_index_lookups_not_a_full_scan() {
     let (_dir, store, _clock) = open().await;
     store

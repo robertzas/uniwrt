@@ -39,6 +39,9 @@ use crate::{Error, Result};
 
 /// The scrypt work factor written: age's own default (N = 2¹⁸, 256 MiB for about a second).
 pub const LOG_N: u8 = 18;
+/// The lowest work factor a new file is sealed with (N = 2¹², 4 MiB): never silently emit a
+/// trivially weak header; sealing fails with a clear error when even this does not fit.
+pub const MIN_SEAL_LOG_N: u8 = 12;
 /// The highest work factor read (N = 2²⁰, 1 GiB): what a small controller can still afford.
 pub const MAX_LOG_N: u8 = 20;
 /// scrypt's block size (r) and parallelisation (p) as age's scrypt stanza defines them.
@@ -50,56 +53,123 @@ const SCRYPT_MARGIN_BASE: u64 = 16 << 20;
 /// 1 GiB for an untrusted header's work factor, so a burst must not exhaust a small controller.
 const SCRYPT_PERMITS: usize = 2;
 
+#[derive(Default)]
+struct GateState {
+    /// Permits in use.
+    active: usize,
+    /// scrypt allocations currently reserved by those permits.
+    reserved: u64,
+}
+
 /// A blocking counting semaphore shared by every scrypt derivation: the age API is synchronous
-/// and runs on blocking threads (or test threads), so a std gate fits every caller.
+/// and runs on blocking threads (or test threads), so a std gate fits every caller. A permit
+/// reserves the work factor's actual scrypt memory under the same lock, so concurrent callers
+/// cannot each see the same free memory and overcommit the host.
 struct ScryptGate {
-    active: Mutex<usize>,
+    state: Mutex<GateState>,
     ready: Condvar,
     permits: usize,
 }
 
-struct ScryptPermit<'a>(&'a ScryptGate);
+struct ScryptPermit<'a> {
+    gate: &'a ScryptGate,
+    reserved: u64,
+}
 
 impl ScryptGate {
     fn new(permits: usize) -> Self {
         Self {
-            active: Mutex::new(0),
+            state: Mutex::new(GateState::default()),
             ready: Condvar::new(),
             permits: permits.max(1),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, usize> {
-        self.active.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[cfg(test)]
     fn acquire(&self) -> ScryptPermit<'_> {
-        let mut active = self.lock();
-        while *active >= self.permits {
-            active = self
+        let mut state = self.lock();
+        while state.active >= self.permits {
+            state = self
                 .ready
-                .wait(active)
+                .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        *active += 1;
-        ScryptPermit(self)
+        state.active += 1;
+        ScryptPermit {
+            gate: self,
+            reserved: 0,
+        }
     }
 
-    fn release(&self) {
-        let mut active = self.lock();
-        *active = active.saturating_sub(1);
-        self.ready.notify_one();
+    fn acquire_memory(
+        &self,
+        log_n: u8,
+        r: u32,
+        available: Option<u64>,
+    ) -> Result<ScryptPermit<'_>> {
+        let required =
+            scrypt_memory(log_n, r).ok_or_else(|| malformed("bad scrypt work factor"))?;
+        // Fail fast when even an idle host cannot afford this work factor; otherwise wait for
+        // active reservations to make enough room.
+        if !scrypt_fits(log_n, r, available) {
+            return Err(scrypt_too_costly(log_n));
+        }
+        let mut state = self.lock();
+        loop {
+            let fits = match available {
+                Some(available) => {
+                    scrypt_fits(log_n, r, Some(available.saturating_sub(state.reserved)))
+                }
+                None => true,
+            };
+            if state.active < self.permits && fits {
+                break;
+            }
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        state.active += 1;
+        state.reserved = state.reserved.saturating_add(required);
+        Ok(ScryptPermit {
+            gate: self,
+            reserved: required,
+        })
     }
 
+    fn release(&self, reserved: u64) {
+        let mut state = self.lock();
+        state.active = state.active.saturating_sub(1);
+        state.reserved = state.reserved.saturating_sub(reserved);
+        self.ready.notify_all();
+    }
+
+    #[cfg(test)]
     fn with<R>(&self, run: impl FnOnce() -> R) -> R {
         let _permit = self.acquire();
+        run()
+    }
+
+    fn with_memory<R>(
+        &self,
+        log_n: u8,
+        r: u32,
+        available: Option<u64>,
+        run: impl FnOnce() -> Result<R>,
+    ) -> Result<R> {
+        let _permit = self.acquire_memory(log_n, r, available)?;
         run()
     }
 }
 
 impl Drop for ScryptPermit<'_> {
     fn drop(&mut self) {
-        self.0.release();
+        self.gate.release(self.reserved);
     }
 }
 
@@ -284,31 +354,42 @@ fn chacha(key: &[u8; 32]) -> LessSafeKey {
     LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).expect("a 32-byte key"))
 }
 
+fn scrypt_budget_message(log_n: u8) -> String {
+    let budget = scrypt_budget(log_n, SCRYPT_R).unwrap_or(u64::MAX);
+    format!(
+        "the scrypt work factor 2^{log_n} needs about {} MiB of memory, more than this host has available",
+        budget.div_ceil(1 << 20)
+    )
+}
+
+fn scrypt_too_costly(log_n: u8) -> Error {
+    malformed(&scrypt_budget_message(log_n))
+}
+
 fn wrapping_key_within(
     passphrase: &[u8],
     salt: &[u8; SALT],
     log_n: u8,
     available: Option<u64>,
 ) -> Result<LessSafeKey> {
-    if !scrypt_fits(log_n, SCRYPT_R, available) {
-        let budget = scrypt_budget(log_n, SCRYPT_R).unwrap_or(u64::MAX);
-        return Err(malformed(&format!(
-            "the scrypt work factor 2^{log_n} needs about {} MiB of memory, more than this host has available",
-            budget.div_ceil(1 << 20)
-        )));
-    }
-    scrypt_key(passphrase, salt, log_n)
+    scrypt_key(passphrase, salt, log_n, available)
 }
 
-/// scrypt of the passphrase at `log_n`, with at most [`SCRYPT_PERMITS`] derivations at once.
-fn scrypt_key(passphrase: &[u8], salt: &[u8; SALT], log_n: u8) -> Result<LessSafeKey> {
+/// scrypt of the passphrase at `log_n`, with at most [`SCRYPT_PERMITS`] derivations at once
+/// and their scrypt allocations reserved against the host's available memory.
+fn scrypt_key(
+    passphrase: &[u8],
+    salt: &[u8; SALT],
+    log_n: u8,
+    available: Option<u64>,
+) -> Result<LessSafeKey> {
     let mut label = Vec::with_capacity(SCRYPT_LABEL.len() + SALT);
     label.extend_from_slice(SCRYPT_LABEL);
     label.extend_from_slice(salt);
     let params = scrypt::Params::new(log_n, SCRYPT_R, SCRYPT_P)
         .map_err(|_| malformed("bad scrypt work factor"))?;
     let mut key = Zeroizing::new([0; 32]);
-    scrypt_gate().with(|| {
+    scrypt_gate().with_memory(log_n, SCRYPT_R, available, || {
         scrypt::scrypt(passphrase, &label, &params, key.as_mut())
             .map_err(|_| malformed("bad scrypt output length"))
     })?;
@@ -316,11 +397,11 @@ fn scrypt_key(passphrase: &[u8], salt: &[u8; SALT], log_n: u8) -> Result<LessSaf
 }
 
 /// The work factor a new file is sealed with: the requested one, or the highest at most that
-/// fits this host, so writing a backup or export never fails on a small router or container.
+/// fits this host, never below [`MIN_SEAL_LOG_N`] (and sealing fails if even that does not fit).
 /// Reading untrusted input still enforces [`scrypt_fits`] in `open_header_within`.
 fn sealing_log_n(requested: u8, available: Option<u64>) -> u8 {
-    let mut log_n = requested.clamp(1, MAX_LOG_N);
-    while log_n > 1 && !scrypt_fits(log_n, SCRYPT_R, available) {
+    let mut log_n = requested.clamp(MIN_SEAL_LOG_N, MAX_LOG_N);
+    while log_n > MIN_SEAL_LOG_N && !scrypt_fits(log_n, SCRYPT_R, available) {
         log_n -= 1;
     }
     log_n
@@ -341,12 +422,18 @@ fn seal_header_within(
     available: Option<u64>,
 ) -> Result<(Vec<u8>, FileKey)> {
     let log_n = sealing_log_n(log_n, available);
+    if !scrypt_fits(log_n, SCRYPT_R, available) {
+        return Err(malformed(&format!(
+            "cannot seal the file: {}",
+            scrypt_budget_message(log_n)
+        )));
+    }
     let mut file_key = FileKey::default();
     random(file_key.as_mut())?;
     let mut salt = Salt::default();
     random(salt.as_mut())?;
     let mut body = file_key.to_vec();
-    scrypt_key(passphrase, &salt, log_n)?
+    scrypt_key(passphrase, &salt, log_n, available)?
         .seal_in_place_append_tag(
             aead::Nonce::assume_unique_for_key([0; 12]),
             Aad::empty(),

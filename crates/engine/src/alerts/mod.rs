@@ -325,6 +325,14 @@ impl<S: AlertRepo> Task<S> {
             };
             return;
         }
+        // While a failed batch's backoff is pending, keep new writes queued behind it: events
+        // and the 5 s tick must not hammer a failing store before retry_at.
+        if self
+            .retry_at
+            .is_some_and(|at| tokio::time::Instant::now() < at)
+        {
+            return;
+        }
         let batch: Vec<AlertWrite> = self.pending.drain(..).collect();
         match self.repo.record_alerts(batch.clone()).await {
             Ok(alerts) => {
