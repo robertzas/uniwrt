@@ -259,7 +259,9 @@ function url_ok(value) {
 			return false;
 		return ip_ok(substr(host, 1, length(host) - 2));
 	}
-	return dns_name_ok(host) || ip_ok(host);
+	// Only a name or a bare IPv4 address: IPv6 literals belong in brackets, as the model
+	// validates them too (an unbracketed one would have its last `:1` read as a port).
+	return dns_name_ok(host) || ip4_ok(host);
 }
 
 function start_pings(spec, hop) {
@@ -333,10 +335,19 @@ function timed(key, argv, timeout_ms, answered) {
 	return { key: key, sent: 1, rtt_ms: [], error: first_line(out) ?? sprintf("exit %d", done.ok.code ?? -1) };
 }
 
-// An answer, even NXDOMAIN, is the server working; a timeout or a refusal isn't.
+// An answer, even NXDOMAIN, is the server working; a timeout, an error rcode or a lookup that
+// found nothing isn't. BusyBox prints rcodes in uppercase (`REFUSED`, ...), so match any case.
 function looked_up(ok, out) {
-	return !match(out, /timed out|no servers could be reached|refused|SERVFAIL/) &&
-		match(out, /Name:|Address:|NXDOMAIN|can't find|NODATA/) != null;
+	if (type(out) != "string")
+		return false;
+	if (match(out, /timed out|no servers could be reached/i) ||
+	    match(out, /(REFUSED|FORMERR|NOTIMP|SERVFAIL)/i))
+		return false;
+	if (match(out, /: NXDOMAIN/i))
+		return true;
+	if (match(out, /can't find|NODATA/i))
+		return false;
+	return match(out, /(^|\n)[[:space:]]*(Name|Address):/) != null;
 }
 
 function lookups(spec) {

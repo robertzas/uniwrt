@@ -390,3 +390,201 @@ fn a_dotted_wan_without_a_device_section_bridges_its_parent() {
     assert_eq!(ports, "eth0 eth2");
     assert!(!ports.contains("eth2.7"), "{ports}");
 }
+
+/// Runs the controller-key block of the generated script against a temporary dropbear
+/// directory and a recording `chown`, returning the recorded arguments.
+fn run_key_block(root: &Path, dropbear: &Path, block: &str) -> String {
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let chown_log = root.join("chown.log");
+    let chown = bin.join("chown");
+    fs::write(
+        &chown,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$CHOWN_LOG\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&chown, fs::Permissions::from_mode(0o755)).unwrap();
+    let helper = root.join("keys.sh");
+    fs::write(
+        &helper,
+        format!(
+            "umask 077\nCONTROLLER_KEY='{KEY}'\nDROPBEAR_DIR='{}'\n{block}\n",
+            dropbear.display()
+        ),
+    )
+    .unwrap();
+    let output = Command::new("sh")
+        .arg(&helper)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("CHOWN_LOG", &chown_log)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::read_to_string(&chown_log).unwrap_or_default()
+}
+
+#[test]
+fn the_controller_key_is_added_after_a_missing_newline_and_dropbear_is_secured() {
+    let script = first_boot(
+        KEY,
+        &[Endpoint {
+            host: "uniwrt.lan".to_owned(),
+            port: 443,
+        }],
+        NodeRole::Ap,
+        None,
+    )
+    .unwrap();
+    let start = script
+        .find("keys=/etc/dropbear/authorized_keys")
+        .expect("the key block");
+    let end = script.find("# Root gets").expect("the password block");
+    let block = script[start..end].replace("/etc/dropbear", "\"$DROPBEAR_DIR\"");
+
+    // A directory and file made by hand: no trailing newline, loose modes, and a second run
+    // must not duplicate the key.
+    let root = tempfile::tempdir().unwrap();
+    let dropbear = root.path().join("dropbear");
+    fs::create_dir_all(&dropbear).unwrap();
+    fs::set_permissions(&dropbear, fs::Permissions::from_mode(0o755)).unwrap();
+    let keys = dropbear.join("authorized_keys");
+    fs::write(&keys, "ssh-rsa BBBB old").unwrap();
+    fs::set_permissions(&keys, fs::Permissions::from_mode(0o644)).unwrap();
+    let chowns = run_key_block(root.path(), &dropbear, &block);
+    assert_eq!(
+        fs::read_to_string(&keys).unwrap(),
+        format!("ssh-rsa BBBB old\n{KEY}\n")
+    );
+    assert_eq!(
+        fs::metadata(&dropbear).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(&keys).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(
+        chowns.contains(&format!("0:0 {}", dropbear.display())),
+        "{chowns}"
+    );
+    assert!(
+        chowns.contains(&format!("0:0 {}", keys.display())),
+        "{chowns}"
+    );
+    run_key_block(root.path(), &dropbear, &block);
+    assert_eq!(
+        fs::read_to_string(&keys).unwrap(),
+        format!("ssh-rsa BBBB old\n{KEY}\n"),
+        "the key is added once"
+    );
+
+    // No /etc/dropbear at all: it is created root-owned and private, with the key in it.
+    let root = tempfile::tempdir().unwrap();
+    let dropbear = root.path().join("dropbear");
+    let keys = dropbear.join("authorized_keys");
+    let chowns = run_key_block(root.path(), &dropbear, &block);
+    assert_eq!(fs::read_to_string(&keys).unwrap(), format!("{KEY}\n"));
+    assert_eq!(
+        fs::metadata(&dropbear).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(&keys).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(
+        chowns.contains(&format!("0:0 {}", dropbear.display())),
+        "{chowns}"
+    );
+    assert!(
+        chowns.contains(&format!("0:0 {}", keys.display())),
+        "{chowns}"
+    );
+}
+
+#[test]
+fn a_failed_password_change_aborts_and_clears_the_password() {
+    let script = first_boot(
+        KEY,
+        &[Endpoint {
+            host: "uniwrt.lan".to_owned(),
+            port: 443,
+        }],
+        NodeRole::Ap,
+        None,
+    )
+    .unwrap();
+    let start = script
+        .find("password=$(hexdump")
+        .expect("the password block");
+    let end = script
+        .find("# The uci changes below")
+        .expect("the next section");
+    let block = &script[start..end];
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let hexdump = bin.join("hexdump");
+    fs::write(
+        &hexdump,
+        "#!/bin/sh\necho 0123456789abcdef0123456789abcdef0123\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hexdump, fs::Permissions::from_mode(0o755)).unwrap();
+    let passwd = bin.join("passwd");
+    fs::write(
+        &passwd,
+        "#!/bin/sh\ncat >\"$PASSWD_IN\"\nexit \"${PASSWD_STATUS:-0}\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&passwd, fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |label: &str, status: &str| {
+        let helper = root.path().join(format!("{label}.sh"));
+        let out = root.path().join(format!("{label}.out"));
+        let input = root.path().join(format!("{label}.in"));
+        let _ = fs::remove_file(&out);
+        fs::write(
+            &helper,
+            format!("trap 'printf %s \"$password\" >\"$PW_OUT\"' EXIT\n{block}\necho ok\n"),
+        )
+        .unwrap();
+        let output = Command::new("sh")
+            .arg(&helper)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("PASSWD_STATUS", status)
+            .env("PASSWD_IN", &input)
+            .env("PW_OUT", &out)
+            .output()
+            .unwrap();
+        let cleared = fs::read_to_string(&out).unwrap_or_default();
+        let typed = fs::read_to_string(&input).unwrap_or_default();
+        (output, cleared, typed)
+    };
+    let (failed, cleared, typed) = run("failed", "1");
+    assert!(!failed.status.success());
+    assert!(
+        cleared.is_empty(),
+        "the password was left in the shell: {cleared:?}"
+    );
+    let typed: Vec<&str> = typed.lines().collect();
+    assert_eq!(typed, ["0123456789abcdef0123456789abcdef0123"; 2]);
+
+    let (ok, cleared, typed) = run("ok", "0");
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok.stdout).contains("ok"));
+    assert!(
+        cleared.is_empty(),
+        "the password stayed after setting it: {cleared:?}"
+    );
+    let typed: Vec<&str> = typed.lines().collect();
+    assert_eq!(typed, ["0123456789abcdef0123456789abcdef0123"; 2]);
+}

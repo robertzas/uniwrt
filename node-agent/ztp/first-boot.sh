@@ -26,17 +26,40 @@ if [ -n "$TOKEN" ]; then
 	rm -f "$0" /var/run/uniwrt.sh
 fi
 
-# The controller's key, the only way in until adoption.
+# The controller's key, the only way in until adoption. `/etc/dropbear` is dropbear's own
+# (root, 0700), and a file whose last line lacks its newline gets one before the key joins it:
+# otherwise the two keys become one invalid line.
 keys=/etc/dropbear/authorized_keys
+mkdir -p /etc/dropbear || exit 1
+chown 0:0 /etc/dropbear || exit 1
+chmod 700 /etc/dropbear || exit 1
 if ! grep -qxF "$CONTROLLER_KEY" "$keys" 2>/dev/null; then
-	(umask 077 && printf '%s\n' "$CONTROLLER_KEY" >>"$keys")
+	if [ -s "$keys" ] && [ -n "$(tail -c 1 "$keys")" ]; then
+		echo >>"$keys" || exit 1
+	fi
+	(umask 077 && printf '%s\n' "$CONTROLLER_KEY" >>"$keys") || exit 1
 fi
-chmod 600 "$keys" 2>/dev/null || true
+chown 0:0 "$keys" || exit 1
+chmod 600 "$keys" || exit 1
 
 # Root gets a random password that never leaves the device, so nobody logs in without the key
-# (SSH or LuCI). Adoption sets one of its own, kept in the controller's vault.
-password=$(hexdump -n 18 -e '18/1 "%02x"' /dev/urandom)
-printf '%s\n%s\n' "$password" "$password" | passwd root >/dev/null 2>&1
+# (SSH or LuCI). Adoption sets one of its own, kept in the controller's vault. If it can't be
+# set, abort with the password gone rather than leave root blank on a network.
+password=$(hexdump -n 18 -e '18/1 "%02x"' /dev/urandom) || {
+	password=''
+	echo "uniwrt: cannot generate a root password" >&2
+	exit 1
+}
+if [ -z "$password" ]; then
+	password=''
+	echo "uniwrt: cannot generate a root password" >&2
+	exit 1
+fi
+if ! printf '%s\n%s\n' "$password" "$password" | passwd root >/dev/null 2>&1; then
+	password=''
+	echo "uniwrt: cannot set root's password" >&2
+	exit 1
+fi
 password=''
 
 # The uci changes below run under umask 077: capture the modes of the existing /etc/config

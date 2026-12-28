@@ -10,7 +10,10 @@
 //! target other than the first hop, or an HTTP one) lost every probe; where the fault lies
 //! follows from the rest ([`WanFault`]).
 
-use std::{net::IpAddr, time::Duration};
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use uniwrt_core::Timestamp;
@@ -158,7 +161,7 @@ impl ProbeTarget {
                 });
                 let host_ok = host.is_some_and(|host| {
                     is_host_name(host)
-                        || host.parse::<IpAddr>().is_ok()
+                        || host.parse::<Ipv4Addr>().is_ok()
                         || host
                             .strip_prefix('[')
                             .and_then(|h| h.strip_suffix(']'))

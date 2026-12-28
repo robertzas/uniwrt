@@ -38,8 +38,8 @@ const LONG: Duration = Duration::from_secs(20);
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
 
-/// A remote path unique to this test process and call: tests share one container and run
-/// with `--test-threads 2`.
+/// A remote path unique to this test process and call: tests share one container and run one
+/// at a time (`scripts/test-agent.sh`).
 fn remote_test_path(label: &str) -> String {
     format!(
         "/var/run/uniwrt-test-{label}-{}-{}",
@@ -137,6 +137,21 @@ async fn the_bundle_installs_by_hash_and_its_agent_says_hello() {
 async fn collected_sets_parse_into_facts() {
     let (session, node) = adopt().await;
     let (link, _) = link(&node, AgentLaunch::Bundle).await;
+    // Keep the main dnsmasq's original confdir: other tests on this container (adoption's
+    // "only authorized_keys changes") rely on /etc/config/dhcp being left as it was.
+    let original = session
+        .exec(&uniwrt_node::ExecRequest::new([
+            "uci",
+            "-q",
+            "get",
+            "dhcp.@dnsmasq[0].confdir",
+        ]))
+        .await
+        .unwrap();
+    let original = original
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&original.stdout).trim().to_owned());
     // The DNS blocklist as the controller pushes it (D-133): its header line is reported when
     // the main dnsmasq is pointed at the new confdir.
     let confdir = format!("dhcp.@dnsmasq[0].confdir={CONF_DIR_OPTION}");
@@ -212,7 +227,20 @@ async fn collected_sets_parse_into_facts() {
         "{ssh:?}"
     );
     assert!(ssh.iter().any(|s| s.listen == ["22"]), "{ssh:?}");
-    run(&session, &["rm", "-rf", CONF_DIR]).await;
+    // Put dnsmasq's confdir back and remove the blocklist's directory.
+    let restore = match &original {
+        Some(value) => format!("uci -q set 'dhcp.@dnsmasq[0].confdir={value}'"),
+        None => "uci -q delete dhcp.@dnsmasq[0].confdir".to_owned(),
+    };
+    run(
+        &session,
+        &[
+            "sh",
+            "-c",
+            &format!("{restore}; uci -q commit dhcp; rm -rf {CONF_DIR}"),
+        ],
+    )
+    .await;
     link.shutdown().await;
 }
 
@@ -609,6 +637,9 @@ async fn probe_validates_targets_like_the_model_and_passes_argv_safely() {
             {"key": "c6", "url": "http://1.2.3/"},
             {"key": "c7", "url": "http://[::::]/"},
             {"key": "c8", "url": "http://[::1]/"},
+            {"key": "c9", "url": "http://::1/"},
+            {"key": "c10", "url": "http://::ffff:1.2.3.4/"},
+            {"key": "c11", "url": "http://2001:db8::1/"},
         ],
     });
     let out = session
@@ -626,7 +657,7 @@ async fn probe_validates_targets_like_the_model_and_passes_argv_safely() {
     );
     let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let results = answer["results"].as_array().unwrap();
-    assert_eq!(results.len(), 18, "{answer}");
+    assert_eq!(results.len(), 21, "{answer}");
     let by_key = |key: &str| {
         results
             .iter()
@@ -635,6 +666,7 @@ async fn probe_validates_targets_like_the_model_and_passes_argv_safely() {
     };
     for key in [
         "a", "a2", "a3", "a4", "b", "b2", "b3", "b4", "b5", "c", "c3", "c4", "c5", "c6", "c7",
+        "c9", "c10", "c11",
     ] {
         let result = by_key(key);
         assert_eq!(result["sent"], 0, "{key}: {result}");
@@ -655,6 +687,146 @@ async fn probe_validates_targets_like_the_model_and_passes_argv_safely() {
     let trailing = by_key("b6");
     assert_eq!(trailing["sent"], 1, "{trailing}");
     assert_ne!(trailing["error"], "bad name or server", "{trailing}");
+}
+
+/// BusyBox's nslookup prints rcodes uppercase (`REFUSED`, ...) and still prints a `Server:` /
+/// `Address:` header before them; a failed rcode isn't an answer, while NXDOMAIN (the server
+/// answered that the name doesn't exist) and a NOERROR answer are.
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+#[allow(clippy::too_many_lines)]
+async fn probe_rejects_failed_dns_rcodes_and_accepts_nxdomain_and_answers() {
+    let (session, _) = adopt().await;
+    Bundle::get().ensure(&session).await.unwrap();
+    let dir = remote_test_path("probe-dns");
+    let stub = format!("{dir}/nslookup");
+    let script = r#"#!/bin/sh
+case "$1" in
+refused.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "** server can't find $1: REFUSED"
+	exit 1
+	;;
+refused-lower.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "** server can't find $1: refused"
+	exit 1
+	;;
+formerr.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "** server can't find $1: FORMERR"
+	exit 1
+	;;
+notimp.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "** server can't find $1: NOTIMP"
+	exit 1
+	;;
+servfail.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "** server can't find $1: SERVFAIL"
+	exit 1
+	;;
+nxdomain.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "** server can't find $1: NXDOMAIN"
+	exit 1
+	;;
+ok.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "Name: $1"
+	echo "Address: 192.0.2.53"
+	exit 0
+	;;
+*) exit 1 ;;
+esac
+"#;
+    // exec.uc runs commands through `setsid`, whose BusyBox applet does not search our PATH:
+    // a pass-through setsid beside the stub makes `nslookup` resolve to it.
+    let write = "mkdir -p \"$1\" && printf %s \"$2\" >\"$3\" \
+        && printf '#!/bin/sh\\nexec \"$@\"\\n' >\"$1/setsid\" && chmod 755 \"$3\" \"$1/setsid\"";
+    run(
+        &session,
+        &["sh", "-c", write, "sh", dir.as_str(), script, stub.as_str()],
+    )
+    .await;
+    let spec = serde_json::json!({
+        "count": 1,
+        "icmp": [],
+        "dns": [
+            {"key": "refused", "server": "127.0.0.1", "name": "refused.test"},
+            {"key": "refused-lower", "server": "127.0.0.1", "name": "refused-lower.test"},
+            {"key": "formerr", "server": "127.0.0.1", "name": "formerr.test"},
+            {"key": "notimp", "server": "127.0.0.1", "name": "notimp.test"},
+            {"key": "servfail", "server": "127.0.0.1", "name": "servfail.test"},
+            {"key": "nxdomain", "server": "127.0.0.1", "name": "nxdomain.test"},
+            {"key": "ok", "server": "127.0.0.1", "name": "ok.test"},
+        ],
+        "http": [],
+    });
+    let probe = "/var/run/uniwrt/agent/probe.uc";
+    let invoke = "PATH=\"$1:$PATH\"; export PATH; exec ucode \"$2\" \"$3\"";
+    let out = session
+        .exec(&uniwrt_node::ExecRequest::new([
+            "sh",
+            "-c",
+            invoke,
+            "sh",
+            dir.as_str(),
+            probe,
+            &spec.to_string(),
+        ]))
+        .await
+        .unwrap();
+    run(&session, &["rm", "-rf", dir.as_str()]).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let results = answer["results"].as_array().unwrap();
+    assert_eq!(results.len(), 7, "{answer}");
+    let by_key = |key: &str| {
+        results
+            .iter()
+            .find(|result| result["key"] == key)
+            .unwrap_or_else(|| panic!("{key} in {answer}"))
+    };
+    for key in ["refused", "refused-lower", "formerr", "notimp", "servfail"] {
+        let result = by_key(key);
+        assert_eq!(result["sent"], 1, "{key}: {result}");
+        assert_eq!(
+            result["rtt_ms"].as_array().unwrap().len(),
+            0,
+            "{key}: {result}"
+        );
+        assert!(!result["error"].is_null(), "{key}: {result}");
+    }
+    for key in ["nxdomain", "ok"] {
+        let result = by_key(key);
+        assert_eq!(result["sent"], 1, "{key}: {result}");
+        assert_eq!(
+            result["rtt_ms"].as_array().unwrap().len(),
+            1,
+            "{key}: {result}"
+        );
+        assert!(result["error"].is_null(), "{key}: {result}");
+    }
 }
 
 /// Closing the agent's stdin ends its running command and the command's children, not only
