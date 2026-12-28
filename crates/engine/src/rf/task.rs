@@ -38,6 +38,8 @@ const RADAR_PATTERN: &str = "dfs-radar";
 const RADAR_READ: usize = 10_000;
 /// How often old scans are deleted.
 const PRUNE_EVERY: Duration = Duration::from_hours(1);
+/// How soon a prune cut short by its time budget continues with the remaining backlog.
+const PRUNE_BACKLOG_EVERY: Duration = Duration::from_mins(1);
 /// A scan refused because another runs on the phy is tried again this soon.
 const RETRY_PHY_BUSY: Duration = Duration::from_mins(2);
 
@@ -68,6 +70,8 @@ pub(super) struct Task<L, R> {
     dirty: bool,
     built: Option<Timestamp>,
     pruned: Option<Timestamp>,
+    /// The last prune round stopped at its time budget with scans still to delete.
+    prune_backlog: bool,
     warned_clock: bool,
     done: (mpsc::Sender<Done>, Option<mpsc::Receiver<Done>>),
 }
@@ -124,6 +128,7 @@ where
             dirty: true,
             built: None,
             pruned: None,
+            prune_backlog: false,
             warned_clock: false,
         };
         for (node, view) in task.engine.all() {
@@ -310,12 +315,10 @@ where
 
     async fn tick(&mut self) {
         let now = self.now();
-        if self
-            .pruned
-            .is_none_or(|at| now >= at.saturating_add(PRUNE_EVERY))
-            && let Some(before) = self.config.clock_guard.prune_before(now, self.config.keep)
-        {
+        let due = prune_due(self.pruned, self.prune_backlog, now);
+        if due && let Some(before) = self.config.clock_guard.prune_before(now, self.config.keep) {
             self.pruned = Some(now);
+            self.prune_backlog = false;
             self.warned_clock = false;
             let prune = RfPrune {
                 before,
@@ -323,6 +326,7 @@ where
                 max_bytes: self.config.max_bytes,
             };
             let started = tokio::time::Instant::now();
+            let mut backlog = false;
             loop {
                 match self.repo.prune_scans(prune).await {
                     Ok(0) => break,
@@ -332,6 +336,7 @@ where
                                 deleted,
                                 "the RF scan prune used its time budget; the backlog continues next round"
                             );
+                            backlog = true;
                             break;
                         }
                     }
@@ -341,12 +346,10 @@ where
                     }
                 }
             }
+            self.prune_backlog = backlog;
             let since = now.saturating_sub(self.config.keep);
             self.radar.retain(|hit| hit.at >= since);
-        } else if self
-            .pruned
-            .is_none_or(|at| now >= at.saturating_add(PRUNE_EVERY))
-        {
+        } else if due {
             if !self.warned_clock {
                 warn!(%now, "clock is implausible; skipping the RF scan prune");
                 self.warned_clock = true;
@@ -555,6 +558,17 @@ where
     }
 }
 
+/// Whether a prune round is due: hourly normally, or a minute after a round that stopped at
+/// its time budget with scans still to delete.
+fn prune_due(pruned: Option<Timestamp>, backlog: bool, now: Timestamp) -> bool {
+    let every = if backlog {
+        PRUNE_BACKLOG_EVERY
+    } else {
+        PRUNE_EVERY
+    };
+    pruned.is_none_or(|at| now >= at.saturating_add(every))
+}
+
 /// The radar hits of the events since `since` (each `dfs-radar` log event, once however often
 /// it folded).
 async fn radar_history<R: EventRepo>(repo: &R, since: Timestamp) -> Vec<RadarHit> {
@@ -584,5 +598,33 @@ async fn radar_history<R: EventRepo>(repo: &R, since: Timestamp) -> Vec<RadarHit
             warn!(%err, "cannot read the radar history");
             Vec::new()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_prune_cut_by_the_time_budget_retries_sooner_than_the_hourly_schedule() {
+        let at = Timestamp::from_unix_secs(1_800_000_000);
+        assert!(prune_due(None, false, at));
+        assert!(!prune_due(
+            Some(at),
+            false,
+            at.saturating_add(Duration::from_mins(30))
+        ));
+        assert!(prune_due(Some(at), false, at.saturating_add(PRUNE_EVERY)));
+        // With a backlog left, a minute suffices instead of waiting an hour.
+        assert!(!prune_due(
+            Some(at),
+            true,
+            at.saturating_add(Duration::from_secs(30))
+        ));
+        assert!(prune_due(
+            Some(at),
+            true,
+            at.saturating_add(PRUNE_BACKLOG_EVERY)
+        ));
     }
 }

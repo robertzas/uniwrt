@@ -110,7 +110,6 @@ impl Fleet {
                         warn!(node_id = %id, %err, "cannot read the node's last facts");
                         None
                     });
-                    let last = last.map(stamp_legacy_system);
                     engine
                         .add(id, (&node).into(), FleetLink::Ssh(link), last)
                         .await;
@@ -604,15 +603,6 @@ impl Fleet {
     }
 }
 
-/// Gives stored facts from before `SystemFacts::collected_at` existed that timestamp from the
-/// whole snapshot, so a later partial refresh of another set cannot make stale uptime look fresh.
-fn stamp_legacy_system(mut facts: NodeFacts) -> NodeFacts {
-    if facts.system.collected_at.is_none() {
-        facts.system.collected_at = Some(facts.collected_at);
-    }
-    facts
-}
-
 /// Watches whether the metrics recorder has degraded, failing readiness (`/api/v1/health`)
 /// when one of its tasks panicked or stopped so metrics collection is no longer running.
 pub(crate) fn watch_metrics<F>(
@@ -764,28 +754,8 @@ mod tests {
     use uniwrt_node::{ControllerKey, HostKey};
     use uniwrt_store::{HostKeyRepo, NodeRepo, Store};
 
-    use super::{Fleet, stamp_legacy_system};
+    use super::Fleet;
     use crate::retention::RetentionConfig;
-
-    #[test]
-    fn legacy_stored_facts_get_their_system_collection_time() {
-        let at = uniwrt_core::Timestamp::from_unix_secs(1_700_000_000);
-        let mut legacy = uniwrt_model::facts::NodeFacts {
-            collected_at: at,
-            ..Default::default()
-        };
-        legacy.system.collected_at = None;
-        let stamped = stamp_legacy_system(legacy);
-        assert_eq!(stamped.system.collected_at, Some(at));
-        let later = uniwrt_core::Timestamp::from_unix_secs(1_700_000_100);
-        let mut current = stamped;
-        current.system.collected_at = Some(later);
-        current.collected_at = later;
-        assert_eq!(
-            stamp_legacy_system(current).system.collected_at,
-            Some(later)
-        );
-    }
 
     fn new_node(last_octet: u8, port: u16) -> NewNode {
         NewNode {

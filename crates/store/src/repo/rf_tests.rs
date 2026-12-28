@@ -10,7 +10,7 @@ use uniwrt_model::{
 };
 
 use crate::{
-    NodeRepo as _, RfPrune, RfRepo as _,
+    NodeRepo as _, RfPrune, RfRepo as _, SettingsRepo as _, Store,
     repo::nodes::tests::new_node,
     testing::{START, open},
 };
@@ -131,4 +131,87 @@ async fn pruning_enforces_scan_row_and_byte_caps() {
         store.scans(Some(node), None, None, 10).await.unwrap().len(),
         0
     );
+}
+
+#[tokio::test]
+async fn maintained_scan_totals_follow_adds_node_cascades_and_pruning() {
+    let (_dir, store, _clock) = open().await;
+    let totals = |store: Store| async move {
+        let rows = store
+            .setting("rf/scans_rows")
+            .await
+            .unwrap()
+            .and_then(|value| value.as_u64());
+        let bytes = store
+            .setting("rf/scans_bytes")
+            .await
+            .unwrap()
+            .and_then(|value| value.as_u64());
+        (rows, bytes)
+    };
+    let exact = |store: Store| async move {
+        store
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT count(*), COALESCE(SUM(length(CAST(heard AS BLOB))), 0) FROM rf_scans",
+                    [],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                )?)
+            })
+            .await
+            .unwrap()
+    };
+    let first = store.create_node(new_node(3)).await.unwrap().id;
+    let second = store.create_node(new_node(4)).await.unwrap().id;
+    assert_eq!(totals(store.clone()).await, (None, None));
+    let s1 = store
+        .add_scan(new_scan(first, "radio0", START, -60))
+        .await
+        .unwrap();
+    let s2 = store
+        .add_scan(new_scan(
+            first,
+            "radio0",
+            START.saturating_add(Duration::from_hours(1)),
+            -61,
+        ))
+        .await
+        .unwrap();
+    let s3 = store
+        .add_scan(new_scan(second, "radio0", START, -62))
+        .await
+        .unwrap();
+    let (rows, bytes) = totals(store.clone()).await;
+    assert_eq!(rows, Some(3));
+    assert!(bytes.unwrap() > 0);
+    let (exact_rows, exact_bytes) = exact(store.clone()).await;
+    assert_eq!(rows, Some(u64::try_from(exact_rows).unwrap()));
+    assert_eq!(bytes, Some(u64::try_from(exact_bytes).unwrap()));
+
+    // Deleting a node cascades its scans and updates the maintained totals.
+    assert!(store.delete_node(second).await.unwrap());
+    let (rows, bytes) = totals(store.clone()).await;
+    let (exact_rows, exact_bytes) = exact(store.clone()).await;
+    assert_eq!(exact_rows, 2);
+    assert_eq!(rows, Some(2));
+    assert_eq!(bytes, Some(u64::try_from(exact_bytes).unwrap()));
+
+    // Pruning keeps the maintained totals in step with the remaining rows.
+    let deleted = store
+        .prune_scans(RfPrune {
+            before: START,
+            max_rows: 1,
+            max_bytes: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    let (rows, bytes) = totals(store.clone()).await;
+    let (exact_rows, exact_bytes) = exact(store.clone()).await;
+    assert_eq!(exact_rows, 1);
+    assert_eq!(rows, Some(1));
+    assert_eq!(bytes, Some(u64::try_from(exact_bytes).unwrap()));
+    assert!(store.scan(s1.id).await.unwrap().is_none());
+    assert!(store.scan(s2.id).await.unwrap().is_some());
+    assert!(store.scan(s3.id).await.unwrap().is_none());
 }

@@ -827,6 +827,11 @@ pub trait LogRepo: Send + Sync {
     /// returns how many, so a caller repeats while it deleted some.
     fn prune_logs(&self, prune: LogsPrune) -> impl Future<Output = Result<usize>> + Send;
 
+    /// Deletes the oldest entries only while the retained logs are larger than `max_bytes`
+    /// (estimated), without an age cutoff; for the byte high-water path when the clock cannot
+    /// be trusted for age retention.
+    fn prune_logs_by_size(&self, max_bytes: u64) -> impl Future<Output = Result<usize>> + Send;
+
     fn saved_searches(&self) -> impl Future<Output = Result<Vec<SavedSearch>>> + Send;
 
     /// Saves a search; a name already used is an [`Error::Conflict`](crate::Error::Conflict).

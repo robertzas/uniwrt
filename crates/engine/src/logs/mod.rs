@@ -633,12 +633,11 @@ async fn prune_logs_round<S: LogRepo>(
     scheduled: bool,
 ) {
     let now = ctx.clock.now();
-    let Some(before) = config.clock_guard.prune_before(now, config.retention) else {
-        if scheduled {
-            warn!(%now, "clock is implausible; skipping the logs prune");
-        }
+    let before = config.clock_guard.prune_before(now, config.retention);
+    if scheduled && before.is_none() {
+        warn!(%now, "clock is implausible; skipping the logs age prune");
         return;
-    };
+    }
     if !scheduled {
         match repo.log_bytes().await {
             Ok(bytes) if bytes <= config.max_bytes => return,
@@ -649,14 +648,22 @@ async fn prune_logs_round<S: LogRepo>(
             }
         }
     }
-    let limits = LogsPrune {
-        before,
-        max_bytes: config.max_bytes,
-    };
     let started = Instant::now();
     let mut pruned = 0usize;
     for _ in 0..PRUNES_PER_ROUND {
-        match repo.prune_logs(limits).await {
+        // With an implausible clock the byte cap still applies: delete the oldest rows by size
+        // only, without any age cutoff.
+        let result = match before {
+            Some(before) => {
+                repo.prune_logs(LogsPrune {
+                    before,
+                    max_bytes: config.max_bytes,
+                })
+                .await
+            }
+            None => repo.prune_logs_by_size(config.max_bytes).await,
+        };
+        match result {
             Ok(0) => break,
             Ok(deleted) => {
                 pruned = pruned.saturating_add(deleted);

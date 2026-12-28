@@ -185,11 +185,13 @@ impl NodeRepo for Store {
     }
 
     async fn delete_node(&self, id: NodeId) -> Result<bool> {
+        let now = self.now().as_unix_ms();
         self.write(move |conn| {
             let raw = id.get();
             // Its own tables follow by their foreign keys; these name it by text.
             let entity = format!("node:{raw}");
             let below = format!("node:{raw}/%");
+            super::rf::remove_node_scans(conn, raw, now)?;
             for table in ["metrics_raw", "metrics_1m", "metrics_1h"] {
                 conn.execute(
                     &format!(

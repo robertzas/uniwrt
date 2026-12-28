@@ -280,17 +280,26 @@ async fn rekey_ready_db(
     let store = Store::open(ready_db, Arc::new(SystemClock))
         .await
         .context("cannot open the restored database")?;
-    // The rekey is one transaction: either the vault still opens with the backup's key, or
-    // the previous start rekeyed it and stopped before cleaning up (so try the host's key).
+    // The rekey is one transaction: either the vault opens and verifies under the backup's
+    // key, or the previous start rekeyed it and stopped before cleaning up (so the host's key
+    // opens and verifies). Verifying the large sealed rows matters when the vault table itself
+    // is empty, where opening lazily succeeds under either key.
     let rekeyed = match Vault::open(&store, staged_key).await {
-        Ok(vault) => vault.rekey(host).await.map(|_| ()),
-        Err(uniwrt_store::Error::WrongMasterKey { .. }) => {
-            Vault::open(&store, host).await.map(|_| ())
-        }
+        Ok(vault) => match vault.verify_sealed().await {
+            Ok(()) => vault.rekey(host).await.map(|_| ()),
+            Err(uniwrt_store::Error::WrongMasterKey { .. }) => verify_with(&store, host).await,
+            Err(err) => Err(err),
+        },
+        Err(uniwrt_store::Error::WrongMasterKey { .. }) => verify_with(&store, host).await,
         Err(err) => Err(err),
     };
     store.close().await;
     rekeyed.context("cannot reseal the restored vault under this host's master key")
+}
+
+/// Opens the vault with `key` and verifies every sealed row under it.
+async fn verify_with(store: &Store, key: &MasterKey) -> uniwrt_store::Result<()> {
+    Vault::open(store, key).await?.verify_sealed().await
 }
 
 /// Moves the database being replaced aside (without touching `previous`) and puts the restored

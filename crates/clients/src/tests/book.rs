@@ -230,11 +230,14 @@ fn failed_changes_stay_queued_until_acknowledged() {
     world.associate(1, phone(), secs(-30));
     let changes = world.build(secs(10));
     assert_ne!(changes.records.len(), 0);
+    assert!(!world.book.has_pending());
     // A failed write requeues the record; unsaved includes it until acknowledged.
     world.book.requeue_records(&changes.records);
+    assert!(world.book.has_pending());
     let unsaved = world.book.unsaved();
     assert!(unsaved.records.iter().any(|record| record.mac == phone()));
     world.book.acknowledge_records(&changes.records);
+    assert!(!world.book.has_pending());
     let after = world.book.unsaved();
     assert!(
         !after.records.iter().any(|record| record.mac == phone()),
@@ -254,6 +257,7 @@ fn requeued_sessions_are_retried_and_acknowledged() {
         ..Changes::default()
     };
     world.book.requeue(&failed);
+    assert!(world.book.has_pending());
     let pending = world.book.unsaved();
     assert!(
         pending
@@ -264,6 +268,7 @@ fn requeued_sessions_are_retried_and_acknowledged() {
         pending.sessions
     );
     world.book.acknowledge_sessions(&failed.sessions);
+    assert!(!world.book.has_pending());
     let after = world.book.unsaved();
     assert!(
         !after
