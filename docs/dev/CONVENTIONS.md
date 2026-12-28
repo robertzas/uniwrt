@@ -13,7 +13,7 @@ These apply to humans and agents alike. Read only the section you need.
 ## Rust
 
 - Edition 2024 on the stable toolchain pinned in `rust-toolchain.toml`. `#![forbid(unsafe_code)]` unless an exception is justified in the crate contract.
-- Errors: `thiserror` in libraries (typed, with context fields) and `anyhow` only in the binary. No `unwrap()` outside tests; `expect()` only with a stated invariant.
+- Errors: `thiserror` in libraries (typed, with context fields) and `anyhow` only in the binary. No `unwrap()` outside tests (linted by `clippy::unwrap_used`); `expect()` only with a stated invariant (not yet lint-enforced; `docs/FOLLOWUPS.md`, Rust `expect()` lint).
 - Async: tokio. Never block in async code; SQLite runs on its own thread or actor. Loops must be cancellation-safe. `tracing` spans carry `node_id` and `job_id`.
 - Lints: clippy with `-D warnings`, using workspace-level lint configuration.
 - Keep files to about 400 lines or fewer and organize modules by concept. No `utils.rs` grab-bags.

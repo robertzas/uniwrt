@@ -101,6 +101,7 @@ impl Bin {
     pub(crate) fn choose(&self, state: &mut State, builtin: Version, trials: bool) -> Choice {
         if !trials && let Some(trial) = state.trial.take() {
             tracing::info!(%trial, "self-upgrade is off: not trying the release staged before");
+            state.snapshot = None;
         }
         let usable = |name: &Option<String>| -> Option<Version> {
             let version: Version = name.as_deref()?.parse().ok()?;
@@ -109,9 +110,18 @@ impl Bin {
                 && self.binary(version).is_file())
             .then_some(version)
         };
-        let trial = usable(&state.trial);
-        if trial.is_none() {
-            state.trial = None;
+        let mut trial = usable(&state.trial);
+        if trial.is_some() && state.snapshot == state.trial && !self.dir.join(ROLLBACK).is_dir() {
+            if let Some(version) = trial.take() {
+                tracing::warn!(
+                    %version,
+                    "the database snapshot for the pending trial is missing; not starting it"
+                );
+            }
+            state.snapshot = None;
+        }
+        if trial.is_none() && state.trial.take().is_some() {
+            state.snapshot = None;
         }
         let current = usable(&state.current);
         if current.is_none() {

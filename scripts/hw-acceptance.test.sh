@@ -106,6 +106,7 @@ eq 'keep ok' "$(keep_verdict /opt/uniwrt <<<"$keep")" ''
 eq 'keep missing' "$(grep -v 'uniwrt-1.0.1$' <<<"$keep" | sed '/^have/d; /state.json/d' | grep -v '^keep 1 /opt/uniwrt/master.key' |
   sed '$a have /opt/uniwrt/bin/state.json' | keep_verdict /opt/uniwrt)" 'not kept: /opt/uniwrt/bin/state.json /opt/uniwrt/master.key'
 eq 'keep caches' "$(printf '%s\n' "$keep" 'keep 9 /opt/uniwrt/backups/b' | keep_verdict /opt/uniwrt)" 'caches kept: /opt/uniwrt/backups/b'
+eq 'keep rollback' "$(printf '%s\n' "$keep" 'keep 9000 /opt/uniwrt/bin/rollback/uniwrt.db' | keep_verdict /opt/uniwrt)" ''
 
 # Room and backup measurements.
 eq 'room ubifs' "$(room_verdict $((40 << 20)) 60000 40000 ubifs)" \

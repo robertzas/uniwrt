@@ -1223,8 +1223,9 @@ UCI, OpenWrt's configuration format (docs/openwrt/REFERENCE.md, UCI syntax): the
 
 ## Node agent (`node-agent`)
 
-ucode modules, embedded in the binary and installed on nodes by hash (`crates/node/src/bundle.rs`). The entry point is `main.uc`.
+ucode modules, embedded in the binary and installed on nodes by hash (`crates/node/src/bundle.rs`), and shell scripts run over SSH or by uci-defaults. The entry point is `main.uc`.
 
+- `adoption/lend.sh`: Lends the gateway's adoption port to a network for a moment (features/adoption.md, Path C; D-107): a device adopted on the port takes its lease on the site's LAN, the controller reaches it there, and the port goes back to the segment by itself.
 - `ban.uc`: The `ban` op (features/wifi.md, Client actions; D-084): keeps clients off every access point of the node, or lets them back, through hostapd's `del_client` on each BSS (`hostapd.<ifname>`).
 - `bss.uc`: The `bss` op (features/wifi.md, WLANs; D-083): turns a phy's BSSes off and on again without touching UCI, through hostapd's own `config_set`. hostapd takes the phy's config as netifd wrote it (/var/run/hostapd-<phy>[.<radio>].conf), less the BSSes named off, and adds and removes BSSes to match: the others keep running, the first BSS included (the next one takes its place), and a config without BSSes removes hostapd's interface on the phy (a mesh point there stays).
 - `btm.uc`: The `btm` op (features/wifi.md, Steering & balancing: controller-sent transition requests; D-091, D-093): asks one client to move, with an 802.11v BSS transition request from the access point it is connected to (hostapd's `bss_transition_request` on `hostapd.<ifname>`).
@@ -1253,11 +1254,17 @@ ucode modules, embedded in the binary and installed on nodes by hash (`crates/no
 - `proto.uc`: The agent protocol, mirrored from crates/node/src/proto.rs and proto/ops.rs: one JSON object per line in each direction.
 - `rrm.uc`: The `rrm` op (features/wifi.md, Roaming): 802.11k neighbor reports.
 - `scan.uc`: The `scan` op's worker, run by ops.uc as a process of its own (`ucode scan.uc '<args>'`) so that its nl80211 socket is its own: a forked task would share the agent's, and the agent's ticks could read the scan's replies.
+- `speedtest.sh`: uniwrt's speed test (docs/features/wan.md, SQM; D-076), sent over SSH and run on the gateway as `sh -s -- <phase> <device> <count> <streams> <bypass> <url> <target>`, one phase a run so the controller reports each live.
 - `streams.uc`: Push events from ubus (`subscribe`, `unsubscribe`; event loop only): the notifications of daemons' objects, forwarded as `{"ev":"<source>.<type>","ts":…,"data":{…}}` with the data as the daemon sent it.
 - `tailscale.uc`: The `tailscale` op (features/network.md, VPN; D-140): the gateway's Tailscale daemon as the controller wants it, through the `tailscale` CLI (its prefs live in tailscaled's state file, not UCI).
 - `ticks.uc`: Periodic collection (`set_interval`; event loop only): sets collected on a schedule and pushed as `{"tick":{"sets":{…},"errors":{…}}}`, the shape of a `collect` answer.
+- `txn/txn`: uniwrt's transaction tool (docs/features/lifecycle.md, Render → diff → apply; D-012, D-069), installed as /etc/uniwrt/txn when management is enabled.
+- `txn/uniwrt-guard`: uniwrt's transaction guard (D-012, D-069), installed with /etc/uniwrt/txn when management is enabled: at boot it rolls back a transaction that was never confirmed, before the network starts; while one is open, procd runs its dead-man timer and its reload.
+- `txn/uniwrt-hotplug`: uniwrt's interface hook (D-136), installed with the transaction tool as /etc/hotplug.d/iface/90-uniwrt; hotplug-call sources it in a subshell on every interface event.
 - `util.uc`: Small helpers shared by the agent's modules: readers of files, sysfs attributes and shell-variable files, `pick`, and clocks.
 - `wifi.uc`: Shared by the Wi-Fi sets: the kernel phys from sysfs, and nl80211 (ucode-mod-nl80211, which hostapd depends on), loaded on first use because images without Wi-Fi lack it.
+- `ztp/first-boot.sh`: uniwrt's first-boot script for zero-touch provisioning (features/adoption.md, Path B): runs once from /etc/uci-defaults on the first boot of an image.
+- `ztp/uniwrt-hello`: Calls the uniwrt controller home until it adopts this device (features/adoption.md, Path B): a hello every minute, backing off to 5 minutes while no controller answers. shellcheck source=/dev/null # written by the first-boot script
 
 ## Web UI (`web/src`)
 
@@ -1327,6 +1334,19 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `viz/topology/layout/`: client.ts, force.ts, tree.ts, worker.ts
 - `viz/topology/render/`: draw.ts, geometry.ts, icons.ts, palette.ts, renderer.ts
 
+## OpenWrt packages (`packaging/openwrt`)
+
+Shell scripts, init script, configuration and keep list of the gateway package, built by `scripts/package.sh` (BUILD.md, OpenWrt packages).
+
+- `packaging/openwrt/files/etc/config/uniwrt`: uniwrt, the controller (the guide's chapter on installing it on the gateway).
+- `packaging/openwrt/files/etc/init.d/uniwrt`: uniwrt, the controller, on its gateway (D-164): procd runs `uniwrt serve` with the settings in /etc/config/uniwrt, restarts it when it exits, and again when the settings or the binary change.
+- `packaging/openwrt/files/lib/upgrade/keep.d/uniwrt`: What sysupgrade keeps of uniwrt (D-164, D-166): the package's files, this list and the settings (sysupgrade keeps only changed conffiles), the feed's key and line, and the controller's data in the default data directory: its database, master key, the launcher's state, the releases it staged and its rollback snapshot while a trial is pending (the directory line keeps its files recursively), not its caches or backups.
+- `packaging/openwrt/keys/uniwrt.pem`: (no header comment)
+- `packaging/openwrt/keys/uniwrt.usign.pub`: (no header comment)
+- `packaging/openwrt/scripts/postinst`: OpenWrt's default: enables and starts the service. opkg runs it as postinst; apk as post-install, and as post-upgrade with PKG_UPGRADE=1 (scripts/package.sh).
+- `packaging/openwrt/scripts/preinst`: Refuses a router the controller can't run on (D-164): another CPU, under 256 MB of RAM, or, on a first install, under about 100 MB free. opkg runs it as preinst, apk as pre-install and pre-upgrade (scripts/package.sh), so upgrades check too. opkg stops at a refusal; apk-tools 3 reports it and installs the files anyway, so a refusal also leaves /var/run/uniwrt/refused, which tells postinst not to enable or start the service.
+- `packaging/openwrt/scripts/prerm`: OpenWrt's default: stops the service and disables it (an upgrade only stops it).
+
 ## Scripts
 
 - `scripts/arch-check.sh`: Enforces the layering rules (`just arch-check`; `just check` and CI run it):   - each crate depends only on the crates that docs/ARCHITECTURE.md's table ("Crates and     layering") allows, read from the doc itself so the two cannot drift; dev-dependencies may     also use the test crates, whose own dev-dependencies are free;   - L0 crates have no async runtime, socket, database or SSH crate in their dependency tree,     and their source does no IO and reads no clock (CONVENTIONS.md, Architecture rules); a     line marked `arch-check: allow` is exempt, with the reason beside the marker;   - in web/src, features never import other features, ui/ imports only lib/strings from     outside itself, lib/ imports only api/, viz/ only ui/, lib/ and api/, and only a     feature's tests import app/;   - no two Rust types export one TypeScript name (ts-rs would write both to one file).
@@ -1342,7 +1362,8 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `scripts/feed.sh`: The controller's signed OpenWrt feed (D-164, D-165; BUILD.md, OpenWrt packages).
 - `scripts/feed.test.sh`: Tests scripts/feed.sh without Docker: the release assets' names and their way back into a feed's input, opkg's index stanza, a usign key's fingerprint, and the build's refusals before it signs anything. scripts/test-package.sh installs from a signed feed on OpenWrt.
 - `scripts/fuzz.sh`: The fuzz targets (fuzz/; M9.3b, D-150): cargo-fuzz (libFuzzer, AddressSanitizer, debug assertions and overflow checks) on a pinned nightly, which only this script uses.
-- `scripts/gen-map.sh`: Regenerates docs/MAP.md, the code map: each Rust file with the first sentence of its `//!` header, the web UI's directories and the scripts.
+- `scripts/gen-map.sh`: Regenerates docs/MAP.md, the code map: each Rust file with the first sentence of its `//!` header, the node agent's modules and shell scripts, the web UI's directories, the OpenWrt package's files and the scripts.
+- `scripts/gen-map.test.sh`: Tests scripts/gen-map.sh: docs/MAP.md is fresh and maps the node agent's shell scripts (not only its ucode) and the OpenWrt package's scripts, init script, configuration and keep list.
 - `scripts/hw-acceptance.sh`: The hardware acceptance run (`just hw-acceptance`; TESTING.md, Hardware acceptance; D-161): the checks that REFERENCE.md and FOLLOWUPS.md mark unverified on hardware, run against the owner's real nodes.
 - `scripts/hw-acceptance.test.sh`: Tests of scripts/hw-acceptance.sh (TESTING.md, Hardware acceptance): its parsers and verdicts on captured text, and the run's gating, without nodes.
 - `scripts/hw-acceptance/change.sh`: shellcheck shell=bash shellcheck disable=SC2016 # the single-quoted scripts run on the nodes, whose shell expands them The changing checks of the hardware acceptance run (TESTING.md, Hardware acceptance; D-161).
@@ -1352,7 +1373,7 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `scripts/hw-acceptance/lib.sh`: shellcheck shell=bash shellcheck disable=SC2016,SC2034 # node scripts are single-quoted; the globals serve the other parts Helpers of the hardware acceptance run (TESTING.md, Hardware acceptance; D-161), sourced by scripts/hw-acceptance.sh: commands on the nodes, the controller's API, questions for the owner, and the results.
 - `scripts/hw-acceptance/read.sh`: shellcheck shell=bash shellcheck disable=SC2016 # the single-quoted scripts run on the nodes, whose shell expands them The read-only checks of the hardware acceptance run (TESTING.md, Hardware acceptance; D-161): what OpenWrt does on the owner's hardware, read without changing anything.
 - `scripts/hw-acceptance/wifi.sh`: shellcheck shell=bash shellcheck disable=SC2016 # the single-quoted scripts run on the nodes, whose shell expands them The Wi-Fi checks of the hardware acceptance run (TESTING.md, Hardware acceptance; D-161): what the radios and hostapd do on the owner's hardware.
-- `scripts/image-attestations.sh`: Verifies the buildx provenance and SBOM attestation manifests attached to a multi-arch image index in the registry (Docker's `--provenance=mode=max --sbom=true`).
+- `scripts/image-attestations.sh`: Verifies the buildx provenance and SBOM attestation manifests attached to a multi-arch image index in the registry (buildx's provenance attestation and the pinned SBOM generator).
 - `scripts/image-attestations.test.sh`: Tests scripts/image-attestations.sh against a stubbed registry: valid provenance/SBOM attestations for all four platforms pass; missing attestations, empty predicates, empty SBOM packages and subject digests that differ from the platform manifest are refused.
 - `scripts/init-script.test.sh`: Tests the OpenWrt init script's environment forwarding without a router: every documented UNIWRT_* runtime variable that is set in /etc/default/uniwrt reaches procd, unset variables are omitted so the binary's defaults apply, unknown names aren't forwarded, and UCI options win.
 - `scripts/mold.sh`: Installs the pinned mold linker (D-134), its release build checked against its SHA-256, into <dir>/mold with <dir>/ld.mold beside it (what `cc -fuse-ld=mold` runs), unless it is there already.

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Verifies the buildx provenance and SBOM attestation manifests attached to a multi-arch image
-# index in the registry (Docker's `--provenance=mode=max --sbom=true`). Every release platform
-# must have both an in-toto provenance statement and a non-empty SPDX/CycloneDX SBOM statement
-# whose subject digest is that platform's manifest digest.
+# index in the registry (buildx's provenance attestation and the pinned SBOM generator). Every
+# release platform must have both an in-toto provenance statement and a non-empty SPDX/CycloneDX
+# SBOM statement whose subject digest is that platform's manifest digest.
 # Usage: scripts/image-attestations.sh IMAGE DIGEST   (GH_TOKEN with packages:read)
 set -euo pipefail
 

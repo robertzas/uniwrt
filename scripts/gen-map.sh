@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Regenerates docs/MAP.md, the code map: each Rust file with the first sentence of its `//!`
-# header, the web UI's directories and the scripts. With --check it only reports staleness.
+# header, the node agent's modules and shell scripts, the web UI's directories, the OpenWrt
+# package's files and the scripts. With --check it only reports staleness.
 # Markdown backticks inside single quotes are literal on purpose.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -71,9 +72,23 @@ web() {
 }
 
 agent() {
-  printf '\n## Node agent (`node-agent`)\n\nucode modules, embedded in the binary and installed on nodes by hash (`crates/node/src/bundle.rs`). The entry point is `main.uc`.\n\n'
-  files ':(glob)node-agent/**/*.uc' | while IFS= read -r f; do
-    printf -- '- `%s`: %s\n' "${f#node-agent/}" "$(summary "$f" '//')"
+  printf '\n## Node agent (`node-agent`)\n\nucode modules, embedded in the binary and installed on nodes by hash (`crates/node/src/bundle.rs`), and shell scripts run over SSH or by uci-defaults. The entry point is `main.uc`.\n\n'
+  files ':(glob)node-agent/**' | while IFS= read -r f; do
+    case $f in
+    *.uc) printf -- '- `%s`: %s\n' "${f#node-agent/}" "$(summary "$f" '//')" ;;
+    *.sh) printf -- '- `%s`: %s\n' "${f#node-agent/}" "$(summary "$f" '#')" ;;
+    *)
+      if [[ $(head -n 1 -- "$f") == '#!'* ]]; then
+        printf -- '- `%s`: %s\n' "${f#node-agent/}" "$(summary "$f" '#')"
+      fi
+      ;;
+    esac
+  done
+}
+packaging() {
+  printf '\n## OpenWrt packages (`packaging/openwrt`)\n\nShell scripts, init script, configuration and keep list of the gateway package, built by `scripts/package.sh` (BUILD.md, OpenWrt packages).\n\n'
+  files ':(glob)packaging/openwrt/**' | while IFS= read -r f; do
+    printf -- '- `%s`: %s\n' "$f" "$(summary "$f" '#')"
   done
 }
 scripts() {
@@ -89,6 +104,7 @@ generate() {
   rust
   agent
   web
+  packaging
   scripts
 }
 

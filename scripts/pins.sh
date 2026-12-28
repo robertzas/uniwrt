@@ -65,3 +65,41 @@ openwrt_usign_image() {
 }
 # shellcheck disable=SC2034 # used by the scripts that source this manifest
 OPENWRT_USIGN_IMAGE=$(openwrt_usign_image)
+
+# The pinned version of a tool installed locally (BUILD.md, Hygiene): zizmor from `just setup`'s
+# cargo install, the others from their installer scripts. Empty with an error for another tool.
+_pins_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+# pinned_tool_version TOOL: the pinned version of zizmor, osv-scanner, shellcheck or syft.
+pinned_tool_version() {
+  case $1 in
+  zizmor)
+    sed -n 's/.*zizmor@\([0-9][0-9A-Za-z._-]*\).*/\1/p' "$_pins_root/justfile" | head -n 1
+    ;;
+  osv-scanner | shellcheck | syft)
+    sed -n 's/^version=\([0-9][0-9A-Za-z._-]*\)$/\1/p' "$_pins_root/scripts/$1.sh" | head -n 1
+    ;;
+  *)
+    echo "pins.sh: no pinned version for $1" >&2
+    return 1
+    ;;
+  esac
+}
+
+# tool_version_matches TOOL OUTPUT: whether a tool's --version/version text names the pinned
+# version (shellcheck's `version:`, osv-scanner's `osv-scanner version:`, syft's padded
+# `Version:`, and zizmor's `zizmor`).
+tool_version_matches() {
+  local tool=$1 out=$2 want re
+  want=$(pinned_tool_version "$tool") || return 1
+  [[ -n $want ]] || return 1
+  want=${want//./[.]}
+  case $tool in
+  zizmor) re="^zizmor v?$want\$" ;;
+  osv-scanner) re="^osv-scanner version: v?$want\$" ;;
+  syft) re="^Version:[[:space:]]+$want\$" ;;
+  shellcheck) re="^version: $want\$" ;;
+  *) return 1 ;;
+  esac
+  grep -qE "$re" <<<"$out"
+}

@@ -196,6 +196,21 @@ for tool in cargo-nextest cargo-deny cargo-insta zizmor cargo-fuzz; do
 done
 script_osv=$(sed -n 's/^version=\([0-9.]*\)$/\1/p' scripts/osv-scanner.sh | head -n 1)
 [[ -n $script_osv ]] || fail "scripts/osv-scanner.sh doesn't pin a version"
+for tool in zizmor osv-scanner shellcheck syft; do
+  pin=$(pinned_tool_version "$tool") || fail "scripts/pins.sh has no version for $tool"
+  [[ -n $pin ]] || fail "scripts/pins.sh has an empty version for $tool"
+  case $tool in
+  zizmor) good="zizmor $pin"; bad="zizmor 0.0.0" ;;
+  osv-scanner) good="osv-scanner version: $pin"; bad="osv-scanner version: 0.0.0" ;;
+  shellcheck) good="version: $pin"; bad="version: 0.0.0" ;;
+  syft) good=$'Application:   syft\nVersion:       '"$pin"; bad="Version: 0.0.0" ;;
+  esac
+  tool_version_matches "$tool" "$good" || fail "tool_version_matches $tool rejects its pinned output: $good"
+  if tool_version_matches "$tool" "$bad"; then fail "tool_version_matches $tool accepts a stale version: $bad"; fi
+  if tool_version_matches "$tool" "$good 0"; then fail "tool_version_matches $tool accepts a version suffix: $good 0"; fi
+  grep -q "need_version .* $tool " scripts/check.sh ||
+    fail "scripts/check.sh doesn't verify $tool's pinned version"
+done
 found=0
 for wf in "${workflows[@]}"; do
   while read -r ver; do
@@ -205,6 +220,42 @@ for wf in "${workflows[@]}"; do
   done < <(grep -oE 'osv-scanner@[0-9][0-9A-Za-z._-]*' "$wf" | cut -d@ -f2- || true)
 done
 ((found)) || fail "no osv-scanner pin in the workflows"
+
+# The release image build pins buildx, BuildKit and the SBOM scanner: every setup-buildx step
+# passes the pinned buildx and digest-pinned BuildKit image, and the build-push SBOM attestation
+# names the digest-pinned scanner instead of buildx's mutable defaults.
+buildx_ver=$(sed -n 's/^  BUILDX_VERSION: "\([^"]*\)"/\1/p' .github/workflows/ci.yml)
+[[ $buildx_ver =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "ci.yml doesn't pin BUILDX_VERSION: $buildx_ver"
+[[ $(grep -c '^  BUILDX_VERSION:' .github/workflows/ci.yml) == 1 ]] ||
+  fail "ci.yml defines BUILDX_VERSION more than once"
+buildkit_image=$(sed -n 's/^  BUILDKIT_IMAGE: "\([^"]*\)"/\1/p' .github/workflows/ci.yml)
+[[ $buildkit_image =~ ^moby/buildkit:v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$ ]] ||
+  fail "ci.yml doesn't digest-pin BUILDKIT_IMAGE: $buildkit_image"
+sbom_generator=$(sed -n 's/^  SBOM_GENERATOR: "\([^"]*\)"/\1/p' .github/workflows/ci.yml)
+[[ $sbom_generator =~ ^docker/buildkit-syft-scanner:[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$ ]] ||
+  fail "ci.yml doesn't digest-pin SBOM_GENERATOR: $sbom_generator"
+setup_count=$(grep -c 'uses: docker/setup-buildx-action@' .github/workflows/ci.yml)
+expect "setup-buildx steps" "$setup_count" \
+  "$(grep -cF "version: \${{ env.BUILDX_VERSION }}" .github/workflows/ci.yml)"
+expect "setup-buildx steps" "$setup_count" \
+  "$(grep -cF "driver-opts: image=\${{ env.BUILDKIT_IMAGE }}" .github/workflows/ci.yml)"
+expect "setup-buildx cache disabled" "$setup_count" \
+  "$(grep -cF 'cache-binary: false' .github/workflows/ci.yml)"
+((setup_count > 0)) || fail "ci.yml has no setup-buildx step"
+push_count=$(grep -c 'uses: docker/build-push-action@' .github/workflows/ci.yml)
+expect "build-push steps" "$push_count" \
+  "$(grep -cF "attests: type=sbom,generator=\${{ env.SBOM_GENERATOR }}" .github/workflows/ci.yml)"
+if grep -qE '^[[:space:]]+sbom:[[:space:]]*true' .github/workflows/ci.yml; then
+  fail "ci.yml uses sbom: true, which pulls the mutable buildkit-syft-scanner:stable-1"
+fi
+mutable=$(grep -rnE 'moby/buildkit|buildkit-syft-scanner' .github/workflows \
+  --exclude=ci.yml --exclude=pins.test.sh | grep -v '@sha256:' || true)
+[[ -z $mutable ]] || fail "mutable buildx/BuildKit image references:
+$mutable"
+literal_buildkit=$(grep -nE 'moby/buildkit|buildkit-syft-scanner' .github/workflows/ci.yml |
+  grep -v '@sha256:' || true)
+[[ -z $literal_buildkit ]] || fail "ci.yml names a mutable buildx/BuildKit image:
+$literal_buildkit"
 
 # cross.sh's container pins match CI too: cargo-zigbuild by the image tag, cargo-auditable by the
 # version it installs in the container.

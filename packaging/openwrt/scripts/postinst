@@ -1,8 +1,9 @@
 #!/bin/sh
-# OpenWrt's default: enables and starts the service (an upgrade only starts it, which restarts it
-# when the binary changed). opkg runs it as postinst; apk as post-install, and as post-upgrade
-# with PKG_UPGRADE=1 (scripts/package.sh). After a refused install check (preinst), which apk
-# doesn't stop at, it leaves the service off.
+# OpenWrt's default: enables and starts the service. opkg runs it as postinst; apk as
+# post-install, and as post-upgrade with PKG_UPGRADE=1 (scripts/package.sh). OpenWrt's start
+# does not replace an already-running instance, and opkg doesn't set PKG_UPGRADE=1, so a
+# running service is restarted here to run the new binary now. After a refused install check
+# (preinst), which apk doesn't stop at, it leaves the service off.
 [ "${IPKG_NO_SCRIPT}" = 1 ] && exit 0
 if [ -e "${IPKG_INSTROOT}/var/run/uniwrt/refused" ]; then
 	rm -f "${IPKG_INSTROOT}/var/run/uniwrt/refused"
@@ -14,3 +15,8 @@ fi
 . "${IPKG_INSTROOT}/lib/functions.sh"
 export root="${IPKG_INSTROOT}" pkgname=uniwrt
 default_postinst
+status=$?
+if [ -z "${IPKG_INSTROOT}" ] && [ -x /etc/init.d/uniwrt ] && /etc/init.d/uniwrt running; then
+	/etc/init.d/uniwrt restart || status=$?
+fi
+exit $status
