@@ -106,7 +106,10 @@ impl<L: NodeLink> NodeActor<L> {
         let mut same = 0u32;
         for (&set, raw) in &collected.sets {
             match SetFacts::parse(set, raw) {
-                Ok(parsed_set) => {
+                Ok(mut parsed_set) => {
+                    if let SetFacts::System(system) = &mut parsed_set {
+                        system.collected_at = Some(now);
+                    }
                     batman |= matches!(parsed_set, SetFacts::Batman(_));
                     if before
                         .as_deref()
@@ -128,13 +131,16 @@ impl<L: NodeLink> NodeActor<L> {
         self.health.stale = false;
         self.health.last_update = Some(now);
         self.stale_from = Instant::now();
+        // A system collect refreshes the system set's own timestamp even when its values did
+        // not change, so a partial collect of another set cannot make stale uptime look fresh.
+        let system_collected = parsed.iter().any(|(set, _)| *set == Set::System);
         let (next, changed) = if let Some(before) = &before {
-            if parsed.iter().all(|(set, _)| same & set_bit(*set) != 0) {
+            if !system_collected && parsed.iter().all(|(set, _)| same & set_bit(*set) != 0) {
                 (None, Vec::new())
             } else {
                 let mut next = (**before).clone();
                 for (set, parsed_set) in parsed {
-                    if same & set_bit(set) == 0 {
+                    if same & set_bit(set) == 0 || set == Set::System {
                         parsed_set.apply(&mut next);
                     }
                 }
@@ -172,14 +178,16 @@ impl<L: NodeLink> NodeActor<L> {
         {
             self.ctx.roams().seed(self.node, now, &next.stations);
         }
-        if before.is_some() && changed.is_empty() {
-            return;
-        }
         let facts = Arc::new(next);
         self.facts = Some(Arc::clone(&facts));
         self.ctx
             .live
             .update(self.node, |view| view.facts = Some(Arc::clone(&facts)));
+        if before.is_some() && changed.is_empty() {
+            // Only a set's freshness metadata moved (for example a system collect with the same
+            // values); the live facts are updated silently.
+            return;
+        }
         self.ctx.publish(Event::Facts {
             node: self.node,
             facts,

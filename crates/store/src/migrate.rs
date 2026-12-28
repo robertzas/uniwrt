@@ -75,7 +75,8 @@ pub(crate) fn sources() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 /// How many pre-migration snapshots are kept per database. One is enough to recover the schema
-/// before an opening migration; keeping three copies of a full database wastes small flash.
+/// before an opening migration; keeping one copy is enough to recover the previous schema, and
+/// more copies of a full database waste small flash.
 const SNAPSHOTS_KEPT: usize = 1;
 /// The schema that sealed configuration files: snapshots taken before it (or at it, before
 /// the vault opened) may still hold legacy plaintext.

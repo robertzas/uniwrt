@@ -94,25 +94,61 @@ fn parse_meminfo(text: &str) -> Option<u64> {
     })
 }
 
-/// Available bytes from a cgroup's memory limit and current usage (`max` means unlimited).
-fn parse_cgroup_available(limit: &str, usage: &str) -> Option<u64> {
+/// Reclaimable inactive file pages from a cgroup's `memory.stat`: `total_inactive_file` on
+/// cgroup v1 (which matches the hierarchical usage), else `inactive_file` (cgroup v2).
+fn parse_inactive_file(text: &str) -> Option<u64> {
+    let mut inactive = None;
+    let mut total = None;
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(key), Some(value)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        let Ok(value) = value.parse::<u64>() else {
+            continue;
+        };
+        match key {
+            "total_inactive_file" => total = Some(value),
+            "inactive_file" => inactive = Some(value),
+            _ => {}
+        }
+    }
+    total.or(inactive)
+}
+
+/// Available bytes from a cgroup's memory limit, current usage and `memory.stat` (`max` means
+/// unlimited). `memory.current`/`memory.usage_in_bytes` include reclaimable page cache, so the
+/// inactive file pages are subtracted before comparing with the limit.
+fn parse_cgroup_available(limit: &str, usage: &str, memory_stat: &str) -> Option<u64> {
     let limit = limit.trim();
     if limit == "max" {
         return None;
     }
     let limit: u64 = limit.parse().ok()?;
     let usage: u64 = usage.trim().parse().ok()?;
-    Some(limit.saturating_sub(usage))
+    let reclaimable = parse_inactive_file(memory_stat).unwrap_or(0);
+    Some(limit.saturating_sub(usage.saturating_sub(reclaimable)))
 }
 
 fn cgroup_available_in(dir: &Path) -> Option<u64> {
-    let limit = std::fs::read_to_string(dir.join("memory.max"))
-        .or_else(|_| std::fs::read_to_string(dir.join("memory.limit_in_bytes")))
-        .ok()?;
-    let usage = std::fs::read_to_string(dir.join("memory.current"))
-        .or_else(|_| std::fs::read_to_string(dir.join("memory.usage_in_bytes")))
-        .ok()?;
-    parse_cgroup_available(&limit, &usage)
+    let (limit, usage) = match (
+        std::fs::read_to_string(dir.join("memory.max")),
+        std::fs::read_to_string(dir.join("memory.current")),
+    ) {
+        (Ok(limit), Ok(usage)) => (limit, usage),
+        _ => (
+            std::fs::read_to_string(dir.join("memory.limit_in_bytes")).ok()?,
+            std::fs::read_to_string(dir.join("memory.usage_in_bytes")).ok()?,
+        ),
+    };
+    let stat = std::fs::read_to_string(dir.join("memory.stat")).unwrap_or_default();
+    parse_cgroup_available(&limit, &usage, &stat)
+}
+
+/// The available bytes under the cgroup at `dir`, taking the smallest headroom across the
+/// nested cgroup hierarchy: a parent limit applies even when a child is unlimited (`max`).
+fn cgroup_available_walking(dir: &Path) -> Option<u64> {
+    dir.ancestors().filter_map(cgroup_available_in).min()
 }
 
 fn cgroup_dirs() -> Vec<PathBuf> {
@@ -133,19 +169,22 @@ fn cgroup_dirs() -> Vec<PathBuf> {
             }
         }
     }
+    // In case `/proc/self/cgroup` is unavailable or the hierarchy is mounted at the default
+    // roots; the ancestor walk covers nested limits from here.
     dirs.push(PathBuf::from("/sys/fs/cgroup"));
+    dirs.push(PathBuf::from("/sys/fs/cgroup/memory"));
     dirs
 }
 
-/// The host's available memory in bytes: `/proc/meminfo` and any cgroup limit, whichever is
-/// smaller. `None` when neither can be read.
+/// The host's available memory in bytes: `/proc/meminfo` and any cgroup limit (including
+/// ancestor limits), whichever is smaller. `None` when neither can be read.
 fn available_memory() -> Option<u64> {
     let meminfo = std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|text| parse_meminfo(&text));
     let cgroup = cgroup_dirs()
         .iter()
-        .filter_map(|dir| cgroup_available_in(dir))
+        .filter_map(|dir| cgroup_available_walking(dir))
         .min();
     match (meminfo, cgroup) {
         (Some(a), Some(b)) => Some(a.min(b)),

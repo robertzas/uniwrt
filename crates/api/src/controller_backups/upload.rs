@@ -2,6 +2,11 @@
 //! exceed the cap (which `DefaultBodyLimit` does not enforce), check it against a declared
 //! `Content-Length`, and clean up on error.
 
+use std::{
+    os::unix::fs::OpenOptionsExt as _,
+    path::{Path, PathBuf},
+};
+
 use axum::body::Body;
 use http_body_util::BodyExt as _;
 use tokio::io::AsyncWriteExt as _;
@@ -14,18 +19,52 @@ pub(super) enum UploadError {
     Incomplete(String),
 }
 
+/// Removes the partial upload unless disarmed: on an error, or when the handler is cancelled
+/// (the future dropped while the body is still streaming).
+pub(super) struct PartGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl PartGuard {
+    pub(super) fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            armed: true,
+        }
+    }
+
+    pub(super) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PartGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Streams `body` into `part`, counting bytes so the cap holds even though a raw body ignores
-/// `DefaultBodyLimit`, and checking it against a declared `Content-Length`. The caller removes
-/// `part` on error.
+/// `DefaultBodyLimit`, and checking it against a declared `Content-Length`. The part is created
+/// exclusively with mode 0600 (so a symlink or stale file is not followed or truncated), and is
+/// removed on error or if the handler is cancelled.
 pub(super) async fn receive_upload(
     mut body: Body,
-    part: &std::path::Path,
+    part: &Path,
     max: u64,
     declared: Option<u64>,
 ) -> Result<u64, UploadError> {
-    let mut file = tokio::fs::File::create(part)
-        .await
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(part)
         .map_err(UploadError::Io)?;
+    let mut guard = PartGuard::new(part);
+    let mut file = tokio::fs::File::from_std(file);
     let mut written: u64 = 0;
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|err| UploadError::Incomplete(err.to_string()))?;
@@ -47,6 +86,7 @@ pub(super) async fn receive_upload(
             actual: written,
         });
     }
+    guard.disarm();
     Ok(written)
 }
 
@@ -64,15 +104,18 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, UploadError::TooLarge), "{err:?}");
-        // The caller removes the part; here the helper leaves it for the caller as documented.
-        tokio::fs::remove_file(&part).await.unwrap();
+        assert!(!part.exists(), "the failed upload's part is removed");
 
-        // At the cap exactly is accepted.
+        // At the cap exactly is accepted and kept for the caller to rename.
         let written = receive_upload(Body::from(vec![0u8; 10]), &part, 10, Some(10))
             .await
             .unwrap();
         assert_eq!(written, 10);
         assert_eq!(tokio::fs::metadata(&part).await.unwrap().len(), 10);
+        let mode = std::os::unix::fs::PermissionsExt::mode(
+            &tokio::fs::metadata(&part).await.unwrap().permissions(),
+        );
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[tokio::test]
@@ -92,6 +135,7 @@ mod tests {
             ),
             "{err:?}"
         );
+        assert!(!part.exists(), "the mismatched upload's part is removed");
         let err = receive_upload(Body::from(b"123".to_vec()), &part, 100, Some(4))
             .await
             .unwrap_err();
@@ -105,5 +149,41 @@ mod tests {
             ),
             "{err:?}"
         );
+        assert!(!part.exists());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_upload_drops_its_part_file() {
+        use std::{convert::Infallible, time::Duration};
+
+        use axum::body::Bytes;
+        use futures_util::StreamExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("upload.age.part");
+        let stream = futures_util::stream::iter([Ok::<_, Infallible>(Bytes::from_static(b"abc"))])
+            .chain(futures_util::stream::pending());
+        let body = Body::from_stream(stream);
+        let upload = receive_upload(body, &part, 100, None);
+        let result = tokio::time::timeout(Duration::from_millis(50), upload).await;
+        assert!(result.is_err(), "the upload future was still pending");
+        assert!(!part.exists(), "cancellation removed the part");
+    }
+
+    #[tokio::test]
+    async fn an_existing_symlink_at_the_part_path_is_not_followed() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("upload.age.part");
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        symlink(&victim, &part).unwrap();
+        let err = receive_upload(Body::from(b"data".to_vec()), &part, 100, Some(4))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, UploadError::Io(_)), "{err:?}");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert!(std::fs::symlink_metadata(&part).unwrap().is_symlink());
     }
 }

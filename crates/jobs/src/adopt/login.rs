@@ -8,7 +8,7 @@
 
 use uniwrt_core::{MacAddr, NodeId};
 use uniwrt_model::job::JobError;
-use uniwrt_node::{Credential, root_password};
+use uniwrt_node::{Credential, ExitStatus, root_password};
 use uniwrt_store::VaultRepo as _;
 use zeroize::Zeroizing;
 
@@ -89,6 +89,17 @@ pub(crate) async fn first(
     }
 }
 
+/// Whether an error proves `passwd` did not run to success: only a known non-zero exit status.
+fn definite_failure(err: &uniwrt_node::Error) -> bool {
+    matches!(
+        err,
+        uniwrt_node::Error::Failed {
+            status: ExitStatus::Code(code),
+            ..
+        } if *code != 0
+    )
+}
+
 /// Gives root a random password, sealed in the vault first; returns the step's detail.
 pub(crate) async fn set_password(
     shared: &Shared,
@@ -106,17 +117,33 @@ pub(crate) async fn set_password(
         )
         .await
         .map_err(|err| internal("cannot keep the root password", &err))?;
-    if let Err(err) = remote
-        .exec(root_password::set(&password))
-        .await
-        .and_then(|output| output.check("passwd"))
-    {
-        // The password was not set (or its command failed): do not keep a pending secret that
-        // would later be restored as root's password.
-        if let Err(cleanup) = shared.vault.delete_secret(&pending_name(mac)).await {
-            tracing::warn!(%cleanup, "cannot remove the pending root password");
+    match remote.exec(root_password::set(&password)).await {
+        Ok(output) => {
+            if let Err(err) = output.check("passwd") {
+                // Only a definitely failed command (a known non-zero exit) proves the password
+                // was not set. A transport drop, timeout or a command without an exit status is
+                // ambiguous: passwd may have changed root's password, so keep the pending copy.
+                if definite_failure(&err)
+                    && let Err(cleanup) = shared.vault.delete_secret(&pending_name(mac)).await
+                {
+                    tracing::warn!(%cleanup, "cannot remove the pending root password");
+                }
+                return Err(node_error(&err, "Cannot set the root password"));
+            }
         }
-        return Err(node_error(&err, "Cannot set the root password"));
+        Err(err) => {
+            if definite_failure(&err) {
+                if let Err(cleanup) = shared.vault.delete_secret(&pending_name(mac)).await {
+                    tracing::warn!(%cleanup, "cannot remove the pending root password");
+                }
+            } else {
+                tracing::warn!(
+                    %err,
+                    "the passwd command's result is unknown; keeping the pending root password"
+                );
+            }
+            return Err(node_error(&err, "Cannot set the root password"));
+        }
     }
     Ok(if blank {
         "Root had no password: it has a random one now, kept in the vault"

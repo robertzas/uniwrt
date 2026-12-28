@@ -223,6 +223,7 @@ async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
     log_start(&http, &https, state_dir, &controller_key)?;
     info!(names = ?tls.info().names, ca_sha256 = %tls.info().ca_sha256, "HTTPS certificate");
     let mut fleet = start_fleet(args, store, &controller_key, clock, retention).await?;
+    let metrics_health = crate::fleet::watch_metrics(health, fleet.metrics_degraded_probe());
     fleet.fetch_packages_through(args.https_listen.port());
     let asu = asu(&args.asu_url, state_dir)?;
     fleet.keep_upgrades_from(asu.clone());
@@ -280,6 +281,7 @@ async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
     tokio::join!(
         renewal.stop(),
         storage_monitor.stop(),
+        metrics_health.stop(),
         autotune.stop(),
         schedules.stop(),
         port_watch.stop()

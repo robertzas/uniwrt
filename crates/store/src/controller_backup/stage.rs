@@ -10,7 +10,10 @@ use std::{
     os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use flate2::read::GzDecoder;
@@ -290,8 +293,9 @@ impl HostKeySource {
     }
 }
 
-/// `<data dir>/restore`: `upload.age` (a file uploaded, its passphrase still to come) and
-/// `ready/` (the restore the next start applies).
+/// `<data dir>/restore`: `upload.age` (a file uploaded, its passphrase still to come),
+/// `upload.age.part` (an upload streaming in, swept when or after it stops), and `ready/` (the
+/// restore the next start applies).
 #[derive(Debug, Clone)]
 pub struct Staging {
     root: PathBuf,
@@ -299,6 +303,21 @@ pub struct Staging {
     /// Serialises staging operations with state/discard so sweeping leftovers cannot touch an
     /// unpack in progress.
     lock: Arc<Mutex<()>>,
+    /// Set while the API streams an upload into `upload.age.part`, so sweeping leftovers in
+    /// `state` does not remove the active upload's part file.
+    uploading: Arc<AtomicBool>,
+}
+
+/// Keeps [`Staging::sweep_leftovers`] from removing the upload part while an upload streams;
+/// dropped on every exit, including cancellation.
+pub struct Uploading {
+    uploading: Arc<AtomicBool>,
+}
+
+impl Drop for Uploading {
+    fn drop(&mut self) {
+        self.uploading.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Staging {
@@ -318,6 +337,7 @@ impl Staging {
             root: data_dir.join("restore"),
             host_key,
             lock: Arc::default(),
+            uploading: Arc::default(),
         }
     }
 
@@ -336,6 +356,19 @@ impl Staging {
         Ok(self.root.join("upload.age"))
     }
 
+    /// Where the in-progress upload is written.
+    pub fn upload_part_path(&self) -> PathBuf {
+        self.root.join("upload.age.part")
+    }
+
+    /// Marks an upload in progress until the returned guard drops.
+    pub fn uploading(&self) -> Uploading {
+        self.uploading.store(true, Ordering::SeqCst);
+        Uploading {
+            uploading: Arc::clone(&self.uploading),
+        }
+    }
+
     /// Where a checked restore waits for the next start.
     pub fn ready_dir(&self) -> PathBuf {
         self.root.join("ready")
@@ -346,9 +379,14 @@ impl Staging {
         read_manifest(&self.ready_dir())
     }
 
-    /// Removes leftovers of interrupted staging or restore migrations: `ready.part` and any
-    /// migration snapshots inside the staged restore (which could hold legacy plaintext).
+    /// Removes leftovers of interrupted uploads, staging or restore migrations: the partial
+    /// upload (unless one is streaming now), `ready.part`, `apply.json.tmp` and any migration
+    /// snapshots inside the staged restore (which could hold legacy plaintext).
     pub fn sweep_leftovers(&self) -> Result<()> {
+        if !self.uploading.load(Ordering::SeqCst) {
+            let part = self.upload_part_path();
+            remove_path(&part).map_err(io_err(&part))?;
+        }
         let part = self.root.join("ready.part");
         remove_path(&part).map_err(io_err(&part))?;
         let snapshots = self.ready_dir().join("migration-snapshots");
@@ -487,6 +525,7 @@ impl Staging {
         let root = self.root.clone();
         let _ = task::spawn_blocking(move || {
             let _ = remove_path(&root.join("upload.age"));
+            let _ = remove_path(&root.join("upload.age.part"));
             let _ = remove_path(&root.join("ready.part"));
             let _ = remove_path(&root.join("ready"));
             let _ = remove_path(&root.join("apply.json"));

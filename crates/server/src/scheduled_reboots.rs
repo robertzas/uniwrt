@@ -176,7 +176,7 @@ impl Ctx {
                         .is_some_and(|v| v.status.state != NodeState::Offline),
                     busy: self.jobs.holds(node.id),
                     uptime_s: facts.map(|f| f.system.uptime_s),
-                    facts_at: facts.map(|f| f.collected_at),
+                    facts_at: system_facts_at(facts.map(|facts| &**facts)),
                 })
             })
             .collect();
@@ -312,6 +312,12 @@ fn decide(nodes: &[Seen], zone: &str, now: Timestamp, memory: &Memory) -> Look {
         }
     }
     look
+}
+
+/// When the `system` facts (the uptime evidence) were collected: a partial refresh of another
+/// set updates `NodeFacts::collected_at` but leaves this timestamp alone.
+fn system_facts_at(facts: Option<&uniwrt_model::facts::NodeFacts>) -> Option<Timestamp> {
+    facts.and_then(|facts| facts.system.collected_at)
 }
 
 /// Seconds since the most recent scheduled occurrence of `time` at or before `now`, in `zone`;
@@ -484,6 +490,35 @@ mod tests {
             ]
         );
         assert!(closed.due.is_empty() && closed.waiting.is_empty());
+    }
+
+    #[test]
+    fn schedule_provenance_uses_the_system_sets_own_collection_time() {
+        let facts = uniwrt_model::facts::NodeFacts {
+            collected_at: sunday_at(4, 5),
+            system: uniwrt_model::facts::SystemFacts {
+                collected_at: Some(sunday_at(3, 59)),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(system_facts_at(Some(&facts)), Some(sunday_at(3, 59)));
+        assert_eq!(system_facts_at(None), None);
+        // A refresh inside the window does not make the pre-window system facts count.
+        let node = Seen {
+            id: NodeId::new(1),
+            time: RebootTime {
+                days: vec![Weekday::Sun],
+                at: SUNDAY_4AM,
+            },
+            online: true,
+            busy: false,
+            uptime_s: Some(60),
+            facts_at: system_facts_at(Some(&facts)),
+        };
+        let look = decide(&[node], UTC, sunday_at(4, 5), &Memory::default());
+        assert_eq!(look.due, [NodeId::new(1)]);
+        assert_eq!(look.done, Vec::<NodeId>::new());
     }
 
     #[test]

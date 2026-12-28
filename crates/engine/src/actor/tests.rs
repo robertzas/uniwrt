@@ -40,14 +40,15 @@ const BASE: [(u64, &[&str]); 4] = [
 struct Fleet {
     engine: Engine<SharedLink>,
     bus: broadcast::Receiver<Event>,
+    clock: Arc<ManualClock>,
 }
 
 impl Fleet {
     fn new() -> Self {
         let clock = Arc::new(ManualClock::new(NOW));
-        let engine = Engine::new(EngineConfig::default(), clock);
+        let engine = Engine::new(EngineConfig::default(), clock.clone());
         let bus = engine.subscribe();
-        Self { engine, bus }
+        Self { engine, bus, clock }
     }
 
     /// Adds a node whose agent runs, with an event loop or without.
@@ -206,6 +207,35 @@ async fn ticks_update_the_facts_and_only_changes_are_announced() {
     *uptime = json!(uptime.as_u64().unwrap() + 15);
     script.push_tick(&tick);
     assert_eq!(fleet.facts(NODE).await, [Set::System]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partial_refresh_does_not_make_the_system_facts_fresher() {
+    let mut fleet = Fleet::new();
+    let mut script = fleet.node(NODE, true).await;
+    set_up(&mut script).await;
+    fleet.facts(NODE).await;
+    let initial = fleet.engine.node(NODE).unwrap().facts.unwrap();
+    assert_eq!(initial.system.collected_at, Some(NOW));
+    fleet.clock.advance(Duration::from_secs(15));
+    let mut tick = collected(&[Set::Leases]);
+    let data = tick["sets"]["leases"]["dnsmasq"][0]["data"]
+        .as_str()
+        .unwrap()
+        .replace("lab-client", "lab-tablet");
+    tick["sets"]["leases"]["dnsmasq"][0]["data"] = json!(data);
+    script.push_tick(&tick);
+    assert_eq!(fleet.facts(NODE).await, [Set::Leases]);
+    let after = fleet.engine.node(NODE).unwrap().facts.unwrap();
+    assert_eq!(
+        after.collected_at,
+        NOW.saturating_add(Duration::from_secs(15))
+    );
+    assert_eq!(
+        after.system.collected_at,
+        Some(NOW),
+        "the system set's provenance stayed at its last collection"
+    );
 }
 
 #[tokio::test(start_paused = true)]

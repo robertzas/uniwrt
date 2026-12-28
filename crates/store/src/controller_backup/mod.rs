@@ -34,7 +34,8 @@ use uniwrt_model::controller_backup::{
 use zeroize::Zeroizing;
 
 pub use stage::{
-    HostKeySource, Staged, Staging, UNPACK_ALLOWANCE, UNPACK_RATIO, unpack, unpacked_bound,
+    HostKeySource, Staged, Staging, UNPACK_ALLOWANCE, UNPACK_RATIO, Uploading, unpack,
+    unpacked_bound,
 };
 
 use crate::{

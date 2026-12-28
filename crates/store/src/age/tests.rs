@@ -138,18 +138,75 @@ fn the_scrypt_memory_budget_leaves_a_safety_margin() {
 
 #[test]
 fn memory_sources_are_parsed_from_meminfo_and_cgroup_files() {
-    use super::{parse_cgroup_available, parse_meminfo};
+    use super::{parse_cgroup_available, parse_inactive_file, parse_meminfo};
     let meminfo = "MemTotal:        1024 kB\nMemFree:          100 kB\nMemAvailable:     512 kB\n";
     assert_eq!(parse_meminfo(meminfo), Some(512 << 10));
     assert_eq!(parse_meminfo("MemTotal: 1 kB\n"), None);
     assert_eq!(parse_meminfo("MemAvailable: not-a-number kB\n"), None);
     assert_eq!(
-        parse_cgroup_available("1048576\n", "262144\n"),
+        parse_cgroup_available("1048576\n", "262144\n", ""),
         Some(786_432)
     );
-    assert_eq!(parse_cgroup_available("max\n", "262144\n"), None);
+    assert_eq!(parse_cgroup_available("max\n", "262144\n", ""), None);
     // A limit under current usage leaves nothing, not a negative number.
-    assert_eq!(parse_cgroup_available("100\n", "200\n"), Some(0));
+    assert_eq!(parse_cgroup_available("100\n", "200\n", ""), Some(0));
+    // Reclaimable inactive file cache counts as available: a 512 MiB container with 460 MiB
+    // current usage of which 200 MiB is inactive file cache still has 252 MiB free.
+    let limit = 512 << 20;
+    let usage = 460 << 20;
+    let stat = format!(
+        "anon 260000000\ninactive_file {}\nfile 200000000\n",
+        200 << 20
+    );
+    assert_eq!(
+        parse_cgroup_available(&limit.to_string(), &usage.to_string(), &stat),
+        Some(252 << 20)
+    );
+    // Cgroup v1 names the hierarchical counter total_inactive_file; prefer it to inactive_file.
+    let v1 = "inactive_file 10\ntotal_inactive_file 300\n";
+    assert_eq!(parse_inactive_file(v1), Some(300));
+    assert_eq!(parse_inactive_file("inactive_file 42\n"), Some(42));
+    assert_eq!(parse_inactive_file("cache 99\n"), None);
+}
+
+#[test]
+fn cgroup_headroom_walks_ancestors_and_subtracts_reclaimable_cache() {
+    use super::{cgroup_available_in, cgroup_available_walking};
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path().join("parent");
+    let leaf = parent.join("leaf");
+    std::fs::create_dir_all(&leaf).unwrap();
+    // The leaf is unlimited; its parent has a 512 MiB limit with 460 MiB usage, 200 MiB of
+    // which is inactive file cache. Only walking ancestors finds the parent's limit.
+    std::fs::write(parent.join("memory.max"), (512u64 << 20).to_string()).unwrap();
+    std::fs::write(parent.join("memory.current"), (460u64 << 20).to_string()).unwrap();
+    std::fs::write(
+        parent.join("memory.stat"),
+        format!("inactive_file {}\n", 200u64 << 20),
+    )
+    .unwrap();
+    std::fs::write(leaf.join("memory.max"), "max\n").unwrap();
+    std::fs::write(leaf.join("memory.current"), (100u64 << 20).to_string()).unwrap();
+    std::fs::write(leaf.join("memory.stat"), "inactive_file 0\n").unwrap();
+    assert_eq!(cgroup_available_in(&leaf), None);
+    assert_eq!(cgroup_available_walking(&leaf), Some(252 << 20));
+
+    // A stricter child limit wins over the parent's.
+    std::fs::write(leaf.join("memory.max"), (200u64 << 20).to_string()).unwrap();
+    std::fs::write(leaf.join("memory.current"), "0\n").unwrap();
+    assert_eq!(cgroup_available_walking(&leaf), Some(200 << 20));
+
+    // Cgroup v1's files and total_inactive_file work too.
+    let v1 = root.path().join("memory-v1/child");
+    std::fs::create_dir_all(&v1).unwrap();
+    std::fs::write(v1.join("memory.limit_in_bytes"), (1u64 << 30).to_string()).unwrap();
+    std::fs::write(v1.join("memory.usage_in_bytes"), (900u64 << 20).to_string()).unwrap();
+    std::fs::write(
+        v1.join("memory.stat"),
+        format!("total_inactive_file {}\n", 600u64 << 20),
+    )
+    .unwrap();
+    assert_eq!(cgroup_available_in(&v1), Some(724 << 20));
 }
 
 #[test]
