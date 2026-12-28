@@ -78,6 +78,10 @@ fn main() -> ExitCode {
     // measurable CPU. Process-wide, from here on, and kept across the launcher's exec; an old
     // kernel without the prctl keeps the system's setting.
     let _ = rustix::thread::disable_transparent_huge_pages(true);
+    // mimalloc 3.7 (D-174) keeps freed arenas longer by default than 0.1.52 did: the idle demo's
+    // heap doubled (~35 → ~75 MB) over the D-149 budget. Purging immediately restores ~22 MB idle
+    // heap / ~56 MB API heap locally, with no measurable CPU cost on this workload.
+    mimalloc::option_set(mimalloc::sys::mi_option_purge_delay, 0);
     private::restrict_new_files();
     logging::install_panic_hook();
     let cli = Cli::parse();
