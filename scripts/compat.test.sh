@@ -8,12 +8,17 @@ trap 'rm -rf "$tmp"' EXIT
 failures=0
 
 # Stub `gh release view` for version selection: a tag listed in GH_UNPUBLISHED has no release;
-# one in GH_DRAFT has only a draft release; everything else has a published release.
+# one in GH_DRAFT has only a draft release; one in GH_ERROR makes GitHub fail with an API error;
+# everything else has a published release.
 mkdir -p "$tmp/ghbin"
 cat >"$tmp/ghbin/gh" <<'EOF'
 #!/usr/bin/env bash
 if [[ ${1-} == release && ${2-} == view ]]; then
   tag=${3-}
+  if [[ -n ${GH_ERROR:-} ]] && grep -qxF "$tag" "$GH_ERROR" 2>/dev/null; then
+    echo "HTTP 403: API rate limit exceeded" >&2
+    exit 1
+  fi
   if [[ -n ${GH_UNPUBLISHED:-} ]] && grep -qxF "$tag" "$GH_UNPUBLISHED" 2>/dev/null; then
     echo "release not found" >&2
     exit 1
@@ -30,6 +35,7 @@ EOF
 chmod +x "$tmp/ghbin/gh"
 : >"$tmp/unpublished"
 : >"$tmp/drafts"
+: >"$tmp/api-errors"
 
 repo() {
   rm -rf "$tmp/repo"
@@ -43,12 +49,26 @@ repo() {
 commit() { git commit -q --allow-empty -m "$1"; }
 expect() {
   local got
-  got=$(GH_UNPUBLISHED="$tmp/unpublished" GH_DRAFT="$tmp/drafts" PATH="$tmp/ghbin:$PATH" \
-    "$script" versions | paste -sd ' ' -)
+  got=$(GH_UNPUBLISHED="$tmp/unpublished" GH_DRAFT="$tmp/drafts" GH_ERROR="$tmp/api-errors" \
+    PATH="$tmp/ghbin:$PATH" "$script" versions | paste -sd ' ' -)
   if [[ $got == "$1" ]]; then
     printf 'ok    %s\n' "$2"
   else
     printf 'FAIL  %s: expected "%s", got "%s"\n' "$2" "$1" "$got"
+    failures=$((failures + 1))
+  fi
+}
+
+# expect_lookup_error MESSAGE: `versions` fails non-zero with MESSAGE rather than silently
+# treating an API failure as an unpublished release (or selecting an older one).
+expect_lookup_error() {
+  local want=$1 out code=0
+  out=$(GH_UNPUBLISHED="$tmp/unpublished" GH_DRAFT="$tmp/drafts" GH_ERROR="$tmp/api-errors" \
+    PATH="$tmp/ghbin:$PATH" "$script" versions 2>&1) || code=$?
+  if ((code != 0)) && [[ $out == *"$want"* ]]; then
+    printf 'ok    %s\n' "$2"
+  else
+    printf 'FAIL  %s: code %d, output "%s"\n' "$2" "$code" "$out"
     failures=$((failures + 1))
   fi
 }
@@ -112,6 +132,51 @@ expect 'v1.1.0' 'a dangling major-first tag is skipped'
   echo v0.1.0
 } >>"$tmp/unpublished"
 expect '' 'no published release means nothing to check'
+
+# API/auth/network errors fail closed: they are not an unpublished release, and `run` fails
+# instead of reporting "no older release to check against".
+: >"$tmp/unpublished"
+: >"$tmp/drafts"
+repo
+commit 'chore: start'
+commit 'feat: one'
+git tag v0.1.0 HEAD~
+git tag v0.2.0 HEAD~
+echo v0.2.0 >"$tmp/api-errors"
+expect_lookup_error 'cannot look up release v0.2.0' 'an API error on the newest tag fails versions'
+{
+  echo v0.2.0
+  echo v0.1.0
+} >"$tmp/api-errors"
+expect_lookup_error 'cannot look up release' 'API errors on every tag fail versions'
+code=0
+out=$(cd "$tmp/repo" && GH_UNPUBLISHED="$tmp/unpublished" GH_DRAFT="$tmp/drafts" \
+  GH_ERROR="$tmp/api-errors" PATH="$tmp/ghbin:$PATH" \
+  "$script" run /bin/true 2>&1) || code=$?
+if ((code != 0)) && [[ $out == *"cannot look up release"* ]] &&
+  [[ $out != *"no older release to check against"* ]]; then
+  printf 'ok    %s\n' 'compat.sh run fails closed on GitHub API errors'
+else
+  printf 'FAIL  compat.sh run passed or looked empty on API errors: code %d, "%s"\n' "$code" "$out"
+  failures=$((failures + 1))
+fi
+: >"$tmp/api-errors"
+# With every release confirmed unpublished, `run` does report no older release and passes.
+{
+  echo v0.2.0
+  echo v0.1.0
+} >"$tmp/unpublished"
+code=0
+out=$(cd "$tmp/repo" && GH_UNPUBLISHED="$tmp/unpublished" GH_DRAFT="$tmp/drafts" \
+  GH_ERROR="$tmp/api-errors" PATH="$tmp/ghbin:$PATH" \
+  "$script" run /bin/true 2>&1) || code=$?
+if ((code == 0)) && [[ $out == *"no older release to check against"* ]]; then
+  printf 'ok    %s\n' 'compat.sh run skips only when no older release is confirmed'
+else
+  printf 'FAIL  compat.sh run failed or hid a confirmed no-release case: code %d, "%s"\n' "$code" "$out"
+  failures=$((failures + 1))
+fi
+: >"$tmp/unpublished"
 
 # compat.sh run checks release attestations before writing: the tarball's attestation is
 # mandatory; an old release's unattested SHA256SUMS falls back to the tarball's attestation,

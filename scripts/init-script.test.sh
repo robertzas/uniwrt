@@ -181,32 +181,121 @@ has_env UNIWRT_ASU_URL=off || fail "an environment-only setting wasn't kept"
 [[ $(grep -c '^UNIWRT_LOG_RETENTION_DAYS=' < <(printf '%s\n' "${env_args[@]}")) == 1 ]] ||
   fail "UNIWRT_LOG_RETENTION_DAYS was passed more than once"
 
-# 3. No file and no UCI overrides: retention variables stay unset (binary defaults apply).
+# 3b. Without UCI options, the env file's CLI-backed settings take effect: they are forwarded,
+# no overriding flag is passed, and the env data directory is prepared.
+cat >"$tmp/env-only" <<EOF
+UNIWRT_HTTP_LISTEN=127.0.0.1:9100
+UNIWRT_HTTPS_LISTEN=127.0.0.1:9443
+UNIWRT_SYSLOG_LISTEN=off
+UNIWRT_LOG=debug
+UNIWRT_DATA_DIR=$tmp/envdata
+UNIWRT_SELF_UPGRADE=off
+EOF
+DEFAULT_ENV_FILE=$tmp/env-only
+uci_opts=()
+start_service
+for name in UNIWRT_HTTP_LISTEN=127.0.0.1:9100 UNIWRT_HTTPS_LISTEN=127.0.0.1:9443 \
+  UNIWRT_SYSLOG_LISTEN=off UNIWRT_LOG=debug "UNIWRT_DATA_DIR=$tmp/envdata" \
+  UNIWRT_SELF_UPGRADE=off; do
+  has_env "$name" || fail "$name wasn't forwarded from /etc/default/uniwrt"
+done
+for opt in --data-dir --http-listen --https-listen --syslog-listen --log; do
+  ! cmd_arg "$opt" || fail "$opt was passed without a UCI option, overriding the env file"
+done
+[[ -d $tmp/envdata ]] || fail "the env file's data directory wasn't prepared"
+
+# 3c. UCI options for the CLI-backed settings are passed as flags, so they still win.
+uci_opts=()
+uci_opts[main.data_dir]=$tmp/data3
+uci_opts[main.http_listen]=127.0.0.1:9200
+uci_opts[main.https_listen]=127.0.0.1:9543
+uci_opts[main.syslog_listen]=0.0.0.0:5515
+uci_opts[main.log]=warn
+uci_opts[main.self_upgrade]=on
+start_service
+for pair in \
+  "--data-dir=$tmp/data3" \
+  "--http-listen=127.0.0.1:9200" \
+  "--https-listen=127.0.0.1:9543" \
+  "--syslog-listen=0.0.0.0:5515" \
+  "--log=warn"; do
+  opt=${pair%%=*}
+  want=${pair#*=}
+  [[ $(cmd_arg "$opt") == "$want" ]] || fail "UCI $opt didn't override the env file"
+done
+has_env UNIWRT_SELF_UPGRADE=on || fail "UCI self_upgrade didn't override the env file"
+
+# 3d. Empty assignments in the env file are ignored, not forwarded as empty clap values.
+cat >"$tmp/empty" <<'EOF'
+UNIWRT_HTTP_LISTEN=
+UNIWRT_HTTPS_LISTEN=
+UNIWRT_SYSLOG_LISTEN=
+UNIWRT_LOG=
+UNIWRT_SELF_UPGRADE=
+UNIWRT_DATA_DIR=
+UNIWRT_LOG_RETENTION_DAYS=
+UNIWRT_LOG_MAX_BYTES=
+UNIWRT_EVENT_RETENTION_DAYS=
+UNIWRT_EVENT_MAX_EVENTS=
+UNIWRT_METRICS_RAW_HOURS=
+UNIWRT_METRICS_MINUTE_DAYS=
+UNIWRT_METRICS_HOUR_DAYS=
+UNIWRT_CLIENT_RETENTION_DAYS=
+UNIWRT_MASTER_KEY_FILE=
+UNIWRT_MASTER_KEY=
+UNIWRT_ASU_URL=
+UNIWRT_BACKUP_DIR=
+UNIWRT_FEEDS_BUDGET_BYTES=
+EOF
+DEFAULT_ENV_FILE=$tmp/empty
+uci_opts=()
+uci_opts[main.data_dir]=$tmp/data4
+start_service
+for name in UNIWRT_HTTP_LISTEN UNIWRT_HTTPS_LISTEN UNIWRT_SYSLOG_LISTEN \
+  UNIWRT_LOG UNIWRT_SELF_UPGRADE UNIWRT_DATA_DIR UNIWRT_LOG_RETENTION_DAYS \
+  UNIWRT_LOG_MAX_BYTES UNIWRT_EVENT_RETENTION_DAYS UNIWRT_EVENT_MAX_EVENTS \
+  UNIWRT_METRICS_RAW_HOURS UNIWRT_METRICS_MINUTE_DAYS UNIWRT_METRICS_HOUR_DAYS \
+  UNIWRT_CLIENT_RETENTION_DAYS UNIWRT_MASTER_KEY_FILE UNIWRT_MASTER_KEY UNIWRT_ASU_URL \
+  UNIWRT_BACKUP_DIR UNIWRT_FEEDS_BUDGET_BYTES; do
+  ! env_name "$name" || fail "empty $name was forwarded to procd"
+done
+for opt in --http-listen --https-listen --syslog-listen --log; do
+  ! cmd_arg "$opt" || fail "empty $opt was passed on the command line"
+done
+for item in "${env_args[@]}"; do
+  [[ $item == *= && -n ${item#*=} ]] || fail "an empty env assignment was forwarded: $item"
+done
+
+# 4. No file and no UCI overrides: CLI-backed options and retention variables stay unset (the
+# binary's defaults apply; the package's /etc/config sets its own defaults).
 DEFAULT_ENV_FILE=$tmp/missing
 uci_opts=()
 run_service
 for name in UNIWRT_LOG_RETENTION_DAYS UNIWRT_LOG_MAX_BYTES UNIWRT_EVENT_RETENTION_DAYS \
   UNIWRT_EVENT_MAX_EVENTS UNIWRT_METRICS_RAW_HOURS UNIWRT_METRICS_MINUTE_DAYS \
   UNIWRT_METRICS_HOUR_DAYS UNIWRT_CLIENT_RETENTION_DAYS UNIWRT_BACKUP_DIR \
-  UNIWRT_FEEDS_BUDGET_BYTES UNIWRT_ASU_URL UNIWRT_MASTER_KEY; do
+  UNIWRT_FEEDS_BUDGET_BYTES UNIWRT_ASU_URL UNIWRT_MASTER_KEY UNIWRT_SELF_UPGRADE \
+  UNIWRT_HTTP_LISTEN UNIWRT_HTTPS_LISTEN UNIWRT_SYSLOG_LISTEN UNIWRT_LOG; do
   ! env_name "$name" || fail "$name was injected without being set"
 done
-has_env UNIWRT_SELF_UPGRADE=on || fail "the UCI self_upgrade default wasn't passed"
+for opt in --http-listen --https-listen --syslog-listen --log; do
+  ! cmd_arg "$opt" || fail "$opt was passed without a UCI option or env value"
+done
 
-# 4. Inheritance from the caller's environment doesn't bypass /etc/default/uniwrt and UCI.
+# 5. Inheritance from the caller's environment doesn't bypass /etc/default/uniwrt and UCI.
 UNIWRT_ASU_URL=off UNIWRT_LOG=debug run_service
 ! env_name UNIWRT_ASU_URL || fail "the caller's UNIWRT_ASU_URL leaked into procd"
 ! env_name UNIWRT_LOG || fail "the caller's UNIWRT_LOG leaked into procd"
-[[ $(cmd_arg --log) == info ]] || fail "the caller's UNIWRT_LOG overrode UCI log"
+! cmd_arg --log || fail "the caller's UNIWRT_LOG overrode the log setting"
 
-# 5. Disabled service: no instance.
+# 6. Disabled service: no instance.
 uci_opts[main.enabled]=0
 cmd=()
 env_args=()
 start_service
 ((${#cmd[@]} == 0 && ${#env_args[@]} == 0)) || fail "a disabled service started an instance"
 
-# 6. Loads UCI list tls_name and passes it as --tls-names.
+# 7. Loads UCI list tls_name and passes it as --tls-names.
 uci_opts=()
 uci_opts[main.tls_name]='gw.home.arpa,192.168.1.10'
 run_service

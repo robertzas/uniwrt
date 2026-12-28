@@ -28,7 +28,7 @@ use uniwrt_model::{
 use uniwrt_node::proto::ops::Set;
 use uniwrt_store::{ApplyRepo as _, NodeRepo as _, RevisionRepo as _, Store};
 
-use super::{BlocklistConfig, BlocklistError, BlocklistSync, task::due};
+use super::{BlocklistConfig, BlocklistError, BlocklistSync, push::RESTART_MARKER, task::due};
 use crate::{
     Engine, EngineConfig, Identity,
     testing::{self, Call, Script, hello, running},
@@ -99,7 +99,7 @@ impl Gateway {
     }
 
     fn services(&self) -> Value {
-        let active = self.confdir == CONF_DIR_OPTION;
+        let active = self.confdir == CONF_DIR_OPTION && !self.files.contains_key(RESTART_MARKER);
         if active {
             let head = self
                 .files
@@ -175,6 +175,7 @@ impl Gateway {
                             })));
                         }
                         self.confdir = CONF_DIR_OPTION.to_owned();
+                        self.files.insert(RESTART_MARKER.to_owned(), String::new());
                         return Some(Ok(json!({"code": 0, "stdout": "migrated\n"})));
                     }
                     self.remove_legacy();
@@ -412,6 +413,7 @@ async fn a_gateway_without_the_list_gets_it_then_a_changed_list_is_signalled() {
     assert_eq!(path, BLOCKLIST_CONF);
     assert_eq!(conf, format!("servers-file={BLOCKLIST_FILE}\n"));
     assert_eq!(argv(&h.next().await), ["/etc/init.d/dnsmasq", "restart"]);
+    assert_eq!(argv(&h.next().await), ["rm", "-f", RESTART_MARKER]);
     assert_cleanup(&h.next().await);
 
     // Until the gateway reports it, it isn't sent again.
@@ -442,6 +444,7 @@ async fn a_gateway_without_the_list_gets_it_then_a_changed_list_is_signalled() {
     let signal = argv(&h.next().await);
     assert_eq!(signal[..4], ["ubus", "call", "service", "signal"]);
     assert_eq!(signal[4], r#"{"name":"dnsmasq","signal":1}"#);
+    assert_eq!(argv(&h.next().await), ["rm", "-f", RESTART_MARKER]);
     assert_cleanup(&h.next().await);
     h.no_push().await;
     h.report();
@@ -461,6 +464,7 @@ async fn a_gateway_without_the_list_gets_it_then_a_changed_list_is_signalled() {
     assert_eq!(uploaded(&h.next().await).0, BLOCKLIST_FILE);
     assert_eq!(argv(&h.next().await)[0], "ubus");
     assert_eq!(argv(&h.next().await), ["/etc/init.d/dnsmasq", "restart"]);
+    assert_eq!(argv(&h.next().await), ["rm", "-f", RESTART_MARKER]);
     assert_cleanup(&h.next().await);
     h.report();
     let state = h.until("synced again", |s| {
@@ -501,6 +505,7 @@ async fn a_failed_push_is_reported_and_tried_again() {
     assert_eq!(uploaded(&h.next().await).0, BLOCKLIST_FILE);
     assert_eq!(uploaded(&h.next().await).0, BLOCKLIST_CONF);
     assert_eq!(argv(&h.next().await), ["/etc/init.d/dnsmasq", "restart"]);
+    assert_eq!(argv(&h.next().await), ["rm", "-f", RESTART_MARKER]);
     assert_cleanup(&h.next().await);
     h.report();
     h.until("synced", |s| s.sync.state == SyncState::Synced)
@@ -564,6 +569,7 @@ async fn a_gateway_on_the_legacy_confdir_is_migrated_before_the_push() {
     assert!(list.contains("server=/ads.example/"), "{list}");
     assert_eq!(uploaded(&h.next().await).0, BLOCKLIST_CONF);
     assert_eq!(argv(&h.next().await), ["/etc/init.d/dnsmasq", "restart"]);
+    assert_eq!(argv(&h.next().await), ["rm", "-f", RESTART_MARKER]);
     assert_cleanup(&h.next().await);
     h.report();
     let state = h
@@ -584,6 +590,78 @@ async fn a_gateway_on_the_legacy_confdir_is_migrated_before_the_push() {
             !gateway.files.contains_key(&legacy),
             "legacy files are removed"
         );
+        assert!(!gateway.files.contains_key(&legacy_conf));
+    }
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_restart_after_migration_stays_unsynced_and_retries_the_restart() {
+    let legacy = format!("{}/blocklist.servers", LEGACY_CONF_DIRS[0]);
+    let legacy_conf = format!("{}/blocklist.conf", LEGACY_CONF_DIRS[0]);
+    let mut files = BTreeMap::new();
+    files.insert(legacy.clone(), format!("# uniwrt {} 1\n", "a".repeat(64)));
+    files.insert(legacy_conf.clone(), String::new());
+    let gateway = Gateway {
+        files,
+        confdir: format!("{},*.conf", LEGACY_CONF_DIRS[0]),
+        fail: Some(("/etc/init.d/dnsmasq".to_owned(), 1)),
+        ..Gateway::default()
+    };
+    let mut h = Harness::start(true, true, gateway).await;
+    h.script.set_state(running(hello(true)));
+    assert_prepare(&h.next().await);
+    assert_eq!(argv(&h.next().await)[0], "mkdir");
+    assert_eq!(argv(&h.next().await)[0], "chmod");
+    assert_eq!(uploaded(&h.next().await).0, BLOCKLIST_FILE);
+    assert_eq!(uploaded(&h.next().await).0, BLOCKLIST_CONF);
+    assert_eq!(argv(&h.next().await), ["/etc/init.d/dnsmasq", "restart"]);
+    h.until("failed", |s| s.sync.state == SyncState::Failed)
+        .await;
+
+    // The migration committed the new confdir, but dnsmasq was not restarted: the marker keeps
+    // the collector from reporting the new files as active, so the task stays Failed and does
+    // not claim Synced.
+    {
+        let gateway = h.gateway.lock().unwrap();
+        assert_eq!(gateway.confdir, CONF_DIR_OPTION);
+        assert!(gateway.files.contains_key(RESTART_MARKER));
+        assert!(gateway.files.contains_key(BLOCKLIST_FILE));
+        assert!(gateway.files.contains_key(BLOCKLIST_CONF));
+    }
+    h.report();
+    let state = h
+        .until("still failed", |s| s.sync.state == SyncState::Failed)
+        .await;
+    assert_eq!(state.sync.sha256, None);
+    assert!(state.sync.pushed_at.is_none());
+    assert!(state.gateway.is_some());
+    let services = h.gateway.lock().unwrap().services();
+    assert!(services["blocklist"].is_null(), "{services}");
+    assert_eq!(services["blocklist_conf"], true);
+    h.no_push().await;
+
+    // After the repush interval, the push retries: the confdir is already current, but the
+    // files are uploaded again and dnsmasq is restarted before the marker is cleared.
+    h.clock.advance(Duration::from_secs(61));
+    assert_prepare(&h.next().await);
+    assert_eq!(argv(&h.next().await)[0], "mkdir");
+    assert_eq!(argv(&h.next().await)[0], "chmod");
+    assert_eq!(uploaded(&h.next().await).0, BLOCKLIST_FILE);
+    assert_eq!(uploaded(&h.next().await).0, BLOCKLIST_CONF);
+    assert_eq!(argv(&h.next().await), ["/etc/init.d/dnsmasq", "restart"]);
+    assert_eq!(argv(&h.next().await), ["rm", "-f", RESTART_MARKER]);
+    assert_cleanup(&h.next().await);
+    h.report();
+    let state = h
+        .until("synced after retry", |s| s.sync.state == SyncState::Synced)
+        .await;
+    assert_eq!(state.sync.error, None);
+    {
+        let gateway = h.gateway.lock().unwrap();
+        assert_eq!(gateway.confdir, CONF_DIR_OPTION);
+        assert!(!gateway.files.contains_key(RESTART_MARKER));
+        assert!(!gateway.files.contains_key(&legacy));
         assert!(!gateway.files.contains_key(&legacy_conf));
     }
     h.stop().await;
@@ -638,7 +716,7 @@ async fn blocking_off_removes_the_files_and_refreshes_nothing() {
     h.script.set_state(running(hello(true)));
     assert_eq!(
         argv(&h.next().await),
-        ["rm", "-f", BLOCKLIST_CONF, BLOCKLIST_FILE]
+        ["rm", "-f", BLOCKLIST_CONF, BLOCKLIST_FILE, RESTART_MARKER]
     );
     let cleanup = assert_cleanup(&h.next().await);
     assert!(cleanup.contains("/tmp/dnsmasq.uniwrt.d"), "{cleanup}");

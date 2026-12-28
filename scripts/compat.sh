@@ -17,11 +17,27 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=robertzas/uniwrt
 
-# TAG: true when the tag has a published (not draft) GitHub release.
+# TAG: returns 0 when the tag has a published (not draft) GitHub release, 1 when the tag has
+# no release (or only a draft), and 2 when GitHub could not be queried (auth, rate limit,
+# network, API or malformed answer). Callers must fail closed on 2, not treat it as unpublished.
 release_published() {
-  local tag=$1 json
-  json=$(gh release view "$tag" --repo "$repo" --json isDraft 2>/dev/null) || return 1
-  jq -e '.isDraft == false' >/dev/null <<<"$json" 2>/dev/null
+  local tag=$1 output status=0 draft
+  output=$(gh release view "$tag" --repo "$repo" --json isDraft 2>&1) || status=$?
+  if ((status != 0)); then
+    local lower=${output,,}
+    if [[ $lower == *"release not found"* ]]; then
+      return 1
+    fi
+    echo "compat.sh: cannot look up release $tag: $output" >&2
+    return 2
+  fi
+  if ! draft=$(jq -r '.isDraft' 2>/dev/null <<<"$output") ||
+    [[ $draft != true && $draft != false ]]; then
+    echo "compat.sh: cannot look up release $tag: unexpected answer from gh" >&2
+    return 2
+  fi
+  [[ $draft == false ]] && return 0
+  return 1
 }
 
 # FILE: checks the release asset's provenance attestation from this repository's CI on main.
@@ -50,13 +66,18 @@ verify_attestation() {
 }
 
 versions() {
-  local previous='' major tag
+  local previous='' major tag rc
   while IFS= read -r tag; do
     [[ -n $tag ]] || continue
-    if release_published "$tag"; then
-      previous=$tag
+    rc=0
+    release_published "$tag" || rc=$?
+    case $rc in
+    0) previous=$tag
       break
-    fi
+      ;;
+    1) continue ;;
+    *) return 2 ;;
+    esac
   done < <(git tag --merged HEAD~ --list 'v*' 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
     sort -Vr)
   [[ -n $previous ]] || return 0
@@ -64,10 +85,16 @@ versions() {
   major=${previous#v}
   major=${major%%.*}
   if ((major >= 1)) && [[ $previous != "v$major.0.0" ]] &&
-    git rev-parse -q --verify "refs/tags/v$major.0.0" >/dev/null &&
-    release_published "v$major.0.0"; then
-    echo "v$major.0.0"
+    git rev-parse -q --verify "refs/tags/v$major.0.0" >/dev/null; then
+    rc=0
+    release_published "v$major.0.0" || rc=$?
+    case $rc in
+    0) echo "v$major.0.0" ;;
+    1) ;;
+    *) return 2 ;;
+    esac
   fi
+  return 0
 }
 
 # `check BIN TAG OUT`
@@ -113,7 +140,16 @@ run)
   bin=$(realpath "$2")
   shift 2
   tags=("$@")
-  if ((${#tags[@]} == 0)); then mapfile -t tags < <(versions); fi
+  if ((${#tags[@]} == 0)); then
+    # Capture versions' status: a failed lookup must fail the gate, not look like no release.
+    if ! discovered=$(versions); then
+      exit 1
+    fi
+    tags=()
+    while IFS= read -r tag; do
+      [[ -n $tag ]] && tags+=("$tag")
+    done <<<"$discovered"
+  fi
   if ((${#tags[@]} == 0)); then
     echo "no older release to check against"
     exit 0

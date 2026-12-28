@@ -7,7 +7,10 @@
 //! its two controller-owned files are removed after checking the directory (after the new
 //! files are loaded), and dnsmasq is restarted with the new option. If the node is in a transaction or has uncommitted `dhcp`
 //! changes, the migration refuses and reports that the configuration must be applied, so the
-//! controller never claims a synced list that dnsmasq is not reading.
+//! controller never claims a synced list that dnsmasq is not reading. From the commit until
+//! dnsmasq has been restarted and the files loaded, a pending-restart marker keeps the
+//! collector from reporting the new files as active; if a push fails after the commit, the next
+//! push sees the marker's effect (no active list) and retries the restart.
 
 use std::time::Duration;
 
@@ -22,10 +25,17 @@ use uniwrt_node::{ExecRequest, ExitStatus, NodeLink};
 /// on OpenWrt 24.10 and 25.12: the same process then answers for the new domains).
 const SIGHUP: &str = r#"{"name":"dnsmasq","signal":1}"#;
 
+/// Left in the root-owned [`CONF_DIR`](uniwrt_model::site::blocking::CONF_DIR) while a migrated
+/// `confdir` has been committed but dnsmasq has not yet been restarted with it.
+/// `node-agent/collect/services.uc` reports no active list while it exists, so a push that fails
+/// after the commit cannot look synced; the push removes it only after a successful
+/// restart/signal.
+pub(super) const RESTART_MARKER: &str = "/var/run/uniwrt-dnsmasq.d/.restarting";
+
 /// The migration shell script, filled with the constants by [`migration_script`]. It checks
 /// the main dnsmasq's `confdir` (the first `dnsmasq` section, as render writes it), refuses
-/// when a transaction journal is open or `dhcp` has staged changes, and otherwise commits the
-/// new option and safely removes the legacy files.
+/// when a transaction journal is open or `dhcp` has staged changes, and otherwise marks the
+/// pending restart, commits the new option and safely removes the legacy files.
 const PREPARE_TEMPLATE: &str = r#"conf=$(uci -q get dhcp.@dnsmasq[0].confdir)
 case $conf in
 '__CONF_DIR_OPTION__')
@@ -47,8 +57,14 @@ if [ -n "$(uci -q changes dhcp)" ]; then
 	printf 'dhcp has uncommitted changes; apply the configuration to migrate the blocklist directory\n' >&2
 	exit 1
 fi
+if ! mkdir -p '__CONF_DIR__' || ! chmod 0755 '__CONF_DIR__' ||
+	! : > '__RESTART_MARKER__'; then
+	printf 'cannot migrate the blocklist directory\n' >&2
+	exit 1
+fi
 if ! uci -q set 'dhcp.@dnsmasq[0].confdir=__CONF_DIR_OPTION__' || ! uci -q commit dhcp; then
 	uci -q revert dhcp 2>/dev/null
+	rm -f '__RESTART_MARKER__'
 	printf 'cannot migrate the blocklist directory\n' >&2
 	exit 1
 fi
@@ -83,8 +99,10 @@ fn migration_script() -> String {
         .collect::<Vec<_>>()
         .join("|");
     PREPARE_TEMPLATE
+        .replace("__CONF_DIR__", uniwrt_model::site::blocking::CONF_DIR)
         .replace("__CONF_DIR_OPTION__", CONF_DIR_OPTION)
         .replace("__LEGACY_OPTIONS__", &legacy)
+        .replace("__RESTART_MARKER__", RESTART_MARKER)
 }
 
 /// What the gateway needs.
@@ -132,6 +150,9 @@ pub(super) async fn push<L: NodeLink>(
             run(link, &restart_dnsmasq, timeout).await?;
         }
     }
+    // dnsmasq has loaded the files (and was restarted after a migration): clear the pending
+    // restart marker; until now the collector did not report the new files as active.
+    run(link, &["rm", "-f", RESTART_MARKER], timeout).await?;
     // The new files are loaded now: remove the old directory's controller files safely. A
     // failure here leaves harmless unreferenced files in RAM, not a failed sync.
     let _ = cleanup_legacy(link, timeout).await;
@@ -156,7 +177,12 @@ async fn prepare<L: NodeLink>(link: &L, timeout: Duration) -> Result<bool, Strin
 /// off restarted it without the `confdir`. The old conf directories' files are removed too,
 /// safely (their path may be in world-writable `/tmp`).
 pub(super) async fn remove<L: NodeLink>(link: &L, timeout: Duration) -> Result<(), String> {
-    run(link, &["rm", "-f", BLOCKLIST_CONF, BLOCKLIST_FILE], timeout).await?;
+    run(
+        link,
+        &["rm", "-f", BLOCKLIST_CONF, BLOCKLIST_FILE, RESTART_MARKER],
+        timeout,
+    )
+    .await?;
     cleanup_legacy(link, timeout).await
 }
 

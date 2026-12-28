@@ -9,6 +9,10 @@ use uniwrt_node::ExecOutput;
 
 use super::commands::{failed, ok};
 
+/// Mirror of the engine's pending-restart marker: set by the migration script, cleared by the
+/// push after dnsmasq restarts; the services set reports no active list while it exists.
+pub(crate) const RESTART_MARKER: &str = "/var/run/uniwrt-dnsmasq.d/.restarting";
+
 /// The files and directories under `/tmp` since the node booted.
 #[derive(Debug, Default)]
 pub(crate) struct Tmp {
@@ -23,6 +27,40 @@ impl Tmp {
         (self.booted_ms == booted_ms)
             .then(|| self.files.get(path).map(Vec::as_slice))
             .flatten()
+    }
+
+    /// Whether `path` exists since the node booted at `booted_ms`.
+    pub(crate) fn exists(&self, booted_ms: i64, path: &str) -> bool {
+        self.booted_ms == booted_ms && (self.files.contains_key(path) || self.dirs.contains(path))
+    }
+
+    /// Removes `path` as `rm -f` does; past boot, nothing stays anyway.
+    pub(crate) fn remove(&mut self, booted_ms: i64, path: &str) {
+        self.since(booted_ms);
+        self.files.remove(path);
+    }
+
+    /// Creates `dir` and its parents under `/tmp` or `/var/run`, as `mkdir -p` does.
+    pub(crate) fn mkdir_p(&mut self, booted_ms: i64, dir: &str) {
+        self.since(booted_ms);
+        let root = ["/tmp", "/var/run"]
+            .into_iter()
+            .find(|root| {
+                dir.strip_prefix(root)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            })
+            .unwrap_or("/tmp");
+        let mut at = String::from(root);
+        for part in dir
+            .strip_prefix(root)
+            .unwrap_or(dir)
+            .trim_start_matches('/')
+            .split('/')
+        {
+            at.push('/');
+            at.push_str(part);
+            self.dirs.insert(at.clone());
+        }
     }
 
     /// Writes `path` whole, as the agent's upload does; its directory must exist.
@@ -71,26 +109,8 @@ pub(crate) fn exec(
 ) -> Option<ExecOutput> {
     match argv {
         ["mkdir", "-p", dirs @ ..] if !dirs.is_empty() && dirs.iter().all(|d| under_tmp(d)) => {
-            tmp.since(booted_ms);
             for dir in dirs {
-                let root = ["/tmp", "/var/run"]
-                    .into_iter()
-                    .find(|root| {
-                        dir.strip_prefix(root)
-                            .is_some_and(|rest| rest.starts_with('/'))
-                    })
-                    .unwrap_or("/tmp");
-                let mut at = String::from(root);
-                for part in dir
-                    .strip_prefix(root)
-                    .unwrap_or(dir)
-                    .trim_start_matches('/')
-                    .split('/')
-                {
-                    at.push('/');
-                    at.push_str(part);
-                    tmp.dirs.insert(at.clone());
-                }
+                tmp.mkdir_p(booted_ms, dir);
             }
             Some(ok(Vec::new()))
         }
@@ -100,7 +120,7 @@ pub(crate) fn exec(
         ["rm", "-f", paths @ ..] if paths.iter().all(|p| under_tmp(p)) => {
             tmp.since(booted_ms);
             for path in paths {
-                tmp.files.remove(*path);
+                tmp.remove(booted_ms, path);
             }
             Some(ok(Vec::new()))
         }

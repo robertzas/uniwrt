@@ -186,6 +186,24 @@ async fn collected_sets_parse_into_facts() {
     let blocklist = &facts.services.blocklist;
     assert_eq!(blocklist.sha256.as_deref(), Some(sha.as_str()));
     assert_eq!((blocklist.domains, blocklist.conf), (Some(1), false));
+    // A migration that committed the new confdir but hasn't restarted dnsmasq yet leaves its
+    // pending-restart marker: the files are reported stale (no active hash) until it is gone.
+    let restart_marker = "/var/run/uniwrt-dnsmasq.d/.restarting";
+    run(&session, &["touch", restart_marker]).await;
+    let collected = link.request(&Collect::all(), LONG).await.unwrap();
+    let mut pending = NodeFacts::default();
+    assert_eq!(facts::apply(&collected, &mut pending), []);
+    assert_eq!(pending.services.blocklist.sha256, None);
+    assert!(pending.services.blocklist.conf);
+    run(&session, &["rm", "-f", restart_marker]).await;
+    let collected = link.request(&Collect::all(), LONG).await.unwrap();
+    let mut restored = NodeFacts::default();
+    assert_eq!(facts::apply(&collected, &mut restored), []);
+    assert_eq!(
+        restored.services.blocklist.sha256.as_deref(),
+        Some(sha.as_str())
+    );
+    assert!(!restored.services.blocklist.conf);
     // OpenWrt's one dropbear, open to passwords on every network (D-150).
     let ssh = facts.services.ssh.as_deref().expect("procd runs dropbear");
     assert!(
@@ -558,9 +576,47 @@ async fn probe_validates_targets_like_the_model_and_passes_argv_safely() {
         .await
         .unwrap();
     assert!(!bad_count.status.success());
-    let spec = r#"{"count":10,"icmp":[{"key":"a","host":"-c1"}],"dns":[{"key":"b","server":null,"name":"-x"},{"key":"b2","server":"a'b","name":"openwrt.org"},{"key":"b3","server":null,"name":"openwrt.org\n"}],"http":[{"key":"c","url":"-http://x"},{"key":"c2","url":"http://127.0.0.1:1/a'b\\c"},{"key":"c3","url":"http://127.0.0.1:1/a b"},{"key":"c4","url":"http://127.0.0.1:1/a\nb"}]}"#;
+    let long = format!(
+        "{}.{}.{}.{}.",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(61)
+    );
+    assert_eq!(long.len(), 254);
+    let spec = serde_json::json!({
+        "count": 10,
+        "icmp": [
+            {"key": "a", "host": "-c1"},
+            {"key": "a2", "host": "999.999.999.999"},
+            {"key": "a3", "host": "1.2.3"},
+            {"key": "a4", "host": "::::"},
+        ],
+        "dns": [
+            {"key": "b", "server": null, "name": "-x"},
+            {"key": "b2", "server": "a'b", "name": "openwrt.org"},
+            {"key": "b3", "server": null, "name": "openwrt.org\n"},
+            {"key": "b4", "server": "999.999.999.999", "name": "openwrt.org"},
+            {"key": "b5", "server": "0.0.0.0", "name": "openwrt.org"},
+            {"key": "b6", "server": "127.0.0.1", "name": long},
+        ],
+        "http": [
+            {"key": "c", "url": "-http://x"},
+            {"key": "c2", "url": "http://127.0.0.1:1/a'b\\c"},
+            {"key": "c3", "url": "http://127.0.0.1:1/a b"},
+            {"key": "c4", "url": "http://127.0.0.1:1/a\nb"},
+            {"key": "c5", "url": "http://999.999.999.999/"},
+            {"key": "c6", "url": "http://1.2.3/"},
+            {"key": "c7", "url": "http://[::::]/"},
+            {"key": "c8", "url": "http://[::1]/"},
+        ],
+    });
     let out = session
-        .exec(&uniwrt_node::ExecRequest::new(["ucode", probe, spec]))
+        .exec(&uniwrt_node::ExecRequest::new([
+            "ucode",
+            probe,
+            &spec.to_string(),
+        ]))
         .await
         .unwrap();
     assert!(
@@ -570,30 +626,35 @@ async fn probe_validates_targets_like_the_model_and_passes_argv_safely() {
     );
     let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let results = answer["results"].as_array().unwrap();
-    assert_eq!(results.len(), 8, "{answer}");
+    assert_eq!(results.len(), 18, "{answer}");
     let by_key = |key: &str| {
         results
             .iter()
             .find(|result| result["key"] == key)
             .unwrap_or_else(|| panic!("{key} in {answer}"))
     };
-    for key in ["a", "b", "b2", "b3", "c", "c3", "c4"] {
+    for key in [
+        "a", "a2", "a3", "a4", "b", "b2", "b3", "b4", "b5", "c", "c3", "c4", "c5", "c6", "c7",
+    ] {
         let result = by_key(key);
         assert_eq!(result["sent"], 0, "{key}: {result}");
-        assert!(result["error"].is_string(), "{key}: {result}");
+        let error = result["error"].as_str().unwrap_or_default();
+        assert!(error.contains("bad"), "{key}: {result}");
         assert_eq!(result["rtt_ms"].as_array().unwrap().len(), 0);
     }
-    for key in ["b3", "c", "c3", "c4"] {
-        let result = by_key(key);
-        let error = result["error"].as_str().unwrap();
-        assert!(error.contains("bad"), "{key}: {error}");
-    }
-    // An HTTP URL with an apostrophe and a backslash is accepted (the model allows it and
-    // uclient-fetch receives argv, not shell text): it is attempted rather than rejected.
+    // Valid targets the model accepts are attempted rather than rejected: an HTTP URL with an
+    // apostrophe and a backslash (uclient-fetch receives argv, not shell text), a bracketed
+    // IPv6 literal, and a 254-byte DNS name ending in a dot (253 bytes without it).
     let quote = by_key("c2");
     assert_eq!(quote["sent"], 1, "{quote}");
     assert_ne!(quote["error"], "bad url", "{quote}");
     assert_eq!(quote["rtt_ms"].as_array().unwrap().len(), 0);
+    let v6 = by_key("c8");
+    assert_eq!(v6["sent"], 1, "{v6}");
+    assert_ne!(v6["error"], "bad url", "{v6}");
+    let trailing = by_key("b6");
+    assert_eq!(trailing["sent"], 1, "{trailing}");
+    assert_ne!(trailing["error"], "bad name or server", "{trailing}");
 }
 
 /// Closing the agent's stdin ends its running command and the command's children, not only

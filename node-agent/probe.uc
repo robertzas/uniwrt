@@ -80,28 +80,116 @@ function ping_result(key, count, out) {
 
 // Starts the pings in the background (the lookups and fetches run meanwhile); `finish` waits
 // for them and reads what they found. Only constants and the agent's own path reach the shell.
-// An ICMP host reaches the ping script's hosts file, so it must not look like an option or
-// carry shell-word/control characters; lookups and fetches pass their values as argv.
-function host_ok(value) {
-	return type(value) == "string" && length(value) && substr(value, 0, 1) != "-" &&
-		index(value, "\0") < 0 && !match(value, /[[:space:][:cntrl:]'"\\]/);
+// A dotted-quad IPv4 address as the model's IpAddr parse accepts it (no short or out-of-range
+// forms, no leading zeros).
+function ip4_ok(value) {
+	if (type(value) != "string")
+		return false;
+	let parts = split(value, ".");
+	if (length(parts) != 4)
+		return false;
+	for (let part in parts) {
+		if (!match(part, /^[0-9]{1,3}$/) || (length(part) > 1 && substr(part, 0, 1) == "0"))
+			return false;
+		if (int(part) > 255)
+			return false;
+	}
+	return true;
 }
 
-// An argv element that cannot be option-like or break a line (quotes and backslashes are
-// harmless once a command receives argv).
-function argv_ok(value) {
-	return type(value) == "string" && length(value) && substr(value, 0, 1) != "-" &&
-		index(value, "\0") < 0 && !match(value, /[\r\n]/);
+// One side of an IPv6 address, as groups (16-bit numbers); an embedded IPv4 tail contributes
+// two groups and is allowed only where `allow_v4` says (the end of the whole address).
+function ip6_side(side, allow_v4) {
+	let tokens = split(side, ":");
+	let groups = [];
+	for (let i = 0; i < length(tokens); i++) {
+		let token = tokens[i];
+		if (!length(token))
+			return null;
+		if (index(token, ".") >= 0) {
+			if (!allow_v4 || i != length(tokens) - 1 || !ip4_ok(token))
+				return null;
+			let octets = split(token, ".");
+			push(groups, int(octets[0]) * 256 + int(octets[1]));
+			push(groups, int(octets[2]) * 256 + int(octets[3]));
+		}
+		else {
+			if (!match(token, /^[0-9A-Fa-f]{1,4}$/))
+				return null;
+			push(groups, hex(token));
+		}
+	}
+	return groups;
 }
 
-// A DNS name as the model's ProbeTarget::validate accepts it (`is_host_name`).
+// The eight 16-bit groups of an IPv6 address, or null; matches Rust's Ipv6Addr parse (at most
+// one `::` compression, no zone, no empty groups, hex 1-4 digits, optional embedded IPv4).
+function ip6_groups(value) {
+	if (type(value) != "string" || !length(value))
+		return null;
+	let halves = split(value, "::");
+	if (length(halves) > 2)
+		return null;
+	let compressed = length(halves) == 2;
+	let head = [];
+	if (length(halves[0])) {
+		let parsed = ip6_side(halves[0], !compressed);
+		if (parsed == null)
+			return null;
+		head = parsed;
+	}
+	else if (!compressed) {
+		return null;
+	}
+	let tail = [];
+	if (compressed && length(halves[1])) {
+		let parsed = ip6_side(halves[1], true);
+		if (parsed == null)
+			return null;
+		tail = parsed;
+	}
+	if (!compressed) {
+		if (length(head) != 8)
+			return null;
+		return head;
+	}
+	if (length(head) + length(tail) >= 8)
+		return null;
+	let groups = [];
+	for (let group in head)
+		push(groups, group);
+	for (let i = length(head) + length(tail); i < 8; i++)
+		push(groups, 0);
+	for (let group in tail)
+		push(groups, group);
+	return groups;
+}
+
+function ip_ok(value) {
+	return ip4_ok(value) || ip6_groups(value) != null;
+}
+
+function ip_unspecified(value) {
+	if (ip4_ok(value))
+		return value == "0.0.0.0";
+	let groups = ip6_groups(value);
+	if (groups == null)
+		return false;
+	for (let group in groups)
+		if (group != 0)
+			return false;
+	return true;
+}
+
+// A DNS name as the model's ProbeTarget::validate accepts it (`is_host_name`): the trailing
+// dot is stripped before the 253-byte limit (so a 254-byte trailing-dot name is accepted).
 function dns_name_ok(value) {
-	if (type(value) != "string" || !length(value) || length(value) > 253)
+	if (type(value) != "string" || !length(value))
 		return false;
 	let name = value;
 	if (substr(name, length(name) - 1) == ".")
 		name = substr(name, 0, length(name) - 1);
-	if (!length(name) || match(name, /^[0-9.]+$/))
+	if (!length(name) || length(name) > 253 || match(name, /^[0-9.]+$/))
 		return false;
 	for (let label in split(name, ".")) {
 		if (!length(label) || length(label) > 63 ||
@@ -112,10 +200,27 @@ function dns_name_ok(value) {
 	return true;
 }
 
-// A DNS server: an address (or a name, as resolv.conf may carry) without argv hazards.
+// An ICMP host as the model accepts it: an IP address or a DNS name (and nothing that could
+// look like an option or carry shell-word characters).
+function host_ok(value) {
+	return type(value) == "string" && (ip4_ok(value) || ip6_groups(value) != null || dns_name_ok(value));
+}
+
+// An argv element that cannot be option-like or break a line (quotes and backslashes are
+// harmless once a command receives argv).
+function argv_ok(value) {
+	return type(value) == "string" && length(value) && substr(value, 0, 1) != "-" &&
+		index(value, "\0") < 0 && !match(value, /[\r\n]/);
+}
+
+// A DNS server target as the model accepts it (DnsVia::Server): a concrete IP address, not
+// the unspecified address; a name from resolv.conf is handled by `nameserver_ok`.
 function dns_server_ok(value) {
-	return argv_ok(value) &&
-		(match(value, /^[0-9A-Fa-f:.%]+$/) != null || dns_name_ok(value));
+	return type(value) == "string" && ip_ok(value) && !ip_unspecified(value);
+}
+
+function nameserver_ok(value) {
+	return argv_ok(value) && (ip_ok(value) || dns_name_ok(value));
 }
 
 // An HTTP(S) URL as the model's ProbeTarget::validate accepts it: a host, at most 255 bytes,
@@ -140,7 +245,7 @@ function url_ok(value) {
 	if (!length(authority))
 		return false;
 	let host = authority;
-	let port = match(authority, /:[0-9]+$/);
+	let port = match(authority, /:\+?[0-9]+$/);
 	if (port) {
 		let n = int(substr(port[0], 1));
 		if (n < 0 || n > 65535)
@@ -149,9 +254,12 @@ function url_ok(value) {
 	}
 	if (!length(host))
 		return false;
-	if (substr(host, 0, 1) == "[")
-		return match(host, /^\[[0-9A-Fa-f:.]+\]$/) != null;
-	return dns_name_ok(host) || match(host, /^[0-9.]+$/) != null;
+	if (substr(host, 0, 1) == "[") {
+		if (length(host) < 2 || substr(host, length(host) - 1) != "]")
+			return false;
+		return ip_ok(substr(host, 1, length(host) - 2));
+	}
+	return dns_name_ok(host) || ip_ok(host);
 }
 
 function start_pings(spec, hop) {
@@ -202,7 +310,7 @@ function upstreams() {
 		let servers = [];
 		for (let line in split(text, "\n")) {
 			let m = match(trim(line), /^nameserver\s+(\S+)$/);
-			if (m && dns_server_ok(m[1]) && index(servers, m[1]) < 0) {
+			if (m && nameserver_ok(m[1]) && index(servers, m[1]) < 0) {
 				push(servers, m[1]);
 				if (length(servers) >= MAX_UPSTREAMS)
 					break;
