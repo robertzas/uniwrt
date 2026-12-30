@@ -1,6 +1,12 @@
 //! Opening connections: the private database file, the writer's pragmas and migrations, readers.
 
-use std::{fs::OpenOptions, io, os::unix::fs::OpenOptionsExt as _, path::Path, time::Duration};
+use std::{
+    fs::{self, OpenOptions},
+    io,
+    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use rusqlite::{Connection, OpenFlags};
 
@@ -12,6 +18,9 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// many distinct SQL shapes, and re-preparing them on every operation costs more than the
 /// small memory.
 const STATEMENT_CACHE: usize = 256;
+/// SQLite's private temporary directory beside the database, used for sorts, indexes and
+/// `VACUUM`; the scratch image has no writable `/tmp`.
+const TEMP_DIR: &str = "sqlite-tmp";
 
 /// Opens the one write connection: creates the file if needed, checks it, enables WAL and
 /// migrates (snapshotting before pending migrations).
@@ -24,10 +33,12 @@ pub(crate) fn open_writer(path: &Path) -> Result<Connection> {
         path: path.to_owned(),
         source,
     };
+    let temp_dir = prepare_temp_dir(path)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let mut conn = Connection::open_with_flags(path, flags).map_err(open_error)?;
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
     conn.busy_timeout(BUSY_TIMEOUT).map_err(open_error)?;
+    set_temp_dir(&conn, path, &temp_dir)?;
     integrity_check(&conn, path)?;
     let mode: String = conn
         .pragma_update_and_check(None, "journal_mode", "wal", |row| row.get(0))
@@ -116,10 +127,45 @@ pub(crate) fn open_reader(path: &Path) -> Result<Connection> {
         path: path.to_owned(),
         source,
     };
+    let temp_dir = prepare_temp_dir(path)?;
     let conn = Connection::open_with_flags(path, flags).map_err(open_error)?;
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
     conn.busy_timeout(BUSY_TIMEOUT).map_err(open_error)?;
+    set_temp_dir(&conn, path, &temp_dir)?;
     Ok(conn)
+}
+
+/// Creates SQLite's private temporary directory beside the database, if needed.
+fn prepare_temp_dir(path: &Path) -> Result<PathBuf> {
+    let dir = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join(TEMP_DIR);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|source| Error::Io {
+            what: format!("SQLite's temporary directory {}", dir.display()),
+            source,
+        })?;
+    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    Ok(dir)
+}
+
+/// Points SQLite's temporary files at the database's private directory, never `/tmp` (which
+/// the scratch image does not have writable).
+fn set_temp_dir(conn: &Connection, path: &Path, dir: &Path) -> Result<()> {
+    let open_error = |source| Error::Open {
+        path: path.to_owned(),
+        source,
+    };
+    let dir = dir
+        .to_str()
+        .ok_or_else(|| open_error(rusqlite::Error::InvalidPath(dir.to_path_buf())))?;
+    conn.pragma_update(None, "temp_store_directory", dir)
+        .map_err(open_error)
 }
 
 /// Creates the database file with mode 0600 unless it exists; SQLite creates its WAL and
@@ -142,8 +188,28 @@ mod tests {
 
     use rusqlite::Connection;
 
-    use super::{check_failure, open_writer};
+    use super::{check_failure, open_reader, open_writer};
     use crate::{Error, migrate};
+
+    #[test]
+    fn sqlite_temp_files_stay_in_a_private_directory_beside_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("uniwrt.db");
+        for conn in [open_writer(&path).unwrap(), {
+            drop(open_writer(&path).unwrap());
+            open_reader(&path).unwrap()
+        }] {
+            let temp: String = conn
+                .query_row("PRAGMA temp_store_directory", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(
+                fs::canonicalize(&temp).unwrap(),
+                fs::canonicalize(dir.path().join("sqlite-tmp")).unwrap()
+            );
+            let mode = fs::metadata(&temp).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+    }
 
     #[test]
     fn opening_an_older_database_snapshots_it_before_migrating() {

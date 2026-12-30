@@ -128,6 +128,8 @@ pub enum Error {
     /// The write succeeded inside its batch, but the batch did not commit.
     #[error("the write batch did not commit")]
     Commit(#[source] Arc<rusqlite::Error>),
+    #[error("not enough room for {what}: {need} bytes needed")]
+    NoSpace { what: &'static str, need: u64 },
     #[error("the store is closed")]
     Closed,
     /// The operation panicked, or the thread running it died.

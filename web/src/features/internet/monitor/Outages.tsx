@@ -13,11 +13,12 @@ const SHOWN = 20;
 
 /** The outages the monitor found in the last 30 days, newest first (`wan_outage` → `wan_restored`). */
 export function Outages(props: { now: number }) {
-  const minute = () => Math.floor(props.now / 60_000);
   const events = useQuery(() => {
-    const end = minute() * 60_000;
+    // A stable key keeps the outage list on screen while each minute's refresh runs; the
+    // tracked minute is captured here so the query function uses the latest window on refetch.
+    const end = Math.floor(props.now / 60_000) * 60_000;
     return {
-      queryKey: ["wan-outages", minute()],
+      queryKey: ["wan-outages"],
       queryFn: ({ signal }) =>
         api.events.page(
           {
@@ -32,6 +33,7 @@ export function Outages(props: { now: number }) {
           500,
           signal,
         ),
+      refetchInterval: 60_000,
     };
   });
   const list = createMemo(() => outagesOf(events.isSuccess ? (events.data?.events ?? []) : []));

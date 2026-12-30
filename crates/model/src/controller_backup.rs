@@ -40,6 +40,10 @@ pub struct BackupManifest {
     /// The database's schema version (`PRAGMA user_version`).
     pub schema: i64,
     pub taken_at: Timestamp,
+    /// The unpacked database's size in bytes, when the backup recorded it (newer backups).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub unpacked_bytes: Option<u64>,
 }
 
 impl BackupManifest {

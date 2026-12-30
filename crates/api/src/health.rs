@@ -48,15 +48,19 @@ pub struct StorageHealth {
     pub db_bytes: u64,
     /// True below 10 % free or below 100 MiB free.
     pub low: bool,
+    /// True while a failed legacy plaintext cleanup waits for the next start.
+    pub cleanup_pending: bool,
 }
 
-/// The public, coarse storage health: whether space is low. Exact volume and database sizes
-/// stay behind an admin's session in the support bundle.
+/// The public, coarse storage health: whether space is low or a cleanup is pending. Exact
+/// volume and database sizes stay behind an admin's session in the support bundle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[ts(export)]
 pub struct StorageStatus {
     /// True below 10 % free or below 100 MiB free.
     pub low: bool,
+    /// True while a failed legacy plaintext cleanup waits for the next start.
+    pub cleanup_pending: bool,
 }
 
 /// The controller's liveness, build identity and readiness.
@@ -209,9 +213,11 @@ impl HealthState {
         let storage = {
             let storage_state = self.storage();
             if storage_state.checked {
+                // Low space and a pending cleanup are warnings (storage status), not readiness:
+                // the controller still serves, and restarting it does not free space.
                 checks.push(HealthCheck {
                     name: "storage",
-                    ok: storage_state.ok && storage_state.stats.is_none_or(|stats| !stats.low),
+                    ok: storage_state.ok,
                 });
             }
             storage_state.stats
@@ -257,9 +263,10 @@ pub(crate) async fn get(State(api): State<Api>) -> Json<Health> {
         ready: snapshot.ready,
         degraded: !snapshot.ready,
         checks: snapshot.checks,
-        storage: snapshot
-            .storage
-            .map(|stats| StorageStatus { low: stats.low }),
+        storage: snapshot.storage.map(|stats| StorageStatus {
+            low: stats.low,
+            cleanup_pending: stats.cleanup_pending,
+        }),
     })
 }
 
@@ -268,7 +275,7 @@ mod tests {
     use super::{HealthCheck, HealthState, StorageHealth, TASK_STALE};
 
     #[test]
-    fn a_failing_task_or_low_storage_degrades_readiness() {
+    fn a_failing_task_degrades_readiness_and_low_storage_is_only_a_warning() {
         let health = HealthState::default();
         assert!(health.snapshot().ready);
 
@@ -289,15 +296,28 @@ mod tests {
             total_bytes: 10 << 30,
             db_bytes: 1 << 20,
             low: true,
+            cleanup_pending: true,
         });
-        assert!(!health.snapshot().ready);
+        let snapshot = health.snapshot();
+        assert!(snapshot.ready, "low space and cleanup are warnings");
+        assert!(snapshot.checks.contains(&HealthCheck {
+            name: "storage",
+            ok: true
+        }));
+        assert!(snapshot.storage.unwrap().low);
         health.set_storage(StorageHealth {
             available_bytes: 5 << 30,
             total_bytes: 10 << 30,
             db_bytes: 1 << 20,
             low: false,
+            cleanup_pending: false,
         });
         assert!(health.snapshot().ready);
+        health.storage_failed();
+        assert!(
+            !health.snapshot().ready,
+            "a filesystem that cannot be read still degrades readiness"
+        );
     }
 
     #[test]

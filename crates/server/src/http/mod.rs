@@ -218,6 +218,7 @@ mod tests {
             total_bytes: 10 << 30,
             db_bytes: 1 << 20,
             low: true,
+            cleanup_pending: true,
         });
         let mut request = Request::builder()
             .uri("/api/v1/health")
@@ -235,6 +236,7 @@ mod tests {
         assert_eq!(json["ready"], false);
         assert_eq!(json["degraded"], true);
         assert_eq!(json["storage"]["low"], true);
+        assert_eq!(json["storage"]["cleanup_pending"], true);
         assert!(json["storage"].get("available_bytes").is_none(), "{json}");
         assert!(json["storage"].get("total_bytes").is_none(), "{json}");
         assert!(json["storage"].get("db_bytes").is_none(), "{json}");
@@ -250,7 +252,8 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|check| check["name"] == "storage" && check["ok"] == false)
+                .any(|check| check["name"] == "storage" && check["ok"] == true),
+            "low space and a pending cleanup are warnings, not failures: {json}"
         );
     }
 

@@ -194,10 +194,11 @@ fn a_ca_is_replaced_when_it_is_not_valid_or_lacks_remaining_lifetime() {
         Some(NOW.saturating_sub(Duration::from_hours(24)))
     );
     assert_eq!(ca.replacement(NOW), None);
-    // Before it starts (a backward clock jump), expired, or within a year of expiry.
+    // A clock behind the CA's not_before keeps it: a new CA at the wrong time would be expired
+    // once the clock steps; expired, or within a year of expiry, still replaces it.
     assert_eq!(
         ca.replacement(NOW.saturating_sub(Duration::from_hours(48))),
-        Some("its validity is in the future")
+        None
     );
     assert_eq!(
         ca.replacement(ca.not_after.saturating_add(Duration::from_secs(1))),

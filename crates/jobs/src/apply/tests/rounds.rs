@@ -308,6 +308,80 @@ async fn a_partial_apply_labels_a_follows_node_truthfully_not_as_not_applied() {
     );
 }
 
+#[tokio::test]
+async fn a_confirmed_gateway_confirms_and_records_followers_in_a_partial_apply() {
+    let ap2 = (NodeRole::Ap, "192.168.1.22");
+    let ap3 = (NodeRole::Ap, "192.168.1.23");
+    let fleet = applied(&[GW, AP, ap2, ap3]).await;
+    renumber(&fleet).await;
+    *fleet.fake(0).renews_to.lock().unwrap() = Some("10.0.0.50");
+    // ap-1 and ap-2 have configuration changes of their own; ap-3 only follows the gateway.
+    let changed = [fleet.nodes[1].0.id, fleet.nodes[2].0.id];
+    edit(&fleet, |site| {
+        for id in changed {
+            let node = site.nodes.iter_mut().find(|node| node.node == id).unwrap();
+            let mut spare = RawSection::new("network", "interface", Some("spare".to_owned()));
+            spare
+                .options
+                .insert("proto".to_owned(), RawValue::Option("none".to_owned()));
+            node.raw.push(spare);
+        }
+    })
+    .await;
+    // The gateway and ap-1 confirm, then ap-2 loses its transaction before its confirm.
+    *fleet.fake(2).fault.lock().unwrap() = Some(Fault::Late);
+    let job = fleet.apply().await;
+    assert_eq!(job.state, JobState::Failed);
+    let error = job.error.clone().unwrap();
+    assert_eq!(error.code, JobErrorCode::PartialApply, "{}", error.message);
+    let state = |i: usize| {
+        job.nodes
+            .iter()
+            .find(|node| node.node == fleet.nodes[i].0.id)
+            .unwrap()
+    };
+    assert_eq!(
+        state(0).state,
+        JobNodeState::Confirmed,
+        "{:?}",
+        state(0).detail
+    );
+    assert_eq!(
+        state(1).state,
+        JobNodeState::Confirmed,
+        "{:?}",
+        state(1).detail
+    );
+    assert_eq!(
+        state(2).state,
+        JobNodeState::Failed,
+        "{:?}",
+        state(2).detail
+    );
+    let follows = state(3);
+    assert_eq!(
+        follows.state,
+        JobNodeState::Confirmed,
+        "{:?}",
+        follows.detail
+    );
+    assert_eq!(follows.detail.as_deref(), Some("Moved to 10.0.0.23"));
+    // The gateway kept the new subnet, so the follower's new host is recorded too.
+    assert_eq!(host(&fleet, 0).await, "10.0.0.1");
+    assert_eq!(host(&fleet, 1).await, "10.0.0.21");
+    assert_eq!(host(&fleet, 2).await, "192.168.1.22");
+    assert_eq!(host(&fleet, 3).await, "10.0.0.23");
+    let head = fleet.head().await.meta.id;
+    let records = fleet.store.applied_revisions().await.unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .find(|record| record.node == fleet.nodes[3].0.id)
+            .map(|record| record.revision),
+        Some(head)
+    );
+}
+
 /// The WAN's MTU and the DHCP pool change together.
 async fn wan_and_more(fleet: &Fleet) {
     edit(fleet, |site| {

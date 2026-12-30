@@ -34,8 +34,8 @@ use uniwrt_model::controller_backup::{
 use zeroize::Zeroizing;
 
 pub use stage::{
-    HostKeySource, Staged, Staging, UNPACK_ALLOWANCE, UNPACK_RATIO, Uploading, unpack,
-    unpacked_bound,
+    ESTIMATE_ALLOWANCE, ESTIMATE_RATIO, HostKeySource, Staged, Staging, UNPACK_ALLOWANCE,
+    UNPACK_RATIO, Uploading, unpack, unpacked_bound, unpacked_estimate,
 };
 
 use crate::{
@@ -184,6 +184,7 @@ impl ControllerBackups {
                 version: version.to_owned(),
                 schema: i64::try_from(crate::migrate::latest()).unwrap_or(i64::MAX),
                 taken_at: now,
+                unpacked_bytes: None,
             };
             let key_text = key.to_text();
             let passphrase = Zeroizing::new(passphrase.to_vec());
@@ -486,13 +487,17 @@ fn write_backup(
         let age = Encryptor::new(file, passphrase, log_n)?;
         let mut gz = GzEncoder::new(age, Compression::default());
         let mtime = manifest.taken_at.as_unix_ms().div_euclid(1_000);
-        let manifest = serde_json::to_vec_pretty(manifest).map_err(|source| Error::Encode {
-            what: "backup manifest",
-            source,
-        })?;
         let key = Zeroizing::new(format!("{key_text}\n"));
         let mut database = File::open(snapshot).map_err(io_err(snapshot))?;
         let len = database.metadata().map_err(io_err(snapshot))?.len();
+        let manifest = BackupManifest {
+            unpacked_bytes: Some(len),
+            ..manifest.clone()
+        };
+        let manifest = serde_json::to_vec_pretty(&manifest).map_err(|source| Error::Encode {
+            what: "backup manifest",
+            source,
+        })?;
         (|| -> io::Result<File> {
             tar::write_file(
                 &mut gz,

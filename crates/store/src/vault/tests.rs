@@ -442,6 +442,26 @@ async fn a_pending_plaintext_cleanup_flag_is_finished_on_reopen() {
 }
 
 #[tokio::test]
+async fn a_failed_cleanup_pass_is_left_pending_instead_of_failing_startup() {
+    let (_dir, store, _) = testing::open().await;
+    store
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at)
+                 VALUES ('store/plaintext_cleanup', 'true', 0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // Closing the store makes the pass fail, as a full disk or an I/O error would.
+    store.close().await;
+    super::finish_plaintext_cleanup(&store).await;
+    assert!(store.cleanup_pending());
+}
+
+#[tokio::test]
 async fn a_node_backup_counts_as_a_sealed_secret() {
     use uniwrt_model::{inventory::BackupReason, node::NewNode, node::NodeRole};
 

@@ -513,6 +513,46 @@ describe("the WAN monitor", () => {
     }
   });
 
+  it("keeps the timeline and outages on screen while their minute refresh is pending", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const now = Date.now();
+      monitor = monitorView({ health: { state: "down", fault: "line" }, since: now - 5 * 60_000 });
+      wanEvents = [
+        event(2, now - 60_000, { kind: "wan_up", device: "eth1", down_ms: 60_000 }),
+        event(1, now - 120_000, { kind: "wan_down", device: "eth1" }),
+        event(3, now - 3 * 3600_000, { kind: "wan_outage", fault: "line", last_hop: null }),
+      ];
+      await renderInternet();
+      const card = await screen.findByLabelText("Connection quality");
+      expect(await within(card).findByText("Line, ONT or modem")).toBeInTheDocument();
+      const history = await screen.findByLabelText("Connection history");
+      expect(await within(history).findByText("Internet down on gw (eth1)")).toBeInTheDocument();
+
+      const baseFetch = globalThis.fetch;
+      let pending = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          if (String(url).startsWith("/api/v1/events?")) {
+            pending += 1;
+            return await new Promise<Response>(() => {});
+          }
+          return baseFetch(url, init);
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(61_000);
+      await waitFor(() => expect(pending).toBeGreaterThan(0));
+      expect(within(history).queryByText(/Loading the connection history/)).not.toBeInTheDocument();
+      expect(within(history).getByText("Internet down on gw (eth1)")).toBeInTheDocument();
+      expect(within(card).queryByText(/Loading the outages/)).not.toBeInTheDocument();
+      expect(within(card).getByText("Line, ONT or modem")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it("guards Cancel, Escape and a click outside on dirty probe targets", async () => {
     const user = userEvent.setup();
     await renderInternet();

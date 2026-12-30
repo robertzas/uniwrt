@@ -5,8 +5,9 @@ use uniwrt_model::controller_backup::{BackupManifest, KEEP, RestoreState};
 use zeroize::Zeroizing;
 
 use super::{
-    ControllerBackups, DATABASE, HostKeySource, MASTER_KEY, Staging, stage::unpack_within, unpack,
-    unpacked_bound, write_backup,
+    ControllerBackups, DATABASE, HostKeySource, MASTER_KEY, Staging,
+    stage::{unpack_within, unpack_within_available},
+    unpack, unpacked_bound, unpacked_estimate, write_backup,
 };
 use crate::{Error, MasterKey, Store, Vault, VaultRepo as _, testing};
 
@@ -61,6 +62,10 @@ async fn a_backup_holds_the_database_and_key_and_unpacks_whole() {
         manifest.schema,
         i64::try_from(crate::migrate::latest()).unwrap()
     );
+    assert_eq!(
+        manifest.unpacked_bytes,
+        Some(fs::metadata(out.path().join(DATABASE)).unwrap().len())
+    );
     assert!(
         !out.path().join(MASTER_KEY).exists(),
         "no plaintext key file"
@@ -82,6 +87,35 @@ async fn a_backup_holds_the_database_and_key_and_unpacks_whole() {
     let mut cut = fs::read(&file).unwrap();
     cut.truncate(cut.len() - 20);
     assert!(unpack(cut.as_slice(), PASS, out.path()).is_err());
+}
+
+#[tokio::test]
+async fn unlock_refuses_a_database_larger_than_the_free_space_before_writing_it() {
+    let (dir, store, _) = testing::open().await;
+    let (key, _vault) = vault_with_a_secret(&store).await;
+    let backups = ControllerBackups::new(dir.path().join("backups"), None).with_work_factor(4);
+    let taken = backups.take(&store, &key, PASS, "1").await.unwrap();
+    let file = backups.file(&taken.backup.name).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    // Enough for the hard 32× cap but not for the database the archive actually holds.
+    let available = |_: &std::path::Path| Some(0);
+    let refused = unpack_within_available(
+        fs::File::open(&file).unwrap(),
+        PASS,
+        out.path(),
+        unpacked_bound(taken.backup.size_bytes),
+        &available,
+    );
+    assert!(matches!(refused, Err(Error::NoSpace { .. })), "{refused:?}");
+    assert!(
+        !out.path().join(DATABASE).exists(),
+        "nothing was written before the free-space check"
+    );
+    assert!(unpacked_estimate(taken.backup.size_bytes) < unpacked_bound(taken.backup.size_bytes));
+    // With room, the same file unpacks and records its exact unpacked size.
+    unpack(fs::File::open(&file).unwrap(), PASS, out.path()).unwrap();
+    let len = fs::metadata(out.path().join(DATABASE)).unwrap().len();
+    assert!(len > 0);
 }
 
 #[test]
@@ -308,6 +342,7 @@ async fn a_backup_of_a_newer_schema_or_a_mismatched_key_is_refused() {
             version: "9".into(),
             schema,
             taken_at: testing::START,
+            unpacked_bytes: None,
         };
         let target = dir.path().join(name);
         write_backup(&target, &snapshot, &manifest, &key.to_text(), PASS, 4).unwrap();
@@ -365,6 +400,7 @@ async fn a_database_that_unpacks_far_past_the_backup_s_size_is_refused() {
         version: "9".into(),
         schema: 1,
         taken_at: testing::START,
+        unpacked_bytes: None,
     };
     let bomb = dir.path().join("bomb");
     write_backup(&bomb, &snapshot, &manifest, &key.to_text(), PASS, 4).unwrap();
@@ -415,6 +451,7 @@ async fn a_realistically_compressed_backup_unpacks_under_the_bound() {
         version: "9".into(),
         schema: 1,
         taken_at: testing::START,
+        unpacked_bytes: None,
     };
     let words = [
         "network", "option", "wireless", "firewall", "dhcp", "value", "192.168", "10.0.0.",
@@ -586,6 +623,7 @@ async fn staging_migrates_a_legacy_backup_without_keeping_plaintext_snapshots() 
         version: "1".into(),
         schema: 30,
         taken_at: testing::START,
+        unpacked_bytes: None,
     };
     let backup = dir.path().join("backup");
     let key_text = key.to_text();

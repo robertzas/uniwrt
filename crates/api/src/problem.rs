@@ -188,6 +188,11 @@ impl From<uniwrt_store::Error> for ApiError {
                 "The document refers to secret {name}, which the revision it was edited from \
                  does not have"
             )),
+            uniwrt_store::Error::NoSpace { .. } => Self::InsufficientStorage(
+                "The controller's storage filled before the operation finished. Free some room \
+                 there and try again"
+                    .to_owned(),
+            ),
             err => Self::Internal(format!("{:#}", error_chain(&err))),
         }
     }

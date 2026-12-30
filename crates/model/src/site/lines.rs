@@ -66,9 +66,9 @@ impl ApLine {
     }
 
     /// The radio a Wi-Fi line's client goes on, of the AP's `radios`: the first enabled radio of
-    /// its band that isn't `mesh` (not disabled by a node override in `config` or by the facts),
-    /// the radio carrying the mesh. Render puts the client there and the RF planner leaves it
-    /// alone, as the upstream sets its channel. `None` for another uplink or no such radio.
+    /// its band that isn't `mesh` (not disabled by a node override in `config`), the radio
+    /// carrying the mesh. Render puts the client there and the RF planner leaves it alone, as the
+    /// upstream sets its channel. `None` for another uplink or no such radio.
     pub fn client_radio<'a>(
         &self,
         radios: &'a [RadioFacts],
@@ -87,10 +87,7 @@ impl ApLine {
             })
         };
         radios.iter().find(|radio| {
-            radio.band == *band
-                && Some(radio.name.as_str()) != mesh
-                && !radio.disabled
-                && !off(&radio.name)
+            radio.band == *band && Some(radio.name.as_str()) != mesh && !off(&radio.name)
         })
     }
 }

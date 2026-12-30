@@ -462,7 +462,7 @@ fn addressing_guarantees() {
 }
 
 #[test]
-fn the_management_network_needs_ipv4_and_a_dhcp_pool() {
+fn the_management_network_needs_ipv4_and_dhcp_is_a_warning() {
     let issues = issues_after(|c| c.networks[0].ipv4 = None);
     assert!(
         has(&issues, "networks/lan/ipv4", Severity::Error),
@@ -470,8 +470,12 @@ fn the_management_network_needs_ipv4_and_a_dhcp_pool() {
     );
     let issues = issues_after(|c| c.networks[0].ipv4.as_mut().unwrap().dhcp = None);
     assert!(
-        has(&issues, "networks/lan/ipv4/dhcp", Severity::Error),
+        has(&issues, "networks/lan/ipv4/dhcp", Severity::Warning),
         "{issues:?}"
+    );
+    assert!(
+        !has(&issues, "networks/lan/ipv4/dhcp", Severity::Error),
+        "a site with another DHCP server stays valid and editable: {issues:?}"
     );
     let issues = issues_after(|c| {
         let mut mgmt = c.networks[1].clone();

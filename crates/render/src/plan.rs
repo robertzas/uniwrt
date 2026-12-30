@@ -476,7 +476,8 @@ pub(crate) const fn mesh_default_channel(band: Band) -> u16 {
     }
 }
 
-/// The node's radios on the mesh's band that aren't turned off: the mesh takes one of them.
+/// The node's radios on the mesh's band that a node override doesn't turn off: the mesh takes
+/// one of them (a radio the facts report disabled is turned on when the mesh starts on it).
 pub(crate) fn mesh_radios<'a>(
     site: &SiteConfig,
     config: &NodeConfig,

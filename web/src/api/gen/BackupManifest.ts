@@ -16,4 +16,8 @@ version: string,
 /**
  * The database's schema version (`PRAGMA user_version`).
  */
-schema: number, taken_at: Timestamp, };
+schema: number, taken_at: Timestamp, 
+/**
+ * The unpacked database's size in bytes, when the backup recorded it (newer backups).
+ */
+unpacked_bytes?: number, };

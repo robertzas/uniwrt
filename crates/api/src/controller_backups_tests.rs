@@ -23,7 +23,9 @@ use uniwrt_model::{
 use uniwrt_sim::SimLink;
 use uniwrt_store::{
     AuditRepo as _, NewSession, SessionRepo as _, SettingsRepo as _, Store, UserRepo as _,
-    controller_backup::{ControllerBackups, RESERVE_BYTES, Staging, unpacked_bound},
+    controller_backup::{
+        ControllerBackups, RESERVE_BYTES, Staging, unpacked_bound, unpacked_estimate,
+    },
 };
 
 use crate::{
@@ -454,8 +456,9 @@ async fn low_space_refuses_backups_uploads_and_unlock_with_problem_json() {
     h.free.store(u64::MAX >> 1, Ordering::SeqCst);
     let (status, state) = h.upload(b"not a backup".to_vec()).await;
     assert_eq!(status, StatusCode::CREATED, "{state}");
-    // The unlock preflight includes the same reserve as the upload and backup preflights.
-    let expansion = unpacked_bound(12);
+    // The unlock preflight uses the realistic expansion estimate, plus the shared reserve.
+    let expansion = unpacked_estimate(12);
+    assert!(expansion < unpacked_bound(12));
     h.free
         .store(expansion + RESERVE_BYTES - 1, Ordering::SeqCst);
     let (status, err) = h

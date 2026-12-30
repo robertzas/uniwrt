@@ -164,8 +164,9 @@ fn plan_radio(
         .find(|p| Some(&p.name) == radio.phy.as_ref())
         .and_then(|p| p.bands.iter().find(|b| b.band == radio.band));
     // Render's site policy chooses the mesh radio, not what the node's facts last showed: the
-    // mesh may have moved radios or a stale mesh interface may remain on a disabled one.
-    let mesh_radio = mesh::radio(site, config, facts).map(|r| r.name.as_str());
+    // mesh may have moved radios or a stale mesh interface may remain on a disabled one. The RF
+    // planner still skips radios the facts report disabled, since it does not plan them.
+    let mesh_radio = mesh::enabled_radio(site, config, facts).map(|r| r.name.as_str());
     let mesh = mesh_radio == Some(radio.name.as_str());
     let mut planned = PlanRadio {
         node,

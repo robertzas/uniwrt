@@ -266,14 +266,27 @@ pub(crate) fn run(conn: &mut Connection) -> Result<()> {
     run_to(conn, MIGRATIONS.len())
 }
 
+/// Whether the newest snapshot was taken before a run that is still unfinished: it is the
+/// rollback point to keep across restarts until the whole migration run succeeds.
+fn resumable_snapshot(db: &Path, applied: usize) -> bool {
+    let prefix = format!("{}.v", snapshot_prefix(db));
+    latest_snapshot(db)
+        .and_then(|path| parse_snapshot(&path, &prefix))
+        .is_some_and(|(from, _, _)| from <= u64::try_from(applied).unwrap_or(u64::MAX))
+}
+
 /// Applies pending migrations when a database is opened: checks the schema version first and
-/// snapshots the database before changing it, keeping the newest [`SNAPSHOTS_KEPT`].
+/// snapshots the database before changing it, keeping the newest [`SNAPSHOTS_KEPT`]. A failed
+/// run that stopped part-way keeps its original snapshot across restarts.
 pub(crate) fn run_on_open(conn: &mut Connection, db: &Path) -> Result<()> {
     let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     let applied = checked_version(found, Some(snapshot_location(db)))?;
     if applied < MIGRATIONS.len() {
-        snapshot_before_migration(conn, db, applied)?;
+        if !resumable_snapshot(db, applied) {
+            snapshot_before_migration(conn, db, applied)?;
+        }
         apply_from(conn, applied, MIGRATIONS.len())?;
+        prune_snapshots(db);
     }
     Ok(())
 }
@@ -376,6 +389,71 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(version(&conn), 0);
+    }
+
+    #[test]
+    fn a_failed_migration_run_keeps_its_first_snapshot_across_restarts() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("uniwrt.db");
+        let mut conn = Connection::open(&db).unwrap();
+        super::run_to(&mut conn, 30).unwrap();
+        // Make 0032 fail after 0031 committed: the schema is left at 31.
+        conn.execute_batch("CREATE INDEX audit_at ON audit (id)")
+            .unwrap();
+        drop(conn);
+
+        let err = {
+            let mut conn = Connection::open(&db).unwrap();
+            super::run_on_open(&mut conn, &db).unwrap_err()
+        };
+        assert!(
+            matches!(
+                err,
+                Error::Migration {
+                    name: "0032_retention_indexes",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        let snaps = super::snapshot_dir(&db);
+        let names = |dir: &std::path::Path| -> Vec<String> {
+            let mut names: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let first = names(&snaps);
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert!(first[0].starts_with("uniwrt.db.v30."), "{first:?}");
+
+        // A second start at schema 31 must not replace the v30 snapshot with a v31 one.
+        let err = {
+            let mut conn = Connection::open(&db).unwrap();
+            super::run_on_open(&mut conn, &db).unwrap_err()
+        };
+        assert!(
+            matches!(
+                err,
+                Error::Migration {
+                    name: "0032_retention_indexes",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(names(&snaps), first);
+
+        // Once the conflict is gone, the run completes and the original snapshot remains.
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("DROP INDEX audit_at").unwrap();
+        let mut conn = conn;
+        super::run_on_open(&mut conn, &db).unwrap();
+        assert_eq!(names(&snaps), first);
     }
 
     #[test]

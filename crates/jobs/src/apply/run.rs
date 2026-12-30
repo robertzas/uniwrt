@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use uniwrt_model::{
     apply::{CableEnd, PlanAction},
     job::{JobError, JobErrorCode, JobNodeState},
-    node::Node,
+    node::{Node, NodeRole},
     site::SiteConfig,
 };
 use uniwrt_node::{
@@ -454,6 +454,16 @@ impl<'a> Run<'a> {
                     .node(live.node.id, JobNodeState::RolledBack, detail)
                     .await;
             }
+            // The gateway kept its new subnet: the access points that only follow it passed
+            // verification at their new addresses too, so confirm and record them even though
+            // another node was lost. If the gateway rolled back, they stay rolled back.
+            let gateway_confirmed = self
+                .lives
+                .iter()
+                .any(|live| live.active && live.node.role == NodeRole::Gateway && live.confirmed);
+            if gateway_confirmed {
+                self.confirm_followers(progress).await;
+            }
             self.not_applied(progress).await;
             return Err(failed(
                 JobErrorCode::PartialApply,
@@ -465,9 +475,16 @@ impl<'a> Run<'a> {
             ));
         }
         // Every transaction confirmed: the nodes that only follow the gateway hold it too.
+        self.confirm_followers(progress).await;
+        Ok(format!("Confirmed on {}", nodes(active.len())))
+    }
+
+    /// Confirms the nodes in the current round that only follow the gateway's address change.
+    async fn confirm_followers(&mut self, progress: &mut Progress) {
+        let active = self.active();
         for &i in &active {
             let live = &mut self.lives[i];
-            if !live.follows() {
+            if !live.follows() || live.confirmed {
                 continue;
             }
             live.confirmed = true;
@@ -482,7 +499,6 @@ impl<'a> Run<'a> {
                 .node(live.node.id, JobNodeState::Confirmed, detail)
                 .await;
         }
-        Ok(format!("Confirmed on {}", nodes(active.len())))
     }
 
     /// Rolls back every applied node of the round, the gateway first, and marks the others not

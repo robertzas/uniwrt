@@ -17,6 +17,8 @@ COPY --from=prep /out/uniwrt /uniwrt
 COPY --from=prep --chown=65532:65532 /out/state/ /
 USER 65532:65532
 ENV UNIWRT_DATA_DIR=/data
+# SQLite's temp files are also pointed at the private directory under the data dir by the store.
+ENV SQLITE_TMPDIR=/data
 VOLUME ["/data"]
 EXPOSE 8080/tcp 8443/tcp 5514/tcp 5514/udp
 # Probes every second while starting, so the container turns healthy right after the server is up.

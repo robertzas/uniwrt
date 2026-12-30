@@ -109,8 +109,17 @@ pub(crate) async fn start(
         ca
     };
     let names = signable(&ca, &wanted);
+    let before_ca = now < ca.not_before();
     let leaf = match load::<Leaf>(&vault, LEAF_SECRET).await? {
         Some(leaf) if leaf.renewal(&ca.name, &names, now).is_none() => leaf,
+        Some(leaf) if before_ca => {
+            warn!(
+                ca = %ca.name,
+                now = %now,
+                "the controller's clock is before its local CA's validity; keeping the stored CA and certificate until the clock steps"
+            );
+            leaf
+        }
         _ => issue(&vault, &ca, &names, now).await?,
     };
     let tls = Tls {
@@ -255,6 +264,14 @@ impl Renewer {
         let ca = load::<Ca>(&self.vault, CA_SECRET)
             .await?
             .context("the vault has lost the local CA")?;
+        if now < ca.not_before() {
+            warn!(
+                ca = %ca.name,
+                now = %now,
+                "the controller's clock is before its local CA's validity; keeping the stored CA and certificate until the clock steps"
+            );
+            return Ok(false);
+        }
         let (ca, replaced) = match ca.replacement(now) {
             None => (ca, false),
             Some(why) => {

@@ -146,19 +146,49 @@ async fn a_wall_clock_jump_is_noticed_within_one_tick_and_reissues_an_invalid_le
 }
 
 #[tokio::test]
-async fn a_backward_clock_jump_reissues_both_when_the_ca_is_not_yet_valid() {
+async fn a_backward_clock_jump_before_the_ca_is_valid_keeps_the_stored_ca_and_leaf() {
     let setup = setup().await;
     let (tls, renewals) = start_with(&setup, &[]).await;
     let first = tls.info();
-    // The CA and leaf are backdated one day; move the clock three days back and both are not
-    // yet valid, so the CA and its leaf are replaced.
+    let ca_secret = setup.vault.secret(CA_SECRET).await.unwrap();
+    let leaf_secret = setup.vault.secret(LEAF_SECRET).await.unwrap();
+    // The CA and leaf are backdated one day; move the clock three days back, before either is
+    // valid. The stored CA and leaf are kept so clients that trusted the CA keep trusting it.
     setup
         .clock
         .set(NOW.saturating_sub(Duration::from_hours(3 * 24)));
-    assert!(renewals.check().await.unwrap());
-    let renewed = tls.info();
-    assert_ne!(renewed.not_after, first.not_after);
-    assert_ne!(renewed.ca_sha256, first.ca_sha256);
+    assert!(!renewals.check().await.unwrap());
+    let kept = tls.info();
+    assert_eq!(kept.ca_sha256, first.ca_sha256);
+    assert_eq!(kept.not_after, first.not_after);
+    assert_eq!(setup.vault.secret(CA_SECRET).await.unwrap(), ca_secret);
+    assert_eq!(setup.vault.secret(LEAF_SECRET).await.unwrap(), leaf_secret);
+    setup.store.close().await;
+}
+
+#[tokio::test]
+async fn starting_on_a_clock_behind_keeps_the_ca_and_leaf_it_stored() {
+    let setup = setup().await;
+    let (booted, _) = start_with(&setup, &[]).await;
+    let first = booted.info();
+    let ca = setup.vault.secret(CA_SECRET).await.unwrap();
+    let leaf = setup.vault.secret(LEAF_SECRET).await.unwrap();
+
+    // A board without a battery-backed clock starts before NTP, at 1970.
+    setup.clock.set(Timestamp::from_unix_ms(0));
+    let (cold, _) = start_with(&setup, &[]).await;
+    assert_eq!(cold.info().ca_sha256, first.ca_sha256);
+    assert_eq!(cold.info().not_after, first.not_after);
+    assert_eq!(setup.vault.secret(CA_SECRET).await.unwrap(), ca);
+    assert_eq!(setup.vault.secret(LEAF_SECRET).await.unwrap(), leaf);
+
+    // Back at the right time, the same CA and leaf are still served.
+    setup.clock.set(NOW);
+    let (synced, _) = start_with(&setup, &[]).await;
+    assert_eq!(synced.info().ca_sha256, first.ca_sha256);
+    assert_eq!(synced.info().not_after, first.not_after);
+    assert_eq!(setup.vault.secret(CA_SECRET).await.unwrap(), ca);
+    assert_eq!(setup.vault.secret(LEAF_SECRET).await.unwrap(), leaf);
     setup.store.close().await;
 }
 

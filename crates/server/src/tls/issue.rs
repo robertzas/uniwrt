@@ -103,14 +103,14 @@ impl Ca {
         })
     }
 
-    /// Why the CA must be replaced at `now`, if it must: its validity is empty, not yet started,
-    /// over, or it has less than [`CA_RENEW_BEFORE`] left.
+    /// Why the CA must be replaced at `now`, if it must: its validity is empty, over, or it has
+    /// less than [`CA_RENEW_BEFORE`] left. A clock before the CA's `not_before` never replaces
+    /// it: routers without a battery-backed clock can start before NTP, and a fresh CA made at
+    /// that wrong time would be expired once the clock catches up.
     pub(crate) fn replacement(&self, now: Timestamp) -> Option<&'static str> {
         let not_before = self.not_before();
         if not_before >= self.not_after {
             Some("its validity is empty")
-        } else if now < not_before {
-            Some("its validity is in the future")
         } else if now >= self.not_after {
             Some("it has expired")
         } else if self.not_after.saturating_duration_since(now) < CA_RENEW_BEFORE {

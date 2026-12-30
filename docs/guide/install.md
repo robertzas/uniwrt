@@ -348,12 +348,12 @@ chmod 600 /etc/default/uniwrt
 /etc/init.d/uniwrt restart
 ```
 
-The controller watches its data directory's free space every minute and, when less than 100 MiB or less than 10 % of the filesystem is free, raises an event, **The controller is running out of disk space**, and the built-in **Controller storage nearly full** alert. It records **The controller has disk space again** when space returns.
+The controller watches its data directory's free space every minute and, when less than 100 MiB or less than 10 % of the filesystem is free, raises an event, **The controller is running out of disk space**, and the built-in **Controller storage nearly full** alert. It records **The controller has disk space again** when space returns. Low space is a warning in the health response, not a readiness failure, so Docker and the self-upgrade trial do not treat a serving controller as unhealthy.
 
 ### Commands
 
 - `uniwrt serve` (or `uniwrt` alone) runs the controller.
-- `uniwrt healthcheck` exits 0 when the controller answers its health check and reports itself ready (`ready` not false, `status` `ok`); degraded storage, a failing store probe or a dead background task makes it exit 1. The image's Docker health check runs it.
+- `uniwrt healthcheck` exits 0 when the controller answers its health check and reports itself ready (`ready` not false, `status` `ok`); a failing store probe, a storage read failure or a dead background task makes it exit 1. Low space is reported as a warning in the health response's `storage` status and does not fail the check. The image's Docker health check runs it.
 - `uniwrt version` prints the version and build (`--json` for scripts).
 - `uniwrt restore FILE` stages a controller backup for the next start.
 - `uniwrt reset-admin [USERNAME]` gives the admin (the only one, or the one named) a random password, prints it once and ends their sessions. Run it on the controller's host beside a running controller (`docker exec uniwrt /uniwrt reset-admin`); it opens the database without a restart and does nothing if `--data-dir` (`UNIWRT_DATA_DIR`) doesn't hold one.

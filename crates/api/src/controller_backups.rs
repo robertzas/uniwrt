@@ -36,7 +36,7 @@ use uniwrt_model::{
 use uniwrt_store::controller_backup::RESERVE_BYTES;
 use uniwrt_store::{
     AuditRepo as _, SettingsRepo as _, VaultRepo as _,
-    controller_backup::{ControllerBackups, Staging, unpacked_bound},
+    controller_backup::{ControllerBackups, Staging, unpacked_estimate},
 };
 use zeroize::Zeroizing;
 
@@ -480,9 +480,9 @@ pub(crate) async fn unlock(
     let RestoreState::Uploaded { size_bytes } = staging.state().await else {
         return Err(ApiError::Conflict("Upload a backup first".to_owned()));
     };
-    // The restore unpacks to at most this shared bound (32x the compressed size + 64 MiB), plus
-    // room left free.
-    let need = unpacked_bound(size_bytes).saturating_add(RESERVE_BYTES);
+    // A realistic expansion estimate for the early refusal; unpacking enforces the hard
+    // 32× + 64 MiB cap and checks the archive's exact database size against free space.
+    let need = unpacked_estimate(size_bytes).saturating_add(RESERVE_BYTES);
     let upload_path = staging.upload_path()?;
     preflight(
         backups.config.free_bytes.as_ref(),

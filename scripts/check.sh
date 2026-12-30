@@ -85,7 +85,7 @@ step 'arch check' '[0-9]+ crates, [0-9]+ web imports' scripts/arch-check.sh
 if need cargo-deny cargo-deny cargo deny --version; then
   step cargo-deny '' cargo deny check
 fi
-step scripts '' bash -c 'scripts/next-version.test.sh && scripts/image-attestations.test.sh && scripts/arch-check.test.sh && scripts/gen-map.test.sh && scripts/perf.test.sh && scripts/compat.test.sh && scripts/hw-acceptance.test.sh && scripts/package.test.sh && scripts/feed.test.sh && scripts/pins.test.sh && scripts/sbom.test.sh && scripts/uci-conformance.test.sh && scripts/wifi-lab.test.sh && scripts/init-script.test.sh'
+step scripts '' bash -c 'scripts/next-version.test.sh && scripts/release-tags.test.sh && scripts/image-attestations.test.sh && scripts/arch-check.test.sh && scripts/gen-map.test.sh && scripts/perf.test.sh && scripts/compat.test.sh && scripts/hw-acceptance.test.sh && scripts/package.test.sh && scripts/feed.test.sh && scripts/pins.test.sh && scripts/sbom.test.sh && scripts/uci-conformance.test.sh && scripts/wifi-lab.test.sh && scripts/init-script.test.sh'
 if need web bun bun --version; then
   # The last "N passed" is vitest's test count (after its file count). A fresh dist so the JS
   # budget measures this build.

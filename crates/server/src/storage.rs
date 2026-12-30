@@ -170,6 +170,7 @@ impl Ctx {
                     total_bytes,
                     db_bytes,
                     low,
+                    cleanup_pending: self.store.cleanup_pending(),
                 });
                 // Only suppress the event when the store confirms the condition already has
                 // this state; if the earlier write was lost, emit it again on the next sample.

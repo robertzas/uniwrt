@@ -16,12 +16,13 @@ const WEEK_MS = 7 * 24 * 3600 * 1000;
  * in red and the traffic on the backup line in amber, then the events themselves.
  */
 export function TimelineCard(props: { nodeName: (id: number) => string; now: number }) {
-  const minute = () => Math.floor(props.now / 60_000);
   const from = () => props.now - WEEK_MS;
   const events = useQuery(() => {
-    const end = minute() * 60_000;
+    // A stable key keeps the loaded history on screen while each minute's refresh runs; the
+    // tracked minute is captured here so the query function uses the latest window on refetch.
+    const end = Math.floor(props.now / 60_000) * 60_000;
     return {
-      queryKey: ["wan-events", minute()],
+      queryKey: ["wan-events"],
       queryFn: ({ signal }) =>
         api.events.page(
           { categories: ["wan"], min: null, nodes: [], clients: [], from: end - WEEK_MS, to: null },
@@ -29,6 +30,7 @@ export function TimelineCard(props: { nodeName: (id: number) => string; now: num
           200,
           signal,
         ),
+      refetchInterval: 60_000,
     };
   });
   const list = () => (events.isSuccess ? (events.data?.events ?? []) : []);

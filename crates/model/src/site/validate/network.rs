@@ -126,9 +126,10 @@ pub(super) fn networks(config: &SiteConfig, issues: &mut Issues) {
         let at = format!("networks/{}/ipv4", management.id);
         match &management.ipv4 {
             None => issues.error(&at, expected),
-            Some(ipv4) if ipv4.dhcp.is_none() => issues.error(
+            Some(ipv4) if ipv4.dhcp.is_none() => issues.warn(
                 format!("{at}/dhcp"),
-                "The management network needs a DHCP pool: APs get their address by DHCP",
+                "The management network has no DHCP pool: APs get their address by DHCP from \
+                 this network's DHCP server, which may be another one",
             ),
             Some(_) => {}
         }

@@ -3617,6 +3617,7 @@ dependencies = [
  "flate2",
  "ring",
  "rusqlite",
+ "rustix",
  "scrypt",
  "serde",
  "serde_json",

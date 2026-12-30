@@ -14,7 +14,7 @@ function health(extra: Record<string, unknown> = {}) {
     ready: true,
     degraded: false,
     checks: [{ name: "store", ok: true }],
-    storage: { low: false },
+    storage: { low: false, cleanup_pending: false },
     ...extra,
   };
 }
@@ -107,7 +107,7 @@ describe("HealthBadge", () => {
               { name: "storage", ok: false },
               { name: "store", ok: true },
             ],
-            storage: { low: true },
+            storage: { low: true, cleanup_pending: false },
           }),
         ),
       ),

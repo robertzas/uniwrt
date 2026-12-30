@@ -43,7 +43,7 @@ Everything that accepts bytes the controller didn't make. *Auth* is what a reque
 | `/api/v1/ztp/hello` | A1 | none (unauthenticated by design, D-102) | 4 KiB; 20 per 10 minutes per client; checked fields (*fuzz*) |
 | `/b/{token}` (the one-liner's script) | A1 | a single-use 15-minute token | its SHA-256 is pinned in the command (D-103) |
 | `/feeds/{host}/{path}` (the mirror) | A3 (adopted nodes and loopback only, by address) | none (public packages) | only adopted nodes' addresses and loopback (`127.0.0.1`/`::1`), only hosts the fleet's feeds name, only index files and files an index lists (D-147) |
-| `/api/v1/health` | A1 | none | public data only; health carries coarse readiness checks and storage status (`low` only — `storage_low`/`storage_ok` events carry a rounded free percentage — no exact sizes, paths or errors) |
+| `/api/v1/health` | A1 | none | public data only; health carries coarse readiness checks and storage status (`low` and `cleanup_pending` only — `storage_low`/`storage_ok` events carry a rounded free percentage — no exact sizes, paths or errors) |
 | HTTP `:8080` | A1 | as HTTPS, after the redirect | trusted proxies only from `--trusted-proxies`, whose `X-Forwarded-*` count |
 | Syslog `:5514` UDP and TCP | A1 (spoofable over UDP), A3 | none | per-sender rate, the query log's own rate and half the queue (*fuzz*: the syslog line, dnsmasq's query lines) |
 | iperf3 `:5201` | A3 | bound only during a test, to that node's address (D-142) | the iperf3 protocol (*fuzz*: its control messages) |

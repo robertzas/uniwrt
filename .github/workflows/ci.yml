@@ -924,7 +924,7 @@ jobs:
           DIGEST: ${{ needs.image.outputs.digest }}
         run: |
           tag="v$VERSION"
-          notes="Container image: \`ghcr.io/$GITHUB_REPOSITORY@$DIGEST\` (tags promoted after this release)."
+          notes="Container image: \`ghcr.io/$GITHUB_REPOSITORY@$DIGEST\` (tags promoted after this release). Take a controller backup before upgrading: database migrations are forward-only."
           created_tag=0
           release_exists=0
           cleanup_tag() {
@@ -966,21 +966,23 @@ jobs:
             gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY"
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
           else
-            # Rerun or repair: refresh the assets and container digest on the existing release,
-            # keeping its generated notes, then publish it if an earlier run left it a draft.
-            # Update the digest marker when it exists; otherwise append it, never replace notes.
-            body=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
-            if grep -q '^Container image: `' <<<"$body"; then
-              body=$(sed -E "s#^Container image: \`.*\$#$notes#" <<<"$body")
-            elif [[ -n ${body//[[:space:]]/} ]]; then
-              body="$body"$'\n\n'"$notes"
-            else
-              body=$notes
-            fi
-            gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --notes "$body"
+            # Rerun or repair: a release that is already public is never rewritten (its assets
+            # and notes are immutable). Only a leftover draft still filling in is finished:
+            # refresh its assets and container digest, keeping its generated notes, then publish.
             if [[ $state == true ]]; then
+              body=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
+              if grep -q '^Container image: `' <<<"$body"; then
+                body=$(sed -E "s#^Container image: \`.*\$#$notes#" <<<"$body")
+              elif [[ -n ${body//[[:space:]]/} ]]; then
+                body="$body"$'\n\n'"$notes"
+              else
+                body=$notes
+              fi
+              gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --notes "$body"
               gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+            else
+              echo "release $tag is already published; leaving its assets and notes untouched"
             fi
           fi
 
@@ -1000,6 +1002,10 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       DIGEST: ${{ needs.image.outputs.digest }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # release-tags.sh reads every vX.Y.Z tag to decide floating tags
+          persist-credentials: false
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
@@ -1027,20 +1033,34 @@ jobs:
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           [[ $DIGEST == sha256:* ]] || { echo "no image digest to promote" >&2; exit 1; }
-          args=()
-          while IFS= read -r tag; do [[ -n $tag ]] && args+=(--tag "$tag"); done <<<"$TAGS"
-          ((${#args[@]})) || { echo "no tags to promote" >&2; exit 1; }
-          docker buildx imagetools create "${args[@]}" "$IMAGE@$DIGEST"
+          # A rerun of an older release keeps its own version tag, but floating tags are moved
+          # only when no higher release owns them (release-tags.sh), so latest/X.Y/X stay on the
+          # newest release. sha-<commit> always moves for this commit's build.
+          owned=$(scripts/release-tags.sh "$VERSION")
+          refs=()
           while IFS= read -r tag; do
             [[ -n $tag ]] || continue
+            suffix=${tag##*:}
+            if [[ $suffix == "$VERSION" || $suffix == sha-* ]] ||
+              grep -Fxq -- "$suffix" <<<"$owned"; then
+              refs+=("$tag")
+            else
+              echo "not moving $suffix: a newer release owns it" >&2
+            fi
+          done <<<"$TAGS"
+          args=()
+          for tag in "${refs[@]}"; do args+=(--tag "$tag"); done
+          ((${#args[@]})) || { echo "no tags to promote" >&2; exit 1; }
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$DIGEST"
+          for tag in "${refs[@]}"; do
             got=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')
             if [[ $got != "$DIGEST" ]]; then
               echo "$tag resolves to $got, not $DIGEST" >&2
               exit 1
             fi
-          done <<<"$TAGS"
+          done
           echo "Promoted \`$IMAGE@$DIGEST\` to:" >>"$GITHUB_STEP_SUMMARY"
-          printf '%s\n' "$TAGS" >>"$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "${refs[@]}" >>"$GITHUB_STEP_SUMMARY"
 
   # The signed OpenWrt feed (D-164, D-165; docs/dev/BUILD.md, OpenWrt packages): the last three
   # releases' packages, checked against their SHA256SUMS, with indexes signed by the keys of the
@@ -1113,6 +1133,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # release-tags.sh reads every vX.Y.Z tag to decide floating tags
           persist-credentials: false
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -1128,8 +1149,10 @@ jobs:
       - name: The image tags resolve to the signed digest
         run: |
           identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci.yml@refs/heads/main"
-          tags=("$VERSION" "${VERSION%.*}" "latest" "sha-${GITHUB_SHA::7}")
-          if [[ $VERSION != 0.* ]]; then tags+=("${VERSION%%.*}"); fi
+          tags=("$VERSION" "sha-${GITHUB_SHA::7}")
+          while IFS= read -r tag; do
+            [[ -n $tag ]] && tags+=("$tag")
+          done < <(scripts/release-tags.sh "$VERSION")
           for tag in "${tags[@]}"; do
             ref="$IMAGE:$tag"
             cosign verify "$ref" --certificate-identity "$identity" \

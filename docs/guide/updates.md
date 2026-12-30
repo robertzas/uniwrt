@@ -14,6 +14,8 @@ New releases come from uniwrt's GitHub releases. Before a release runs, the cont
 
 ### To install a new controller release
 
+Take a controller backup first (see [Backups](settings.md#backups)): a release migrates the database in place and the upgrade copy is removed once the new release is healthy, so the backup is the way back.
+
 1. On the **Controller** card, click **Install**.
 2. Follow the progress: **Downloading and verifying …**, **Checking …**, then **Restarting into …: the page reconnects by itself.**
 3. When the card says **uniwrt … is running**, click **Reload** to load the new interface.

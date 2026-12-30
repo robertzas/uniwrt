@@ -103,6 +103,7 @@ export function followInstall(options: {
     let generation = 0;
     let stop: (() => void) | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
+    let expired = false;
     const lose = () => {
       if (finished) return;
       finished = true;
@@ -111,7 +112,18 @@ export function followInstall(options: {
       stop?.();
       options.onOutcome({ kind: "lost", version });
     };
-    deadline = setTimeout(lose, Math.max(0, RESTART_LIMIT_MS - (now() - started)));
+    // A deadline that passes while the tab is hidden waits for it to become visible: the
+    // visibility wake does one last read before deciding, instead of reporting a healthy
+    // controller lost.
+    const expire = () => {
+      if (finished) return;
+      if (document.hidden) {
+        expired = true;
+        return;
+      }
+      lose();
+    };
+    deadline = setTimeout(expire, Math.max(0, RESTART_LIMIT_MS - (now() - started)));
     stop = visibleInterval(() => {
       if (busy || finished || controller.signal.aborted) return;
       busy = true;
@@ -122,10 +134,11 @@ export function followInstall(options: {
           options.onUpdate(update);
           const outcome = installOutcome(version, update);
           if (outcome) options.onOutcome(outcome);
+          else if (expired) expire();
         })
         .catch(() => {
           if (finished || controller.signal.aborted || attempt !== generation) return;
-          if (now() - started > RESTART_LIMIT_MS) lose();
+          if (expired || now() - started > RESTART_LIMIT_MS) expire();
         })
         .finally(() => {
           if (attempt === generation) busy = false;
@@ -160,6 +173,7 @@ export function followRestore(options: {
   let away = false;
   let busy = false;
   let finished = false;
+  let expired = false;
   let stopFollow: (() => void) | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
@@ -172,6 +186,16 @@ export function followRestore(options: {
     finished = true;
     stop();
     then();
+  };
+  // A deadline that passes while the tab is hidden waits for it to become visible and one last
+  // read before deciding, so hiding the tab during a restore does not report the controller lost.
+  const expire = () => {
+    if (finished) return;
+    if (document.hidden) {
+      expired = true;
+      return;
+    }
+    end(options.onLost);
   };
   const read = async () => {
     try {
@@ -189,10 +213,7 @@ export function followRestore(options: {
       return true;
     }
   };
-  deadline = setTimeout(
-    () => end(options.onLost),
-    Math.max(0, RESTART_LIMIT_MS - (now() - started)),
-  );
+  deadline = setTimeout(expire, Math.max(0, RESTART_LIMIT_MS - (now() - started)));
   stopFollow = visibleInterval(() => {
     if (busy || finished || controller.signal.aborted) return;
     busy = true;
@@ -200,7 +221,7 @@ export function followRestore(options: {
       busy = false;
       if (finished || controller.signal.aborted) return;
       if (back) end(options.onBack);
-      else if (now() - started > RESTART_LIMIT_MS) end(options.onLost);
+      else if (expired || now() - started > RESTART_LIMIT_MS) expire();
     });
   }, INSTALL_POLL_MS);
   return stop;

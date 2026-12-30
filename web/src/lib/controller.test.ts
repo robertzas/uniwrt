@@ -11,10 +11,10 @@ import {
   RESTART_LIMIT_MS,
 } from "./controller";
 
-describe("followInstall", () => {
-  const setHidden = (hidden: boolean) =>
-    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+const setHidden = (hidden: boolean) =>
+  Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
 
+describe("followInstall", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     setHidden(false);
@@ -63,6 +63,35 @@ describe("followInstall", () => {
     expect(onUpdate).toHaveBeenCalledTimes(1);
   });
 
+  it("waits for a hidden tab and reads once before reporting an install lost", async () => {
+    let current = "1.2.3";
+    const fetch = vi.fn(async () => controllerUpdate({ current }));
+    const onUpdate = vi.fn();
+    const onOutcome = vi.fn();
+    let dispose: () => void = () => {};
+    createRoot((stop) => {
+      dispose = stop;
+      followInstall({ version: () => "1.2.4", fetch, onUpdate, onOutcome });
+    });
+    flush();
+    await vi.advanceTimersByTimeAsync(INSTALL_POLL_MS);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    setHidden(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(RESTART_LIMIT_MS + 1000);
+    expect(onOutcome).not.toHaveBeenCalledWith({ kind: "lost", version: "1.2.4" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    current = "1.2.4";
+    setHidden(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onOutcome).toHaveBeenCalledWith({ kind: "running", version: "1.2.4" });
+    expect(onOutcome).not.toHaveBeenCalledWith({ kind: "lost", version: "1.2.4" });
+    dispose();
+  });
+
   it("aborts a hung read and reports lost at the deadline", async () => {
     const signals: AbortSignal[] = [];
     const fetch = vi.fn((signal: AbortSignal) => {
@@ -98,8 +127,10 @@ describe("followInstall", () => {
 describe("followRestore", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    setHidden(false);
   });
   afterEach(() => {
+    setHidden(false);
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -128,6 +159,41 @@ describe("followRestore", () => {
     const calls = health.mock.calls.length;
     await vi.advanceTimersByTimeAsync(60_000);
     expect(health).toHaveBeenCalledTimes(calls);
+    stop();
+  });
+
+  it("waits for a hidden tab and reads once before reporting lost", async () => {
+    setHidden(false);
+    let restored = false;
+    const health = vi.fn(async () => ({}));
+    const state = vi.fn(
+      async (_signal: AbortSignal): Promise<RestoreState> =>
+        restored
+          ? { state: "none" }
+          : {
+              state: "ready",
+              manifest: { format: 1, version: "1.4.0", schema: 42, taken_at: 0 },
+            },
+    );
+    const onBack = vi.fn();
+    const onLost = vi.fn();
+    const stop = followRestore({ health, state, onBack, onLost });
+    await vi.advanceTimersByTimeAsync(INSTALL_POLL_MS);
+    expect(onBack).not.toHaveBeenCalled();
+
+    setHidden(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(RESTART_LIMIT_MS + 1000);
+    expect(onLost).not.toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Coming back to the tab does one last read, which sees the restored controller.
+    restored = true;
+    setHidden(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(onLost).not.toHaveBeenCalled();
     stop();
   });
 });

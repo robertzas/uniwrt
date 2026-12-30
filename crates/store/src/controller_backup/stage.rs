@@ -22,7 +22,7 @@ use uniwrt_core::SystemClock;
 use uniwrt_model::controller_backup::{BackupManifest, RestoreState};
 use zeroize::Zeroizing;
 
-use super::{DATABASE, MASTER_KEY, io_err, sync_dir, tar};
+use super::{DATABASE, MASTER_KEY, RESERVE_BYTES, io_err, sync_dir, tar};
 use crate::{Error, MasterKey, Result, Store, Vault, age::Decryptor, vault::Sealer};
 
 /// The manifest's and the key's largest sizes.
@@ -36,17 +36,37 @@ const HOST_KEY_ENV: &str = "UNIWRT_MASTER_KEY";
 /// [`UNPACK_ALLOWANCE`]: gzip packs SQLite several times over (real backups can reach about
 /// 7×), so any real backup fits, while a crafted one (a gzip bomb packs zeros ~1,000×) can't
 /// fill the disk; while setup is open its upload needs no session (threat-model.md §1). The
-/// API preflights the same bound ([`unpacked_bound`]).
+/// API preflights a realistic estimate ([`unpacked_estimate`]) and the unpack checks the exact
+/// database size against free space before writing it.
 pub const UNPACK_RATIO: u64 = 32;
 pub const UNPACK_ALLOWANCE: u64 = 64 << 20;
+/// A realistic expansion for preflighting a restore: real backup databases compress about 7×,
+/// so 8× plus a small allowance, while the hard pack limit stays [`unpacked_bound`].
+pub const ESTIMATE_RATIO: u64 = 8;
+pub const ESTIMATE_ALLOWANCE: u64 = 16 << 20;
 /// The most zero padding read after the last entry (tar pads to 10 KiB records).
 const MAX_PADDING: u64 = 1 << 20;
 
-/// The most a backup of `compressed` bytes may unpack to.
+/// The most a backup of `compressed` bytes may unpack to (the crafted-archive cap).
 pub fn unpacked_bound(compressed: u64) -> u64 {
     compressed
         .saturating_mul(UNPACK_RATIO)
         .saturating_add(UNPACK_ALLOWANCE)
+}
+
+/// A realistic free-space need for unlocking a backup of `compressed` bytes, for the early
+/// preflight; [`unpack`] also checks the archive's exact database size before writing it.
+pub fn unpacked_estimate(compressed: u64) -> u64 {
+    compressed
+        .saturating_mul(ESTIMATE_RATIO)
+        .saturating_add(ESTIMATE_ALLOWANCE)
+}
+
+/// Free bytes on the filesystem holding `dir`, if it can be read.
+fn free_bytes(dir: &Path) -> Option<u64> {
+    rustix::fs::statvfs(dir)
+        .ok()
+        .map(|stat| stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
 /// Decrypts a backup from `input` and writes its database into `dir` (which must exist), mode
@@ -66,6 +86,16 @@ pub(super) fn unpack_within(
     passphrase: &[u8],
     dir: &Path,
     allowance: u64,
+) -> Result<(BackupManifest, MasterKey)> {
+    unpack_within_available(input, passphrase, dir, allowance, &free_bytes)
+}
+
+pub(super) fn unpack_within_available(
+    input: impl Read,
+    passphrase: &[u8],
+    dir: &Path,
+    allowance: u64,
+    available: &dyn Fn(&Path) -> Option<u64>,
 ) -> Result<(BackupManifest, MasterKey)> {
     let bad = |why: &str| Error::NotBackup(why.to_owned());
     let read = Rc::new(Cell::new(0));
@@ -103,6 +133,17 @@ pub(super) fn unpack_within(
                 key = Some(MasterKey::parse(text).map_err(|_| bad("its master key is malformed"))?);
             }
             DATABASE if !database => {
+                // Running free-space check before writing the database: its exact size is in
+                // the tar header, so a disk that cannot hold it is refused before anything fills.
+                let need = size.saturating_add(RESERVE_BYTES);
+                if let Some(free) = available(dir)
+                    && free < need
+                {
+                    return Err(Error::NoSpace {
+                        what: "the restore's database",
+                        need,
+                    });
+                }
                 let path = dir.join(DATABASE);
                 let mut file = fs::OpenOptions::new()
                     .write(true)

@@ -402,7 +402,8 @@ fn a_disabled_first_dual_5ghz_radio_leaves_the_line_to_the_second() {
     );
     assert_eq!(wireless.section("radio2").unwrap().option("disabled"), None);
 
-    // The same when the facts, rather than an override, mark the first radio disabled.
+    // A radio the facts report disabled is still chosen: render turns it on with the line,
+    // as it does with the mesh; only a node override turns a radio off.
     let mut facts = triband_facts();
     facts
         .radios
@@ -417,11 +418,12 @@ fn a_disabled_first_dual_5ghz_radio_leaves_the_line_to_the_second() {
     let selected = from_facts.wan.lines[0]
         .client_radio(&facts.radios, None, Some(config))
         .unwrap();
-    assert_eq!(selected.name, "radio2");
+    assert_eq!(selected.name, "radio1");
     let rendered = ok(run(&from_facts, AP, NodeRole::Ap, &facts));
     let wireless = &rendered.packages[&ManagedPackage::Wireless];
     assert_eq!(
         wireless.section("uw_up").unwrap().option("device"),
-        Some("radio2")
+        Some("radio1")
     );
+    assert_eq!(wireless.section("radio1").unwrap().option("disabled"), None);
 }

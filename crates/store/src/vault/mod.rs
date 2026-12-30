@@ -20,7 +20,7 @@ mod seal;
 use std::{fmt, sync::Arc};
 
 use rusqlite::{OptionalExtension as _, params};
-use tracing::info;
+use tracing::{info, warn};
 
 pub use backup::SealedBackup;
 pub(crate) use backup::{BACKUP_COLUMNS, backup_from_row};
@@ -83,8 +83,9 @@ impl Vault {
             );
         }
         // Rebuilds the file and truncates the WAL so legacy plaintext no longer lingers in free
-        // pages, WAL frames or pre-migration snapshots; retried on the next start after a crash.
-        finish_plaintext_cleanup(store).await?;
+        // pages, WAL frames or pre-migration snapshots; retried on the next start after a crash
+        // or a failure (for example a full disk), and reported as a health warning meanwhile.
+        finish_plaintext_cleanup(store).await;
         store.attach_sealer(Arc::clone(&sealer));
         Ok(Self {
             store: store.clone(),
@@ -136,12 +137,35 @@ fn open_and_reseal(
     Ok((resealed, config_resealed, raw_resealed))
 }
 
+/// What one cleanup pass found: nothing to do, rows still to reseal (the vault handles it), or
+/// the cleanup completed.
+enum Cleanup {
+    Idle,
+    Deferred,
+    Done,
+}
+
 /// Finishes the cleanup a reseal may have left pending (or that an older uniwrt skipped):
 /// truncates the WAL and vacuums the file so no plaintext sits in free pages or WAL frames,
 /// removes snapshots that may hold legacy plaintext, and only then records that cleanup completed
 /// for this schema and clears the pending flag. Runs on every open when the rows are already
-/// sealed, so `reset-admin` and other store-only opens clean up too.
-pub(crate) async fn finish_plaintext_cleanup(store: &Store) -> Result<()> {
+/// sealed, so `reset-admin` and other store-only opens clean up too. A failed pass is logged,
+/// kept pending for the next start and surfaced in health rather than failing startup.
+pub(crate) async fn finish_plaintext_cleanup(store: &Store) {
+    match finish_plaintext_cleanup_inner(store).await {
+        Ok(Cleanup::Idle | Cleanup::Done) => store.set_cleanup_pending(false),
+        Ok(Cleanup::Deferred) => {}
+        Err(err) => {
+            warn!(
+                %err,
+                "cannot finish cleaning up legacy plaintext; it will be retried on the next start"
+            );
+            store.set_cleanup_pending(true);
+        }
+    }
+}
+
+async fn finish_plaintext_cleanup_inner(store: &Store) -> Result<Cleanup> {
     let (pending, done, schema, rows_safe) = store
         .read(|conn| {
             let setting = |key: &str| -> rusqlite::Result<Option<String>> {
@@ -169,11 +193,11 @@ pub(crate) async fn finish_plaintext_cleanup(store: &Store) -> Result<()> {
     let legacy = crate::migrate::has_plaintext_snapshots(store.path());
     let needs = pending.is_some() || legacy || (done.is_some() && done_schema != Some(schema));
     if !needs {
-        return Ok(());
+        return Ok(Cleanup::Idle);
     }
     if !rows_safe {
         // Plain rows remain: the vault open reseals them and sets the pending flag, then retries.
-        return Ok(());
+        return Ok(Cleanup::Deferred);
     }
     let pending_schema = pending
         .as_deref()
@@ -202,7 +226,7 @@ pub(crate) async fn finish_plaintext_cleanup(store: &Store) -> Result<()> {
             Ok(())
         })
         .await?;
-    Ok(())
+    Ok(Cleanup::Done)
 }
 
 /// Seals the vault's legacy plain rows; returns (resealed, unreadable, total).

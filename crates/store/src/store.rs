@@ -3,7 +3,10 @@
 use std::{
     fmt,
     path::PathBuf,
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use rusqlite::Connection;
@@ -29,6 +32,9 @@ struct Inner {
     /// The vault's sealer, attached by [`Vault::open`](crate::Vault::open); configuration
     /// snapshots refuse to be stored or opened before it is.
     sealer: RwLock<Option<Arc<Sealer>>>,
+    /// Whether finishing the legacy plaintext cleanup failed and is still pending the next
+    /// start; a warning in health, not a startup failure.
+    cleanup_pending: AtomicBool,
 }
 
 impl Store {
@@ -48,10 +54,11 @@ impl Store {
                 writer,
                 readers,
                 sealer: RwLock::new(None),
+                cleanup_pending: AtomicBool::new(false),
             }),
         };
         // A crash between resealing legacy rows and cleaning up leaves this flag set.
-        crate::vault::finish_plaintext_cleanup(&store).await?;
+        crate::vault::finish_plaintext_cleanup(&store).await;
         Ok(store)
     }
 
@@ -90,6 +97,16 @@ impl Store {
     /// The database file's path.
     pub fn path(&self) -> &std::path::Path {
         &self.inner.path
+    }
+
+    /// Whether the legacy plaintext cleanup still has work to do and will retry on the next
+    /// start; surfaced as a health warning while the controller keeps serving.
+    pub fn cleanup_pending(&self) -> bool {
+        self.inner.cleanup_pending.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_cleanup_pending(&self, pending: bool) {
+        self.inner.cleanup_pending.store(pending, Ordering::Release);
     }
 
     /// The sealer the vault attached, or a clear refusal: configuration snapshots carry

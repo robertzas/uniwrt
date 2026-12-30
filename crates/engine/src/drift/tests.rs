@@ -58,6 +58,10 @@ struct Harness {
 
 impl Harness {
     async fn start() -> Self {
+        Self::start_with_dhcp(DHCP).await
+    }
+
+    async fn start_with_dhcp(dhcp: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let clock = Arc::new(ManualClock::new(NOW));
         let store = Store::open(dir.path().join("test.db"), clock.clone())
@@ -81,7 +85,7 @@ impl Harness {
             .id;
         let files: Files = Arc::new(Mutex::new(BTreeMap::from([
             ("network".to_owned(), NETWORK.to_owned()),
-            ("dhcp".to_owned(), DHCP.to_owned()),
+            ("dhcp".to_owned(), dhcp.to_owned()),
         ])));
         apply(&store, node, &files).await;
         let engine = Engine::new(EngineConfig::default(), clock);
@@ -308,6 +312,32 @@ async fn a_change_is_drift_until_reverted_and_an_acknowledgement_lasts_until_the
     assert_eq!(changes, [h.ended(DriftEnd::Reverted)]);
     assert_eq!(state.drifts, []);
     assert_eq!(h.store.drifts().await.unwrap(), []);
+    h.watch.stop().await;
+}
+
+#[tokio::test]
+async fn the_blocklist_confdir_migration_is_not_reported_as_drift() {
+    use uniwrt_model::site::blocking::{CONF_DIR_OPTION, LEGACY_CONF_DIRS};
+
+    let legacy = format!("{},*.conf", LEGACY_CONF_DIRS[0]);
+    let before = format!("\nconfig dnsmasq\n\toption confdir '{legacy}'\n");
+    let after = format!("\nconfig dnsmasq\n\toption confdir '{CONF_DIR_OPTION}'\n");
+    let mut h = Harness::start_with_dhcp(&before).await;
+    // The blocklist push migrates dnsmasq's confdir outside an apply.
+    h.write("dhcp", Some(&after));
+    h.script.call_of("read_file").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let confirmed = h.store.confirmed(Some(h.node)).await.unwrap();
+        let dhcp = confirmed.iter().find(|c| c.package == "dhcp").unwrap();
+        if dhcp.text == after {
+            assert_eq!(dhcp.sha256, task_sha256(&after));
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not reconfirmed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(h.drifts.state().drifts, []);
     h.watch.stop().await;
 }
 
