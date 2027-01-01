@@ -41,7 +41,7 @@ impl ClientRepo for Store {
         }
         self.write(move |conn| {
             for record in &records {
-                upsert(conn, record, false)?;
+                upsert(conn, record, Choices::None)?;
             }
             Ok(())
         })
@@ -49,7 +49,66 @@ impl ClientRepo for Store {
     }
 
     async fn save_choices(&self, record: ClientRecord) -> Result<()> {
-        self.write(move |conn| upsert(conn, &record, true)).await
+        self.write(move |conn| upsert(conn, &record, Choices::Both))
+            .await
+    }
+
+    async fn save_client_alias(&self, record: ClientRecord) -> Result<()> {
+        self.write(move |conn| upsert(conn, &record, Choices::Alias))
+            .await
+    }
+
+    async fn save_client_block(&self, record: ClientRecord) -> Result<()> {
+        self.write(move |conn| upsert(conn, &record, Choices::Block))
+            .await
+    }
+
+    async fn restore_client_alias(
+        &self,
+        mac: MacAddr,
+        expected: Option<&str>,
+        alias: Option<String>,
+    ) -> Result<bool> {
+        let expected = expected.map(str::to_owned);
+        self.write(move |conn| {
+            let changed = match expected.as_deref() {
+                Some(expected) => conn
+                    .prepare_cached("UPDATE clients SET alias = ?2 WHERE mac = ?1 AND alias = ?3")?
+                    .execute(params![mac.to_string(), alias, expected])?,
+                None => conn
+                    .prepare_cached(
+                        "UPDATE clients SET alias = ?2 WHERE mac = ?1 AND alias IS NULL",
+                    )?
+                    .execute(params![mac.to_string(), alias])?,
+            };
+            Ok(changed > 0)
+        })
+        .await
+    }
+
+    async fn restore_client_block(
+        &self,
+        mac: MacAddr,
+        expected: Option<Timestamp>,
+        blocked: Option<Timestamp>,
+    ) -> Result<bool> {
+        self.write(move |conn| {
+            let blocked = blocked.map(Timestamp::as_unix_ms);
+            let changed = match expected {
+                Some(expected) => conn
+                    .prepare_cached(
+                        "UPDATE clients SET blocked = ?2 WHERE mac = ?1 AND blocked = ?3",
+                    )?
+                    .execute(params![mac.to_string(), blocked, expected.as_unix_ms()])?,
+                None => conn
+                    .prepare_cached(
+                        "UPDATE clients SET blocked = ?2 WHERE mac = ?1 AND blocked IS NULL",
+                    )?
+                    .execute(params![mac.to_string(), blocked])?,
+            };
+            Ok(changed > 0)
+        })
+        .await
     }
 
     async fn save_sessions(&self, sessions: Vec<ClientSession>) -> Result<()> {
@@ -128,13 +187,24 @@ impl ClientRepo for Store {
     }
 }
 
+/// Which user choices a record save writes over an existing client.
+#[derive(Clone, Copy)]
+enum Choices {
+    None,
+    Alias,
+    Block,
+    Both,
+}
+
 /// Saves a record: a new one whole, an existing one's hostname (when known), the earlier first
-/// and the later last sighting, its Wi-Fi capabilities (when any), and what users chose (its alias and block) only `with_choices`.
-fn upsert(conn: &Connection, record: &ClientRecord, with_choices: bool) -> Result<()> {
-    let choices = if with_choices {
-        "alias = excluded.alias, blocked = excluded.blocked,"
-    } else {
-        ""
+/// and the later last sighting, its Wi-Fi capabilities (when any), and the user choices
+/// `choices` names.
+fn upsert(conn: &Connection, record: &ClientRecord, choices: Choices) -> Result<()> {
+    let choices = match choices {
+        Choices::None => "",
+        Choices::Alias => "alias = excluded.alias,",
+        Choices::Block => "blocked = excluded.blocked,",
+        Choices::Both => "alias = excluded.alias, blocked = excluded.blocked,",
     };
     let wifi = if record.wifi.is_empty() {
         None
@@ -193,6 +263,7 @@ fn optional_enum<T: serde::de::DeserializeOwned>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use uniwrt_core::{MacAddr, NodeId, Timestamp};
     use uniwrt_model::{
         client::{ClientMedium, ClientRecord, ClientSession, ClientWifi, SessionEnd},
@@ -302,6 +373,121 @@ mod tests {
         store.save_choices(record(1, (100, 300))).await.unwrap();
         assert_eq!(store.clients().await.unwrap()[0].alias, None);
         assert_eq!(store.clients().await.unwrap()[0].blocked, None);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn choice_updates_keep_the_other_field_and_roll_back_optimistically() {
+        let (dir, store, clock) = testing::open().await;
+        let from_store = || async { store.clients().await.unwrap().into_iter().next().unwrap() };
+        store
+            .save_clients(vec![record(1, (100, 200))])
+            .await
+            .unwrap();
+        // Interleaved rename and block from stale snapshots keep both choices.
+        store
+            .save_client_alias(ClientRecord {
+                alias: Some("new".to_owned()),
+                ..record(1, (100, 200))
+            })
+            .await
+            .unwrap();
+        store
+            .save_client_block(ClientRecord {
+                blocked: Some(ms(400)),
+                ..record(1, (100, 200))
+            })
+            .await
+            .unwrap();
+        let stored = from_store().await;
+        assert_eq!(stored.alias.as_deref(), Some("new"));
+        assert_eq!(stored.blocked, Some(ms(400)));
+        // The other order, and each ignoring the other field, does too.
+        store
+            .save_client_block(ClientRecord {
+                blocked: None,
+                alias: Some("stale".to_owned()),
+                ..record(1, (100, 200))
+            })
+            .await
+            .unwrap();
+        assert_eq!(from_store().await.alias.as_deref(), Some("new"));
+        store
+            .save_client_alias(ClientRecord {
+                alias: Some("newer".to_owned()),
+                blocked: Some(ms(999)),
+                ..record(1, (100, 200))
+            })
+            .await
+            .unwrap();
+        let stored = from_store().await;
+        assert_eq!(stored.alias.as_deref(), Some("newer"));
+        assert_eq!(stored.blocked, None);
+
+        // Rollbacks only change a field still holding the value the failed request wrote.
+        assert!(
+            store
+                .restore_client_alias(mac(1), Some("newer"), Some("old".to_owned()))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .restore_client_alias(mac(1), Some("newer"), Some("old".to_owned()))
+                .await
+                .unwrap()
+        );
+        assert_eq!(from_store().await.alias.as_deref(), Some("old"));
+        store
+            .save_client_block(ClientRecord {
+                blocked: Some(ms(400)),
+                ..record(1, (100, 200))
+            })
+            .await
+            .unwrap();
+        assert!(
+            store
+                .restore_client_block(mac(1), Some(ms(400)), None)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .restore_client_block(mac(1), Some(ms(400)), None)
+                .await
+                .unwrap()
+        );
+
+        // Reopened, the stored choices persist.
+        store
+            .save_client_alias(ClientRecord {
+                alias: Some("kept".to_owned()),
+                blocked: Some(ms(700)),
+                ..record(1, (100, 200))
+            })
+            .await
+            .unwrap();
+        store
+            .save_client_block(ClientRecord {
+                blocked: Some(ms(700)),
+                alias: Some("ignored".to_owned()),
+                ..record(1, (100, 200))
+            })
+            .await
+            .unwrap();
+        drop(store);
+        let reopened = crate::Store::open(dir.path().join("test.db"), Arc::new(clock))
+            .await
+            .unwrap();
+        let stored = reopened
+            .clients()
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(stored.alias.as_deref(), Some("kept"));
+        assert_eq!(stored.blocked, Some(ms(700)));
     }
 
     #[tokio::test]
