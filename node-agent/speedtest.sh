@@ -3,7 +3,8 @@
 # as `sh -s -- <phase> <device> <count> <streams> <bypass> <url> <target>`, one phase a run so
 # the controller reports each live. Stock tools only: uclient-fetch, ping, sysfs.
 #
-#   phase    idle: <count> pings, 5 a second; down | up: <streams> transfers for <count> s
+#   phase    idle: <count> pings, one a second (BusyBox ping takes whole-second intervals);
+#            down | up: <streams> transfers for <count> s
 #   device   the WAN's layer-3 device, whose byte counters measure the line
 #   bypass   1: SQM stopped for the phase (the line's own rates), started again on any exit
 #   url      what the transfers fetch, or post to; target: the host pinged
@@ -64,7 +65,8 @@ load() {
 
 case $phase in
 idle)
-	ping -c "$count" -i 0.2 -W 1 "$target" 2>/dev/null | rtts
+	# BusyBox's ping accepts only whole-second intervals.
+	ping -c "$count" -i 1 -W 1 "$target" 2>/dev/null | rtts
 	;;
 down | up)
 	if [ "$phase" = up ]; then

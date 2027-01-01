@@ -148,6 +148,60 @@ async fn a_speed_test_measures_the_line_and_keeps_the_result() {
     assert_eq!((tests[0].grade, tests[0].bypassed), (Grade::C, true));
 }
 
+#[test]
+fn the_idle_phase_pings_with_busybox_s_whole_second_interval() {
+    use std::{fs, os::unix::fs::PermissionsExt as _, process::Command};
+
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let calls = root.path().join("ping.calls");
+    let write = |name: &str, body: &str| {
+        let path = bin.join(name);
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // BusyBox ping rejects a fractional -i and prints one RTT line per reply.
+    write(
+        "ping",
+        "#!/bin/sh\necho \"$*\" >>\"$PING_CALLS\"\n\
+         while [ $# -gt 0 ]; do\n\
+         \tif [ \"$1\" = -i ]; then\n\
+         \t\tcase $2 in *.*) echo \"ping: invalid number '$2'\" >&2; exit 1 ;; esac\n\
+         \tfi\n\
+         \tshift\n\
+         done\n\
+         printf '64 bytes from 1.1.1.1: icmp_seq=1 ttl=57 time=12.3 ms\\n'\n\
+         printf '64 bytes from 1.1.1.1: icmp_seq=2 ttl=57 time=12.4 ms\\n'\n",
+    );
+    write("uclient-fetch", "#!/bin/sh\nexit 0\n");
+    let script = root.path().join("speedtest.sh");
+    let text = include_str!("../../../../node-agent/speedtest.sh").replace(
+        "work=/var/run/uniwrt-speedtest",
+        &format!("work={}", root.path().join("work").display()),
+    );
+    fs::write(&script, text).unwrap();
+    let output = Command::new("sh")
+        .arg(&script)
+        .args(["idle", "lo", "2", "4", "0", "-", "1.1.1.1"])
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("PING_CALLS", &calls)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout.lines().count(), 2, "{stdout}");
+    assert!(stdout.contains("{\"rtt\":12.3}"), "{stdout}");
+    let calls = fs::read_to_string(&calls).unwrap();
+    assert!(calls.contains("-i 1"), "{calls}");
+    assert!(!calls.contains("-i 0."), "{calls}");
+}
+
 #[tokio::test]
 async fn a_speed_test_needs_the_wan_up_and_a_managed_gateway_to_bypass_sqm() {
     let fleet = fleet(&[GW]).await;
