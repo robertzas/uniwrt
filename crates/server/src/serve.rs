@@ -227,29 +227,29 @@ async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
     let https = bind(args.https_listen).await?;
     log_start(&http, &https, state_dir, &controller_key)?;
     info!(names = ?tls.info().names, ca_sha256 = %tls.info().ca_sha256, "HTTPS certificate");
+    let asu = asu(&args.asu_url, state_dir)?;
+    let github = github()?;
+    let updater = Updater::new(github.clone(), data_dir, args, restart.clone());
     let mut fleet = start_fleet(args, store, &controller_key, clock, retention).await?;
     let metrics_health = crate::fleet::watch_metrics(health, fleet.metrics_degraded_probe());
     fleet.fetch_packages_through(args.https_listen.port());
-    let asu = asu(&args.asu_url, state_dir)?;
     fleet.keep_upgrades_from(asu.clone());
     fleet.keep_own_files(own_files(data_dir, key_file, args.demo));
-    let jobs = fleet
-        .jobs(store, vault.clone(), &controller_key, Arc::clone(clock))
-        .await?;
+    let jobs = match fleet
+        .jobs_deferred(store, vault.clone(), &controller_key, Arc::clone(clock))
+        .await
+    {
+        Ok(jobs) => jobs,
+        Err(err) => {
+            let deadline = tokio::time::Instant::now() + SHUTDOWN_BUDGET;
+            stop_within(deadline, "metrics", metrics_health.stop()).await;
+            fleet.stop_by(deadline).await;
+            return Err(err);
+        }
+    };
     fleet.record_events(store, &vault, &jobs, state_dir).await;
     fleet.monitor_wan(store);
-    let port_watch =
-        crate::adoption_port::PortWatch::start(store.clone(), jobs.clone(), &fleet.engine, health);
-    let autotune = crate::autotune::Autotune::start(
-        store.clone(),
-        jobs.clone(),
-        fleet.engine.clone(),
-        Arc::clone(clock),
-        health,
-    );
-    let github = github()?;
-    let updater = Updater::new(github.clone(), data_dir, args, restart.clone());
-    let api = start_api(
+    let api = match start_api(
         args,
         store,
         &vault,
@@ -260,7 +260,27 @@ async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
             &jobs, state_dir, &github, &updater, backup_api, asu, health, retention,
         ),
     )
-    .await?;
+    .await
+    {
+        Ok(api) => api,
+        Err(err) => {
+            let deadline = tokio::time::Instant::now() + SHUTDOWN_BUDGET;
+            stop_within(deadline, "jobs", jobs.shutdown()).await;
+            stop_within(deadline, "metrics", metrics_health.stop()).await;
+            fleet.stop_by(deadline).await;
+            return Err(err);
+        }
+    };
+    let port_watch =
+        crate::adoption_port::PortWatch::start(store.clone(), jobs.clone(), &fleet.engine, health);
+    let autotune = crate::autotune::Autotune::start(
+        store.clone(),
+        jobs.clone(),
+        fleet.engine.clone(),
+        Arc::clone(clock),
+        health,
+    );
+    jobs.resume_pending();
     let storage_monitor = StorageMonitor::start(data_dir, store, &fleet.engine, health, clock);
     let schedules = Schedules(
         NightlyOptimizer::start(&fleet, store, &jobs, &api, clock, health),

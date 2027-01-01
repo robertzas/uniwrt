@@ -94,6 +94,8 @@ pub(crate) struct Shared {
     discovery: Discovery,
     updates: broadcast::Sender<Arc<Job>>,
     running: Mutex<Running>,
+    /// Jobs ready to resume once the controller finished starting up (D-166).
+    pending_resume: Mutex<Vec<(Job, JobResume)>>,
     /// Background bounded-retention task, stopped with the runner.
     retention: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -315,12 +317,30 @@ async fn prune_history(store: &Store) {
 impl Jobs {
     /// Fails the jobs that a stop interrupted, then accepts new ones.
     pub async fn start(config: JobsConfig) -> Result<Self> {
-        Self::start_with(config, apply::ApplyTiming::default()).await
+        let jobs = Self::start_deferred_with(config, apply::ApplyTiming::default()).await?;
+        jobs.resume_pending();
+        Ok(jobs)
     }
 
     /// [`start`](Self::start) with the apply's `timing`, for tests that can't wait
     /// production's timers.
     pub async fn start_with(config: JobsConfig, timing: apply::ApplyTiming) -> Result<Self> {
+        let jobs = Self::start_deferred_with(config, timing).await?;
+        jobs.resume_pending();
+        Ok(jobs)
+    }
+
+    /// [`start`](Self::start) without resuming the jobs whose resume records were kept:
+    /// the caller runs [`Jobs::resume_pending`] once all remaining startup steps succeeded.
+    pub async fn start_deferred(config: JobsConfig) -> Result<Self> {
+        Self::start_deferred_with(config, apply::ApplyTiming::default()).await
+    }
+
+    /// [`start_deferred`](Self::start_deferred) with the apply's `timing`.
+    pub async fn start_deferred_with(
+        config: JobsConfig,
+        timing: apply::ApplyTiming,
+    ) -> Result<Self> {
         crate::backup::restore::reconcile(&config.store).await;
         let resumable = config.store.resumable_jobs().await?;
         let interrupted = config.store.interrupt_jobs(interrupted()).await?;
@@ -343,6 +363,7 @@ impl Jobs {
                 timing,
                 updates: broadcast::channel(UPDATES).0,
                 running: Mutex::default(),
+                pending_resume: Mutex::new(resumable),
                 retention: Mutex::default(),
             }),
         };
@@ -359,10 +380,21 @@ impl Jobs {
         if let Ok(mut slot) = jobs.shared.retention.lock() {
             *slot = Some(task);
         }
-        for (job, resume) in resumable {
-            jobs.resume(&job, resume);
-        }
         Ok(jobs)
+    }
+
+    /// Resumes the jobs whose resume records were kept at start, once startup finished.
+    pub fn resume_pending(&self) {
+        let resumable = std::mem::take(
+            &mut *self
+                .shared
+                .pending_resume
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for (job, resume) in resumable {
+            self.resume(&job, resume);
+        }
     }
 
     /// Goes on with a job the last stop left running with a resume record (D-166).

@@ -97,12 +97,13 @@ impl Fleet {
         syslog: Option<std::net::SocketAddr>,
         retention: RetentionConfig,
     ) -> anyhow::Result<Self> {
+        let nodes = store.nodes().await.context("cannot read the nodes")?;
         let syslog = receive_syslog(syslog, &clock).await?;
         let mut engine_config = EngineConfig::default();
         engine_config.clients.forget_after = retention.client_retention;
         let engine = Engine::new(engine_config, Arc::clone(&clock));
         let clients = ClientRecorder::start(&engine, store.clone(), retention.clients()).await;
-        for node in store.nodes().await.context("cannot read the nodes")? {
+        for node in nodes {
             let id = node.id;
             match link(store, &node, key, &clock).await {
                 Ok(link) => {
@@ -571,6 +572,7 @@ impl Fleet {
 
     /// The job runner over this fleet: the nodes it adopts join the engine. Demo mode adopts
     /// the simulated nodes.
+    #[cfg(test)]
     pub(crate) async fn jobs(
         &self,
         store: &Store,
@@ -578,12 +580,37 @@ impl Fleet {
         key: &ControllerKey,
         clock: Arc<dyn Clock>,
     ) -> anyhow::Result<Jobs> {
+        let jobs = self.jobs_config(store, vault, key, clock, false).await?;
+        jobs.resume_pending();
+        Ok(jobs)
+    }
+
+    /// [`jobs`](Self::jobs) without resuming jobs whose resume records were kept: the server
+    /// calls [`Jobs::resume_pending`] once all remaining startup steps succeeded.
+    pub(crate) async fn jobs_deferred(
+        &self,
+        store: &Store,
+        vault: Vault,
+        key: &ControllerKey,
+        clock: Arc<dyn Clock>,
+    ) -> anyhow::Result<Jobs> {
+        self.jobs_config(store, vault, key, clock, true).await
+    }
+
+    async fn jobs_config(
+        &self,
+        store: &Store,
+        vault: Vault,
+        key: &ControllerKey,
+        clock: Arc<dyn Clock>,
+        deferred: bool,
+    ) -> anyhow::Result<Jobs> {
         let demo = self.sim.as_ref().map(|(_, dial)| Arc::clone(dial));
         let dial = match &demo {
             Some(demo) => Arc::clone(demo) as Arc<dyn Dial>,
             None => Arc::new(SshDial::default()),
         };
-        Jobs::start(JobsConfig {
+        let config = JobsConfig {
             store: store.clone(),
             vault,
             clock: Arc::clone(&clock),
@@ -597,9 +624,13 @@ impl Fleet {
             }),
             via: self.via.clone(),
             own_files: self.own_files.clone(),
-        })
-        .await
-        .context("cannot start the jobs")
+        };
+        let jobs = if deferred {
+            Jobs::start_deferred(config).await
+        } else {
+            Jobs::start(config).await
+        };
+        jobs.context("cannot start the jobs")
     }
 }
 
