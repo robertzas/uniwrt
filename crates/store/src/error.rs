@@ -91,6 +91,10 @@ pub enum Error {
     Unseal { name: String },
     #[error("the vault must be opened before reading or storing sealed configuration")]
     VaultLocked,
+    #[error(
+        "a restore is already partly applied; start the controller once to finish it, or discard the staged restore before staging another"
+    )]
+    ApplyPending,
     #[error("cannot open the staged restore's sealed key: {0}")]
     StagedKey(String),
     #[error("secret {name} is sealed with {alg}, which this uniwrt does not know")]

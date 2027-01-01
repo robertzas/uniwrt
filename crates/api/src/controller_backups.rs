@@ -572,6 +572,11 @@ fn restore_error(err: uniwrt_store::Error) -> ApiError {
         Error::TooNew { found, .. } => ApiError::Conflict(format!(
             "This backup is of a newer uniwrt (database schema {found}): upgrade the controller first"
         )),
+        Error::ApplyPending => ApiError::Conflict(
+            "A restore is already partly applied: start the controller once to finish it, or \
+             discard the staged restore before staging another"
+                .to_owned(),
+        ),
         Error::WrongMasterKey { .. } => {
             ApiError::BadRequest("The backup's master key doesn't open its database".to_owned())
         }

@@ -286,6 +286,45 @@ async fn a_restore_is_staged_from_an_upload_once_its_passphrase_opens_it() {
 }
 
 #[tokio::test]
+async fn staging_refuses_to_replace_a_partly_applied_restore_until_discarded() {
+    let (dir, store, _) = testing::open().await;
+    let (key, _vault) = vault_with_a_secret(&store).await;
+    let backups = ControllerBackups::new(dir.path().join("backups"), None).with_work_factor(4);
+    let taken = backups.take(&store, &key, PASS, "1").await.unwrap();
+    let file = backups.file(&taken.backup.name).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let staging = Staging::new(data.path());
+    let first = staging.stage(file.clone(), PASS).await.unwrap();
+    let first_id = staging
+        .restore_id()
+        .expect("a staged restore has an identity");
+    let root = data.path().join("restore");
+    // An interrupted apply leaves its state marker and replaced database behind.
+    std::fs::write(
+        root.join("apply.json"),
+        r#"{"replace_key":true,"phase":"restored"}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("replaced")).unwrap();
+    std::fs::write(root.join("replaced/uniwrt.db"), "old").unwrap();
+
+    let refused = staging.stage(file.clone(), PASS).await;
+    assert!(matches!(refused, Err(Error::ApplyPending)), "{refused:?}");
+    assert!(root.join("apply.json").is_file());
+    assert_eq!(staging.manifest(), Some(first));
+    assert_eq!(staging.restore_id(), Some(first_id.clone()));
+    assert!(root.join("replaced/uniwrt.db").is_file());
+
+    staging.discard().await;
+    assert!(!root.join("apply.json").exists());
+    assert!(!root.join("replaced").exists());
+    assert!(!root.join("ready").exists());
+    let second = staging.stage(file, PASS).await.unwrap();
+    assert_eq!(staging.manifest(), Some(second));
+    assert_ne!(staging.restore_id(), Some(first_id));
+}
+
+#[tokio::test]
 async fn staging_sweeps_upload_part_ready_part_and_migration_snapshots_on_state() {
     let data = tempfile::tempdir().unwrap();
     let root = data.path().join("restore");

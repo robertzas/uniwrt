@@ -30,6 +30,9 @@ const MAX_SMALL: u64 = 64 * 1024;
 /// The staged backup's master key is sealed under the host key in this file; no plaintext key
 /// sits beside the staged database.
 const SEALED_KEY: &str = "master.key.sealed";
+/// Identifies one staging of a restore, so an interrupted apply never resumes against a
+/// different staged backup.
+const RESTORE_ID: &str = "restore.id";
 const SEALED_KEY_AAD: &str = "controller_backup/staged_key/v1";
 const HOST_KEY_ENV: &str = "UNIWRT_MASTER_KEY";
 /// The most the database may unpack to per byte of the backup read so far, plus
@@ -420,6 +423,25 @@ impl Staging {
         read_manifest(&self.ready_dir())
     }
 
+    /// The identity of the restore staged now, written when it was staged.
+    pub fn restore_id(&self) -> Option<String> {
+        let text = fs::read_to_string(self.ready_dir().join(RESTORE_ID)).ok()?;
+        let id = text.trim();
+        (!id.is_empty()).then(|| id.to_owned())
+    }
+
+    fn ensure_no_apply_pending(&self) -> Result<()> {
+        let path = self.root.join("apply.json");
+        match fs::symlink_metadata(&path) {
+            Ok(_) => Err(Error::ApplyPending),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(Error::Io {
+                what: path.display().to_string(),
+                source,
+            }),
+        }
+    }
+
     /// Removes leftovers of interrupted uploads, staging or restore migrations: the partial
     /// upload (unless one is streaming now), `ready.part`, `apply.json.tmp` and any migration
     /// snapshots inside the staged restore (which could hold legacy plaintext).
@@ -476,6 +498,7 @@ impl Staging {
     }
 
     async fn stage_locked(&self, file: PathBuf, passphrase: &[u8]) -> Result<BackupManifest> {
+        self.ensure_no_apply_pending()?;
         let part = self.root.join("ready.part");
         let ready = self.ready_dir();
         let passphrase = Zeroizing::new(passphrase.to_vec());
@@ -520,6 +543,7 @@ impl Staging {
             let _ = remove_path(&part.join("migration-snapshots"));
             let created = seal_staged_key(&self.host_key, &part, &key)?;
             let result = (|| -> Result<()> {
+                write_restore_id(&part)?;
                 let json = serde_json::to_vec(&manifest).map_err(|source| Error::Encode {
                     what: "backup manifest",
                     source,
@@ -573,6 +597,7 @@ impl Staging {
             let _ = remove_path(&root.join("upload.age.part"));
             let _ = remove_path(&root.join("ready.part"));
             let _ = remove_path(&root.join("ready"));
+            let _ = remove_path(&root.join("replaced"));
             let _ = remove_path(&root.join("apply.json"));
             let _ = remove_path(&root.join("apply.json.tmp"));
             let _ = sync_dir_if_exists(&root);
@@ -695,6 +720,27 @@ fn seal_staged_key(source: &HostKeySource, dir: &Path, key: &MasterKey) -> Resul
         let _ = fs::remove_file(created);
     }
     result.map(|()| created)
+}
+
+/// Writes a random identity for this staging into `dir`, mode 0600 and synced.
+fn write_restore_id(dir: &Path) -> Result<()> {
+    use ring::rand::{SecureRandom as _, SystemRandom};
+    let mut bytes = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| Error::Random)?;
+    let id = data_encoding::HEXLOWER.encode(&bytes);
+    let path = dir.join(RESTORE_ID);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(io_err(&path))?;
+    file.write_all(id.as_bytes()).map_err(io_err(&path))?;
+    file.write_all(b"\n").map_err(io_err(&path))?;
+    file.sync_all().map_err(io_err(&path))?;
+    Ok(())
 }
 
 /// Opens the staged restore's key, migrating a legacy plaintext `master.key` (from an older

@@ -14,13 +14,17 @@ const PASS: &[u8] = b"a long passphrase";
 
 /// A backup of a database holding secret `a`, sealed under the key returned.
 async fn backup(dir: &std::path::Path) -> (std::path::PathBuf, MasterKey) {
+    backup_with(dir, b"one").await
+}
+
+async fn backup_with(dir: &std::path::Path, value: &[u8]) -> (std::path::PathBuf, MasterKey) {
     let store = Store::open(dir.join("old.db"), Arc::new(SystemClock))
         .await
         .unwrap();
     let key = MasterKey::generate().unwrap();
     let vault = Vault::open(&store, &key).await.unwrap();
     vault
-        .put_secret("a", Zeroizing::new(b"one".to_vec()))
+        .put_secret("a", Zeroizing::new(value.to_vec()))
         .await
         .unwrap();
     let backups = ControllerBackups::new(dir.join("backups"), None).with_work_factor(4);
@@ -214,4 +218,83 @@ async fn a_crash_at_any_restore_step_resumes_without_losing_the_old_database_or_
             Some(&b"one"[..])
         );
     }
+}
+
+#[tokio::test]
+async fn a_restore_staged_over_an_interrupted_apply_is_refused_until_discarded() {
+    let src_a = tempfile::tempdir().unwrap();
+    let (file_a, key_a) = backup_with(src_a.path(), b"one").await;
+    let src_b = tempfile::tempdir().unwrap();
+    let (file_b, key_b) = backup_with(src_b.path(), b"two").await;
+    let data = tempfile::tempdir().unwrap();
+    fs::write(data.path().join("uniwrt.db"), "old").unwrap();
+    fs::write(data.path().join("uniwrt.db-wal"), "old wal").unwrap();
+    let key_path = data.path().join("master.key");
+    master_key::write(&key_path, &MasterKey::generate().unwrap()).unwrap();
+    let key_file = KeyFile {
+        path: &key_path,
+        named: false,
+    };
+    Staging::new(data.path()).stage(file_a, PASS).await.unwrap();
+    let err = apply_staged_inner(data.path(), &key_file, Some(5))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("injected"), "{err:#}");
+    assert!(data.path().join("restore/apply.json").is_file());
+
+    let staging = Staging::new(data.path());
+    let refused = staging.stage(file_b.clone(), PASS).await;
+    assert!(
+        matches!(refused, Err(uniwrt_store::Error::ApplyPending)),
+        "{refused:?}"
+    );
+    assert!(data.path().join("restore/apply.json").is_file());
+
+    // Discarding the interrupted restore clears its state and replaced files, so the new backup
+    // stages and applies cleanly instead of pairing its key with the old database.
+    staging.discard().await;
+    assert!(!data.path().join("restore/apply.json").exists());
+    assert!(!data.path().join("restore/replaced").exists());
+    staging.stage(file_b, PASS).await.unwrap();
+    apply_staged(data.path(), &key_file).await.unwrap();
+    assert_eq!(
+        secret(data.path(), &key_b).await.as_deref(),
+        Some(&b"two"[..])
+    );
+    assert_eq!(
+        fs::read_to_string(data.path().join("restore/previous/master.key"))
+            .unwrap()
+            .trim(),
+        key_a.to_text().as_str(),
+        "the previous copy is the restore that B replaced"
+    );
+    assert!(!data.path().join("restore/apply.json").exists());
+    assert!(!data.path().join("restore/ready").exists());
+}
+
+#[tokio::test]
+async fn a_restore_replaced_after_an_interrupted_apply_is_refused() {
+    let src = tempfile::tempdir().unwrap();
+    let (file, _) = backup(src.path()).await;
+    let data = tempfile::tempdir().unwrap();
+    fs::write(data.path().join("uniwrt.db"), "old").unwrap();
+    let key_path = data.path().join("master.key");
+    master_key::write(&key_path, &MasterKey::generate().unwrap()).unwrap();
+    let key_file = KeyFile {
+        path: &key_path,
+        named: false,
+    };
+    Staging::new(data.path()).stage(file, PASS).await.unwrap();
+    let err = apply_staged_inner(data.path(), &key_file, Some(2))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("injected"), "{err:#}");
+    fs::write(data.path().join("restore/ready/restore.id"), "different\n").unwrap();
+    let err = apply_staged_inner(data.path(), &key_file, None)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("staged restore changed"),
+        "{err:#}"
+    );
 }

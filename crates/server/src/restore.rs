@@ -124,6 +124,9 @@ enum ApplyPhase {
 struct ApplyState {
     replace_key: bool,
     phase: ApplyPhase,
+    /// The staged restore this apply belongs to; an apply never resumes against another one.
+    #[serde(default)]
+    restore_id: Option<String>,
 }
 
 /// Puts a staged restore in place in `data_dir` (whose database is [`DATABASE`]), before the store
@@ -132,6 +135,10 @@ pub(crate) async fn apply_staged(data_dir: &Path, key: &KeyFile<'_>) -> anyhow::
     apply_staged_inner(data_dir, key, None).await
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the crash-safe restore steps read best in order"
+)]
 async fn apply_staged_inner(
     data_dir: &Path,
     key: &KeyFile<'_>,
@@ -156,10 +163,25 @@ async fn apply_staged_inner(
         return Ok(());
     };
     let host_key = master_key::host_key(key.path, key.named)?;
+    if let Some(expected) = state.as_ref().and_then(|state| state.restore_id.as_deref())
+        && staging.restore_id().as_deref() != Some(expected)
+    {
+        bail!(
+            "the staged restore changed while a restore was partly applied; start the controller \
+             once to finish it, or discard the staged restore before staging another"
+        );
+    }
     if state.is_none() {
+        // A replaced directory without apply state is a leftover of an older discard.
+        let replaced = staging.replaced_dir();
+        if replaced.exists() {
+            remove_path(&replaced).context("cannot clear a stale replaced restore directory")?;
+            sync_dir(&root)?;
+        }
         let initial = ApplyState {
             replace_key: host_key.is_none(),
             phase: ApplyPhase::Started,
+            restore_id: staging.restore_id(),
         };
         write_state(&root, &initial)?;
         checkpoint(crash_after, 0)?;
@@ -176,7 +198,8 @@ async fn apply_staged_inner(
     let data_db = data_dir.join(DATABASE);
     let old_key = replaced.join("master.key");
     let mut key_replaced = replace_key
-        && (state.phase == ApplyPhase::KeyReplaced || key_file_replaced(key.path, &old_key));
+        && (state.phase == ApplyPhase::KeyReplaced
+            || (state.phase == ApplyPhase::Restored && key_file_replaced(key.path, &old_key)));
 
     // Unseal the staged key while the old host key is still in place; after replacement the
     // staged key is no longer needed.
@@ -215,6 +238,9 @@ async fn apply_staged_inner(
         state.phase = ApplyPhase::KeyReplaced;
         write_state(&root, &state)?;
         checkpoint(crash_after, 5)?;
+    } else if replace_key && state.phase != ApplyPhase::KeyReplaced {
+        state.phase = ApplyPhase::KeyReplaced;
+        write_state(&root, &state)?;
     }
 
     // Only now that the restored database and key are in place may the old `previous` go.
