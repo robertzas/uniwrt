@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { manage, region, signIn, watchErrors } from "./support";
 
 /*
@@ -11,9 +11,25 @@ import { manage, region, signIn, watchErrors } from "./support";
 const IPHONE = "/clients/ce%3Afa%3A95%3Ad4%3A77%3A3a";
 const THERMOSTAT = "/clients/24%3A0a%3Ac4%3A5c%3Aac%3A58";
 
+/** The Issues card shows what the diagnosis holds, not just its static header. */
+async function expectDoctorIssues(issues: Locator, span: string, diagnosis: { issues: unknown[] }) {
+  const count = diagnosis.issues.length;
+  if (count === 0) {
+    await expect(issues.getByText("No issues found")).toBeVisible();
+    await expect(issues.getByText(`Nothing in the last ${span} points to trouble.`)).toBeVisible();
+    await expect(issues.getByRole("list")).toHaveCount(0);
+  } else {
+    await expect(issues.locator("ul > li")).toHaveCount(count);
+    await expect(issues.locator("ul > li h3")).toHaveCount(count);
+  }
+}
+
 test("reads a client's doctor over a range", async ({ page }) => {
   const errors = watchErrors(page);
   await signIn(page);
+  const dayResponse = page.waitForResponse(
+    (response) => response.url().includes("/doctor?hours=24") && response.ok(),
+  );
   await page.goto(IPHONE);
   await page.getByRole("tab", { name: "Doctor" }).click();
   const doctor = page.getByRole("tabpanel", { name: "Doctor" });
@@ -21,17 +37,22 @@ test("reads a client's doctor over a range", async ({ page }) => {
     "aria-pressed",
     "true",
   );
-  await expect(region(page, "Issues")).toContainText(/No issues found|worst first/);
+  const day = (await (await dayResponse).json()) as { issues: unknown[] };
+  await expectDoctorIssues(region(page, "Issues"), "24 hours", day);
   await expect(doctor.getByRole("img", { name: "Signal" })).toBeVisible();
   await expect(region(page, "Timeline").getByRole("listitem").first()).toContainText(
     "Dropped by the access point",
+  );
+  const weekResponse = page.waitForResponse(
+    (response) => response.url().includes("/doctor?hours=168") && response.ok(),
   );
   await doctor.getByRole("button", { name: "7 days" }).click();
   await expect(doctor.getByRole("button", { name: "7 days" })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
-  await expect(region(page, "Issues")).toContainText(/No issues found|worst first/);
+  const week = (await (await weekResponse).json()) as { issues: unknown[] };
+  await expectDoctorIssues(region(page, "Issues"), "7 days", week);
   expect(errors).toEqual([]);
 });
 
