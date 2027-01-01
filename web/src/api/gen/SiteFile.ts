@@ -16,7 +16,7 @@ uniwrt: string,
  */
 revision: RevisionId, 
 /**
- * The nodes the document has overrides for.
+ * The nodes the document references.
  */
 nodes: Array<FileNode>, 
 /**
