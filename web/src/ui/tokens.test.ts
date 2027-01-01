@@ -225,6 +225,57 @@ function grounds(tokens: Map<string, string>, theme: Theme): Map<string, Rgba> {
 
 const text = ["fg", "fg-muted", "fg-subtle", "accent"];
 const statusText = ["ok-text", "warn-text", "crit-text", "info-text"];
+
+/** A text token used on a translucent status or accent tint in a component. */
+interface TintedText {
+  fg: string;
+  tone: string;
+  alpha: number;
+  where: string;
+}
+
+/**
+ * The foreground/background class pairs components actually put on tinted boxes, read from the
+ * TSX: a tag carrying `bg-<tone>/<alpha>` and a `text-<token>` on the same element.
+ */
+function usedTintedText(): TintedText[] {
+  const BG = /(?<![\w:-])bg-(ok|warn|crit|info|accent)\/(\d+)\b/g;
+  const FG =
+    /(?<![\w:-])text-(fg|fg-muted|fg-subtle|accent|ok-text|warn-text|crit-text|info-text)\b/g;
+  const found = new Map<string, TintedText>();
+  for (const file of tsxFiles(join(import.meta.dirname, ".."))) {
+    const source = readFileSync(file, "utf8");
+    for (let i = 0; i < source.length; i++) {
+      if (source[i] !== "<") continue;
+      const end = tagEnd(source, i);
+      if (end === -1) continue;
+      const tag = source.slice(i, end);
+      for (const value of classValues(tag)) {
+        const backgrounds = [...value.matchAll(BG)];
+        if (backgrounds.length === 0) continue;
+        const foregrounds = [...value.matchAll(FG)];
+        for (const bg of backgrounds) {
+          for (const fg of foregrounds) {
+            const tone = bg[1] ?? "";
+            const alpha = Number(bg[2] ?? 100) / 100;
+            const name = `${fg[1]} on ${tone}/${alpha}`;
+            if (!found.has(name)) {
+              found.set(name, {
+                fg: fg[1] ?? "",
+                tone,
+                alpha,
+                where: relative(join(import.meta.dirname, ".."), file),
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+  return [...found.values()];
+}
+
+const tintedText = usedTintedText();
 const indicators = [
   "edge-strong",
   ...["ok", "warn", "crit", "info"],
@@ -302,6 +353,20 @@ describe.each(Object.entries(skins))("%s skin", (_, tokens) => {
 
     it("text tiers and accent reach 4.5:1 on every ground", () => {
       expect(misses(text, 4.5)).toEqual([]);
+    });
+
+    it("text on the tinted boxes components use reaches 4.5:1 on every ground", () => {
+      const out: string[] = [];
+      for (const { fg, tone, alpha, where } of tintedText) {
+        const [r, g, b] = color(tone);
+        for (const [ground, base] of grounds(tokens, theme)) {
+          const bg = over([r, g, b, alpha], base);
+          const ratio = contrast(color(fg), bg);
+          if (ratio < 4.5)
+            out.push(`${fg} on ${tone}/${alpha} over ${ground}: ${ratio.toFixed(2)} (${where})`);
+        }
+      }
+      expect(out).toEqual([]);
     });
 
     it("status text reaches 4.5:1 on every ground and its own tinted boxes", () => {
