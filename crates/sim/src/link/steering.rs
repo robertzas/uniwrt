@@ -39,22 +39,40 @@ impl SimLink {
     pub(super) fn ubus(&self, world: &mut World, op: &str, args: &RawValue) -> Result<Value> {
         let path: String = field(op, args, "path")?;
         let method: String = field(op, args, "method")?;
-        if method == "switch_chan"
-            && let Some(radio) = world.nodes[self.node]
-                .radios
-                .iter_mut()
-                .find(|radio| path == format!("hostapd.{}", radio.band.ap_iface()))
-        {
-            let data: Value = field(op, args, "data")?;
-            let freq = data["freq"].as_u64().unwrap_or_default();
-            let channel = (1..=196u8).find(|c| u64::from(radio.band.freq(*c)) == freq);
-            let channel = channel.ok_or_else(|| bad_request(op, "freq"))?;
-            if channel != radio.channel {
-                lock(&self.shared.nodes[self.node].disk)
-                    .switched(radio.band.index(), radio.channel);
+        if method == "switch_chan" {
+            let (aps, off) = {
+                let disk = lock(&self.shared.nodes[self.node].disk);
+                (render::config::aps(&disk.tool.files), disk.bss_off())
+            };
+            let found =
+                world.nodes[self.node]
+                    .radios
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, radio)| {
+                        if radio.disabled {
+                            return None;
+                        }
+                        let on = render::wifi::ap_ifaces(&aps, index, radio.band)
+                            .into_iter()
+                            .any(|(_, ifname, _)| {
+                                path == format!("hostapd.{ifname}") && !off.contains(&ifname)
+                            });
+                        on.then_some(index)
+                    });
+            if let Some(index) = found {
+                let radio = &mut world.nodes[self.node].radios[index];
+                let data: Value = field(op, args, "data")?;
+                let freq = data["freq"].as_u64().unwrap_or_default();
+                let channel = (1..=196u8).find(|c| u64::from(radio.band.freq(*c)) == freq);
+                let channel = channel.ok_or_else(|| bad_request(op, "freq"))?;
+                if channel != radio.channel {
+                    lock(&self.shared.nodes[self.node].disk)
+                        .switched(radio.band.index(), radio.channel);
+                }
+                radio.channel = channel;
+                return Ok(json!({}));
             }
-            radio.channel = channel;
-            return Ok(json!({}));
         }
         if path != "usteer" || method != "get_client_info" {
             return Err(bad_request(op, &format!("no {path} {method} here")));
