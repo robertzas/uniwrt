@@ -5,7 +5,10 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::SystemTime,
 };
 
@@ -13,7 +16,12 @@ use data_encoding::HEXLOWER;
 use hyper::header::{HeaderName, HeaderValue};
 use uniwrt_model::firmware::FirmwareImage;
 
-use crate::{Error, MAX_UPLOAD_BYTES, http::Http, valid_sha256};
+use crate::{
+    Error, MAX_UPLOAD_BYTES,
+    http::Http,
+    uploads::{FreeBytes, SPACE_MARGIN},
+    valid_sha256,
+};
 
 /// The images kept: a rolling upgrade of a few models needs a few.
 pub const MAX_CACHED: usize = 4;
@@ -28,6 +36,10 @@ struct Inner {
     dir: PathBuf,
     http: Http,
     lock: tokio::sync::Mutex<()>,
+    /// Free bytes on the directory's filesystem, when known.
+    free_bytes: Option<FreeBytes>,
+    /// Bytes in progress downloads and copies may write, counted against free space.
+    reserved_bytes: AtomicU64,
 }
 
 impl ImageCache {
@@ -45,8 +57,19 @@ impl ImageCache {
                 dir,
                 http: Http::new(client)?,
                 lock: tokio::sync::Mutex::new(()),
+                free_bytes: None,
+                reserved_bytes: AtomicU64::new(0),
             }),
         })
+    }
+
+    /// Checks free space before downloads and copies, as uploads do. Before any clone.
+    #[must_use]
+    pub fn with_free_bytes(mut self, free_bytes: FreeBytes) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.free_bytes = Some(free_bytes);
+        }
+        self
     }
 
     /// `image`, downloaded from its URL unless kept already.
@@ -58,16 +81,26 @@ impl ImageCache {
     /// kept already; refused unless its SHA-256 and size are the image's.
     pub async fn fetch_local(&self, image: &FirmwareImage, from: &Path) -> Result<PathBuf, Error> {
         let (path, part) = self.paths(image)?;
+        let declared = declared(image)?;
         let _one = self.inner.lock.lock().await;
         if let Some(kept) = kept(&path, image).await {
             return Ok(kept);
         }
-        let copied = copy_hashing(from, &part).await;
+        let (_reservation, max) = self.reserve(declared).await?;
+        let copied = copy_hashing(from, &part, max).await;
         let (size, sha256) = match copied {
             Ok(copied) => copied,
+            Err(Error::TooLarge(_)) if declared.is_some() => {
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(Error::Untrusted(format!(
+                    "{} came larger than the {} bytes its source lists",
+                    image.name,
+                    declared.unwrap_or_default()
+                )));
+            }
             Err(err) => {
                 let _ = tokio::fs::remove_file(&part).await;
-                return Err(storage(from, &err));
+                return Err(err);
             }
         };
         self.keep(image, &part, &path, size, &sha256).await
@@ -125,11 +158,12 @@ impl ImageCache {
         headers: &[(HeaderName, HeaderValue)],
     ) -> Result<PathBuf, Error> {
         let (path, part) = self.paths(image)?;
+        let declared = declared(image)?;
         let _one = self.inner.lock.lock().await;
         if let Some(kept) = kept(&path, image).await {
             return Ok(kept);
         }
-        let max = image.size_bytes.unwrap_or(MAX_UPLOAD_BYTES);
+        let (_reservation, max) = self.reserve(declared).await?;
         let got = match self
             .inner
             .http
@@ -143,6 +177,77 @@ impl ImageCache {
             }
         };
         self.keep(image, &part, &path, got.size, &got.sha256).await
+    }
+
+    /// Reserves the room `image` may write on the filesystem, evicting the least recently used
+    /// cached images when needed; returns the reservation and the most bytes to write.
+    async fn reserve(&self, declared: Option<u64>) -> Result<(Reserved, u64), Error> {
+        let Some(free) = &self.inner.free_bytes else {
+            return Ok((
+                Reserved {
+                    inner: Arc::clone(&self.inner),
+                    bytes: 0,
+                },
+                declared.unwrap_or(MAX_UPLOAD_BYTES),
+            ));
+        };
+        let mut reclaimed = 0_u64;
+        loop {
+            let Some(free_now) = free(&self.inner.dir) else {
+                return Ok((
+                    Reserved {
+                        inner: Arc::clone(&self.inner),
+                        bytes: 0,
+                    },
+                    declared.unwrap_or(MAX_UPLOAD_BYTES),
+                ));
+            };
+            let already = self.inner.reserved_bytes.load(Ordering::Relaxed);
+            let available = free_now
+                .saturating_add(reclaimed)
+                .saturating_sub(SPACE_MARGIN)
+                .saturating_sub(already);
+            let fits = match declared {
+                Some(size) => size <= available,
+                None => available > 0,
+            };
+            if fits {
+                let limit = declared.unwrap_or(MAX_UPLOAD_BYTES.min(available));
+                self.inner
+                    .reserved_bytes
+                    .fetch_add(limit, Ordering::Relaxed);
+                return Ok((
+                    Reserved {
+                        inner: Arc::clone(&self.inner),
+                        bytes: limit,
+                    },
+                    limit,
+                ));
+            }
+            if let Some(bytes) = self.evict_one().await {
+                reclaimed = reclaimed.saturating_add(bytes);
+            } else {
+                let need = declared.map_or(SPACE_MARGIN, |size| size.saturating_add(SPACE_MARGIN));
+                return Err(no_room(free_now, need));
+            }
+        }
+    }
+
+    /// Deletes the least recently used cached image, returning its bytes.
+    async fn evict_one(&self) -> Option<u64> {
+        let Ok(mut kept) = entries(&self.inner.dir, "img").await else {
+            return None;
+        };
+        kept.sort_by_key(|(_, used)| *used);
+        for (path, _) in kept {
+            let bytes = tokio::fs::metadata(&path)
+                .await
+                .map_or(0, |meta| meta.len());
+            if tokio::fs::remove_file(&path).await.is_ok() {
+                return Some(bytes);
+            }
+        }
+        None
     }
 
     /// Deletes all but the [`MAX_CACHED`] images used last.
@@ -184,25 +289,79 @@ async fn kept(path: &Path, image: &FirmwareImage) -> Option<PathBuf> {
     Some(path.to_path_buf())
 }
 
-/// Copies `from` to `to`, hashing it; its size and SHA-256.
-async fn copy_hashing(from: &Path, to: &Path) -> std::io::Result<(u64, Vec<u8>)> {
+/// Releases a free-space reservation when its download or copy ends, even on error.
+struct Reserved {
+    inner: Arc<Inner>,
+    bytes: u64,
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        let _ =
+            self.inner
+                .reserved_bytes
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
+                    bytes.checked_sub(self.bytes)
+                });
+    }
+}
+
+/// The size `image` lists, refusing one over the controller's upload cap.
+fn declared(image: &FirmwareImage) -> Result<Option<u64>, Error> {
+    match image.size_bytes {
+        Some(size) if size > MAX_UPLOAD_BYTES => Err(Error::TooLarge(format!(
+            "The image is larger than {} MiB",
+            MAX_UPLOAD_BYTES >> 20
+        ))),
+        size => Ok(size),
+    }
+}
+
+fn no_room(free: u64, need: u64) -> Error {
+    Error::NoSpace(format!(
+        "The controller's storage has {} MiB free, and the image needs about {} MiB (with {} MiB \
+         to spare). Free some room there",
+        free >> 20,
+        need.div_ceil(1 << 20),
+        SPACE_MARGIN >> 20
+    ))
+}
+
+/// Copies `from` to `to`, hashing it and refusing more than `max` bytes; its size and SHA-256.
+async fn copy_hashing(from: &Path, to: &Path, max: u64) -> Result<(u64, Vec<u8>), Error> {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let mut source = tokio::fs::File::open(from).await?;
-    let mut dest = tokio::fs::File::create(to).await?;
+    let mut source = tokio::fs::File::open(from)
+        .await
+        .map_err(|err| storage(from, &err))?;
+    let mut dest = tokio::fs::File::create(to)
+        .await
+        .map_err(|err| storage(to, &err))?;
     let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buf = vec![0; 256 << 10];
     let mut size = 0;
     loop {
-        let n = source.read(&mut buf).await?;
+        let n = source
+            .read(&mut buf)
+            .await
+            .map_err(|err| storage(from, &err))?;
         if n == 0 {
             break;
         }
-        hash.update(&buf[..n]);
-        dest.write_all(&buf[..n]).await?;
         size += n as u64;
+        if size > max {
+            return Err(Error::TooLarge(format!(
+                "{} is larger than {} MiB",
+                from.display(),
+                max >> 20
+            )));
+        }
+        hash.update(&buf[..n]);
+        dest.write_all(&buf[..n])
+            .await
+            .map_err(|err| storage(to, &err))?;
     }
-    dest.flush().await?;
-    dest.sync_all().await?;
+    dest.flush().await.map_err(|err| storage(to, &err))?;
+    dest.sync_all().await.map_err(|err| storage(to, &err))?;
     Ok((size, hash.finish().as_ref().to_vec()))
 }
 

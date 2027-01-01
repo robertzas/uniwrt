@@ -533,7 +533,10 @@ async fn start_api(
     let client = format!("uniwrt/{}", build_info::VERSION);
     let images = uniwrt_firmware::ImageCache::open(state_dir.join(IMAGES), &client)
         .await
-        .context("cannot open the firmware images' cache")?;
+        .context("cannot open the firmware images' cache")?
+        .with_free_bytes(Arc::new(|path| {
+            crate::controller_backups::free_bytes(path).ok()
+        }));
     let api = Api::new(ApiConfig {
         uploads: Some(uploads),
         images: Some(images),
