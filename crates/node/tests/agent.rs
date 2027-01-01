@@ -718,6 +718,97 @@ async fn probe_validates_targets_like_the_model_and_passes_argv_safely() {
     assert_ne!(trailing["error"], "bad name or server", "{trailing}");
 }
 
+/// The next resolv file is read when the first exists but has no valid nameservers (OpenWrt
+/// creates /tmp/resolv.conf.d/resolv.conf.auto empty before DHCP or DNS populates it).
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+async fn probe_reads_the_next_resolv_file_when_the_first_has_no_nameservers() {
+    let (session, _) = adopt().await;
+    Bundle::get().ensure(&session).await.unwrap();
+    let dir = remote_test_path("probe-resolv");
+    let stub = format!("{dir}/nslookup");
+    let script = "#!/bin/sh\n\
+        echo 'Server: 192.0.2.53'\n\
+        echo 'Address: 192.0.2.53:53'\n\
+        printf 'Name: %s\\nAddress: 192.0.2.1\\n' \"$1\"\n\
+        exit 0\n";
+    let write = "mkdir -p \"$1\" && printf %s \"$2\" >\"$3\" \
+        && printf '#!/bin/sh\\nexec \"$@\"\\n' >\"$1/setsid\" && chmod 755 \"$3\" \"$1/setsid\"";
+    run(
+        &session,
+        &["sh", "-c", write, "sh", dir.as_str(), script, stub.as_str()],
+    )
+    .await;
+    let backup = remote_test_path("probe-resolv-backup");
+    // First file empty; second file holds the server.
+    run(
+        &session,
+        &[
+            "sh",
+            "-c",
+            "mkdir -p \"$1\" \"$4\" \
+             && if [ -f \"$2\" ]; then cp -p \"$2\" \"$1/first\" && touch \"$1/had-first\"; fi \
+             && if [ -e \"$3\" ]; then cp -p \"$3\" \"$1/second\" && touch \"$1/had-second\"; fi \
+             && : >\"$2\" && printf 'nameserver 192.0.2.53\\n' >\"$3\"",
+            "sh",
+            backup.as_str(),
+            "/tmp/resolv.conf.d/resolv.conf.auto",
+            "/tmp/resolv.conf.auto",
+            "/tmp/resolv.conf.d",
+        ],
+    )
+    .await;
+    let spec = serde_json::json!({
+        "count": 1,
+        "icmp": [],
+        "dns": [{"key": "isp", "server": "upstreams", "name": "openwrt.org"}],
+        "http": [],
+    });
+    let probe = "/var/run/uniwrt/agent/probe.uc";
+    let invoke = "PATH=\"$1:$PATH\"; export PATH; exec ucode \"$2\" \"$3\"";
+    let out = session
+        .exec(&uniwrt_node::ExecRequest::new([
+            "sh",
+            "-c",
+            invoke,
+            "sh",
+            dir.as_str(),
+            probe,
+            &spec.to_string(),
+        ]))
+        .await
+        .unwrap();
+    // Restore the resolver files before asserting.
+    run(
+        &session,
+        &[
+            "sh",
+            "-c",
+            "if [ -f \"$1/had-first\" ]; then cp -p \"$1/first\" \"$2\"; else rm -f \"$2\"; fi \
+             && if [ -f \"$1/had-second\" ]; then cp -p \"$1/second\" \"$3\"; else rm -f \"$3\"; fi",
+            "sh",
+            backup.as_str(),
+            "/tmp/resolv.conf.d/resolv.conf.auto",
+            "/tmp/resolv.conf.auto",
+        ],
+    )
+    .await;
+    run(&session, &["rm", "-rf", dir.as_str(), backup.as_str()]).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let results = answer["results"].as_array().unwrap();
+    let result = results
+        .iter()
+        .find(|result| result["key"] == "isp@192.0.2.53")
+        .unwrap_or_else(|| panic!("the second resolv file's server in {answer}"));
+    assert_eq!(result["sent"], 1, "{result}");
+    assert!(result["error"].is_null(), "{result}");
+}
+
 /// BusyBox's nslookup prints rcodes uppercase (`REFUSED`, ...) on its `** server can't find
 /// <name>: <RCODE>` lines and still prints a `Server:` / `Address:` header before them; a failed
 /// rcode isn't an answer, while NXDOMAIN (the server answered that the name doesn't exist) and a
