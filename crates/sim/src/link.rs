@@ -313,13 +313,17 @@ impl SimLink {
             kick: bool,
         }
         let bans: Vec<Entry> = field(op, args, "bans")?;
-        let off = lock(&self.shared.nodes[self.node].disk).bss_off();
-        let bsses: Vec<&str> = world.nodes[self.node]
+        let (off, aps) = {
+            let disk = lock(&self.shared.nodes[self.node].disk);
+            (disk.bss_off(), render::config::aps(&disk.tool.files))
+        };
+        let bsses: Vec<String> = world.nodes[self.node]
             .radios
             .iter()
             .filter(|radio| !radio.disabled)
-            .map(|radio| radio.band.ap_iface())
-            .filter(|ifname| !off.contains(*ifname))
+            .flat_map(|radio| render::wifi::ap_ifaces(&aps, radio.band.index(), radio.band))
+            .map(|(_, ifname, _)| ifname)
+            .filter(|ifname| !off.contains(ifname))
             .collect();
         let kicked: Vec<Value> = bans
             .iter()

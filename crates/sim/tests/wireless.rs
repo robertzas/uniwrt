@@ -16,7 +16,7 @@ use uniwrt_model::{
 };
 use uniwrt_node::{
     ExecRequest, NodeLink as _, facts,
-    proto::ops::{Collect, Scan},
+    proto::ops::{Ban, BanEntry, Collect, Scan, Set},
     txn::{self, Footprint, TxnId},
 };
 use uniwrt_sim::{SimConfig, SimFleet, SimLink};
@@ -115,6 +115,69 @@ fn mesh_band(fleet: &SimFleet, facts: &[NodeFacts]) -> Vec<Option<Band>> {
         .filter(|edge| edge.medium == Medium::Mesh)
         .map(|edge| edge.band)
         .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_access_point_on_a_radio_has_interfaces_stations_and_bans() {
+    let fleet = SimFleet::spawn(
+        &SimConfig {
+            reboot_every: None,
+            ..SimConfig::default()
+        },
+        &SystemClock,
+    );
+    let link = fleet.link(1).unwrap();
+    let wireless = read_config(&link, "wireless").await;
+    let with_guest = format!(
+        "{wireless}\nconfig wifi-iface 'guest_2g'\n\toption device 'radio0'\n\
+         \toption network 'lan'\n\toption mode 'ap'\n\toption ssid 'Guest'\n"
+    );
+    apply(&link, "guest-2g", &[("wireless", &with_guest)]).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let facts = facts_of(&fleet, 1).await;
+    let radio0 = facts
+        .radios
+        .iter()
+        .find(|radio| radio.name == "radio0")
+        .unwrap();
+    assert!(
+        radio0
+            .ifaces
+            .iter()
+            .any(|iface| iface.name.as_deref() == Some("phy0-ap1")
+                && iface.ssid.as_deref() == Some("Guest")),
+        "{:?}",
+        radio0.ifaces
+    );
+    assert!(facts.devices.iter().any(|device| device.name == "phy0-ap1"));
+    let collected = link
+        .request(
+            &Collect {
+                sets: vec![Set::Stations],
+            },
+            WAIT,
+        )
+        .await
+        .unwrap();
+    let raw: Value = serde_json::from_str(collected.sets[&Set::Stations].get()).unwrap();
+    assert!(raw["stations"].get("phy0-ap1").is_some(), "{raw}");
+    assert!(raw["clients"].get("phy0-ap1").is_some(), "{raw}");
+    let ban = Ban {
+        bans: vec![BanEntry {
+            addr: "02:00:00:00:00:01".to_owned(),
+            ms: 0,
+            kick: false,
+        }],
+    };
+    let answer = link.request(&ban, WAIT).await.unwrap();
+    assert!(
+        answer.bsses.iter().any(|ifname| ifname == "phy0-ap1"),
+        "{answer:?}"
+    );
+    assert!(
+        answer.bsses.iter().any(|ifname| ifname == "phy0-ap0"),
+        "{answer:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]

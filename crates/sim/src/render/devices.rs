@@ -197,13 +197,25 @@ pub(super) fn devices(world: &World, n: usize) -> Value {
         if !radio.has_ap() {
             continue;
         }
-        let iface = radio.band.ap_iface();
-        devs.push(
-            Dev::new(iface, node.bssid(radio.band), "wlan", radio.ap)
+        for (k, _) in radio.aps.iter().enumerate() {
+            let iface = radio.band.ap_iface_at(k);
+            let counters = if k == 0 {
+                radio.ap
+            } else {
+                Counters::default()
+            };
+            devs.push(
+                Dev::new(
+                    iface,
+                    crate::render::wifi::bss_mac(node, radio.band, k),
+                    "wlan",
+                    counters,
+                )
                 .wireless()
                 .master("br-lan"),
-        );
-        bridged = sum([bridged, radio.ap]);
+            );
+            bridged = sum([bridged, counters]);
+        }
     }
     let mesh = if node.mesh_ifname().is_some() {
         node.mesh_radio

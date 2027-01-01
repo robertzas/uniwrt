@@ -582,6 +582,38 @@ fn management_installs_and_removes_the_transaction_tool() {
 }
 
 #[test]
+fn every_configured_ap_has_station_and_client_keys() {
+    let world = world();
+    let node = (1..world.nodes.len())
+        .find(|&node| {
+            world
+                .stations(node)
+                .any(|(_, assoc)| assoc.band == Band::G2)
+        })
+        .expect("an access point with 2.4 GHz clients");
+    let mut files = super::config::files(&world, node);
+    let wireless = files.get("wireless").cloned().unwrap();
+    files.insert(
+        "wireless".to_owned(),
+        format!(
+            "{wireless}\nconfig wifi-iface 'guest_2g'\n\toption device 'radio0'\n\
+             \toption network 'lan'\n\toption mode 'ap'\n\toption ssid 'Guest'\n"
+        ),
+    );
+    let raw = collect(&world, node, &[Set::Stations], &Disk::holding(files));
+    let stations = raw["sets"]["stations"]["stations"].as_object().unwrap();
+    let clients = raw["sets"]["stations"]["clients"].as_object().unwrap();
+    for ifname in ["phy0-ap0", "phy0-ap1"] {
+        assert!(stations.contains_key(ifname), "{ifname}: {stations:?}");
+        assert!(clients.contains_key(ifname), "{ifname}: {clients:?}");
+    }
+    assert_ne!(stations["phy0-ap0"].as_array().unwrap().len(), 0);
+    assert_eq!(stations["phy0-ap1"].as_array().unwrap().len(), 0);
+    assert_ne!(clients["phy0-ap0"].as_object().unwrap().len(), 0);
+    assert_eq!(clients["phy0-ap1"].as_object().unwrap().len(), 0);
+}
+
+#[test]
 fn anonymous_wifi_iface_sections_are_kept_and_no_demo_wlan_is_fabricated() {
     use uniwrt_model::facts::WifiIfaceMode;
 
