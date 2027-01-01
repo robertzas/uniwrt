@@ -308,6 +308,26 @@ describe("Security", () => {
 });
 
 describe("Security site load error", () => {
+  it("renders the page when the gateway's port mappings fail", async () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        url.startsWith("/api/v1/nodes/1/facts")
+          ? Response.json(
+              { title: "Conflict", detail: "gateway offline" },
+              { status: 409, headers: { "content-type": "application/problem+json" } },
+            )
+          : base(url, init),
+      ),
+    );
+    await renderSecurity();
+    expect(await screen.findByRole("region", { name: "UPnP and NAT-PMP" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "This page hit a problem" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows one alert, not a duplicate footer error", async () => {
     vi.stubGlobal(
       "fetch",

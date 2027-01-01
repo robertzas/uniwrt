@@ -93,7 +93,9 @@ function mount(role: "admin" | "viewer") {
   server = ws;
   const Router = createAppRouter(memoryHistory("/networks"));
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket} role={role}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -175,6 +177,47 @@ describe("DNS query statistics", () => {
     await waitFor(() => expect(queryCalls().at(-1)?.url).toContain("outcome=blocked"));
     await userEvent.type(within(log).getByLabelText("Domain contains"), "ads");
     await waitFor(() => expect(queryCalls().at(-1)?.url).toContain("domain=ads"));
+  });
+
+  it("shows the DNS statistics error and still renders the card", async () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        url.startsWith("/api/v1/services/dns/stats")
+          ? Response.json(
+              { title: "Bad Gateway", detail: "dns stats unavailable" },
+              { status: 502, headers: { "content-type": "application/problem+json" } },
+            )
+          : base(url, init),
+      ),
+    );
+    const card = await renderQueries();
+    expect(await within(card).findByText("dns stats unavailable")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "This page hit a problem" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the query log's error without crashing the card", async () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        url.startsWith("/api/v1/services/dns/queries")
+          ? Response.json(
+              { title: "Bad Gateway", detail: "queries unavailable" },
+              { status: 502, headers: { "content-type": "application/problem+json" } },
+            )
+          : base(url, init),
+      ),
+    );
+    const card = await renderQueries();
+    await userEvent.click(
+      await within(card).findByRole("button", { name: "Show the queries of laptop" }),
+    );
+    const log = await screen.findByRole("dialog", { name: "DNS query log" });
+    expect(await within(log).findByText("queries unavailable")).toBeInTheDocument();
   });
 
   it("isn't shown while statistics are off", async () => {

@@ -5,6 +5,7 @@ import { api, CA_URL } from "../../../lib/api";
 import { copyText } from "../../../lib/clipboard";
 import { formatDateTime } from "../../../lib/format";
 import { helpHref } from "../../../lib/help";
+import { safeData } from "../../../lib/query";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
@@ -32,6 +33,7 @@ export function CertificateCard() {
     queryFn: ({ signal }) => api.tls(signal),
     staleTime: 60_000,
   }));
+  const data = () => safeData(tls);
   const copy = async (text: string) => {
     if (await copyText(text)) showToast({ title: t.copied, tone: "ok" });
     else showToast({ title: strings.common.copyFailed, tone: "crit" });
@@ -56,7 +58,7 @@ export function CertificateCard() {
         }
       />
       <Show
-        when={typeof tls.data?.ca_sha256 === "string" ? tls.data : undefined}
+        when={typeof data()?.ca_sha256 === "string" ? data() : undefined}
         fallback={
           <div class="px-4 pb-4">
             <Show when={!tls.isError}>

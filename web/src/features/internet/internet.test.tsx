@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -610,6 +610,42 @@ describe("the WAN monitor", () => {
       kind: "http",
       url: "http://nas.lan:5000/",
     });
+  });
+
+  it("shows the connection card's error when ISP presets fail, and still renders when speed tests fail", async () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "/api/v1/isp/presets") {
+          return Response.json(
+            { title: "Internal Server Error", detail: "presets unavailable" },
+            { status: 500, headers: { "content-type": "application/problem+json" } },
+          );
+        }
+        return base(url, init);
+      }),
+    );
+    await renderInternet();
+    const card = await screen.findByLabelText("Connection");
+    expect(await within(card).findByText("presets unavailable")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "This page hit a problem" }),
+    ).not.toBeInTheDocument();
+
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/v1/wan/speed-tests")) {
+        return Response.json(
+          { title: "Internal Server Error", detail: "speed tests unavailable" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        );
+      }
+      return base(url, init);
+    });
+    cleanup();
+    await renderInternet();
+    const connection = await screen.findByLabelText("Connection");
+    expect(await within(connection).findByText("Custom settings")).toBeInTheDocument();
   });
 
   it("shows one QueryError when the site fails to load", async () => {

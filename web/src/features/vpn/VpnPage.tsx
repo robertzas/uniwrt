@@ -6,6 +6,7 @@ import type { WireGuard } from "../../api/gen/WireGuard";
 import { api } from "../../lib/api";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
+import { safeData } from "../../lib/query";
 import { SessionContext } from "../../lib/session";
 import { useSite } from "../../lib/site";
 import { EmptyState } from "../../ui/EmptyState";
@@ -138,15 +139,21 @@ function WireGuardCards(props: {
     queryFn: ({ signal }) => api.vpn.wireguard.peers(signal),
     refetchInterval: 30_000,
   }));
+  const statusView = () => safeData(status);
   return (
     <>
       <ServerCard
         view={props.view}
         admin={props.admin}
-        status={status.data}
+        status={statusView()}
         onEdit={() => props.onEdit()}
       />
-      <PeersCard view={props.view} server={props.server} admin={props.admin} status={status.data} />
+      <PeersCard
+        view={props.view}
+        server={props.server}
+        admin={props.admin}
+        status={statusView()}
+      />
       <RequestError text={status.isError ? status.error?.message : undefined} />
     </>
   );

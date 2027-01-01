@@ -8,6 +8,7 @@ import { createSignal, onSettled } from "solid-js";
 import type { EventRecord } from "../api/gen/EventRecord";
 import type { SteerAction } from "../api/gen/SteerAction";
 import { api } from "./api";
+import { safeData } from "./query";
 
 const MINUTE_MS = 60_000;
 /** Refusals of one client at one access point fold, so even a busy week stays under this. */
@@ -98,5 +99,5 @@ export function createSteering(scope: () => SteeringScope): () => Steered[] {
       placeholderData: <T>(previous: T) => previous,
     };
   });
-  return () => (query.data?.events ?? []).filter(isSteered);
+  return () => (safeData(query)?.events ?? []).filter(isSteered);
 }

@@ -11,6 +11,7 @@ import { api, errorText } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/format";
 import { createJobsView } from "../../../lib/jobs";
 import { LiveContext } from "../../../lib/live";
+import { safeData } from "../../../lib/query";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
@@ -65,8 +66,9 @@ export function SoftwareCard(props: { node: Node; facts: NodeFacts | null; admin
   const [browsing, setBrowsing] = createSignal(false);
   const [reviewing, setReviewing] = createSignal(false);
   const [started, setStarted] = createSignal<JobId>();
-  const installed = (): readonly InstalledPackage[] => listing.data?.packages ?? [];
-  const requiredUnknown = () => listing.data?.required_unknown ?? null;
+  const listingView = () => safeData(listing);
+  const installed = (): readonly InstalledPackage[] => listingView()?.packages ?? [];
+  const requiredUnknown = () => listingView()?.required_unknown ?? null;
   const canChange = () => props.admin && props.node.mode === "managed";
 
   /** The job started here, else one running on this node from elsewhere. */
@@ -86,7 +88,7 @@ export function SoftwareCard(props: { node: Node; facts: NodeFacts | null; admin
   // The packages changed: what the feeds offered is stale, and so is what was chosen of it.
   createEffect(ended, () => reader.forget(), { defer: true });
   createEffect(
-    () => listing.data?.packages.map((pkg) => pkg.name),
+    () => listingView()?.packages.map((pkg) => pkg.name),
     (names) => {
       if (names) setChanges((now) => pruned(now, names));
     },
@@ -175,7 +177,7 @@ export function SoftwareCard(props: { node: Node; facts: NodeFacts | null; admin
               variant="secondary"
               size="sm"
               icon={PackagePlus}
-              disabled={running() || !listing.data?.taken_at}
+              disabled={running() || !listingView()?.taken_at}
               onClick={() => setBrowsing(true)}
             >
               {t.add}
@@ -184,7 +186,7 @@ export function SoftwareCard(props: { node: Node; facts: NodeFacts | null; admin
         }
       />
       <Show
-        when={listing.data}
+        when={listingView()}
         fallback={
           <p role="status" class="px-4 pb-4 text-fg-subtle text-sm">
             {listing.isError ? errorText(listing.error) : `${t.loading}…`}

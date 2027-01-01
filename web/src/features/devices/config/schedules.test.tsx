@@ -143,6 +143,27 @@ describe("Device › Config › Schedules", () => {
     expect(card.queryByText(/^Next restart: /)).not.toBeInTheDocument();
   });
 
+  it("renders the schedules card when the schedule events fail", async () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        url.startsWith("/api/v1/events?")
+          ? Response.json(
+              { title: "Bad Gateway", detail: "events unavailable" },
+              { status: 502, headers: { "content-type": "application/problem+json" } },
+            )
+          : base(url, init),
+      ),
+    );
+    const card = await renderSchedules();
+    expect(card.getByText("The site's schedule: Sun 04:00.")).toBeInTheDocument();
+    expect(await card.findByText(/^Next restart: /)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "This page hit a problem" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows a QueryError when the site fails to load", async () => {
     const base = globalThis.fetch;
     vi.stubGlobal(

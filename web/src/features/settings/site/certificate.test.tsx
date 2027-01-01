@@ -49,6 +49,32 @@ describe("Settings › Site › HTTPS certificate", () => {
     expect(within(card).getByRole("button", { name: "Copy the fingerprint" })).toBeVisible();
   });
 
+  it("shows its inline error when the TLS info fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          { title: "Internal Server Error", detail: "tls unavailable" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        ),
+      ),
+    );
+    render(() => (
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <Loading>
+          <CertificateCard />
+        </Loading>
+      </QueryClientProvider>
+    ));
+    const card = await screen.findByRole("region", { name: "HTTPS certificate" });
+    expect(await within(card).findByText("tls unavailable")).toBeVisible();
+    expect(
+      screen.queryByRole("heading", { name: "This page hit a problem" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("reports a clipboard that is unavailable instead of claiming a copy", async () => {
     const user = userEvent.setup();
     Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });

@@ -6,6 +6,7 @@ import { api } from "../../lib/api";
 import { createClientSummariesView } from "../../lib/clientSummaries";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
+import { safeData } from "../../lib/query";
 import { SessionContext } from "../../lib/session";
 import { useSite } from "../../lib/site";
 import { Button } from "../../ui/Button";
@@ -124,7 +125,7 @@ export function SecurityPage() {
             <UpnpCard
               view={v()}
               admin={admin()}
-              mappings={gatewayFacts.data?.port_mappings ?? []}
+              mappings={safeData(gatewayFacts)?.port_mappings ?? []}
               unmanaged={
                 gateway() && managed() && !managed()?.includes("upnpd")
                   ? gateway()?.name

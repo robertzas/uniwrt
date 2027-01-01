@@ -7,6 +7,7 @@ import type { OptionalToolStatus } from "../../../api/gen/OptionalToolStatus";
 import { api, errorText } from "../../../lib/api";
 import { createJobsView } from "../../../lib/jobs";
 import { LiveContext } from "../../../lib/live";
+import { safeData } from "../../../lib/query";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
@@ -32,7 +33,7 @@ export function OptionalToolsCard(props: {
     <Card aria-label={t.title}>
       <CardHeader title={t.title} description={t.description} />
       <Show
-        when={props.tools.data}
+        when={safeData(props.tools)}
         fallback={
           <p
             role={props.tools.isError ? "alert" : "status"}
@@ -51,7 +52,7 @@ export function OptionalToolsCard(props: {
           </Show>
         )}
       </Show>
-      <Show when={props.tools.data?.some((tool) => !tool.installed) && note()}>
+      <Show when={safeData(props.tools)?.some((tool) => !tool.installed) && note()}>
         {(why) => <p class="px-4 pb-4 text-fg-subtle text-xs">{why()}</p>}
       </Show>
     </Card>

@@ -6,6 +6,7 @@ import type { ClientSummary } from "../../../api/gen/ClientSummary";
 import { errorText } from "../../../lib/api";
 import { clientName } from "../../../lib/clients";
 import { formatTime, NONE } from "../../../lib/format";
+import { safeData } from "../../../lib/query";
 import { Button } from "../../../ui/Button";
 import { Icon } from "../../../ui/Icon";
 import { Segmented } from "../../../ui/Segmented";
@@ -69,7 +70,7 @@ export function TableView<D>(props: {
         {props.filters}
         <span class="ml-auto text-fg-subtle text-xs tabular-nums">
           {props.counts ? t.shown(props.counts.shown, props.counts.all) : ""}
-          <Show when={props.query.dataUpdatedAt > 0 && props.query.data}>
+          <Show when={props.query.dataUpdatedAt > 0 && safeData(props.query)}>
             {" · "}
             {t.readAt(formatTime(props.query.dataUpdatedAt))}
           </Show>
@@ -91,7 +92,7 @@ export function TableView<D>(props: {
       </Show>
       {props.notice}
       <Show
-        when={props.query.data}
+        when={safeData(props.query)}
         keyed
         fallback={
           <Show when={!props.query.isError}>

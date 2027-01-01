@@ -131,6 +131,23 @@ describe("BackupsTab", () => {
     expect(card).toHaveTextContent("Kept in /data/backups and copied to /mnt/nas.");
   });
 
+  it("shows its inline error and retry when the backups status fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          { title: "Internal Server Error", detail: "backups unavailable" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        ),
+      ),
+    );
+    withQueries(() => <BackupsTab admin />);
+    expect(await screen.findByText("backups unavailable")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "This page hit a problem" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("warns while no passphrase is set and keeps viewers to reading", async () => {
     status = statusOf({ passphrase_set: false, backups: [], last: null, extra_dir: null });
     withQueries(() => <BackupsTab admin={false} />);

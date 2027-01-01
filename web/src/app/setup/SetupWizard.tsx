@@ -25,6 +25,7 @@ import { countryOfLocale } from "../../lib/countries";
 import { helpHref } from "../../lib/help";
 import { createJobsView } from "../../lib/jobs";
 import { LiveContext } from "../../lib/live";
+import { safeData } from "../../lib/query";
 import { SessionContext } from "../../lib/session";
 import { saveSite } from "../../lib/site";
 import * as strings from "../../lib/strings";
@@ -124,8 +125,8 @@ export function SetupWizard() {
   createEffect(
     () => {
       if (seed()) return undefined;
-      const view = site.data;
-      const list = presets.data;
+      const view = safeData(site);
+      const list = safeData(presets);
       return view && list && site.isFetchedAfterMount && !site.isFetching
         ? { view, list }
         : undefined;
@@ -364,7 +365,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
     refetchInterval: (query) => (query.state.data?.facts ? false : 2000),
   }));
   const radios = createMemo<Band[]>(
-    () => detail.data?.facts?.radios.map((radio) => radio.band) ?? [],
+    () => safeData(detail)?.facts?.radios.map((radio) => radio.band) ?? [],
   );
   const bands = createMemo(() => wlanBands(radios()));
   const factsLoaded = () =>
@@ -770,7 +771,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
                 <StagingContext value={cardStaging.security.staging}>
                   <SecurityStep
                     view={view()}
-                    gateway={detail.data}
+                    gateway={safeData(detail)}
                     onBack={() => void goTo("wifi")}
                     onNext={() => void goTo("services")}
                   />
@@ -784,7 +785,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
                 <StagingContext value={cardStaging.services.staging}>
                   <ServicesStep
                     view={view()}
-                    gateway={detail.data}
+                    gateway={safeData(detail)}
                     onBack={() => void goTo("security")}
                     onNext={() => void goTo("system")}
                   />
@@ -798,7 +799,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
                 <StagingContext value={cardStaging.system.staging}>
                   <SystemStep
                     view={view()}
-                    gateway={detail.data}
+                    gateway={safeData(detail)}
                     onBack={() => void goTo("services")}
                     onNext={() => void goTo("devices")}
                   />

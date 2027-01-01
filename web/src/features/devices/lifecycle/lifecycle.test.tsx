@@ -8,12 +8,13 @@ import type { NodeDetail } from "../../../api/gen/NodeDetail";
 import type { ZtpApproval } from "../../../api/gen/ZtpApproval";
 import { createAppRouter } from "../../../app/routes";
 import { Shell } from "../../../app/Shell";
+import { createLive, LiveContext } from "../../../lib/live";
 import { detail, facts, summary } from "../../../test/fixtures";
 import { NO_PACKAGES } from "../../../test/packages";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../../test/providers";
 import { revisionMeta, siteConfig, siteView } from "../../../test/site";
 import { awaitingOf } from "./AwaitingCard";
-import { removalOf } from "./Removed";
+import { Removed, removalOf } from "./Removed";
 
 let calls: { method: string; url: string; body?: unknown }[] = [];
 let approvals: ZtpApproval[] = [];
@@ -286,6 +287,31 @@ describe("Device › Config › Replace or remove", () => {
     );
     ws.receive({ type: "jobs_delta", topic: "jobs", jobs: [job("reset", "succeeded")] });
     expect(await within(dialog).findByText(/^Reset\. Its record now waits/)).toBeInTheDocument();
+  });
+
+  it("stays on its fallback when the job history fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          { title: "Bad Gateway", detail: "history unavailable" },
+          { status: 502, headers: { "content-type": "application/problem+json" } },
+        ),
+      ),
+    );
+    const { socket, ws } = openTestSocket();
+    const live = createLive(socket);
+    render(() => (
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <LiveContext value={live}>
+          <Removed node={9} fallback={<p>No record</p>} />
+        </LiveContext>
+      </QueryClientProvider>
+    ));
+    ws.receive({ type: "jobs_snapshot", topic: "jobs", jobs: [] });
+    expect(await screen.findByText("No record")).toBeInTheDocument();
   });
 
   it("shows an offline record awaiting its device with the adoption port's path", async () => {
