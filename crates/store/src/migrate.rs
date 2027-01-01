@@ -403,8 +403,7 @@ fn checked_version(found: i64, snapshot: Option<PathBuf>) -> Result<usize> {
 }
 
 /// Applies the migrations up to schema `target` that the database lacks: a fixture of an older
-/// schema is loaded at its own (`compat`).
-#[cfg(test)]
+/// schema is loaded at its own (`compat`), and restore validation builds a reference schema.
 pub(crate) fn run_to(conn: &mut Connection, target: usize) -> Result<()> {
     let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     let applied = checked_version(found, None)?;

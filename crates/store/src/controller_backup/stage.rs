@@ -527,8 +527,16 @@ impl Staging {
             let _ = remove_path(&part);
         })?;
         let checked = async {
+            let database = part.join(DATABASE);
+            let schema = manifest.schema;
+            let staged_db = database.clone();
+            task::spawn_blocking(move || {
+                crate::connection::validate_restore_database(&staged_db, schema)
+            })
+            .await
+            .map_err(|_| Error::Aborted)??;
             // Migrates the copy to this uniwrt's schema; refuses a key that doesn't open it.
-            let store = Store::open(part.join(DATABASE), Arc::new(SystemClock)).await?;
+            let store = Store::open(database, Arc::new(SystemClock)).await?;
             let opened = async {
                 let vault = Vault::open(&store, &key).await?;
                 vault.verify_sealed().await

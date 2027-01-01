@@ -325,6 +325,38 @@ async fn staging_refuses_to_replace_a_partly_applied_restore_until_discarded() {
 }
 
 #[tokio::test]
+async fn staging_refuses_a_database_with_unexpected_schema_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("old.db");
+    let latest = crate::migrate::latest();
+    let mut conn = rusqlite::Connection::open(&db).unwrap();
+    crate::migrate::run_to(&mut conn, latest).unwrap();
+    conn.execute_batch("CREATE TRIGGER evil AFTER INSERT ON logs BEGIN SELECT 1; END;")
+        .unwrap();
+    drop(conn);
+    let key = MasterKey::generate().unwrap();
+    let manifest = BackupManifest {
+        format: BackupManifest::FORMAT,
+        version: "1".into(),
+        schema: i64::try_from(latest).unwrap(),
+        taken_at: testing::START,
+        unpacked_bytes: None,
+    };
+    let backup = dir.path().join("backup");
+    let key_text = key.to_text();
+    write_backup(&backup, &db, &manifest, key_text.as_str(), PASS, 4).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let staging = Staging::new(data.path());
+    let refused = staging.stage(backup, PASS).await;
+    assert!(
+        matches!(&refused, Err(Error::NotBackup(why)) if why.contains("schema")),
+        "{refused:?}"
+    );
+    assert_eq!(staging.state().await, RestoreState::None);
+    assert!(!data.path().join("restore/ready").exists());
+}
+
+#[tokio::test]
 async fn staging_sweeps_upload_part_ready_part_and_migration_snapshots_on_state() {
     let data = tempfile::tempdir().unwrap();
     let root = data.path().join("restore");
@@ -394,7 +426,8 @@ async fn a_backup_of_a_newer_schema_or_a_mismatched_key_is_refused() {
         Err(Error::TooNew { found: 999, .. })
     ));
 
-    let other = write("other", 1, &MasterKey::generate().unwrap());
+    let latest = i64::try_from(crate::migrate::latest()).unwrap();
+    let other = write("other", latest, &MasterKey::generate().unwrap());
     let staging = Staging::new(out.path());
     assert!(matches!(
         staging.stage(other, PASS).await,
