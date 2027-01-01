@@ -356,6 +356,47 @@ config wireguard_wg0
     assert_eq!(paths.len(), 2, "{paths:?}");
 }
 
+#[test]
+fn a_failed_node_keeps_its_existing_overrides() {
+    use uniwrt_model::site::node::{NodeConfig, RawSection};
+
+    let mut base = SiteConfig::defaults(None);
+    let mut kept = NodeConfig::new(GATEWAY);
+    kept.hostname = Some("before".to_owned());
+    let mut old = RawSection::new("network", "route", Some("old".to_owned()));
+    old.options.insert(
+        "target".to_owned(),
+        RawValue::Option("10.8.0.0/24".to_owned()),
+    );
+    kept.raw.push(old);
+    base.nodes.push(kept.clone());
+    // A secret-named list can't be sealed as one reference, so the node fails.
+    let network = format!(
+        "{}\nconfig route 'bad'\n\toption interface 'lan'\n\toption target '10.9.0.0/24'\n\
+         \tlist community 'public'\n\tlist community 'private'\n",
+        include_str!("../../../uci/fixtures/openwrt/25.12/network")
+    );
+    let mut packages = release!("25.12");
+    packages.extend(parse(&[("network", &network)]));
+    let found = [Found {
+        node: GATEWAY,
+        role: NodeRole::Gateway,
+        facts: x86_facts(),
+        packages,
+    }];
+    let import = run(&base, &found);
+    assert!(
+        !import.nodes[0].issues.is_empty(),
+        "{:?}",
+        import.nodes[0].issues
+    );
+    assert_eq!(
+        import.site.nodes.iter().find(|node| node.node == GATEWAY),
+        Some(&kept),
+        "the failed node keeps its settings and raw overrides"
+    );
+}
+
 /// The hwsim lab's gateway: 25.12's stock config with its own network, Wi-Fi, DHCP and
 /// firewall, and facts whose WAN port is `wan` (DSA).
 fn hwsim_gateway(role: NodeRole) -> Found {
