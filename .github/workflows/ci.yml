@@ -194,6 +194,7 @@ jobs:
           scripts/uci-conformance.test.sh
           scripts/wifi-lab.test.sh
           scripts/init-script.test.sh
+          scripts/release-tags.test.sh
       - name: Layering (arch-check)
         run: scripts/arch-check.sh
       - name: Clippy

@@ -338,5 +338,12 @@ for f in scripts/cc-mold node-agent/txn/uniwrt-hotplug packaging/openwrt/files/e
   grep -qF "$f" .github/workflows/ci.yml || fail "ci.yml's shellcheck misses $f"
 done
 
+# Every script test runs both locally (scripts/check.sh) and in CI.
+for f in scripts/*.test.sh; do
+  name=${f#scripts/}
+  grep -qF "$name" scripts/check.sh || fail "scripts/check.sh doesn't run $f"
+  grep -qF "$name" .github/workflows/ci.yml || fail "ci.yml doesn't run $f"
+done
+
 if ((fails)); then exit 1; fi
 echo "pins.test.sh: ok"
