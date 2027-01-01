@@ -162,6 +162,48 @@ describe("the floor plans page", () => {
     expect(within(devices).getByRole("button", { name: "Place Attic AP" })).toBeEnabled();
   });
 
+  it("retries a failed plan upload against the floor it created, not a second floor", async () => {
+    let uploads = 0;
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "PUT" && /\/floors\/7\/image$/.test(url)) {
+          uploads += 1;
+          if (uploads === 1) {
+            return Response.json(
+              { title: "Error", detail: "upload failed" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            );
+          }
+        }
+        return base(url, init);
+      }),
+    );
+    await renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Add floor" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Name"), "Ground");
+    const file = new File(["png"], "ground.png", { type: "image/png" });
+    await user.upload(within(dialog).getByLabelText("Plan"), file);
+    await user.click(within(dialog).getByRole("button", { name: "Add floor" }));
+
+    expect(await within(dialog).findByText("upload failed")).toBeInTheDocument();
+    expect(sent("POST", /\/floors$/)).toHaveLength(1);
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("Edit floor");
+
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(uploads).toBe(2);
+    expect(sent("PUT", /\/floors\/7\/image$/)).toHaveLength(1);
+    expect(sent("POST", /\/floors$/)).toHaveLength(1);
+    expect(sent("PUT", /\/floors\/7$/)).toHaveLength(1);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(floors).toHaveLength(1);
+    expect(await screen.findByRole("img", { name: "Plan of Ground" })).toBeInTheDocument();
+  });
+
   it("guards Cancel, Escape and a click outside on a dirty floor draft", async () => {
     await renderPage();
     const user = userEvent.setup();

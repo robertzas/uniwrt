@@ -39,6 +39,9 @@ export function FloorDialog(props: {
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const [confirming, setConfirming] = createSignal(false);
+  /** A floor this dialog created whose plan upload did not finish: retries edit it, not create another. */
+  const [created, setCreated] = createSignal<Floor>();
+  const shown = () => props.floor ?? created();
   let initial = {
     name: "",
     level: "0",
@@ -79,6 +82,7 @@ export function FloorDialog(props: {
       setErrors({});
       setFailure(undefined);
       setConfirming(false);
+      setCreated(undefined);
     },
   );
 
@@ -105,6 +109,7 @@ export function FloorDialog(props: {
     }
     setBusy(true);
     setFailure(undefined);
+    const adding = shown() === undefined;
     try {
       // The plan is read before anything is saved, so a file the browser can't open saves nothing.
       const file = plan();
@@ -113,17 +118,20 @@ export function FloorDialog(props: {
         name: name().trim(),
         level: valid.level,
         height_m: Math.round(valid.meters * 100) / 100,
-        scale: props.floor?.scale ?? null,
+        scale: shown()?.scale ?? null,
       };
-      let floor = props.floor
-        ? await api.floors.update(props.floor.id, fields)
+      // Once a create has answered, that floor is kept: a failed upload retries against it.
+      const current = shown();
+      let floor = current
+        ? await api.floors.update(current.id, fields)
         : await api.floors.create(fields);
+      if (!current) setCreated(floor);
       props.onSaved(floor);
       if (image) {
         floor = await api.floors.upload(floor.id, image);
         props.onSaved(floor);
       }
-      showToast({ title: props.floor ? t.saved : t.added, tone: "ok" });
+      showToast({ title: adding ? t.added : t.saved, tone: "ok" });
       props.onOpenChange(false);
     } catch (err) {
       if (err instanceof PlanError) {
@@ -157,8 +165,8 @@ export function FloorDialog(props: {
       open={props.open}
       onOpenChange={props.onOpenChange}
       confirmClose={canClose}
-      title={props.floor ? t.editTitle : t.addTitle}
-      description={props.floor ? t.editDescription : t.addDescription}
+      title={shown() ? t.editTitle : t.addTitle}
+      description={shown() ? t.editDescription : t.addDescription}
     >
       <form class="flex flex-col gap-4 px-5 pt-2 pb-5" onSubmit={submit} novalidate>
         <TextField
@@ -213,7 +221,7 @@ export function FloorDialog(props: {
         </div>
         <p class="-mt-2 text-fg-subtle text-xs">{`${t.levelHint} ${t.heightHint}`}</p>
         <FormField
-          label={props.floor?.image ? t.replacePlan : t.plan}
+          label={shown()?.image ? t.replacePlan : t.plan}
           for="floor-plan"
           hint={t.planHint}
           error={errors().plan}
@@ -266,7 +274,7 @@ export function FloorDialog(props: {
             {t.cancel}
           </Button>
           <Button type="submit" variant="primary" disabled={busy()}>
-            {props.floor ? t.save : t.add}
+            {shown() ? t.save : t.add}
           </Button>
         </DialogFooter>
       </form>
