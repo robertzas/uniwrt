@@ -35,6 +35,9 @@ pub(crate) struct FakeRadios {
     /// Each `switch_chan`, as `(ifname, arguments)`.
     pub(crate) switches: Vec<(String, Value)>,
     pub(crate) reloads: usize,
+    /// The latest switch asked of each interface, which a reload applies even if hostapd
+    /// refused it or the kernel never took it.
+    attempted: BTreeMap<String, Value>,
     /// The kernel's channel by interface: frequency, center and nl80211's width.
     running: BTreeMap<String, (u64, u64, u64)>,
     /// The interfaces switched since the last reload, whose radios netifd holds on the old
@@ -47,6 +50,7 @@ impl FakeRadios {
         let path = args["path"].as_str().unwrap_or_default();
         let ifname = path.strip_prefix("hostapd.").unwrap_or_default().to_owned();
         assert_eq!(args["method"], "switch_chan", "{args}");
+        self.attempted.insert(ifname.clone(), args["data"].clone());
         if self.answer == Switching::Refused {
             return Err(Error::Remote {
                 op: "ubus".to_owned(),
@@ -63,11 +67,11 @@ impl FakeRadios {
         Ok(json!({}))
     }
 
-    /// `wifi reload`: every radio switched restarts where the configuration puts it.
+    /// `wifi reload`: every radio restarts where the configuration puts it.
     pub(crate) fn reload(&mut self) -> ExecOutput {
         self.reloads += 1;
         self.catching_up.clear();
-        for (ifname, data) in self.switches.clone() {
+        for (ifname, data) in self.attempted.clone() {
             self.run(&ifname, &data);
         }
         output(0, "")

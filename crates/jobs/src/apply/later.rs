@@ -69,6 +69,7 @@ impl Run<'_> {
                 live.confirmed = false;
                 live.confirm_unknown = false;
                 live.deadline = None;
+                live.expected.clear();
             }
             let group = self.active();
             if round == Round::Air {

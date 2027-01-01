@@ -76,6 +76,8 @@ pub(crate) struct Live {
     pub(crate) backhaul: Vec<Backhaul>,
     /// What proves its LAN after each transaction, on the gateway this controller runs on.
     pub(super) proof: Option<super::proof::Proof>,
+    /// The radios its Channels round moves, checked by verify.
+    pub(super) expected: Vec<super::air::Move>,
 }
 
 impl From<Member> for Live {
@@ -106,6 +108,7 @@ impl From<Member> for Live {
             },
             backhaul: member.backhaul,
             proof: member.proof,
+            expected: Vec::new(),
             part: member.part,
         }
     }

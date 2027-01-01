@@ -184,6 +184,10 @@ async fn extend_timer(shared: &Shared, txn: &TxnId, live: &mut Live) -> Result<(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the verify checks follow the apply's checks in order"
+)]
 async fn check(
     shared: &Shared,
     txn: &TxnId,
@@ -266,7 +270,19 @@ async fn check(
             match survey::collect(shared, remote, &health::SETS, &health::SETS).await {
                 Ok(facts) => {
                     let dns = survey::dns(remote, live.node.role).await;
-                    Health::measure(live.node.role, &facts, dns).regressions(&live.baseline)
+                    let mut problems =
+                        Health::measure(live.node.role, &facts, dns).regressions(&live.baseline);
+                    for m in &live.expected {
+                        if !super::channels::runs(&facts.radios, m) {
+                            problems.push(format!(
+                                "{} is not on channel {} at {} MHz",
+                                m.radio,
+                                m.channel,
+                                m.width.mhz()
+                            ));
+                        }
+                    }
+                    problems
                 }
                 Err(why) => {
                     live.reconnect(shared, &candidates).await;
