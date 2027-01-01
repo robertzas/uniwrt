@@ -329,6 +329,57 @@ fn an_export_names_every_node_referenced_by_the_document() {
 }
 
 #[test]
+fn a_legacy_file_that_omits_referenced_nodes_keeps_their_references() {
+    let file = SiteFile::parse(
+        serde_json::from_str(include_str!(
+            "../../../fixtures/site-file/legacy-v1-referenced-only.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    // Older releases named only nodes with overrides; node 2 is only referenced.
+    assert_eq!(file.nodes.len(), 1);
+    let head = head();
+    let mut current = values();
+    current.insert(
+        "wan/lines/1/passphrase".to_owned(),
+        Zeroizing::new("line passphrase".to_owned()),
+    );
+    current.insert(
+        "services/ddns/home/secret".to_owned(),
+        Zeroizing::new("ddns-token".to_owned()),
+    );
+    let at = Head {
+        config: &head,
+        values: &current,
+    };
+    let imported = import(file, Some(current.clone()), at, &adopted()).unwrap();
+    assert_eq!(
+        imported.site.wlans[1].nodes,
+        NodeScope::Except(vec![NodeId::new(2)])
+    );
+    assert_eq!(
+        imported.site.wlans[2].nodes,
+        NodeScope::Only(vec![NodeId::new(1), NodeId::new(2)])
+    );
+    assert_eq!(imported.site.wan.lines[0].node, NodeId::new(2));
+    assert!(
+        imported
+            .site
+            .radio
+            .plan
+            .radios
+            .iter()
+            .any(|radio| radio.node == NodeId::new(2) && radio.radio == "radio1")
+    );
+    assert!(
+        !has_errors(&imported.preview.issues),
+        "{:?}",
+        imported.preview.issues
+    );
+}
+
+#[test]
 fn an_export_drops_references_to_nodes_it_cannot_name() {
     let mut site = head();
     site.wlans[0].nodes = NodeScope::Only(vec![NodeId::new(1), NodeId::new(9)]);

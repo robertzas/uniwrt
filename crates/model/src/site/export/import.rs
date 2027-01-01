@@ -136,9 +136,16 @@ pub fn import(
     let opened = values.is_some();
     let mut site = upgrade(file.config)?;
     let base = head.config.clone();
+    let file_ids: BTreeSet<NodeId> = file.nodes.iter().map(|entry| entry.node).collect();
     let (nodes, map) = match_nodes(&file.nodes, adopted)?;
-    // Node ids of the file become the adopted nodes'; unmatched nodes' entries go.
-    remap_node_refs(&mut site, |node| map.get(&node).copied());
+    // Node ids of the file become the adopted nodes'; entries of unmatched file nodes go. A
+    // reference to an id the file's node table doesn't name is a legacy export (older releases
+    // listed only nodes with overrides): keep it as it is, so its scopes, lines and plan stay.
+    remap_node_refs(&mut site, |node| {
+        map.get(&node)
+            .copied()
+            .or_else(|| (!file_ids.contains(&node)).then_some(node))
+    });
     let values: BTreeMap<String, Zeroizing<String>> = values
         .unwrap_or_default()
         .into_iter()
