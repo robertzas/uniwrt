@@ -77,6 +77,10 @@ impl Root {
                 "/var/run/config.check/",
                 &format!("{}/var/run/config.check/", root.display()),
             )
+            .replace(
+                "/etc/rc.common",
+                &format!("{}/etc/rc.common", root.display()),
+            )
             .replace("/etc/init.d", &format!("{}/etc/init.d", root.display()))
             .replace(
                 "/lib/upgrade/keep.d",
@@ -276,6 +280,48 @@ fn an_oversized_put_leaves_no_partial_package() {
         root.read("var/run/uniwrt/txn/t1/config/system"),
         "config system\n"
     );
+}
+
+#[test]
+fn the_footprint_keep_list_is_separate_from_the_packages() {
+    let root = Root::new();
+    root.write("etc/rc.common", "# stub\n");
+    root.write("lib/upgrade/keep.d/uniwrt", "/usr/bin/uniwrt\n");
+    let footprint = root.path("footprint");
+    fs::create_dir_all(&footprint).unwrap();
+    fs::write(footprint.join("txn"), "#!/bin/sh\n").unwrap();
+    fs::write(footprint.join("uniwrt-guard"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(footprint.join("uniwrt-hotplug"), "# hook\n").unwrap();
+    fs::write(footprint.join("VERSION"), "v1\n").unwrap();
+    fs::set_permissions(
+        footprint.join("uniwrt-guard"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let installed = root.run(&["install", footprint.to_str().unwrap()]);
+    assert!(
+        installed.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&installed.stdout),
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert_eq!(root.read("lib/upgrade/keep.d/uniwrt"), "/usr/bin/uniwrt\n");
+    let keep = root.read("lib/upgrade/keep.d/uniwrt-txn");
+    assert!(keep.contains("/etc/uniwrt/"), "{keep}");
+    assert!(keep.contains("/etc/init.d/uniwrt-guard"), "{keep}");
+    assert!(keep.contains("/etc/hotplug.d/iface/90-uniwrt"), "{keep}");
+    assert!(keep.contains("/lib/upgrade/keep.d/uniwrt-txn"), "{keep}");
+
+    let removed = root.run(&["uninstall"]);
+    assert!(
+        removed.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&removed.stdout),
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert_eq!(root.read("lib/upgrade/keep.d/uniwrt"), "/usr/bin/uniwrt\n");
+    assert!(!root.path("lib/upgrade/keep.d/uniwrt-txn").exists());
+    assert!(!root.path("etc/uniwrt").exists());
 }
 
 #[test]

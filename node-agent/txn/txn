@@ -30,7 +30,8 @@ RUN=/var/run/uniwrt
 STAGE=$RUN/txn
 LOCK=$RUN/txn.lock
 GUARD=/etc/init.d/uniwrt-guard
-KEEP=/lib/upgrade/keep.d/uniwrt
+# The footprint's own keep list, apart from the package's /lib/upgrade/keep.d/uniwrt.
+KEEP=/lib/upgrade/keep.d/uniwrt-txn
 HOTPLUG=/etc/hotplug.d/iface/90-uniwrt
 MIN_S=30
 MAX_S=3600
@@ -696,7 +697,7 @@ cmd_install() {
 		cp "$1/uniwrt-hotplug" "$HOTPLUG.new" && chmod 644 "$HOTPLUG.new") ||
 		fail failed "cannot copy the footprint"
 	if ! { mv "$DIR/txn.new" "$DIR/txn" && mv "$GUARD.new" "$GUARD" && mv "$HOTPLUG.new" "$HOTPLUG" &&
-		(umask 022 && printf '%s\n' "$DIR/" "$GUARD" "$HOTPLUG" >"$KEEP") &&
+		(umask 022 && printf '%s\n' "$DIR/" "$GUARD" "$HOTPLUG" "$KEEP" >"$KEEP") &&
 		cp "$1/VERSION" "$DIR/VERSION"; }; then
 		fail failed "cannot install the footprint"
 	fi

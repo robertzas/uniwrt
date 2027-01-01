@@ -202,6 +202,7 @@ for image in "${images[@]}"; do
     --tmpfs /opt/uniwrt:rw,exec,size=256m "$image" /sbin/init)
   until_on 'ubus call system board' 150 || fail "procd did not come up"
   docker cp "$pkgs/1/aarch64/$file" "$container:/tmp/aarch64-$file"
+  docker cp node-agent/txn "$container:/tmp/footprint"
   for f in feed1 feed2 tampered; do docker cp "$pkgs/$f" "$container:/tmp/$f"; done
 
   # Another CPU's package: refused, not started, removed.
@@ -230,6 +231,20 @@ for image in "${images[@]}"; do
   on '/etc/init.d/uniwrt enabled' || fail "not enabled"
   [[ $(on 'ls -ld /opt/uniwrt | cut -c1-10') == drwx------ ]] || fail "the data directory isn't private"
   until_on 'logread -e uniwrt | grep -q .' 20 || fail "nothing in logd"
+
+  # Management's footprint writes its own keep list (D-069): turning management on doesn't
+  # clobber the package's list, and turning it off keeps the package's list too.
+  quiet_on 'chmod 755 /tmp/footprint/txn /tmp/footprint/uniwrt-guard && echo test >/tmp/footprint/VERSION &&
+    sh /tmp/footprint/txn install /tmp/footprint' || fail "the footprint didn't install"
+  kept=$(on 'sysupgrade -l')
+  for f in /usr/bin/uniwrt /etc/init.d/uniwrt /lib/upgrade/keep.d/uniwrt \
+    /opt/uniwrt/uniwrt.db /opt/uniwrt/master.key /etc/uniwrt/txn \
+    /etc/init.d/uniwrt-guard /etc/hotplug.d/iface/90-uniwrt /lib/upgrade/keep.d/uniwrt-txn "$feed_line"; do
+    grep -qx "$f" <<<"$kept" || fail "sysupgrade doesn't keep $f with management on"
+  done
+  quiet_on 'sh /etc/uniwrt/txn uninstall' || fail "the footprint didn't uninstall"
+  on 'test -f /lib/upgrade/keep.d/uniwrt && test ! -e /lib/upgrade/keep.d/uniwrt-txn' ||
+    fail "uninstalling management changed the package's keep list"
 
   # A changed setting restarts it with that setting.
   before=$(pid)
