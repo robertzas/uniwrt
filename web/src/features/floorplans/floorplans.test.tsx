@@ -241,9 +241,9 @@ describe("the floor plans page", () => {
     expect(at.x).toBeCloseTo(100);
     expect(at.y).toBeCloseTo(200);
 
-    const marker = await screen.findByRole("button", { name: /^Attic AP: drag/ });
+    const marker = await screen.findByRole("button", { name: /^Attic AP,/ });
     marker.focus();
-    await user.keyboard("{ArrowRight}");
+    await user.keyboard("{Enter}{ArrowRight}");
     await waitFor(() => expect(sent("PUT", /\/nodes\/2$/)).toHaveLength(2), { timeout: 10_000 });
     const nudged = sent("PUT", /\/nodes\/2$/)[1]?.body as { x: number };
     expect(nudged.x).toBeGreaterThan(105);
@@ -252,6 +252,34 @@ describe("the floor plans page", () => {
     expect(within(planImage).queryByRole("button")).toBeNull();
     const list = screen.getByRole("list", { name: "Devices on this plan" });
     expect(within(list).getByRole("listitem")).toHaveTextContent("Attic AP, Online");
+  });
+
+  it("moves a marker only in move mode, announced with state and position", async () => {
+    floors = [floor({ nodes: [{ node: 2, at: { x: 100, y: 200 } }] })];
+    await renderPage();
+    const user = userEvent.setup();
+    const marker = await screen.findByRole("button", {
+      name: /^Attic AP, Online, at 13% across and 33% down/,
+    });
+    expect(marker).toHaveAttribute("aria-keyshortcuts", expect.stringContaining("ArrowLeft"));
+    expect(marker).toHaveAttribute("aria-pressed", "false");
+    marker.focus();
+    const before = marker.getAttribute("transform");
+    await user.keyboard("{ArrowRight}");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(marker.getAttribute("transform")).toBe(before);
+    expect(sent("PUT", /\/floors\/1\/nodes\/2$/)).toHaveLength(0);
+
+    await user.keyboard("{Enter}");
+    expect(marker).toHaveAttribute("aria-pressed", "true");
+    expect(marker).toHaveAccessibleName(/moving; use the arrow keys/);
+    await user.keyboard("{ArrowRight}");
+    await waitFor(() => expect(sent("PUT", /\/floors\/1\/nodes\/2$/)).toHaveLength(1), {
+      timeout: 10_000,
+    });
+    await user.keyboard("{Escape}");
+    expect(marker).toHaveAttribute("aria-pressed", "false");
+    expect(marker).toHaveAccessibleName(/press Enter or Space/);
   });
 
   it("places a device when the click lands on an existing marker", async () => {
@@ -298,10 +326,10 @@ describe("the floor plans page", () => {
     );
     await renderPage();
     const user = userEvent.setup();
-    const marker = await screen.findByRole("button", { name: /^Attic AP: drag/ });
+    const marker = await screen.findByRole("button", { name: /^Attic AP,/ });
     const before = marker.getAttribute("transform");
     marker.focus();
-    await user.keyboard("{ArrowRight}");
+    await user.keyboard("{Enter}{ArrowRight}");
     await waitFor(() => expect(marker.getAttribute("transform")).not.toBe(before));
     await waitFor(() => expect(screen.getByText("placement refused")).toBeVisible(), {
       timeout: 10_000,
@@ -344,9 +372,9 @@ describe("the floor plans page", () => {
     floors = [floor({ nodes: [{ node: 2, at: { x: 100, y: 200 } }] })];
     await renderPage();
     const user = userEvent.setup();
-    const marker = await screen.findByRole("button", { name: /^Attic AP: drag/ });
+    const marker = await screen.findByRole("button", { name: /^Attic AP,/ });
     marker.focus();
-    await user.keyboard("{ArrowRight}");
+    await user.keyboard("{Enter}{ArrowRight}");
     const first = marker.getAttribute("transform");
     await waitFor(() => expect(releaseFirst).toBeDefined(), { timeout: 10_000 });
     await user.keyboard("{ArrowRight}");
@@ -364,9 +392,9 @@ describe("the floor plans page", () => {
     floors = [floor({ nodes: [{ node: 2, at: { x: 100, y: 200 } }] })];
     const { history } = await renderPage();
     const user = userEvent.setup();
-    const marker = await screen.findByRole("button", { name: /^Attic AP: drag/ });
+    const marker = await screen.findByRole("button", { name: /^Attic AP,/ });
     marker.focus();
-    await user.keyboard("{ArrowRight}");
+    await user.keyboard("{Enter}{ArrowRight}");
     history.set({ value: "/devices" });
     await waitFor(() => expect(sent("PUT", /\/floors\/1\/nodes\/2$/)).toHaveLength(1));
   });
@@ -378,9 +406,9 @@ describe("the floor plans page", () => {
     ];
     await renderPage(undefined, [summary(1, "Gateway", { role: "gateway" })]);
     const user = userEvent.setup();
-    const marker = await screen.findByRole("button", { name: /^Node 2: drag/ });
+    const marker = await screen.findByRole("button", { name: /^Node 2/ });
     marker.focus();
-    await user.keyboard("{ArrowRight}");
+    await user.keyboard("{Enter}{ArrowRight}");
     await user.click(screen.getByRole("button", { name: "Attic" }));
     await waitFor(() => expect(sent("PUT", /\/floors\/1\/nodes\/2$/)).toHaveLength(1));
     await new Promise((resolve) => setTimeout(resolve, 500));

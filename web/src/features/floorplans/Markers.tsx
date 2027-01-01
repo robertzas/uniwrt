@@ -1,4 +1,4 @@
-import { createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { NodeState } from "../../api/gen/NodeState";
 import * as strings from "../../lib/strings";
 import type { PlanFrame, PlanPoint } from "../../viz/floorplan/PlanCanvas";
@@ -11,6 +11,8 @@ export interface Marker {
   name: string;
   state: NodeState | undefined;
   at: PlanPoint;
+  /** Where on the plan it hangs, in words for screen readers. */
+  position?: string | undefined;
 }
 
 const tones: Record<NodeState, string> = {
@@ -36,11 +38,20 @@ export function Markers(props: {
   onNudge: (node: number, dx: number, dy: number) => void;
 }) {
   let dragging: { node: number; pointer: number; moved: boolean } | undefined;
+  /** The marker the keyboard is moving (Enter/Space enters, Enter/Escape leaves). */
+  const [active, setActive] = createSignal<number | null>(null);
+  createEffect(
+    () => props.editable,
+    (editable) => {
+      if (!editable) setActive(null);
+    },
+  );
   const down = (event: PointerEvent, node: number) => {
     // An editable marker drags instead of panning; every other mode (place, scale, walls, or a
     // viewer) leaves the pointer to the plan underneath it.
     if (!props.editable || event.button !== 0) return;
     event.stopPropagation();
+    if (active() === node) setActive(null);
     dragging = { node, pointer: event.pointerId, moved: false };
     (event.currentTarget as Element).setPointerCapture?.(event.pointerId);
   };
@@ -56,6 +67,20 @@ export function Markers(props: {
     if (moved) props.onDrop(node);
   };
   const key = (event: KeyboardEvent, node: number) => {
+    if (!props.editable || event.altKey || event.ctrlKey || event.metaKey) return;
+    const moving = active() === node;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      setActive(moving ? null : node);
+      return;
+    }
+    if (event.key === "Escape" && moving) {
+      event.preventDefault();
+      event.stopPropagation();
+      setActive(null);
+      return;
+    }
+    if (!moving) return;
     const step = (event.shiftKey ? 5 * NUDGE_PX : NUDGE_PX) / props.frame.zoom();
     const moves: Record<string, [number, number]> = {
       ArrowLeft: [-step, 0],
@@ -64,7 +89,7 @@ export function Markers(props: {
       ArrowDown: [0, step],
     };
     const delta = moves[event.key];
-    if (!props.editable || !delta) return;
+    if (!delta) return;
     event.preventDefault();
     props.onNudge(node, delta[0], delta[1]);
   };
@@ -77,12 +102,28 @@ export function Markers(props: {
         <Show when={byNode().get(id)}>
           {(marker) => {
             const at = () => props.frame.project(marker().at);
+            const detail = () =>
+              [marker().state ? t.state[marker().state as NodeState] : undefined, marker().position]
+                .filter(Boolean)
+                .join(", ") || undefined;
+            const moving = () => active() === marker().node;
             return (
               // biome-ignore lint/a11y/noStaticElementInteractions: SVG markers are buttons only when editable, else labelled images.
+              // biome-ignore lint/a11y/useAriaPropsSupportedByRole: editable markers are role=button; the role is dynamic.
               <g
                 role={props.editable ? "button" : "img"}
                 tabindex={props.editable ? 0 : undefined}
-                aria-label={props.editable ? t.marker(marker().name) : marker().name}
+                aria-pressed={props.editable ? (moving() ? "true" : "false") : undefined}
+                aria-keyshortcuts={
+                  props.editable ? "Enter Space ArrowLeft ArrowRight ArrowUp ArrowDown" : undefined
+                }
+                aria-label={
+                  props.editable
+                    ? moving()
+                      ? t.markerMoving(marker().name, detail())
+                      : t.marker(marker().name, detail())
+                    : marker().name
+                }
                 transform={`translate(${at().x} ${at().y})`}
                 class={[
                   "outline-none [&:focus-visible>circle:first-child]:stroke-accent",
@@ -92,6 +133,9 @@ export function Markers(props: {
                 onPointerMove={move}
                 onPointerUp={up}
                 onKeyDown={(event) => key(event, marker().node)}
+                onBlur={() => {
+                  if (moving()) setActive(null);
+                }}
               >
                 <circle r="13" fill="#fff" stroke="#fff" stroke-width="3" />
                 <circle

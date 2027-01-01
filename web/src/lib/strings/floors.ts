@@ -59,7 +59,15 @@ export const floors = {
       `Click the plan where ${name} is, or use the arrow keys and Enter. Esc cancels.`,
     cancel: "Cancel",
     onFloor: (floor: string) => `On ${floor}`,
-    marker: (name: string) => `${name}: drag or use the arrow keys to move`,
+    position: (x: number, y: number) => `at ${x}% across and ${y}% down`,
+    marker: (name: string, detail?: string) =>
+      detail
+        ? `${name}, ${detail}: press Enter or Space to move it with the arrow keys, or drag it`
+        : `${name}: press Enter or Space to move it with the arrow keys, or drag it`,
+    markerMoving: (name: string, detail?: string) =>
+      detail
+        ? `${name}, ${detail}: moving; use the arrow keys, then Enter or Escape to finish`
+        : `${name}: moving; use the arrow keys, then Enter or Escape to finish`,
     list: "Devices on this plan",
     state: {
       online: "Online",
