@@ -12,6 +12,7 @@ export const events = {
   stale: "Live events could not be refreshed; showing what was loaded.",
   retry: "Try again",
   list: "Events",
+  scrollHint: "Scroll the events with the arrow keys, Page Up, Page Down, Home or End.",
   level: "Level",
   anyLevel: "Any level",
   atLeast: (name: string) => `${name} and above`,
