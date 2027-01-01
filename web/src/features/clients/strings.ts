@@ -270,6 +270,8 @@ export const client = {
     day: "24 hours",
     week: "7 days",
     loading: "Loading the sessions",
+    failed: "Cannot load the sessions",
+    retry: "Try again",
     empty: "No sessions in this range.",
     now: "Now",
     roamed: "Roamed",

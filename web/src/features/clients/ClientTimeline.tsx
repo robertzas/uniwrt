@@ -14,6 +14,7 @@ import {
   outcomeTones,
   type Steered,
 } from "../../lib/steering";
+import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { Segmented } from "../../ui/Segmented";
 import { type Column, Table } from "../../ui/Table";
@@ -25,6 +26,12 @@ const bands = strings.bands;
 
 type Range = "day" | "week";
 const RANGE_MS: Record<Range, number> = { day: 86_400_000, week: 7 * 86_400_000 };
+
+/** The week's fetched sessions: where they came from, or why they are absent. */
+type WeekState =
+  | { status: "loading"; mac: string }
+  | { status: "error"; mac: string }
+  | { status: "ready"; mac: string; sessions: ClientSession[] };
 
 /** Steering events listed under the lanes; the rest are on the events page. */
 const STEERING_SHOWN = 10;
@@ -82,18 +89,30 @@ export function ClientTimeline(props: { detail: ClientDetail }) {
   const now = createNow();
   const [range, setRange] = createSignal<Range>("day");
   // The week is fetched into a plain signal (D-048), then kept current from the live sessions.
-  const [week, setWeek] = createSignal<ClientSession[] | null>(null);
+  const [week, setWeek] = createSignal<WeekState | null>(null);
+  const [weekAttempt, setWeekAttempt] = createSignal(0);
   createEffect(
-    () => (range() === "week" ? props.detail.client.mac : null),
-    (mac) => {
-      if (!mac) return;
+    () => (range() === "week" ? ([props.detail.client.mac, weekAttempt()] as const) : null),
+    (asked) => {
+      if (!asked) return;
+      const [mac] = asked;
       const controller = new AbortController();
-      setWeek(null);
+      let live = true;
+      setWeek({ status: "loading", mac });
       api.clients
         .sessions(mac, Date.now() - RANGE_MS.week, controller.signal)
-        .then(setWeek)
-        .catch(() => setWeek([]));
-      return () => controller.abort();
+        .then((sessions) => {
+          if (!live || controller.signal.aborted) return;
+          setWeek({ status: "ready", mac, sessions });
+        })
+        .catch(() => {
+          if (!live || controller.signal.aborted) return;
+          setWeek({ status: "error", mac });
+        });
+      return () => {
+        live = false;
+        controller.abort();
+      };
     },
   );
   const nodeName = (id: number) =>
@@ -123,11 +142,15 @@ export function ClientTimeline(props: { detail: ClientDetail }) {
     }
     return byLane;
   });
+  const weekState = () => {
+    const state = week();
+    return state?.mac === props.detail.client.mac ? state : undefined;
+  };
   const sessions = createMemo(() => {
     if (range() === "day") return props.detail.sessions;
-    const fetched = week();
-    if (!fetched) return null;
-    const merged = [...fetched];
+    const fetched = weekState();
+    if (fetched?.status !== "ready") return null;
+    const merged = [...fetched.sessions];
     mergeSessions(merged, props.detail.sessions);
     return merged;
   });
@@ -154,9 +177,21 @@ export function ClientTimeline(props: { detail: ClientDetail }) {
       <Show
         when={sessions()}
         fallback={
-          <p role="status" class="px-4 py-10 text-center text-fg-subtle text-sm">
-            {t.loading}…
-          </p>
+          <Show
+            when={range() === "week" && weekState()?.status === "error"}
+            fallback={
+              <p role="status" class="px-4 py-10 text-center text-fg-subtle text-sm">
+                {t.loading}…
+              </p>
+            }
+          >
+            <div role="alert" class="flex flex-col items-center gap-3 px-4 py-10 text-center">
+              <p class="text-fg-muted text-sm">{t.failed}</p>
+              <Button size="sm" variant="secondary" onClick={() => setWeekAttempt((n) => n + 1)}>
+                {t.retry}
+              </Button>
+            </div>
+          </Show>
         }
       >
         <Show
