@@ -246,6 +246,46 @@ fn disabled_radios_have_no_clients_stations_mesh_devices_or_hardifs() {
 }
 
 #[test]
+fn off_air_nodes_report_no_mesh_peers_and_widths_must_match() {
+    let mut base = world();
+    let gateway = facts_of(&base, 0);
+    assert!(
+        gateway
+            .stations
+            .iter()
+            .any(|station| station.iface == "phy1-mesh0"),
+        "{:?}",
+        gateway.stations
+    );
+    let mut out = Vec::new();
+    assert!(base.restart(0, &mut out));
+    assert!(!base.nodes[0].on_air());
+    let down = facts_of(&base, 0);
+    assert!(
+        down.stations
+            .iter()
+            .all(|station| station.iface != "phy1-mesh0"),
+        "{:?}",
+        down.stations
+    );
+
+    let mut changed = world();
+    let other = 2;
+    let mesh_mac = changed.nodes[other].mesh_mac();
+    changed.nodes[other].radios[1].width_mhz = 40;
+    let narrow = facts_of(&changed, 0);
+    assert!(
+        narrow
+            .stations
+            .iter()
+            .filter(|station| station.iface == "phy1-mesh0")
+            .all(|station| station.mac != mesh_mac),
+        "{:?}",
+        narrow.stations
+    );
+}
+
+#[test]
 fn different_mesh_ids_form_no_links_peers_or_originators() {
     let mut world = world();
     let other = 2;

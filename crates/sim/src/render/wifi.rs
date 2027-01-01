@@ -336,7 +336,7 @@ fn mesh_peers(world: &World, n: usize) -> Vec<Value> {
         return Vec::new();
     };
     let radio = &node.radios[radio_index];
-    if radio.disabled {
+    if !node.on_air() || radio.disabled {
         return Vec::new();
     }
     let channel = radio.channel;
@@ -353,6 +353,7 @@ fn mesh_peers(world: &World, n: usize) -> Vec<Value> {
                 && other.mesh_radio == Some(radio_index)
                 && !other.radios[radio_index].disabled
                 && other.radios[radio_index].channel == channel
+                && other.radios[radio_index].width_mhz == width
         })
         .filter_map(|peer| {
             let signal = world.mesh_signal(n, peer);
