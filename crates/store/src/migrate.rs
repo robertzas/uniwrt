@@ -2,7 +2,7 @@
 
 use std::{
     fs::{self, OpenOptions},
-    io,
+    io::{self, Write as _},
     os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -101,6 +101,76 @@ fn snapshot_prefix(db: &Path) -> String {
 /// A snapshot's place in time: the schema it was taken before, when, and which retry that
 /// millisecond.
 type Snapshot = (u64, u128, u32);
+
+/// Marks a migration run that is still unfinished, so only its original snapshot is reused on
+/// the next start: the schema the database was at when the run began and the schema it meant to
+/// reach. Cleared once the run succeeds; a later upgrade always takes a fresh snapshot.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct PendingMigration {
+    from: u64,
+    target: u64,
+}
+
+fn pending_path(db: &Path) -> PathBuf {
+    snapshot_dir(db).join(format!("{}.pending", snapshot_prefix(db)))
+}
+
+fn read_pending(db: &Path) -> Option<PendingMigration> {
+    let bytes = fs::read(pending_path(db)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_pending(db: &Path, pending: &PendingMigration) -> Result<()> {
+    let dir = snapshot_dir(db);
+    let path = pending_path(db);
+    let temp = dir.join(format!("{}.pending.tmp", snapshot_prefix(db)));
+    let json = serde_json::to_vec(pending).map_err(|source| Error::Encode {
+        what: "the pending migration marker",
+        source,
+    })?;
+    let write = (|| -> io::Result<()> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        let _ = fs::remove_file(&temp);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        file.write_all(&json)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, &path)?;
+        fs::File::open(&dir)?.sync_all()
+    })();
+    if let Err(source) = write {
+        let _ = fs::remove_file(&temp);
+        return Err(Error::Io {
+            what: format!("the pending migration marker {}", path.display()),
+            source,
+        });
+    }
+    Ok(())
+}
+
+fn clear_pending(db: &Path) {
+    let path = pending_path(db);
+    match fs::remove_file(&path) {
+        Ok(()) => {
+            if let Some(dir) = path.parent()
+                && let Err(err) = fs::File::open(dir).and_then(|dir| dir.sync_all())
+            {
+                tracing::warn!(%err, path = %dir.display(), "cannot sync the migration snapshot directory");
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            tracing::warn!(%err, path = %path.display(), "cannot remove the pending migration marker");
+        }
+    }
+}
 
 fn parse_snapshot(path: &Path, prefix: &str) -> Option<Snapshot> {
     let name = path.file_name()?.to_str()?;
@@ -266,26 +336,56 @@ pub(crate) fn run(conn: &mut Connection) -> Result<()> {
     run_to(conn, MIGRATIONS.len())
 }
 
-/// Whether the newest snapshot was taken before a run that is still unfinished: it is the
-/// rollback point to keep across restarts until the whole migration run succeeds.
-fn resumable_snapshot(db: &Path, applied: usize) -> bool {
+/// The schema a still-unfinished migration run snapshotted, when the newest snapshot is that
+/// run's rollback point and the database has not yet reached the run's target.
+fn resumable_snapshot(db: &Path, applied: usize) -> Option<u64> {
+    let pending = read_pending(db)?;
+    let applied = u64::try_from(applied).ok()?;
+    if applied < pending.from || applied >= pending.target {
+        return None;
+    }
     let prefix = format!("{}.v", snapshot_prefix(db));
-    latest_snapshot(db)
-        .and_then(|path| parse_snapshot(&path, &prefix))
-        .is_some_and(|(from, _, _)| from <= u64::try_from(applied).unwrap_or(u64::MAX))
+    let latest = parse_snapshot(&latest_snapshot(db)?, &prefix)?;
+    (latest.0 == pending.from).then_some(pending.from)
 }
 
 /// Applies pending migrations when a database is opened: checks the schema version first and
 /// snapshots the database before changing it, keeping the newest [`SNAPSHOTS_KEPT`]. A failed
-/// run that stopped part-way keeps its original snapshot across restarts.
+/// run that stopped part-way keeps its original snapshot across restarts; a run that finished
+/// takes a fresh snapshot before any later upgrade.
 pub(crate) fn run_on_open(conn: &mut Connection, db: &Path) -> Result<()> {
+    run_on_open_to(conn, db, MIGRATIONS.len())
+}
+
+pub(crate) fn run_on_open_to(conn: &mut Connection, db: &Path, target: usize) -> Result<()> {
     let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     let applied = checked_version(found, Some(snapshot_location(db)))?;
-    if applied < MIGRATIONS.len() {
-        if !resumable_snapshot(db, applied) {
-            snapshot_before_migration(conn, db, applied)?;
-        }
-        apply_from(conn, applied, MIGRATIONS.len())?;
+    if applied >= target {
+        clear_pending(db);
+        return Ok(());
+    }
+    let pending = if let Some(from) = resumable_snapshot(db, applied) {
+        let pending = PendingMigration {
+            from,
+            target: u64::try_from(target).unwrap_or(u64::MAX),
+        };
+        write_pending(db, &pending)?;
+        Some(pending)
+    } else if snapshot_before_migration(conn, db, applied)?.is_some() {
+        let pending = PendingMigration {
+            from: u64::try_from(applied).unwrap_or(u64::MAX),
+            target: u64::try_from(target).unwrap_or(u64::MAX),
+        };
+        write_pending(db, &pending)?;
+        Some(pending)
+    } else {
+        // A fresh database (schema 0) has nothing to roll back to.
+        clear_pending(db);
+        None
+    };
+    apply_from(conn, applied, target)?;
+    if pending.is_some() {
+        clear_pending(db);
         prune_snapshots(db);
     }
     Ok(())
@@ -423,6 +523,11 @@ mod tests {
             let mut names: Vec<_> = fs::read_dir(dir)
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| {
+                    std::path::Path::new(name)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
+                })
                 .collect();
             names.sort();
             names
@@ -430,6 +535,10 @@ mod tests {
         let first = names(&snaps);
         assert_eq!(first.len(), 1, "{first:?}");
         assert!(first[0].starts_with("uniwrt.db.v30."), "{first:?}");
+        assert!(
+            snaps.join("uniwrt.db.pending").is_file(),
+            "the unfinished run keeps its pending marker"
+        );
 
         // A second start at schema 31 must not replace the v30 snapshot with a v31 one.
         let err = {
@@ -454,6 +563,48 @@ mod tests {
         let mut conn = conn;
         super::run_on_open(&mut conn, &db).unwrap();
         assert_eq!(names(&snaps), first);
+        assert!(!snaps.join("uniwrt.db.pending").exists());
+    }
+
+    #[test]
+    fn a_later_upgrade_takes_a_fresh_snapshot_after_a_completed_run() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("uniwrt.db");
+        let mut conn = Connection::open(&db).unwrap();
+        super::run_to(&mut conn, 30).unwrap();
+        // The first upgrade completes at schema 34, keeping the schema-30 snapshot.
+        super::run_on_open_to(&mut conn, &db, 34).unwrap();
+        let snaps = super::snapshot_dir(&db);
+        let snapshots = |dir: &std::path::Path| -> Vec<String> {
+            let mut names: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| {
+                    std::path::Path::new(name)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(snapshots(&snaps).len(), 1);
+        assert!(snapshots(&snaps)[0].starts_with("uniwrt.db.v30."));
+        assert!(!snaps.join("uniwrt.db.pending").exists());
+
+        // A later release adds migration 35: the completed run's snapshot is stale, so a fresh
+        // pre-migration snapshot of the schema-34 database is taken.
+        super::run_on_open(&mut conn, &db).unwrap();
+        assert_eq!(
+            version(&conn),
+            i64::try_from(super::MIGRATIONS.len()).unwrap()
+        );
+        let fresh = snapshots(&snaps);
+        assert_eq!(fresh.len(), 1, "{fresh:?}");
+        assert!(fresh[0].starts_with("uniwrt.db.v34."), "{fresh:?}");
+        assert!(!snaps.join("uniwrt.db.pending").exists());
     }
 
     #[test]

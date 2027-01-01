@@ -55,8 +55,9 @@
 //!   `PRAGMA user_version`; a database from a newer uniwrt is refused ([`Error::TooNew`], naming
 //!   the snapshot location). Opening checks `PRAGMA quick_check` and, before applying pending
 //!   migrations to an existing database, takes a private `VACUUM INTO` snapshot in
-//!   `migration-snapshots/` beside it (the newest 1 kept). Never edit a released migration: add
-//!   one.
+//!   `migration-snapshots/` beside it (the newest 1 kept; an unfinished migration run reuses its
+//!   original snapshot across restarts, while a completed run takes a fresh one before a later
+//!   upgrade). Never edit a released migration: add one.
 //! - **Invariants:** SQL stays inside this crate. The database file is created with mode 0600
 //!   (SQLite gives the WAL the same mode). Foreign keys are enforced. `synchronous=NORMAL`: a
 //!   power loss may lose the last commits but never corrupts the database.
