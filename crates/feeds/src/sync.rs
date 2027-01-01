@@ -177,9 +177,6 @@ async fn sync_set(
         let entry = index.entries[j].clone();
         let dir = state::feed_dir(&inner.root, &feed.mirror_path());
         keep.insert(dir.join(&entry.file));
-        if dir.join(&entry.file).exists() {
-            continue;
-        }
         let (inner, feed, semaphore) = (inner.clone(), feed.clone(), semaphore.clone());
         tasks.spawn(async move {
             let _permit = semaphore.acquire().await;
@@ -336,7 +333,27 @@ pub(crate) async fn fetch_package(
     let guard = inner.guard(format!("file:{}", dest.display()));
     let _held = guard.lock().await;
     if dest.exists() {
-        return Ok(());
+        // A kept file is only trusted once it still matches its index: size and hash.
+        let (check_entry, check_path) = (entry.clone(), dest.clone());
+        let matches = tokio::task::spawn_blocking(move || verify::check(&check_entry, &check_path))
+            .await
+            .is_ok_and(|result| result.is_ok());
+        if matches {
+            return Ok(());
+        }
+        // Corrupted or truncated: drop it and its accounting before fetching a fresh copy.
+        let old_len = tokio::fs::metadata(&dest)
+            .await
+            .map_or(0, |meta| meta.len());
+        let _keep = inner.keep_lock.lock().await;
+        match tokio::fs::remove_file(&dest).await {
+            Ok(()) => {
+                inner.remove_kept(&path, old_len);
+                inner.forget_access(std::slice::from_ref(&dest));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("{}: {err}", dest.display())),
+        }
     }
     let max = entry.size.min(MAX_PACKAGE);
     let _permit = inner.acquire_fetch().await;

@@ -336,6 +336,44 @@ async fn a_sync_keeps_what_is_wanted_with_its_dependencies_and_serves_it() {
 }
 
 #[tokio::test]
+async fn corrupted_kept_packages_are_repaired_and_unindexed_files_are_not_served() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    let dir = h.root.join(PATH);
+
+    // A same-size corrupted file fails its hash check and is fetched again when served.
+    let a = dir.join("a_1_x86_64.ipk");
+    std::fs::write(&a, vec![b'x'; b"package a".len()]).unwrap();
+    let asked = h.upstream.asked("a_1_x86_64.ipk");
+    assert_eq!(
+        body(&h.mirror, "a_1_x86_64.ipk").await.unwrap(),
+        b"package a"
+    );
+    assert_eq!(h.upstream.asked("a_1_x86_64.ipk"), asked + 1);
+    assert_eq!(std::fs::read(&a).unwrap(), b"package a");
+
+    // A sync revalidates the files it already keeps, repairing a corrupted one too.
+    let b = dir.join("b_1_x86_64.ipk");
+    std::fs::write(&b, vec![b'x'; b"package b".len()]).unwrap();
+    let asked = h.upstream.asked("b_1_x86_64.ipk");
+    h.mirror.sync(plan(&["a"]), false).await.unwrap();
+    assert_eq!(h.upstream.asked("b_1_x86_64.ipk"), asked + 1);
+    assert_eq!(std::fs::read(&b).unwrap(), b"package b");
+    let status = h.mirror.status();
+    assert_eq!((status.sets[0].kept, status.bytes), (2, 18));
+
+    // A file under a planned feed that the index doesn't list is never served.
+    let extra = dir.join("leftover_1_x86_64.ipk");
+    std::fs::write(&extra, b"leftover").unwrap();
+    assert!(matches!(
+        body(&h.mirror, "leftover_1_x86_64.ipk").await,
+        Err(ServeError::NotFound)
+    ));
+    assert!(extra.exists());
+}
+
+#[tokio::test]
 async fn a_package_that_doesn_t_match_its_index_is_never_kept() {
     let h = harness().await;
     h.upstream.publish(FEED, Some("b"));
