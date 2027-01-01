@@ -369,6 +369,29 @@ async fn logout_with_an_unknown_token_only_clears_the_cookie() {
 }
 
 #[tokio::test]
+async fn login_rejects_control_characters_in_usernames_before_logging_or_audit() {
+    let h = harness().await;
+    h.set_up().await;
+    let before = h.audit().await;
+    for username in [
+        "x\nINFO fake log line",
+        "admin\u{1b}[31m",
+        "\u{7}admin",
+        "not valid",
+    ] {
+        let res = h.login(username, PASSWORD).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{username:?}");
+        assert_eq!(
+            res.headers()[header::CONTENT_TYPE],
+            "application/problem+json",
+            "{username:?}"
+        );
+    }
+    assert_eq!(h.audit().await, before);
+    assert_eq!(h.login("admin", PASSWORD).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn repeated_failures_make_the_username_wait() {
     let h = harness().await;
     h.set_up().await;

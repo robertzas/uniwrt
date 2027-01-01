@@ -30,7 +30,7 @@ use uniwrt_store::{AuditRepo as _, SessionRepo as _, UserRepo as _};
 use zeroize::Zeroizing;
 
 use crate::{Api, ApiError, ApiResult, Client};
-use password::{MAX_PASSWORD_BYTES, MAX_USERNAME_BYTES, MIN_PASSWORD_CHARS};
+use password::{MAX_PASSWORD_BYTES, MIN_PASSWORD_CHARS};
 use session::CurrentUser;
 use setup::SetupState;
 
@@ -185,18 +185,12 @@ pub(crate) async fn login(
     body: Result<Json<Credentials>, JsonRejection>,
 ) -> ApiResult<Response> {
     let (username, password) = body?.0.split();
-    let trimmed = username.trim();
-    if trimmed.len() > MAX_USERNAME_BYTES {
-        return Err(ApiError::BadRequest(format!(
-            "A username has at most {MAX_USERNAME_BYTES} bytes"
-        )));
-    }
+    let username = password::username(&username)?;
     if password.len() > MAX_PASSWORD_BYTES {
         return Err(ApiError::BadRequest(format!(
             "The password must have at most {MAX_PASSWORD_BYTES} bytes"
         )));
     }
-    let username = trimmed.to_ascii_lowercase();
     if let Some(wait) = api.limiter().wait(client.ip, &username) {
         return Err(ApiError::TooManyRequests(wait));
     }
