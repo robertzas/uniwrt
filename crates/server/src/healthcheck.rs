@@ -41,7 +41,7 @@ pub(crate) fn check(addr: SocketAddr, timeout: Duration) -> anyhow::Result<()> {
     )?;
     let mut raw = Vec::new();
     stream.take(64 * 1024).read_to_end(&mut raw)?;
-    let (code, body) = parse_response(&raw);
+    let (code, body) = parse_response(&raw).context("malformed HTTP response")?;
     match code {
         Some(200) => check_ready(&body),
         Some(code) => bail!("the server answered {code}"),
@@ -53,10 +53,19 @@ pub(crate) fn check(addr: SocketAddr, timeout: Duration) -> anyhow::Result<()> {
     }
 }
 
-/// The status code and body of one response, decoding a chunked body when present.
-fn parse_response(raw: &[u8]) -> (Option<u16>, Vec<u8>) {
-    let text = String::from_utf8_lossy(raw);
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_ref(), ""));
+/// The status code and body of one response, decoding a chunked body when present; malformed
+/// or truncated responses are errors rather than an empty body.
+fn parse_response(raw: &[u8]) -> anyhow::Result<(Option<u16>, Vec<u8>)> {
+    let Some(separator) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        let text = String::from_utf8_lossy(raw);
+        let first = text.lines().next().unwrap_or("");
+        if status_code(first).is_none() {
+            return Ok((None, Vec::new()));
+        }
+        bail!("the response headers are not terminated");
+    };
+    let head = String::from_utf8_lossy(&raw[..separator]);
+    let body = &raw[separator + 4..];
     let mut lines = head.lines();
     let code = lines.next().and_then(status_code);
     let chunked = lines.any(|line| {
@@ -64,33 +73,43 @@ fn parse_response(raw: &[u8]) -> (Option<u16>, Vec<u8>) {
         lower.starts_with("transfer-encoding:") && lower.contains("chunked")
     });
     let body = if chunked {
-        decode_chunked(body.as_bytes())
+        decode_chunked(body)?
     } else {
-        body.as_bytes().to_vec()
+        body.to_vec()
     };
-    (code, body)
+    Ok((code, body))
 }
 
-fn decode_chunked(mut data: &[u8]) -> Vec<u8> {
+fn decode_chunked(mut data: &[u8]) -> anyhow::Result<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         let Some(line_end) = data.windows(2).position(|w| w == b"\r\n") else {
-            return Vec::new();
+            bail!("truncated chunk header");
         };
         let line = String::from_utf8_lossy(&data[..line_end]);
         let size = line.split(';').next().unwrap_or("").trim();
-        let Ok(size) = usize::from_str_radix(size, 16) else {
-            return Vec::new();
-        };
+        let size = usize::from_str_radix(size, 16)
+            .with_context(|| format!("invalid chunk size {size:?}"))?;
         data = &data[line_end + 2..];
         if size == 0 {
-            return out;
+            // The last chunk is followed by the trailer section, ending CRLF CRLF (empty when
+            // there are no trailers).
+            if !(data.starts_with(b"\r\n") || data.ends_with(b"\r\n\r\n")) {
+                bail!("missing the chunked terminator");
+            }
+            return Ok(out);
         }
-        if data.len() < size + 2 {
-            return Vec::new();
+        let Some(end) = size.checked_add(2) else {
+            bail!("chunk size {size} is too large");
+        };
+        if data.len() < end {
+            bail!("truncated chunk body");
+        }
+        if &data[size..end] != b"\r\n" {
+            bail!("invalid chunk terminator");
         }
         out.extend_from_slice(&data[..size]);
-        data = &data[size + 2..];
+        data = &data[end..];
     }
 }
 
@@ -215,14 +234,59 @@ mod tests {
 
     #[test]
     fn parses_json_bodies_including_chunked_ones() {
-        let (code, body) = parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+        let (code, body) =
+            parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
         assert_eq!(code, Some(200));
         assert_eq!(body, b"{}");
         let (code, body) = parse_response(
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nd\r\n{\"ready\":true\r\n1\r\n}\r\n0\r\n\r\n",
-        );
+        )
+        .unwrap();
         assert_eq!(code, Some(200));
         assert_eq!(body, b"{\"ready\":true}");
+    }
+
+    #[test]
+    fn rejects_malformed_and_truncated_chunked_bodies() {
+        for bad in [
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nd\r\n{\"ready\":fal"[..],
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n{}",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabXX0\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n",
+        ] {
+            assert!(
+                parse_response(bad).is_err(),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        // Headers without their terminating CRLF are malformed too, not an empty 200 body.
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2").is_err());
+    }
+
+    #[tokio::test]
+    async fn fails_on_a_truncated_chunked_health_body() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 1024];
+            let _ = stream.read(&mut buffer).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nd\r\n{\"ready\":false",
+                )
+                .await
+                .unwrap();
+        });
+        let err = probe(addr).await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("malformed HTTP response"),
+            "{err:#}"
+        );
     }
 
     #[tokio::test]
