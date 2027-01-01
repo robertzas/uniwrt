@@ -54,18 +54,41 @@ impl AlertsPending {
         }
     }
 
-    pub(super) fn apply(&mut self, event: &Event) {
+    pub(super) async fn apply(&mut self, api: &Api, event: &Event) {
         let Event::Alerts { alerts } = event else {
             return;
         };
         for alert in alerts.iter() {
-            if let Some(known) = self.seen.get(&alert.id)
-                && !newer(alert, known)
-            {
-                continue;
+            let mut update = alert.clone();
+            if let Some(known) = self.seen.get(&alert.id) {
+                match ordering(&update, known) {
+                    Ordering::Stale => continue,
+                    Ordering::Newer => {}
+                    Ordering::Ambiguous => {
+                        // The ordering fields can't tell (for example a silence lift with the
+                        // same last_at and count): ask the store, which is written before the
+                        // event is published, which state is current.
+                        match api.store().alert(alert.id).await {
+                            Ok(Some(stored)) => match ordering(&stored, known) {
+                                Ordering::Stale => continue,
+                                Ordering::Newer | Ordering::Ambiguous => {
+                                    if stored == *known {
+                                        continue;
+                                    }
+                                    update = stored;
+                                }
+                            },
+                            Ok(None) => continue,
+                            Err(err) => {
+                                warn!(%err, "cannot read an alert for a WS topic's ordering");
+                                continue;
+                            }
+                        }
+                    }
+                }
             }
-            self.seen.insert(alert.id, alert.clone());
-            self.changed.insert(alert.id, alert.clone());
+            self.seen.insert(update.id, update.clone());
+            self.changed.insert(update.id, update);
         }
         while self.changed.len() > MAX_PENDING {
             self.changed.pop_first();
@@ -83,25 +106,53 @@ impl AlertsPending {
     }
 }
 
-/// Whether `candidate` is newer than `known` (or a different acknowledgement update with the
-/// same firing).
-fn newer(candidate: &AlertRecord, known: &AlertRecord) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ordering {
+    Stale,
+    Newer,
+    Ambiguous,
+}
+
+/// How `candidate` orders against `known` by firing and acknowledgement; states equal in those
+/// fields but otherwise different are [`Ordering::Ambiguous`] and must be checked against the
+/// store.
+fn ordering(candidate: &AlertRecord, known: &AlertRecord) -> Ordering {
     let (a, b) = (&candidate.state, &known.state);
     if a.last_at != b.last_at {
-        return a.last_at > b.last_at;
+        return if a.last_at > b.last_at {
+            Ordering::Newer
+        } else {
+            Ordering::Stale
+        };
     }
     if a.count != b.count {
-        return a.count > b.count;
+        return if a.count > b.count {
+            Ordering::Newer
+        } else {
+            Ordering::Stale
+        };
     }
     if a.resolved_at != b.resolved_at {
-        return a.resolved_at.is_some();
+        return if a.resolved_at.is_some() {
+            Ordering::Newer
+        } else {
+            Ordering::Stale
+        };
     }
     match (&candidate.acknowledged, &known.acknowledged) {
-        (Some(c), Some(k)) if c.at != k.at => c.at > k.at,
-        (Some(_), None) => true,
-        (None, Some(_)) => false,
-        // Same acknowledgement (or none on both): a silence lift or another state change.
-        _ => candidate != known,
+        (Some(c), Some(k)) if c.at != k.at => {
+            if c.at > k.at {
+                Ordering::Newer
+            } else {
+                Ordering::Stale
+            }
+        }
+        (Some(_), None) => Ordering::Newer,
+        (None, Some(_)) => Ordering::Stale,
+        _ if candidate == known => Ordering::Stale,
+        // Same acknowledgement (or none on both): a silence lift or another state change
+        // without an ordering field.
+        _ => Ordering::Ambiguous,
     }
 }
 
@@ -109,12 +160,14 @@ fn newer(candidate: &AlertRecord, known: &AlertRecord) -> bool {
 mod tests {
     use std::sync::Arc;
 
-    use uniwrt_core::{AlertId, EventId, RuleId, Timestamp, UserId};
-    use uniwrt_engine::Event;
+    use uniwrt_core::{AlertId, EventId, RuleId, SystemClock, Timestamp, UserId};
+    use uniwrt_engine::{Engine, EngineConfig, Event};
     use uniwrt_model::{
-        alerts::{Acknowledgement, AlertCause, AlertRecord, AlertState},
+        alerts::{Acknowledgement, AlertCause, AlertRecord, AlertState, AlertWrite},
         events::EventLevel,
     };
+    use uniwrt_sim::SimLink;
+    use uniwrt_store::{AlertRepo as _, Store};
 
     use super::AlertsPending;
     use crate::ws::message::ServerMessage;
@@ -146,16 +199,60 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stale_alert_updates_before_the_snapshot_are_ignored() {
+    async fn harness() -> (tempfile::TempDir, crate::Api) {
+        let dir = tempfile::tempdir().unwrap();
+        let clock: Arc<dyn uniwrt_core::Clock> = Arc::new(SystemClock);
+        let store = Store::open(dir.path().join("test.db"), Arc::clone(&clock))
+            .await
+            .unwrap();
+        let fleet = Engine::<SimLink>::new(EngineConfig::default(), Arc::clone(&clock));
+        let api = crate::testing::api(store, Arc::new(fleet), clock).await;
+        (dir, api)
+    }
+
+    async fn open_in_store(api: &crate::Api, state: AlertState) -> AlertRecord {
+        api.store()
+            .record_alerts(vec![AlertWrite::Open {
+                rule: RuleId::new(1),
+                state,
+            }])
+            .await
+            .unwrap()
+            .remove(0)
+    }
+
+    async fn update_in_store(api: &crate::Api, state: AlertState) -> AlertRecord {
+        api.store()
+            .record_alerts(vec![AlertWrite::Update {
+                rule: RuleId::new(1),
+                state,
+            }])
+            .await
+            .unwrap()
+            .remove(0)
+    }
+
+    #[tokio::test]
+    async fn stale_alert_updates_before_the_snapshot_are_ignored() {
+        let (_dir, api) = harness().await;
         let mut pending = AlertsPending::from_snapshot(vec![alert(20, 2)]);
-        pending.apply(&Event::Alerts {
-            alerts: Arc::new([alert(10, 1)]),
-        });
+        pending
+            .apply(
+                &api,
+                &Event::Alerts {
+                    alerts: Arc::new([alert(10, 1)]),
+                },
+            )
+            .await;
         assert!(pending.flush("alerts").is_none());
-        pending.apply(&Event::Alerts {
-            alerts: Arc::new([alert(30, 2)]),
-        });
+        pending
+            .apply(
+                &api,
+                &Event::Alerts {
+                    alerts: Arc::new([alert(30, 2)]),
+                },
+            )
+            .await;
         let Some(ServerMessage::AlertsDelta { alerts, .. }) = pending.flush("alerts") else {
             panic!("expected a delta");
         };
@@ -163,8 +260,48 @@ mod tests {
         assert_eq!(alerts[0].state.last_at, Timestamp::from_unix_ms(30));
     }
 
-    #[test]
-    fn lifting_silence_on_an_acknowledged_alert_is_sent() {
+    #[tokio::test]
+    async fn silence_changes_are_ordered_by_the_store() {
+        let (_dir, api) = harness().await;
+        let mut silenced = alert(20, 2);
+        silenced.state.silenced = true;
+        let _ = open_in_store(&api, silenced.state.clone()).await;
+        let mut lifted = silenced.clone();
+        lifted.state.silenced = false;
+        update_in_store(&api, lifted.state.clone()).await;
+
+        // The snapshot saw the lifted state; a pre-snapshot silenced=true event is ignored.
+        let mut pending = AlertsPending::from_snapshot(vec![lifted.clone()]);
+        pending
+            .apply(
+                &api,
+                &Event::Alerts {
+                    alerts: Arc::new([silenced.clone()]),
+                },
+            )
+            .await;
+        assert!(pending.flush("alerts").is_none());
+
+        // A silence change stored after the snapshot is accepted.
+        update_in_store(&api, silenced.state.clone()).await;
+        pending
+            .apply(
+                &api,
+                &Event::Alerts {
+                    alerts: Arc::new([silenced.clone()]),
+                },
+            )
+            .await;
+        let Some(ServerMessage::AlertsDelta { alerts, .. }) = pending.flush("alerts") else {
+            panic!("expected the silence change as a delta");
+        };
+        assert_eq!(alerts.len(), 1);
+        assert!(alerts[0].state.silenced);
+    }
+
+    #[tokio::test]
+    async fn lifting_silence_on_an_acknowledged_alert_is_sent() {
+        let (_dir, api) = harness().await;
         let mut silenced = alert(20, 2);
         silenced.state.silenced = true;
         silenced.acknowledged = Some(Acknowledgement {
@@ -174,27 +311,49 @@ mod tests {
         });
         let mut lifted = silenced.clone();
         lifted.state.silenced = false;
+        let opened = open_in_store(&api, silenced.state.clone()).await;
+        api.store()
+            .acknowledge_alert(opened.id, silenced.acknowledged.clone().unwrap())
+            .await
+            .unwrap();
+        update_in_store(&api, lifted.state.clone()).await;
+
         let mut pending = AlertsPending::from_snapshot(vec![silenced.clone()]);
-        pending.apply(&Event::Alerts {
-            alerts: Arc::new([lifted.clone()]),
-        });
+        pending
+            .apply(
+                &api,
+                &Event::Alerts {
+                    alerts: Arc::new([lifted.clone()]),
+                },
+            )
+            .await;
         let Some(ServerMessage::AlertsDelta { alerts, .. }) = pending.flush("alerts") else {
             panic!("expected the silence lift as a delta");
         };
         assert_eq!(alerts.len(), 1);
         assert!(!alerts[0].state.silenced);
+        assert_eq!(alerts[0].acknowledged, lifted.acknowledged);
 
-        // The same state again is stale; a later acknowledgement still orders by its time.
-        let mut pending = AlertsPending::from_snapshot(vec![lifted.clone()]);
-        pending.apply(&Event::Alerts {
-            alerts: Arc::new([lifted.clone()]),
-        });
+        // The same state again is stale; an older acknowledgement is too.
+        pending
+            .apply(
+                &api,
+                &Event::Alerts {
+                    alerts: Arc::new([lifted.clone()]),
+                },
+            )
+            .await;
         assert!(pending.flush("alerts").is_none());
         let mut older_ack = lifted.clone();
         older_ack.acknowledged.as_mut().unwrap().at = Timestamp::from_unix_ms(24);
-        pending.apply(&Event::Alerts {
-            alerts: Arc::new([older_ack]),
-        });
+        pending
+            .apply(
+                &api,
+                &Event::Alerts {
+                    alerts: Arc::new([older_ack]),
+                },
+            )
+            .await;
         assert!(pending.flush("alerts").is_none());
     }
 }

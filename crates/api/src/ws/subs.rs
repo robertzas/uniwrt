@@ -645,7 +645,7 @@ impl Pending {
             Self::Client(pending) => pending.apply(api, event),
             Self::Dashboard(pending) => pending.apply(event),
             Self::Events(pending) => pending.apply(event),
-            Self::Alerts(pending) => pending.apply(event),
+            Self::Alerts(pending) => pending.apply(api, event).await,
             Self::Rf { sent, latest } => {
                 if let Event::Rf { view } = event {
                     // When RF insight is running, its watch holds the newest view: reject an
