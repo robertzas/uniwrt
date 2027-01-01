@@ -396,6 +396,31 @@ async fn events_and_roams_queue_in_order_up_to_a_cap() {
 }
 
 #[tokio::test]
+async fn renewing_a_node_topic_keeps_buffered_events_and_roams() {
+    let mut h = harness().await;
+    let node = h.adopt(2).await;
+    let other = h.adopt(3).await;
+    let topic = format!("node:{node}");
+    h.set(&[&topic]).await;
+    h.apply(station_event(node, 7)).await;
+    h.apply(roam(other, node)).await;
+
+    let out = values(
+        &h.subs
+            .records_changed(&h.api, &std::collections::BTreeSet::from([node]))
+            .await,
+    );
+    assert!(out.iter().any(|m| m["type"] == "node_snapshot"), "{out:?}");
+    let delta = h.flush();
+    assert_eq!(delta.len(), 1, "{delta:?}");
+    assert_eq!(delta[0]["type"], "node_delta");
+    assert_eq!(delta[0]["events"].as_array().unwrap().len(), 1);
+    assert_eq!(delta[0]["events"][0]["at"], 7);
+    assert_eq!(delta[0]["roams"].as_array().unwrap().len(), 1);
+    assert_eq!(delta[0]["roams"][0]["roam"]["to"]["node"], node.get());
+}
+
+#[tokio::test]
 async fn logs_start_from_storage_then_follow_what_is_stored() {
     let mut h = harness().await;
     let node = h.adopt(2).await;

@@ -170,7 +170,7 @@ impl Subscriptions {
     pub(crate) async fn resync(&mut self, api: &Api) -> Vec<ServerMessage> {
         let mut out = Vec::new();
         for name in self.topics.keys().cloned().collect::<Vec<_>>() {
-            self.renew(api, name, &mut out).await;
+            self.renew(api, name, false, &mut out).await;
         }
         out
     }
@@ -192,11 +192,41 @@ impl Subscriptions {
         out
     }
 
-    /// Snapshots the topic `name` again into `out`, or drops it with an error.
-    async fn renew(&mut self, api: &Api, name: String, out: &mut Vec<ServerMessage>) {
+    /// Snapshots the topic `name` again into `out`, or drops it with an error. With
+    /// `keep_node_deltas`, a node topic's buffered events, roams and removal are carried over.
+    async fn renew(
+        &mut self,
+        api: &Api,
+        name: String,
+        keep_node_deltas: bool,
+        out: &mut Vec<ServerMessage>,
+    ) {
+        // Buffered events, roams and removals are deltas the snapshot doesn't carry: keep them
+        // when the record changed under a live topic (a job ended, a role changed).
+        let carried = match self.topics.get(&name).map(|sub| &sub.pending) {
+            Some(Pending::Node {
+                events,
+                roams,
+                removed,
+                ..
+            }) if keep_node_deltas => Some((events.clone(), roams.clone(), *removed)),
+            _ => None,
+        };
         // The new interest is taken before the old one goes, so telemetry stays fast.
         match subscribe(api, &name).await {
-            Ok((sub, snapshot)) => {
+            Ok((mut sub, snapshot)) => {
+                if let Some((events, roams, removed)) = carried
+                    && let Pending::Node {
+                        events: next_events,
+                        roams: next_roams,
+                        removed: next_removed,
+                        ..
+                    } = &mut sub.pending
+                {
+                    *next_events = events;
+                    *next_roams = roams;
+                    *next_removed = removed;
+                }
                 self.topics.insert(name, sub);
                 out.push(snapshot);
             }
@@ -268,7 +298,7 @@ impl Subscriptions {
         }
         let mut out = Vec::new();
         for name in renew {
-            self.renew(api, name, &mut out).await;
+            self.renew(api, name, true, &mut out).await;
         }
         out
     }
