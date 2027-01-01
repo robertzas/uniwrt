@@ -993,6 +993,46 @@ async fn state_saves_are_coalesced_and_served_names_are_persisted() {
     assert!(h.mirror.inner.state_saves.load(Ordering::Relaxed) > before);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_save_cannot_overwrite_a_newer_state() {
+    let h = harness().await;
+    let key = crate::state::set_key(&set());
+    h.mirror.inner.with_state(|state| {
+        crate::state::remember_requested(state, key.clone(), "old");
+    });
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    *crate::mirror::lock(&h.mirror.inner.state_save_gate) =
+        Some((Arc::clone(&entered), Arc::clone(&release)));
+    h.mirror.inner.schedule_state_save();
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("the background save took its snapshot");
+    *crate::mirror::lock(&h.mirror.inner.state_save_gate) = None;
+
+    // Change the state while the background save is paused before writing, and save it.
+    h.mirror.inner.with_state(|state| {
+        crate::state::remember_requested(state, key.clone(), "new");
+    });
+    let mirror = h.mirror.clone();
+    let newer = tokio::spawn(async move { mirror.inner.save_state().await.unwrap() });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    release.notify_one();
+    newer.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while h.mirror.inner.state_saving.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the background saver stopped");
+
+    let saved = crate::state::load(&h.root);
+    let names = saved.requested.get(&key).unwrap();
+    assert!(names.contains("old") && names.contains("new"), "{names:?}");
+    assert!(!h.mirror.inner.state_dirty.load(Ordering::Acquire));
+}
+
 #[tokio::test]
 async fn a_failed_background_state_save_stays_dirty_and_retries() {
     let h = harness().await;
