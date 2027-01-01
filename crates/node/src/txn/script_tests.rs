@@ -238,7 +238,8 @@ fn a_bounce_that_cannot_write_its_journal_does_not_touch_the_ports() {
     );
     assert_eq!(root.read("etc/uniwrt/journal/j2/bounce"), "1\nuwa\n");
     for _ in 0..50 {
-        if root.log().contains("ip link set uwa down") {
+        let log = root.log();
+        if log.contains("ip link set uwa down") && log.contains("ip link set uwa up") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -322,6 +323,56 @@ fn the_footprint_keep_list_is_separate_from_the_packages() {
     assert_eq!(root.read("lib/upgrade/keep.d/uniwrt"), "/usr/bin/uniwrt\n");
     assert!(!root.path("lib/upgrade/keep.d/uniwrt-txn").exists());
     assert!(!root.path("etc/uniwrt").exists());
+}
+
+#[test]
+fn a_confirmed_journal_left_behind_does_not_block_a_new_operation() {
+    let root = Root::new();
+    root.write("etc/uniwrt/journal/j8/state", "confirmed\n");
+    root.write("etc/uniwrt/journal/j8/config/system", "snapshot\n");
+    root.write("etc/uniwrt/journal/current", "j8\n");
+    let staged = root.run(&["stage", "j9"]);
+    assert!(
+        staged.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&staged.stdout),
+        String::from_utf8_lossy(&staged.stderr)
+    );
+    assert!(!root.path("etc/uniwrt/journal/current").exists());
+    assert!(!root.path("etc/uniwrt/journal/j8").exists());
+    assert!(
+        root.read("etc/uniwrt/journal/last")
+            .contains("\"id\":\"j8\",\"outcome\":\"confirmed\"")
+    );
+
+    let root = Root::new();
+    root.write("etc/rc.common", "# stub\n");
+    let footprint = root.path("footprint");
+    fs::create_dir_all(&footprint).unwrap();
+    fs::write(footprint.join("txn"), "#!/bin/sh\n").unwrap();
+    fs::write(footprint.join("uniwrt-guard"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(footprint.join("uniwrt-hotplug"), "# hook\n").unwrap();
+    fs::write(footprint.join("VERSION"), "v1\n").unwrap();
+    fs::set_permissions(
+        footprint.join("uniwrt-guard"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    root.write("etc/uniwrt/journal/j8/state", "confirmed\n");
+    root.write("etc/uniwrt/journal/current", "j8\n");
+    let installed = root.run(&["install", footprint.to_str().unwrap()]);
+    assert!(
+        installed.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&installed.stdout),
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert!(!root.path("etc/uniwrt/journal/current").exists());
+    assert!(!root.path("etc/uniwrt/journal/j8").exists());
+    assert!(
+        root.read("etc/uniwrt/journal/last")
+            .contains("\"id\":\"j8\",\"outcome\":\"confirmed\"")
+    );
 }
 
 #[test]

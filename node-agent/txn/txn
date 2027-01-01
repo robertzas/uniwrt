@@ -220,6 +220,15 @@ finish_confirmed() {
 	return 1
 }
 
+# Finishes an open transaction that is already confirmed (terminal), left by a power cut or a
+# full flash, so its outcome and cleanup never block the next operation. The lock is held.
+finish_confirmed_open() {
+	id=$(open_id)
+	[ -n "$id" ] && [ "$(state_of "$id")" = confirmed ] || return 0
+	finish_confirmed "$id" ||
+		fail failed "cannot finish the confirmed transaction $id (is the flash full?)"
+}
+
 reload_all() {
 	reload_config 9>&-
 	sleep $TRIGGER_S
@@ -346,6 +355,7 @@ cmd_stage() {
 	id=$1
 	shift
 	lock
+	finish_confirmed_open
 	open=$(open_id)
 	[ -z "$open" ] || fail busy "transaction $open is open"
 	rm -rf "$STAGE"
@@ -430,6 +440,7 @@ cmd_apply() {
 		valid "$radio" || fail bad_request "bad radio name: $radio"
 	done
 	lock
+	finish_confirmed_open
 	open=$(open_id)
 	[ -z "$open" ] || fail busy "transaction $open is open"
 	[ -f "$dir/checked" ] || fail bad_request "transaction $id is not staged and checked"
@@ -688,6 +699,7 @@ cmd_install() {
 	[ -n "${1:-}" ] && [ -f "$1/txn" ] && [ -f "$1/uniwrt-guard" ] && [ -f "$1/uniwrt-hotplug" ] ||
 		fail bad_request "no footprint in ${1:-}"
 	lock
+	finish_confirmed_open
 	open=$(open_id)
 	[ -z "$open" ] || fail busy "transaction $open is open"
 	mkdir -p "$JOURNAL" "${KEEP%/*}" "${HOTPLUG%/*}" || fail failed "cannot create $DIR"
@@ -708,6 +720,7 @@ cmd_install() {
 
 cmd_uninstall() {
 	lock
+	finish_confirmed_open
 	open=$(open_id)
 	[ -z "$open" ] || fail busy "transaction $open is open"
 	if [ -x "$GUARD" ]; then

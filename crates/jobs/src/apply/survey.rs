@@ -283,7 +283,8 @@ pub(crate) async fn installed(
 }
 
 /// Whether the node has the transaction tool; an error when its status can't be read or a
-/// transaction is open, whose config is in flux.
+/// non-terminal transaction is open, whose config is in flux (a confirmed one is terminal and
+/// its journal is finished by the next operation).
 pub(crate) async fn idle_tool(remote: &dyn Remote) -> Result<bool, String> {
     let status = txn::status();
     let status = remote
@@ -295,10 +296,11 @@ pub(crate) async fn idle_tool(remote: &dyn Remote) -> Result<bool, String> {
         None => Ok(false),
         Some(txn::Status {
             open: Some(open), ..
-        }) => Err(format!(
+        }) if open.state != txn::OpenState::Confirmed => Err(format!(
             "Transaction {} is open on the node ({} s left)",
             open.id, open.remaining_s
         )),
+        // Confirmed is terminal: the node's next stage or install finishes its journal.
         Some(_) => Ok(true),
     }
 }
