@@ -27,59 +27,115 @@ pub struct Compiled {
     pub cut: u32,
 }
 
-/// Compiles `lists` (their bodies, most wanted first), `allow` and `deny` into at most
-/// `capacity` blocked domains.
-pub fn compile(lists: &[&[u8]], allow: &[String], deny: &[String], capacity: u32) -> Compiled {
-    let allow: HashSet<String> = allow
-        .iter()
-        .filter_map(|name| parse::domain(name))
-        .collect();
-    // Each domain's rank: 0 for the user's own, then the list's position from 1.
-    let mut blocked: HashMap<String, usize> = deny
-        .iter()
-        .filter_map(|name| parse::domain(name))
-        .map(|name| (name, 0))
-        .collect();
-    let mut names = Vec::new();
-    for (i, body) in lists.iter().enumerate() {
-        for line in body.split(|&b| b == b'\n') {
-            parse::line(line, &mut names);
-            for name in names.drain(..) {
-                if !within(&name, &allow) {
-                    blocked.entry(name).or_insert(i + 1);
-                }
+/// The most bytes of list bodies read for one compile (streamed, never held together); more
+/// is refused before it can keep a small controller busy.
+pub(crate) const MAX_COMPILE_BYTES: u64 = 256 << 20;
+/// How many more unique domains than the gateway's capacity are tracked, so a huge list cannot
+/// exhaust a small device before the capacity cut.
+const MIN_SLACK: usize = 10_000;
+
+/// Builds a [`Compiled`] list incrementally from lines, bounding the unique domains tracked
+/// through `capacity` plus a bounded slack; domains skipped beyond that are counted as cut.
+pub(crate) struct Builder {
+    allow: HashSet<String>,
+    blocked: HashMap<String, usize>,
+    capacity: u32,
+    max_domains: usize,
+    skipped: u64,
+    names: Vec<String>,
+}
+
+impl Builder {
+    pub(crate) fn new(allow: &[String], deny: &[String], capacity: u32) -> Self {
+        let allow: HashSet<String> = allow
+            .iter()
+            .filter_map(|name| parse::domain(name))
+            .collect();
+        // Each domain's rank: 0 for the user's own, then the list's position from 1.
+        let blocked = deny
+            .iter()
+            .filter_map(|name| parse::domain(name))
+            .map(|name| (name, 0))
+            .collect();
+        let cap = usize::try_from(capacity).unwrap_or(usize::MAX);
+        let slack = (cap / 4).max(MIN_SLACK);
+        Self {
+            allow,
+            blocked,
+            capacity,
+            max_domains: cap.saturating_add(slack),
+            skipped: 0,
+            names: Vec::new(),
+        }
+    }
+
+    /// Adds one list line, ranked `rank` (1 for the most wanted list).
+    pub(crate) fn line(&mut self, line: &[u8], rank: usize) {
+        parse::line(line, &mut self.names);
+        for name in self.names.drain(..) {
+            if within(&name, &self.allow) || self.blocked.contains_key(&name) {
+                continue;
+            }
+            if self.blocked.len() >= self.max_domains {
+                self.skipped = self.skipped.saturating_add(1);
+            } else {
+                self.blocked.insert(name, rank);
             }
         }
     }
-    let kept = topmost(&blocked);
-    drop(blocked);
-    let (kept, cut) = cap(kept, capacity);
-    let held: HashSet<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
-    let mut lines: Vec<(&str, bool)> = held.iter().map(|&name| (name, false)).collect();
-    lines.extend(
-        allow
-            .iter()
-            .filter(|name| ancestors(name).any(|parent| held.contains(parent)))
-            .map(|name| (name.as_str(), true)),
-    );
-    lines.sort_unstable();
-    let mut body = Vec::with_capacity(lines.len() * 32);
-    for (name, allowed) in &lines {
-        body.extend_from_slice(b"server=/");
-        body.extend_from_slice(name.as_bytes());
-        body.extend_from_slice(if *allowed { b"/#\n" } else { b"/\n" });
+
+    pub(crate) fn finish(self) -> Compiled {
+        let Self {
+            allow,
+            blocked,
+            capacity,
+            skipped,
+            ..
+        } = self;
+        let kept = topmost(&blocked);
+        drop(blocked);
+        let (kept, cut) = cap(kept, capacity);
+        let skipped = u32::try_from(skipped).unwrap_or(u32::MAX);
+        let cut = cut.saturating_add(skipped);
+        let held: HashSet<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
+        let mut lines: Vec<(&str, bool)> = held.iter().map(|&name| (name, false)).collect();
+        lines.extend(
+            allow
+                .iter()
+                .filter(|name| ancestors(name).any(|parent| held.contains(parent)))
+                .map(|name| (name.as_str(), true)),
+        );
+        lines.sort_unstable();
+        let mut body = Vec::with_capacity(lines.len() * 32);
+        for (name, allowed) in &lines {
+            body.extend_from_slice(b"server=/");
+            body.extend_from_slice(name.as_bytes());
+            body.extend_from_slice(if *allowed { b"/#\n" } else { b"/\n" });
+        }
+        let sha256 = sha256(&body);
+        let domains = u32::try_from(held.len()).unwrap_or(u32::MAX);
+        let mut text = header(&sha256, domains).into_bytes();
+        text.push(b'\n');
+        text.extend_from_slice(&body);
+        Compiled {
+            text,
+            sha256,
+            domains,
+            cut,
+        }
     }
-    let sha256 = sha256(&body);
-    let domains = u32::try_from(held.len()).unwrap_or(u32::MAX);
-    let mut text = header(&sha256, domains).into_bytes();
-    text.push(b'\n');
-    text.extend_from_slice(&body);
-    Compiled {
-        text,
-        sha256,
-        domains,
-        cut,
+}
+
+/// Compiles `lists` (their bodies, most wanted first), `allow` and `deny` into at most
+/// `capacity` blocked domains.
+pub fn compile(lists: &[&[u8]], allow: &[String], deny: &[String], capacity: u32) -> Compiled {
+    let mut builder = Builder::new(allow, deny, capacity);
+    for (i, body) in lists.iter().enumerate() {
+        for line in body.split(|&b| b == b'\n') {
+            builder.line(line, i + 1);
+        }
     }
+    builder.finish()
 }
 
 /// The domains no other blocked domain contains, each ranked as the best of those it contains.

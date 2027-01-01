@@ -8,6 +8,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::BufRead as _,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -23,7 +24,7 @@ use uniwrt_model::{
 
 use crate::{
     Error,
-    compile::{Compiled, compile},
+    compile::{self, Compiled},
     http::{Fetched, Source, Validators},
     parse,
 };
@@ -232,22 +233,46 @@ impl Blocklists {
         blocking: &Blocking,
         capacity: u32,
     ) -> Result<Compiled, Error> {
-        let mut bodies = Vec::with_capacity(wanted.len());
-        for list in wanted {
-            let path = self.0.dir.join(file_name(&list.url));
-            match tokio::fs::read(&path).await {
-                Ok(body) => bodies.push(body),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(storage(&path, &err)),
-            }
-        }
+        let paths: Vec<PathBuf> = wanted
+            .iter()
+            .map(|list| self.0.dir.join(file_name(&list.url)))
+            .collect();
         let (allow, deny) = (blocking.allow.clone(), blocking.deny.clone());
         tokio::task::spawn_blocking(move || {
-            let lists: Vec<&[u8]> = bodies.iter().map(Vec::as_slice).collect();
-            compile(&lists, &allow, &deny, capacity)
+            let mut builder = compile::Builder::new(&allow, &deny, capacity);
+            let mut total = 0_u64;
+            let mut rank = 0_usize;
+            for path in &paths {
+                let file = match std::fs::File::open(path) {
+                    Ok(file) => file,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) => return Err(storage(path, &err)),
+                };
+                rank += 1;
+                let mut reader = std::io::BufReader::new(file);
+                let mut line = Vec::new();
+                loop {
+                    line.clear();
+                    let read = reader
+                        .read_until(b'\n', &mut line)
+                        .map_err(|err| storage(path, &err))?;
+                    if read == 0 {
+                        break;
+                    }
+                    total = total.saturating_add(read as u64);
+                    if total > compile::MAX_COMPILE_BYTES {
+                        return Err(Error::Invalid(format!(
+                            "The blocklists to compile are larger than {} MiB",
+                            compile::MAX_COMPILE_BYTES >> 20
+                        )));
+                    }
+                    builder.line(&line, rank);
+                }
+            }
+            Ok(builder.finish())
         })
         .await
-        .map_err(|err| Error::Invalid(format!("the compile stopped: {err}")))
+        .map_err(|err| Error::Invalid(format!("the compile stopped: {err}")))?
     }
 
     fn index(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Entry>> {
