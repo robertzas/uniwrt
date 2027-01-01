@@ -352,6 +352,23 @@ async fn login_logout_and_the_audit_log() {
 }
 
 #[tokio::test]
+async fn logout_with_an_unknown_token_only_clears_the_cookie() {
+    let h = harness().await;
+    let cookie = h.set_up().await;
+    let before = h.audit().await;
+    let res = h
+        .send(post("/v1/auth/logout", None).cookie("__Host-uniwrt-session=not-a-session"))
+        .await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert!(clears_cookie(&res));
+    assert_eq!(h.audit().await, before);
+    assert_eq!(
+        h.send(get("/v1/auth/me").cookie(&cookie)).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
 async fn repeated_failures_make_the_username_wait() {
     let h = harness().await;
     h.set_up().await;

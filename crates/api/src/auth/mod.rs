@@ -240,6 +240,7 @@ pub(crate) async fn logout(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     if let Some(token) = session::presented(&headers) {
+        // `current` deletes an expired session itself; an unknown token is not a write.
         if let Some(current) = session::current(&api, token).await? {
             audit(
                 &api,
@@ -249,8 +250,8 @@ pub(crate) async fn logout(
                 &client,
             )
             .await?;
+            api.store().delete_session(token).await?;
         }
-        api.store().delete_session(token).await?;
     }
     Ok((
         StatusCode::NO_CONTENT,
