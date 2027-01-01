@@ -976,6 +976,115 @@ async fn opening_seals_raw_options_that_became_secrets_in_revisions_and_diffs() 
     }
 }
 
+#[tokio::test]
+async fn diff_scrubbing_only_rewrites_migrated_raw_options() {
+    use serde_json::Value as Json;
+
+    use uniwrt_core::MacAddr;
+    use uniwrt_model::{
+        node::{NewNode, NodeRole},
+        site::{
+            SiteConfig,
+            node::{NodeConfig, RawSection, RawValue},
+            revision::{NewRevision, RevisionKind},
+        },
+    };
+
+    let (dir, store, _clock) = testing::open().await;
+    let key = MasterKey::generate().unwrap();
+    let _vault = Vault::open(&store, &key).await.unwrap();
+    let node = store
+        .create_node(NewNode {
+            name: "ap".to_owned(),
+            mac: MacAddr::new([2, 0, 0, 0, 0, 9]),
+            board_name: "x".to_owned(),
+            host: "10.0.0.9".to_owned(),
+            port: 22,
+            role: NodeRole::Ap,
+        })
+        .await
+        .unwrap();
+    let mut config = SiteConfig::defaults(None);
+    config.networks[0].id = "public".to_owned();
+    config.networks[0].vlan = Some(10);
+    let mut raw = RawSection::new("snmpd", "snmpd", Some("main".to_owned()));
+    raw.options.insert(
+        "community".to_owned(),
+        RawValue::Option("public".to_owned()),
+    );
+    let mut entry = NodeConfig::new(node.id);
+    entry.raw.push(raw);
+    config.nodes.push(entry);
+    let first = store
+        .commit_revision(
+            NewRevision {
+                base: None,
+                kind: RevisionKind::Defaults,
+                restored_from: None,
+                author_id: None,
+                author: None,
+                message: "old".to_owned(),
+                config: config.clone(),
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    let mut changed = config;
+    changed.networks[0].vlan = Some(20);
+    changed.site.name = "public".to_owned();
+    let second = store
+        .commit_revision(
+            NewRevision {
+                base: Some(first.id),
+                kind: RevisionKind::Edit,
+                restored_from: None,
+                author_id: None,
+                author: None,
+                message: "edit".to_owned(),
+                config: changed,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    store.close().await;
+
+    let reopened = Store::open(
+        dir.path().join("test.db"),
+        std::sync::Arc::new(uniwrt_core::SystemClock),
+    )
+    .await
+    .unwrap();
+    let vault = Vault::open(&reopened, &key).await.unwrap();
+    let first_after = reopened.revision(first.id).await.unwrap().unwrap();
+    let RawValue::Secret { secret } = &first_after.config.nodes[0].raw[0].options["community"]
+    else {
+        panic!("community was not migrated");
+    };
+    assert_eq!(
+        vault.secret(secret.name()).await.unwrap().as_deref(),
+        Some(&b"public".to_vec())
+    );
+    // The migrated value equals a network id and another change's value; the diff still
+    // deserializes and neither the path nor the unrelated value was rewritten.
+    let head = reopened.head_revision().await.unwrap().unwrap();
+    assert_eq!(head.meta.id, second.id);
+    let diff = &head.diff;
+    let network = diff
+        .iter()
+        .find(|change| change.path == ["networks", "public", "vlan"])
+        .expect("network change path was preserved");
+    assert_eq!(network.before, Some(Json::from(10)));
+    assert_eq!(network.after, Some(Json::from(20)));
+    let site = diff
+        .iter()
+        .find(|change| change.path == ["site", "name"])
+        .expect("site change was preserved");
+    assert_eq!(site.after, Some(Json::from("public")));
+    reopened.close().await;
+}
+
 async fn setting(store: &Store, key: &'static str) -> Option<String> {
     store
         .read(move |conn| {

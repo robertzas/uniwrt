@@ -1,14 +1,15 @@
 //! Migrating stored site revisions whose raw options were written while their names were not
 //! yet classified as secrets ([`is_secret_option`]): those plaintext values are sealed into the
 //! vault as `config/<id>` secrets, the revisions' documents are pointed at the new references,
-//! and any plaintext copies in their stored diffs are replaced in the same transaction.
+//! and any plaintext copies in their stored diffs' raw-option values are replaced in the same
+//! transaction.
 
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 use tracing::warn;
-use uniwrt_model::site::node::is_secret_option;
+use uniwrt_model::site::{diff::Change, node::is_secret_option};
 
 use super::{ALG, Sealer, config::SealedSecret};
 use crate::{Error, Result};
@@ -26,7 +27,6 @@ pub(crate) fn reseal_revision_raw_secrets(
 ) -> Result<usize> {
     let mut minted: BTreeMap<Slot, String> = BTreeMap::new();
     let mut exact: BTreeMap<(String, String), String> = BTreeMap::new();
-    let mut fallback: BTreeMap<String, String> = BTreeMap::new();
     let mut total = 0;
     let mut last = 0i64;
     loop {
@@ -67,16 +67,11 @@ pub(crate) fn reseal_revision_raw_secrets(
             .execute(params![id, updated])?;
         total += migrated;
         for (option, plain, name) in replacements {
-            exact
-                .entry((option, plain.clone()))
-                .or_insert_with(|| name.clone());
-            if !plain.is_empty() {
-                fallback.entry(plain).or_insert(name);
-            }
+            exact.entry((option, plain)).or_insert_with(|| name.clone());
         }
     }
-    if !exact.is_empty() || !fallback.is_empty() {
-        sanitize_diffs(conn, &exact, &fallback)?;
+    if !exact.is_empty() {
+        sanitize_diffs(conn, &exact)?;
     }
     Ok(total)
 }
@@ -173,12 +168,9 @@ fn plain_value(value: &Value) -> Option<String> {
 }
 
 /// Rewrites stored revision diffs so no plaintext migrated above remains in their `before` or
-/// `after` values: the option's new secret reference replaces it.
-fn sanitize_diffs(
-    conn: &Connection,
-    exact: &BTreeMap<(String, String), String>,
-    fallback: &BTreeMap<String, String>,
-) -> Result<()> {
+/// `after` values: only values at a raw section option's path are replaced with its secret
+/// reference, so paths, operations and unrelated values are never touched.
+fn sanitize_diffs(conn: &Connection, exact: &BTreeMap<(String, String), String>) -> Result<()> {
     let mut last = 0i64;
     loop {
         let row = conn
@@ -191,15 +183,17 @@ fn sanitize_diffs(
             break;
         };
         last = id;
-        let Ok(mut diff) = serde_json::from_str::<Value>(&text) else {
+        let Ok(mut changes) = serde_json::from_str::<Vec<Change>>(&text) else {
             continue;
         };
         let mut changed = false;
-        sanitize_value(&mut diff, None, exact, fallback, &mut changed);
+        for change in &mut changes {
+            sanitize_change(change, exact, &mut changed);
+        }
         if !changed {
             continue;
         }
-        let updated = serde_json::to_string(&diff).map_err(|source| Error::Encode {
+        let updated = serde_json::to_string(&changes).map_err(|source| Error::Encode {
             what: "revision diff",
             source,
         })?;
@@ -209,49 +203,49 @@ fn sanitize_diffs(
     Ok(())
 }
 
-fn sanitize_value(
-    value: &mut Value,
-    option: Option<&str>,
+fn sanitize_change(
+    change: &mut Change,
     exact: &BTreeMap<(String, String), String>,
-    fallback: &BTreeMap<String, String>,
     changed: &mut bool,
 ) {
-    match value {
-        Value::Object(map) => {
-            for (key, child) in map.iter_mut() {
-                let plain = child_plain(child);
-                if let Some(name) = exact.get(&(key.clone(), plain))
-                    && matches!(child, Value::String(_) | Value::Array(_))
-                {
-                    *child = json!({ "secret": name });
-                    *changed = true;
-                    continue;
-                }
-                sanitize_value(child, Some(key), exact, fallback, changed);
-            }
+    let path = &change.path;
+    if path.first().map(String::as_str) != Some("nodes") {
+        return;
+    }
+    match path.as_slice() {
+        [_] => {
+            sanitize_nodes_value(&mut change.before, exact, changed);
+            sanitize_nodes_value(&mut change.after, exact, changed);
         }
-        Value::Array(items) => {
-            let joined = items
-                .iter()
-                .map(Value::as_str)
-                .collect::<Option<Vec<_>>>()
-                .map(|parts| parts.join(" "));
-            if let Some(joined) = joined
-                && let Some(name) = fallback.get(&joined)
-            {
-                *value = json!({ "secret": name });
-                *changed = true;
-                return;
-            }
-            for item in items {
-                sanitize_value(item, option, exact, fallback, changed);
-            }
+        [_, _] => {
+            sanitize_node_value(&mut change.before, exact, changed);
+            sanitize_node_value(&mut change.after, exact, changed);
         }
-        Value::String(text) => {
-            let found = option
-                .and_then(|option| exact.get(&(option.to_owned(), text.clone())))
-                .or_else(|| fallback.get(text));
-            if let Some(name) = found {
+        [_, _, raw, rest @ ..] if raw == "raw" => {
+            sanitize_raw_path(rest, &mut change.before, exact, changed);
+            sanitize_raw_path(rest, &mut change.after, exact, changed);
+        }
+        _ => {}
+    }
+}
+
+/// Sanitizes the value at a path below `nodes/<node>/raw`: the whole raw list, one raw section,
+/// its options map or one option's value.
+fn sanitize_raw_path(
+    rest: &[String],
+    value: &mut Option<Value>,
+    exact: &BTreeMap<(String, String), String>,
+    changed: &mut bool,
+) {
+    let Some(value) = value else {
+        return;
+    };
+    match rest {
+        [] => sanitize_raw_array_value(value, exact, changed),
+        [_] => sanitize_raw_section_value(value, exact, changed),
+        [_, options] if options == "options" => sanitize_options_map(value, exact, changed),
+        [_, options, option] if options == "options" => {
+            if let Some(name) = exact_secret(option, value, exact) {
                 *value = json!({ "secret": name });
                 *changed = true;
             }
@@ -260,14 +254,86 @@ fn sanitize_value(
     }
 }
 
-fn child_plain(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Array(items) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(" "),
-        _ => String::new(),
+fn sanitize_nodes_value(
+    value: &mut Option<Value>,
+    exact: &BTreeMap<(String, String), String>,
+    changed: &mut bool,
+) {
+    let Some(Value::Array(nodes)) = value.as_mut() else {
+        return;
+    };
+    for node in nodes {
+        sanitize_raw_array_in_node(node, exact, changed);
     }
+}
+
+fn sanitize_node_value(
+    value: &mut Option<Value>,
+    exact: &BTreeMap<(String, String), String>,
+    changed: &mut bool,
+) {
+    if let Some(node) = value.as_mut() {
+        sanitize_raw_array_in_node(node, exact, changed);
+    }
+}
+
+fn sanitize_raw_array_in_node(
+    node: &mut Value,
+    exact: &BTreeMap<(String, String), String>,
+    changed: &mut bool,
+) {
+    if let Some(raw) = node.get_mut("raw") {
+        sanitize_raw_array_value(raw, exact, changed);
+    }
+}
+
+fn sanitize_raw_array_value(
+    value: &mut Value,
+    exact: &BTreeMap<(String, String), String>,
+    changed: &mut bool,
+) {
+    let Value::Array(items) = value else {
+        return;
+    };
+    for item in items {
+        sanitize_raw_section_value(item, exact, changed);
+    }
+}
+
+fn sanitize_raw_section_value(
+    value: &mut Value,
+    exact: &BTreeMap<(String, String), String>,
+    changed: &mut bool,
+) {
+    if let Some(options) = value.get_mut("options") {
+        sanitize_options_map(options, exact, changed);
+    }
+}
+
+fn sanitize_options_map(
+    value: &mut Value,
+    exact: &BTreeMap<(String, String), String>,
+    changed: &mut bool,
+) {
+    let Some(options) = value.as_object_mut() else {
+        return;
+    };
+    for (option, option_value) in options.iter_mut() {
+        if let Some(name) = exact_secret(option, option_value, exact) {
+            *option_value = json!({ "secret": name });
+            *changed = true;
+        }
+    }
+}
+
+fn exact_secret(
+    option: &str,
+    value: &Value,
+    exact: &BTreeMap<(String, String), String>,
+) -> Option<String> {
+    if is_secret_reference(value) {
+        return None;
+    }
+    let plain = plain_value(value)?;
+    exact.get(&(option.to_owned(), plain)).cloned()
 }
