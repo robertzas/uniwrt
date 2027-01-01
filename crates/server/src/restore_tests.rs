@@ -7,7 +7,7 @@ use uniwrt_store::{
 };
 use zeroize::Zeroizing;
 
-use super::{KeyFile, apply_staged, apply_staged_inner};
+use super::{KeyFile, apply_staged, apply_staged_inner, install_restored_key};
 use crate::master_key;
 
 const PASS: &[u8] = b"a long passphrase";
@@ -151,7 +151,7 @@ async fn the_cli_restore_key_source_matches_the_servers() {
 
 #[tokio::test]
 async fn a_crash_at_any_restore_step_resumes_without_losing_the_old_database_or_key() {
-    for crash_after in 0..=7 {
+    for crash_after in 0..=8 {
         let src = tempfile::tempdir().unwrap();
         let (file, backup_key) = backup(src.path()).await;
         let data = tempfile::tempdir().unwrap();
@@ -270,6 +270,64 @@ async fn a_restore_staged_over_an_interrupted_apply_is_refused_until_discarded()
     );
     assert!(!data.path().join("restore/apply.json").exists());
     assert!(!data.path().join("restore/ready").exists());
+}
+
+#[test]
+fn installing_a_restored_key_does_not_preserve_it_as_the_old_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_path = dir.path().join("master.key");
+    let key = MasterKey::generate().unwrap();
+    master_key::write(&key_path, &key).unwrap();
+    let old_key = dir.path().join("replaced/master.key");
+    install_restored_key(&key_path, &old_key, Some(&key), None).unwrap();
+    assert!(
+        !old_key.exists(),
+        "the restored key must not be saved as old"
+    );
+    assert_eq!(
+        fs::read_to_string(&key_path).unwrap().trim(),
+        key.to_text().as_str()
+    );
+}
+
+#[tokio::test]
+async fn a_crash_after_replacing_a_key_with_no_old_key_leaves_no_previous_key() {
+    let src = tempfile::tempdir().unwrap();
+    let (file, backup_key) = backup(src.path()).await;
+    let data = tempfile::tempdir().unwrap();
+    fs::write(data.path().join("uniwrt.db"), "old").unwrap();
+    fs::write(data.path().join("uniwrt.db-wal"), "old wal").unwrap();
+    let key_path = data.path().join("master.key");
+    master_key::write(&key_path, &MasterKey::generate().unwrap()).unwrap();
+    let key_file = KeyFile {
+        path: &key_path,
+        named: false,
+    };
+    Staging::new(data.path()).stage(file, PASS).await.unwrap();
+    let err = apply_staged_inner(data.path(), &key_file, Some(8))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("injected"), "{err:#}");
+    // The host had no old key file, so no old key was preserved; the restored key is already in
+    // place when the crash hits.
+    fs::remove_file(data.path().join("restore/replaced/master.key")).unwrap();
+    apply_staged_inner(data.path(), &key_file, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        secret(data.path(), &backup_key).await.as_deref(),
+        Some(&b"one"[..])
+    );
+    let previous = data.path().join("restore/previous");
+    assert_eq!(
+        fs::read_to_string(previous.join("uniwrt.db")).unwrap(),
+        "old"
+    );
+    assert!(
+        !previous.join("master.key").exists(),
+        "the restored key was preserved as the previous key"
+    );
+    assert!(!data.path().join("restore/apply.json").exists());
 }
 
 #[tokio::test]

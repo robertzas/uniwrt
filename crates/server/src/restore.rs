@@ -17,6 +17,7 @@ use std::{
 
 use anyhow::{Context as _, bail};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use tracing::{info, warn};
 use uniwrt_core::SystemClock;
 use uniwrt_store::{
@@ -127,6 +128,10 @@ struct ApplyState {
     /// The staged restore this apply belongs to; an apply never resumes against another one.
     #[serde(default)]
     restore_id: Option<String>,
+    /// SHA-256 of the restored key's canonical text, recorded before replacing the key so a
+    /// crash after the write is recognized even when no old key file existed to compare against.
+    #[serde(default)]
+    key_digest: Option<String>,
 }
 
 /// Puts a staged restore in place in `data_dir` (whose database is [`DATABASE`]), before the store
@@ -182,6 +187,7 @@ async fn apply_staged_inner(
             replace_key: host_key.is_none(),
             phase: ApplyPhase::Started,
             restore_id: staging.restore_id(),
+            key_digest: None,
         };
         write_state(&root, &initial)?;
         checkpoint(crash_after, 0)?;
@@ -199,7 +205,11 @@ async fn apply_staged_inner(
     let old_key = replaced.join("master.key");
     let mut key_replaced = replace_key
         && (state.phase == ApplyPhase::KeyReplaced
-            || (state.phase == ApplyPhase::Restored && key_file_replaced(key.path, &old_key)));
+            || (state.phase == ApplyPhase::Restored
+                && (key_file_replaced(key.path, &old_key)
+                    || state.key_digest.as_deref().is_some_and(|digest| {
+                        key_file_digest(key.path).as_deref() == Some(digest)
+                    }))));
 
     // Unseal the staged key while the old host key is still in place; after replacement the
     // staged key is no longer needed.
@@ -233,7 +243,15 @@ async fn apply_staged_inner(
     }
 
     if replace_key && !key_replaced {
-        install_restored_key(key.path, &old_key, staged_key.as_ref(), crash_after)?;
+        let staged_key = staged_key
+            .as_ref()
+            .context("the staged restore's key is no longer available")?;
+        if state.key_digest.is_none() {
+            state.key_digest = Some(key_digest(staged_key));
+            write_state(&root, &state)?;
+        }
+        install_restored_key(key.path, &old_key, Some(staged_key), crash_after)?;
+        checkpoint(crash_after, 8)?;
         key_replaced = true;
         state.phase = ApplyPhase::KeyReplaced;
         write_state(&root, &state)?;
@@ -370,11 +388,11 @@ fn install_restored_key(
     staged_key: Option<&MasterKey>,
     crash_after: Option<usize>,
 ) -> anyhow::Result<()> {
-    if key_path.is_file() && !old_key.exists() {
+    let staged_key = staged_key.context("the staged restore's key is no longer available")?;
+    if key_path.is_file() && !old_key.exists() && !key_file_matches(key_path, staged_key) {
         preserve_key(key_path, old_key)?;
         checkpoint(crash_after, 4)?;
     }
-    let staged_key = staged_key.context("the staged restore's key is no longer available")?;
     master_key::replace(key_path, staged_key).with_context(|| {
         format!(
             "cannot write the restored master key to {}",
@@ -426,6 +444,29 @@ fn write_state(root: &Path, state: &ApplyState) -> anyhow::Result<()> {
     }
     sync_dir(root)?;
     Ok(())
+}
+
+/// The SHA-256 of a master key's canonical hex text.
+fn key_digest(key: &MasterKey) -> String {
+    use std::fmt::Write as _;
+    let text = key.to_text();
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}
+
+/// The SHA-256 of the key file's canonical key, when the file holds a valid key.
+fn key_file_digest(key_path: &Path) -> Option<String> {
+    let text = Zeroizing::new(fs::read_to_string(key_path).ok()?);
+    let key = MasterKey::parse(&text).ok()?;
+    Some(key_digest(&key))
+}
+
+fn key_file_matches(key_path: &Path, key: &MasterKey) -> bool {
+    key_file_digest(key_path).is_some_and(|digest| digest == key_digest(key))
 }
 
 /// Whether the key file already holds the restored key while the old one is kept in `old`.
