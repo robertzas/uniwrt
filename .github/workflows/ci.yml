@@ -181,6 +181,7 @@ jobs:
           shellcheck scripts/*.sh scripts/compat/*.sh scripts/hw-acceptance/*.sh scripts/cc-mold node-agent/speedtest.sh node-agent/txn/txn node-agent/txn/uniwrt-guard node-agent/txn/uniwrt-hotplug node-agent/ztp/first-boot.sh node-agent/ztp/uniwrt-hello node-agent/adoption/lend.sh packaging/openwrt/scripts/* packaging/openwrt/files/etc/init.d/uniwrt
           scripts/next-version.test.sh
           scripts/image-attestations.test.sh
+          scripts/release-digest.test.sh
           scripts/arch-check.test.sh
           scripts/gen-map.test.sh
           scripts/perf.test.sh
@@ -904,6 +905,9 @@ jobs:
       attestations: write # stores the attestation
     env:
       VERSION: ${{ needs.version.outputs.version }}
+    outputs:
+      # The digest the release notes record: the newly built one, or a published release's own.
+      digest: ${{ steps.publish.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -939,6 +943,7 @@ jobs:
             dist/SBOM-*.spdx.json
             dist/SHA256SUMS
       - name: Publish the release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           DIGEST: ${{ needs.image.outputs.digest }}
@@ -947,6 +952,7 @@ jobs:
           notes="Container image: \`ghcr.io/$GITHUB_REPOSITORY@$DIGEST\` (tags promoted after this release). Take a controller backup before upgrading: database migrations are forward-only."
           created_tag=0
           release_exists=0
+          effective=$DIGEST
           cleanup_tag() {
             local status=$?
             trap - EXIT
@@ -986,11 +992,10 @@ jobs:
             gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY"
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
           else
-            # Rerun or repair: a release that is already public is never rewritten (its assets
-            # and notes are immutable). Only a leftover draft still filling in is finished:
-            # refresh its assets and container digest, keeping its generated notes, then publish.
+            body=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
             if [[ $state == true ]]; then
-              body=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
+              # Rerun or repair of a leftover draft: refresh its assets and container digest,
+              # keeping its generated notes, then publish.
               if grep -q '^Container image: `' <<<"$body"; then
                 body=$(sed -E "s#^Container image: \`.*\$#$notes#" <<<"$body")
               elif [[ -n ${body//[[:space:]]/} ]]; then
@@ -1002,9 +1007,21 @@ jobs:
               gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --notes "$body"
               gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
             else
-              echo "release $tag is already published; leaving its assets and notes untouched"
+              # A published release's assets and notes are immutable. Its notes record the only
+              # image this release may promote and verify: a repair rebuilds the image (a new
+              # digest), which must not move the release tags away from the recorded digest.
+              effective=$(scripts/release-digest.sh extract <<<"$body") || {
+                echo "release $tag is already published without a container image digest in its notes; refusing to promote an unrecorded image" >&2
+                exit 1
+              }
+              if [[ $effective != "$DIGEST" ]]; then
+                echo "release $tag is already published: its notes record $effective, not this run's rebuilt $DIGEST; leaving its assets and notes untouched and promoting the recorded digest" >&2
+              else
+                echo "release $tag is already published; leaving its assets and notes untouched"
+              fi
             fi
           fi
+          echo "digest=$effective" >>"$GITHUB_OUTPUT"
 
   # Promote the signed multi-arch digest to the user-facing tags only once the release job has
   # succeeded. Nothing was tagged in GHCR before: a failed build, signature, smoke test or release
@@ -1020,7 +1037,7 @@ jobs:
     env:
       IMAGE: ghcr.io/${{ github.repository }}
       VERSION: ${{ needs.version.outputs.version }}
-      DIGEST: ${{ needs.image.outputs.digest }}
+      DIGEST: ${{ needs.release.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1149,7 +1166,7 @@ jobs:
     env:
       IMAGE: ghcr.io/${{ github.repository }}
       VERSION: ${{ needs.version.outputs.version }}
-      DIGEST: ${{ needs.image.outputs.digest }}
+      DIGEST: ${{ needs.release.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1166,6 +1183,12 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The release notes record the signed digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          body=$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
+          scripts/release-digest.sh check "$DIGEST" <<<"$body"
       - name: The image tags resolve to the signed digest
         run: |
           identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci.yml@refs/heads/main"
