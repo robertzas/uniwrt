@@ -1112,6 +1112,20 @@ fn the_wired_backhaul_needs_a_vlan_of_its_own() {
     assert!(has(&taken, "mesh/wired_vlan", Severity::Error), "{taken:?}");
     let out_of_range = issues_after(|c| c.mesh.wired_vlan = 4095);
     assert!(has(&out_of_range, "mesh/wired_vlan", Severity::Error));
+    // Render reserves the wired backhaul's VLAN even with the mesh off.
+    let off = issues_after(|c| {
+        c.mesh.enabled = false;
+        c.mesh.wired_vlan = 0;
+    });
+    assert!(has(&off, "mesh/wired_vlan", Severity::Error), "{off:?}");
+    // The WAN may not take the wired backhaul's VLAN either.
+    let wan = issues_after(|c| c.wan.vlan = Some(c.mesh.wired_vlan));
+    assert!(has(&wan, "wan/vlan", Severity::Error), "{wan:?}");
+    let wan_off = issues_after(|c| {
+        c.mesh.enabled = false;
+        c.wan.vlan = Some(c.mesh.wired_vlan);
+    });
+    assert!(has(&wan_off, "wan/vlan", Severity::Error), "{wan_off:?}");
 }
 
 #[test]

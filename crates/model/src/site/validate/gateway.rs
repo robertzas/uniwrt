@@ -16,10 +16,15 @@ use crate::site::{
 
 pub(super) fn wan(config: &SiteConfig, issues: &mut Issues) {
     let wan = &config.wan;
-    if let Some(vlan) = wan.vlan
-        && !(1..=4094).contains(&vlan)
-    {
-        issues.error("wan/vlan", "A VLAN ID is 1 to 4094");
+    if let Some(vlan) = wan.vlan {
+        if !(1..=4094).contains(&vlan) {
+            issues.error("wan/vlan", "A VLAN ID is 1 to 4094");
+        } else if vlan == config.mesh.wired_vlan {
+            issues.error(
+                "wan/vlan",
+                format!("VLAN {vlan} carries the wired backhaul"),
+            );
+        }
     }
     if let Some(pcp) = wan.pcp {
         if pcp > 7 {

@@ -195,6 +195,10 @@ fn scope(scope: &NodeScope, at: &str, nodes: &BTreeSet<NodeId>, issues: &mut Iss
 
 pub(super) fn mesh(config: &SiteConfig, issues: &mut Issues) {
     let mesh = &config.mesh;
+    let vlan_valid = (1..=4094).contains(&mesh.wired_vlan);
+    if !vlan_valid {
+        issues.error("mesh/wired_vlan", "A VLAN ID is 1 to 4094");
+    }
     if !mesh.enabled {
         return;
     }
@@ -207,12 +211,11 @@ pub(super) fn mesh(config: &SiteConfig, issues: &mut Issues) {
     if mesh.band == Some(Band::G60) {
         issues.error("mesh/band", "60 GHz is not supported");
     }
-    if !(1..=4094).contains(&mesh.wired_vlan) {
-        issues.error("mesh/wired_vlan", "A VLAN ID is 1 to 4094");
-    } else if let Some(network) = config
-        .networks
-        .iter()
-        .find(|n| n.vlan == Some(mesh.wired_vlan))
+    if vlan_valid
+        && let Some(network) = config
+            .networks
+            .iter()
+            .find(|n| n.vlan == Some(mesh.wired_vlan))
     {
         issues.error(
             "mesh/wired_vlan",
