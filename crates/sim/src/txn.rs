@@ -194,14 +194,47 @@ impl Tool {
             ("stage", [id, services @ ..]) => self.stage(id, services),
             ("put", [id, package]) => self.put(id, package, stdin.unwrap_or_default()),
             ("check", [id]) => self.check(id),
-            ("apply", [id, seconds, wait]) if wait.starts_with('+') => {
-                let wait: u64 = wait[1..].parse().ok().filter(|ms| *ms <= 600_000).ok_or((
-                    code::BAD_REQUEST,
-                    "the countdown is +<milliseconds>".to_owned(),
-                ))?;
+            ("apply", [id, seconds, wait, rest @ ..]) if wait.starts_with('+') => {
+                let digits = &wait[1..];
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err((
+                        code::BAD_REQUEST,
+                        "the countdown is +<milliseconds>".to_owned(),
+                    ));
+                }
+                if digits.len() > 6 {
+                    return Err((
+                        code::BAD_REQUEST,
+                        "the countdown is at most 600000 ms".to_owned(),
+                    ));
+                }
+                let wait: u64 = digits.parse().map_err(|_| {
+                    (
+                        code::BAD_REQUEST,
+                        "the countdown is +<milliseconds>".to_owned(),
+                    )
+                })?;
+                if wait > 600_000 {
+                    return Err((
+                        code::BAD_REQUEST,
+                        "the countdown is at most 600000 ms".to_owned(),
+                    ));
+                }
+                if !rest.is_empty() {
+                    return Err((
+                        code::BAD_REQUEST,
+                        "a scheduled apply moves no radio live".to_owned(),
+                    ));
+                }
                 let mut armed = self.apply(id, seconds, Some(wait), &[], now)?;
                 self.waits.push(wait);
-                armed["wait_ms"] = json!(wait);
+                // The tool stores the due time in centiseconds from its start (truncating the
+                // countdown to 10 ms) and answers the time left once its work is done; wait_ms
+                // is therefore at most the countdown asked for and never a fraction of 10 ms.
+                let elapsed_cs = self.faults.applying_s.saturating_mul(100);
+                let due_cs = now.uptime_s.saturating_mul(100) + wait / 10;
+                let now_cs = now.uptime_s.saturating_mul(100).saturating_add(elapsed_cs);
+                armed["wait_ms"] = json!(due_cs.saturating_sub(now_cs) * 10);
                 Ok(armed)
             }
             ("apply", [id, seconds, radios @ ..]) => self.apply(id, seconds, None, radios, now),
@@ -328,6 +361,11 @@ impl Tool {
         now: Now,
     ) -> Reply {
         let seconds = timeout(seconds)?;
+        for radio in radios {
+            if !valid_name(radio) {
+                return Err((code::BAD_REQUEST, format!("bad radio name: {radio}")));
+            }
+        }
         if let Some(open) = &self.open {
             return Err((code::BUSY, format!("transaction {} is open", open.id)));
         }
@@ -584,6 +622,14 @@ fn timeout(seconds: &str) -> Result<u64, (&'static str, String)> {
                 ),
             )
         })
+}
+
+/// Names the tool takes: transaction ids, packages, services and radio sections.
+fn valid_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// The script of an `sh -c` command.

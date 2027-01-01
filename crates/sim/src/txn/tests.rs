@@ -326,6 +326,117 @@ fn a_scheduled_apply_stays_reloading_until_its_countdown_ends() {
     assert_eq!(tool.files["network"], "new network\n");
 }
 
+fn raw(tool: &mut Tool, argv: &[&str], now: Now) -> serde_json::Value {
+    let argv: Vec<String> = argv.iter().map(|arg| (*arg).to_owned()).collect();
+    let output = tool.exec(&argv, None, now).expect("a command of the tool");
+    serde_json::from_slice(&output.stdout).expect("one JSON reply")
+}
+
+#[test]
+fn scheduled_apply_refuses_radios_and_answers_the_remaining_countdown() {
+    let mut tool = managed();
+    let id = TxnId::new("j1").unwrap();
+    run(&mut tool, &txn::stage(&id, []).unwrap(), T0).unwrap();
+    run(
+        &mut tool,
+        &txn::put(&id, "network", "new network\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(&mut tool, &txn::check(&id), T0).unwrap();
+
+    let scheduled = raw(
+        &mut tool,
+        &[
+            uniwrt_node::txn::TOOL,
+            "apply",
+            "j1",
+            "120",
+            "+2500",
+            "radio1",
+        ],
+        T0,
+    );
+    assert_eq!(scheduled["err"]["code"], code::BAD_REQUEST);
+    assert_eq!(
+        scheduled["err"]["msg"],
+        "a scheduled apply moves no radio live"
+    );
+    let bad_wait = raw(
+        &mut tool,
+        &[uniwrt_node::txn::TOOL, "apply", "j1", "120", "+soon"],
+        T0,
+    );
+    assert_eq!(bad_wait["err"]["msg"], "the countdown is +<milliseconds>");
+    let too_long = raw(
+        &mut tool,
+        &[uniwrt_node::txn::TOOL, "apply", "j1", "120", "+600001"],
+        T0,
+    );
+    assert_eq!(too_long["err"]["msg"], "the countdown is at most 600000 ms");
+    let invalid_radio = raw(
+        &mut tool,
+        &[uniwrt_node::txn::TOOL, "apply", "j1", "120", "radio 1"],
+        T0,
+    );
+    assert_eq!(invalid_radio["err"]["code"], code::BAD_REQUEST);
+    assert_eq!(invalid_radio["err"]["msg"], "bad radio name: radio 1");
+    assert_eq!(tool.open(), None);
+    assert_eq!(tool.files["network"], "old network\n");
+
+    let armed = run(
+        &mut tool,
+        &txn::apply_at(&id, Duration::from_secs(120), Duration::from_millis(2_505)),
+        T0,
+    )
+    .unwrap();
+    assert_eq!(armed.wait_ms, Some(2_500), "the remaining centiseconds");
+    assert_eq!(tool.waits, [2_505]);
+    run(&mut tool, &txn::confirm(&id), T0).unwrap();
+
+    let second = TxnId::new("j2").unwrap();
+    run(&mut tool, &txn::stage(&second, []).unwrap(), T0).unwrap();
+    run(
+        &mut tool,
+        &txn::put(&second, "network", "newer network\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(&mut tool, &txn::check(&second), T0).unwrap();
+    let elapsed = run(
+        &mut tool,
+        &txn::apply_at(&second, Duration::from_secs(120), Duration::from_millis(5)),
+        T0,
+    )
+    .unwrap();
+    assert_eq!(elapsed.wait_ms, Some(0), "a past due time is zero");
+
+    // A slow install eats into the countdown reported back.
+    let third = TxnId::new("j3").unwrap();
+    run(&mut tool, &txn::confirm(&second), T0).unwrap();
+    tool.faults.hold_wait = true;
+    tool.faults.applying_s = 1;
+    run(&mut tool, &txn::stage(&third, []).unwrap(), T0).unwrap();
+    run(
+        &mut tool,
+        &txn::put(&third, "network", "third network\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(&mut tool, &txn::check(&third), T0).unwrap();
+    let late = run(
+        &mut tool,
+        &txn::apply_at(
+            &third,
+            Duration::from_secs(120),
+            Duration::from_millis(1_500),
+        ),
+        T0,
+    )
+    .unwrap();
+    assert_eq!(late.wait_ms, Some(500));
+}
+
 #[test]
 fn cancelling_a_waiting_apply_restores_and_deletes_files() {
     let mut tool = managed();
