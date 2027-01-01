@@ -106,7 +106,7 @@ fn mesh(node: &mut Node, package: &Package) {
                 .strip_prefix("radio")?
                 .parse::<usize>()
                 .ok()?;
-            if radio >= 2 {
+            if radio >= 2 || node.radios[radio].disabled {
                 return None;
             }
             Some((
@@ -215,6 +215,51 @@ config interface 'bat0'
         assert_eq!(node.routing_algo, "BATMAN_V");
         assert_eq!(node.gw_mode, "off");
         assert!(node.bat0);
+    }
+
+    #[test]
+    fn a_stale_mesh_on_a_disabled_radio_yields_to_an_enabled_one() {
+        let mut world = World::new(
+            &SimConfig::default(),
+            Timestamp::from_unix_ms(1_793_245_539_000),
+        );
+        let node = &mut world.nodes[1];
+        let wireless = "
+config wifi-device 'radio0'
+	option band '2g'
+	option channel '6'
+	option htmode 'HT20'
+config wifi-device 'radio1'
+	option band '5g'
+	option channel '36'
+	option htmode 'HE80'
+	option disabled '1'
+config wifi-iface 'stale_mesh'
+	option device 'radio1'
+	option mode 'mesh'
+	option mesh_id 'stale'
+config wifi-iface 'working_mesh'
+	option device 'radio0'
+	option mode 'mesh'
+	option mesh_id 'working'
+	option network 'uw_mesh'
+";
+        apply_config(node, Some(wireless), None);
+        assert_eq!(node.mesh_radio, Some(0));
+        assert_eq!(node.mesh_section.as_deref(), Some("working_mesh"));
+        assert_eq!(node.mesh_id.as_deref(), Some("working"));
+        assert_eq!(node.mesh_network.as_deref(), Some("uw_mesh"));
+        assert_eq!(node.mesh_ifname().as_deref(), Some("phy0-mesh0"));
+
+        // Only a mesh on the disabled radio: no mesh comes up.
+        let stale_only = wireless
+            .split("config wifi-iface 'working_mesh'")
+            .next()
+            .unwrap_or(wireless);
+        apply_config(node, Some(stale_only), None);
+        assert_eq!(node.mesh_radio, None);
+        assert_eq!(node.mesh_id, None);
+        assert_eq!(node.mesh_ifname(), None);
     }
 
     #[test]
