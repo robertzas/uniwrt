@@ -255,7 +255,11 @@ describe("Security", () => {
       expect(host).toHaveValue("192.168.1.1");
     });
     await user.click(within(card).getByRole("button", { name: "Save" }));
-    expect(await within(card).findByText("The gateway's own address")).toBeVisible();
+    const alert = await within(card).findByRole("alert");
+    expect(alert).toHaveTextContent("The gateway's own address");
+    expect(host).toHaveAttribute("aria-invalid", "true");
+    expect(host).toHaveAttribute("aria-describedby", alert.id);
+    expect(host).toHaveFocus();
     await user.clear(host);
     await user.type(host, "192.168.1.100");
     await user.click(within(card).getByRole("button", { name: "Save" }));

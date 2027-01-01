@@ -1,5 +1,5 @@
 import { ArrowRight, Plus, Trash2 } from "lucide";
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, createUniqueId, For, Show } from "solid-js";
 import type { PortForward } from "../../api/gen/PortForward";
 import type { SiteView } from "../../api/gen/SiteView";
 import { ApiError, errorText } from "../../lib/api";
@@ -134,7 +134,13 @@ function Dmz(props: {
   const [busy, setBusy] = createSignal(false);
   const [saved, setSaved] = createSignal<number>();
   const [asking, setAsking] = createSignal(false);
+  const errorId = createUniqueId();
+  let hostInput: HTMLInputElement | undefined;
   const host = () => props.view.config.firewall.dmz;
+  const showError = (message: string) => {
+    setError(message);
+    hostInput?.focus();
+  };
 
   const store = async (next: string | null) => {
     setBusy(true);
@@ -150,7 +156,7 @@ function Dmz(props: {
     } catch (err) {
       const issue =
         err instanceof ApiError ? err.issues.find((i) => i.path === "firewall/dmz") : undefined;
-      if (issue) setError(issue.message);
+      if (issue) showError(issue.message);
       else setFailure(errorText(err));
     } finally {
       setBusy(false);
@@ -160,7 +166,7 @@ function Dmz(props: {
     const text = draft() ?? "";
     const why = hostError(props.view.config.networks, text);
     if (why) {
-      setError(why);
+      showError(why);
       return;
     }
     await store(formatIpv4(ipv4(text) ?? 0));
@@ -221,9 +227,13 @@ function Dmz(props: {
         >
           <div class="min-w-48 flex-1">
             <input
+              ref={(element) => {
+                hostInput = element;
+              }}
               aria-label={t.dmzHost}
               placeholder={t.dmzHost}
               aria-invalid={error() ? "true" : undefined}
+              aria-describedby={error() ? errorId : undefined}
               class={[INPUT, "font-mono", error() ? "border-crit" : CONTROL_BORDER]}
               value={draft() ?? ""}
               onInput={(event) => {
@@ -232,7 +242,9 @@ function Dmz(props: {
               }}
             />
             <Show when={error()}>
-              <p class="mt-1 text-crit-text text-xs">{error()}</p>
+              <p id={errorId} role="alert" class="mt-1 text-crit-text text-xs">
+                {error()}
+              </p>
             </Show>
           </div>
           <Button variant="ghost" onClick={() => setDraft(undefined)} disabled={busy()}>
