@@ -199,12 +199,12 @@ impl Uploads {
                         return Err(no_room(free_now, want.saturating_add(SPACE_MARGIN)));
                     }
                     // Without a declared size reserve the most the filesystem allows this upload;
-                    // otherwise reserve exactly what it declared.
-                    (declared.unwrap_or(cap), cap)
+                    // otherwise reserve exactly what it declared and bound writes to it.
+                    (want, want)
                 }
-                None => (0, MAX_UPLOAD_BYTES),
+                None => (0, declared.unwrap_or(MAX_UPLOAD_BYTES)),
             },
-            None => (0, MAX_UPLOAD_BYTES),
+            None => (0, declared.unwrap_or(MAX_UPLOAD_BYTES)),
         };
         let serial = self.inner.next.fetch_add(1, Ordering::Relaxed);
         let path = self
@@ -229,6 +229,7 @@ impl Uploads {
             tail: VecDeque::with_capacity(TAIL),
             limit,
             reserved_bytes,
+            declared,
         })
     }
 
@@ -252,6 +253,8 @@ pub struct Receiving {
     limit: u64,
     /// The bytes reserved for it in [`Inner::reserved_bytes`].
     reserved_bytes: u64,
+    /// The body's declared `Content-Length`, when it gave one.
+    declared: Option<u64>,
 }
 
 impl Receiving {
@@ -261,6 +264,11 @@ impl Receiving {
             return Err(too_large());
         }
         if size > self.limit {
+            if let Some(declared) = self.declared {
+                return Err(Error::Invalid(format!(
+                    "The image is larger than the {declared} bytes its Content-Length declared"
+                )));
+            }
             return Err(Error::NoSpace(
                 "The controller's storage filled before the image finished: free some room \
                  there and upload it again"
@@ -286,6 +294,14 @@ impl Receiving {
 
     /// Inspects the image and keeps it; an image already kept is kept once.
     pub async fn finish(mut self, at: Timestamp) -> Result<FirmwareUpload, Error> {
+        if let Some(declared) = self.declared
+            && self.size != declared
+        {
+            return Err(Error::Invalid(format!(
+                "The image was {declared} bytes long by its Content-Length, and {} bytes arrived",
+                self.size
+            )));
+        }
         let mut file = self
             .file
             .take()
