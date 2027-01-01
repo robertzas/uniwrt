@@ -228,9 +228,14 @@ function upgradeJob(state: Job["state"], done: number): Job {
   };
 }
 
-function renderUpdates(role: "admin" | "viewer" = "admin", path = "/updates", managed = false) {
+function renderUpdates(
+  role: "admin" | "viewer" = "admin",
+  path = "/updates",
+  managed = false,
+  history = memoryHistory(path),
+) {
   const { socket, ws } = openTestSocket();
-  const Router = createAppRouter(memoryHistory(path));
+  const Router = createAppRouter(history);
   render(() => (
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
@@ -463,6 +468,39 @@ describe("Updates", () => {
     const files = within(dialog).getByRole("list", { name: "The official image" });
     expect(within(files).getByText("openwrt-squashfs-sysupgrade.bin")).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: "Build the image" })).toBeNull();
+  });
+
+  it("plans for the new node when ?node= changes while the dialog is open", async () => {
+    const calls = stubApi({
+      "GET /api/v1/firmware": () => withUpload,
+      "POST /api/v1/firmware/nodes/2/plan": (body) => ({
+        ...plan((body as { release: string }).release, "asu"),
+        node: 2,
+      }),
+      "POST /api/v1/firmware/nodes/3/plan": () => ({
+        ...plan("25.12.7", "upload"),
+        node: 3,
+        kept: [],
+        packages_at: null,
+        image_bytes: custom.size_bytes,
+        upload: custom,
+      }),
+    });
+    const history = memoryHistory("/updates?node=2");
+    renderUpdates("admin", "/updates?node=2", false, history);
+    expect(await screen.findByRole("dialog", { name: "Upgrade Office" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(calls.some(([key]) => key === "POST /api/v1/firmware/nodes/2/plan")).toBe(true),
+    );
+    history.set({ value: "/updates?node=3" });
+    expect(await screen.findByRole("dialog", { name: "Upgrade Lab" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(calls).toContainEqual([
+        "POST /api/v1/firmware/nodes/3/plan",
+        { source: "upload", sha256: SHA },
+      ]),
+    );
+    expect(screen.queryByRole("dialog", { name: "Upgrade Office" })).not.toBeInTheDocument();
   });
 
   it("offers an uploaded image to the devices it fits and plans it as it is", async () => {
