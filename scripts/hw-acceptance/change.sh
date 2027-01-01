@@ -10,9 +10,10 @@ needs_api() {
   return 1
 }
 
-# The partner's carrier, every second for 40 s, in the background (it outlives the session).
+# The partner's carrier, every second for 40 s, in the background (it outlives the session); its
+# script and log live in the private $1 directory private_tmp_dir made on the node.
 read -r -d '' CARRIER_LOGGER <<'EOF' || true
-cat >/tmp/uniwrt-hw-carrier.sh <<'LOGGER'
+cat >"$1/carrier.sh" <<'LOGGER'
 i=0
 while [ $i -lt 40 ]; do
   line=$(date +%s)
@@ -22,7 +23,7 @@ while [ $i -lt 40 ]; do
   sleep 1
 done
 LOGGER
-setsid sh /tmp/uniwrt-hw-carrier.sh >/tmp/uniwrt-hw-carrier 2>&1 </dev/null &
+setsid sh "$1/carrier.sh" >"$1/carrier" 2>&1 </dev/null &
 EOF
 
 # The port's bounce: down for 8 s, then up again by itself, whatever happens to this session.
@@ -80,13 +81,24 @@ check_dsa_carrier() {
     undo_run
     return
   fi
-  on "$partner" "$CARRIER_LOGGER"
+  local carrier_dir
+  carrier_dir=$(private_tmp_dir "$partner") || {
+    fail "$partner" 'could not create a private directory for the carrier logger'
+    undo_run
+    return
+  }
+  undo_push "on $(printf %q "$partner") 'rm -rf \"\$1\"' $(printf %q "$carrier_dir")"
+  if ! on "$partner" "$CARRIER_LOGGER" "$carrier_dir"; then
+    fail "$partner" 'could not start the carrier logger'
+    undo_run
+    return
+  fi
   sleep 3
   on "$gw" "$PORT_BOUNCE" "$port"
   sleep 25
   log=''
   for _ in $(seq 12); do
-    log=$(on "$partner" 'cat /tmp/uniwrt-hw-carrier; rm -f /tmp/uniwrt-hw-carrier /tmp/uniwrt-hw-carrier.sh' 2>/dev/null) && break
+    log=$(on "$partner" 'cat "$1/carrier"' "$carrier_dir" 2>/dev/null) && break
     sleep 5
   done
   undo_run

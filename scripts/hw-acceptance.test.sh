@@ -120,6 +120,17 @@ catalog='{"error":null,"uploads":[{"sha256":"ab12","name":"own.bin"}],"nodes":[{
 eq 'upgrade_options' "$(upgrade_options 1 <<<"$catalog" | paste -sd,)" 'asu 25.12.1,official 25.12.1,upload ab12 own.bin'
 eq 'upgrade_options no ASU' "$(jq -c '.error = "off"' <<<"$catalog" | upgrade_options 1 | paste -sd,)" 'official 25.12.1,upload ab12 own.bin'
 
+# Node temp files run or written as root live in a private mktemp directory, never at a fixed
+# world-writable /tmp path.
+if grep -nE '/tmp/uniwrt-hw-[A-Za-z]' scripts/hw-acceptance/*.sh; then
+  echo 'FAIL a hw-acceptance check writes a fixed /tmp path' >&2
+  failures=$((failures + 1))
+fi
+grep -qF 'mktemp -d -p /tmp uniwrt-hw.XXXXXX' scripts/hw-acceptance/lib.sh || {
+  echo 'FAIL hw-acceptance lacks the private temp directory helper' >&2
+  failures=$((failures + 1))
+}
+
 # Waiting through the controller's own restart: requests fail while it is away, then the
 # resumed job ends.
 # shellcheck disable=SC2329 # the stand-ins are called by job_wait_away

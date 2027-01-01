@@ -52,7 +52,7 @@ ADOPTION_ALLOWED='^/etc/dropbear/authorized_keys$|^/etc/uniwrt/'
 # M1.7b/M1.8b acceptance: an observed node's files changed since its adoption are only the
 # controller's key (and the transaction journal, which a managed node gets).
 check_adoption_clean() {
-  local node out changed
+  local node out changed refdir
   for node in $(up_nodes); do
     if [[ -z ${N_ADOPTED[$node]} ]]; then
       skip "$node" 'not adopted by the controller (or run without it)'
@@ -62,13 +62,18 @@ check_adoption_clean() {
       skip "$node" 'managed: the controller changes its configuration by design'
       continue
     fi
+    refdir=$(private_tmp_dir "$node") || {
+      fail "$node" 'could not create a private temp directory'
+      continue
+    }
+    undo_push "on $(printf %q "$node") 'rm -rf \"\$1\"' $(printf %q "$refdir")"
     out=$(on "$node" '
-      ref=/tmp/uniwrt-hw-ref
-      touch -d "@$1" "$ref" 2>/dev/null || { echo "!touch"; exit 0; }
+      ref="$1/ref"
+      touch -d "@$2" "$ref" 2>/dev/null || { echo "!touch"; exit 0; }
       root=/overlay/upper
       [ -d "$root/etc" ] || root=""
       find "$root/etc" \( -type f -o -type c \) -newer "$ref" 2>/dev/null | sed "s|^$root||"
-      rm -f "$ref"' "${N_ADOPTED[$node]}") || {
+      ' "$refdir" "${N_ADOPTED[$node]}") || {
       fail "$node" 'the overlay could not be listed'
       continue
     }
