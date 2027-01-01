@@ -50,6 +50,28 @@ describe("TimeChart accessibility", () => {
     expect(onZoom).toHaveBeenCalledTimes(2);
   });
 
+  it("draws each legend swatch with its plotted line's dash pattern", () => {
+    const many: Line[] = [
+      { label: "One", color: "accent", at: [0], values: [1] },
+      { label: "Two", color: "info", at: [0], values: [2] },
+      { label: "Three", color: "warn", at: [0], values: [3] },
+      { label: "Four", color: "ok", at: [0], values: [4] },
+      { label: "Five", color: "crit", at: [0], values: [5] },
+      { label: "Six", color: "band-6g", at: [0], values: [6] },
+    ];
+    const { container } = render(() => (
+      <TimeChart title="Many" lines={many} format={(v) => `${v}`} />
+    ));
+    const swatches = [...container.querySelectorAll("figcaption svg line")];
+    expect(swatches).toHaveLength(many.length);
+    expect(swatches[0]).not.toHaveAttribute("stroke-dasharray");
+    expect(swatches[1]).toHaveAttribute("stroke-dasharray", "7 4");
+    expect(swatches[2]).toHaveAttribute("stroke-dasharray", "2 3");
+    expect(swatches[3]).toHaveAttribute("stroke-dasharray", "9 3 2 3");
+    expect(swatches[4]).toHaveAttribute("stroke-dasharray", "4 4");
+    expect(swatches[5]).toHaveAttribute("stroke-dasharray", "12 4");
+  });
+
   it("keeps loading and empty status outside the image and describes it", () => {
     const view = render(() => (
       <TimeChart title="Throughput" lines={[]} format={(v) => `${v} Mbps`} loading />

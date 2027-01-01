@@ -61,6 +61,8 @@ interface Current extends ScaleHints {
 }
 
 const AXIS = 64;
+/** The dash pattern for a series, matching the uPlot line and the legend swatch. */
+const seriesDash = (index: number) => SERIES_DASHES[index % SERIES_DASHES.length] ?? [];
 const WHOLE_STEPS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10_000];
 
 /**
@@ -161,7 +163,7 @@ export function TimeChart(props: TimeChartProps) {
       const last = latest(column);
       return {
         label: line.label,
-        dash: SERIES_DASHES[index % SERIES_DASHES.length] ?? [],
+        dash: seriesDash(index),
         color: line.color,
         latest: last === null ? "—" : props.format(last),
         min: min === null ? "—" : props.format(min),
@@ -206,19 +208,23 @@ export function TimeChart(props: TimeChartProps) {
           <For each={props.lines}>
             {(line, index) => (
               <span class="inline-flex items-center gap-1.5">
-                <span
+                <svg
                   aria-hidden="true"
-                  class="inline-block h-0 w-4 border-t-2"
-                  style={{
-                    "border-color": token(line.color),
-                    "border-style":
-                      (SERIES_DASHES[index() % SERIES_DASHES.length]?.length ?? 0) > 0
-                        ? index() % 2 === 1
-                          ? "dashed"
-                          : "dotted"
-                        : "solid",
-                  }}
-                />
+                  viewBox="0 0 16 2"
+                  class="h-0.5 w-4 shrink-0 overflow-visible"
+                >
+                  <line
+                    x1="0"
+                    y1="1"
+                    x2="16"
+                    y2="1"
+                    stroke={token(line.color)}
+                    stroke-width="2"
+                    stroke-dasharray={
+                      seriesDash(index()).length > 0 ? seriesDash(index()).join(" ") : undefined
+                    }
+                  />
+                </svg>
                 <span class="text-fg-subtle">{line.label}</span>
                 <span class="font-medium tabular-nums">{shown(index())}</span>
               </span>
@@ -321,9 +327,7 @@ function options(
       label: line.label,
       stroke: colors[`line${i}`] ?? "currentColor",
       width: 1.75,
-      ...(SERIES_DASHES[i % SERIES_DASHES.length]?.length
-        ? { dash: [...(SERIES_DASHES[i % SERIES_DASHES.length] ?? [])] }
-        : {}),
+      ...(seriesDash(i).length > 0 ? { dash: [...seriesDash(i)] } : {}),
       ...(line.area && { fill: colors[`tint${i}`] }),
       // uPlot shows the points only where they have room: sparse data stays visible.
       points: { size: 5, fill: colors.surface },
