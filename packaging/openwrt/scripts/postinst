@@ -3,8 +3,9 @@
 # post-install, and as post-upgrade with PKG_UPGRADE=1 (scripts/package.sh). OpenWrt's start
 # does not replace an already-running instance, and opkg doesn't set PKG_UPGRADE=1, so a
 # service that was running before the package was installed or upgraded is restarted here to
-# run the new binary now; default_postinst's own start on a fresh install is not restarted. After
-# a refused install check (preinst), which apk doesn't stop at, it leaves the service off.
+# run the new binary now; default_postinst's own start on a fresh install is not restarted.
+# Also after a refused install check (preinst), should apk ignore the refusal marker: it leaves
+# the service off, and on an upgrade it does not advise removing the working package.
 # UNIWRT_TEST_ROOT stands in for the router in scripts/package.test.sh.
 [ "${IPKG_NO_SCRIPT}" = 1 ] && exit 0
 root=${IPKG_INSTROOT:-}
@@ -15,7 +16,11 @@ if [ -n "${UNIWRT_TEST_ROOT:-}" ]; then
 fi
 if [ -e "$root/var/run/uniwrt/refused" ]; then
 	rm -f "$root/var/run/uniwrt/refused"
-	echo "uniwrt: not started, since this router failed the install check: remove it (apk del uniwrt)" >&2
+	if [ "${PKG_UPGRADE:-}" = 1 ]; then
+		echo "uniwrt: the upgrade was refused by the install check; the installed version stays in place" >&2
+	else
+		echo "uniwrt: not started, since this router failed the install check: remove it (apk del uniwrt)" >&2
+	fi
 	exit 1
 fi
 [ -s "$root/lib/functions.sh" ] || exit 0

@@ -6,8 +6,9 @@
 # until its key is trusted, and a package that doesn't match its index is refused; an install
 # from the feed starts the service, which answers its health check; a changed setting restarts it
 # there; an upgrade from the feed runs the install check (apk's pre-upgrade hook), restarts the
-# running controller on the new binary, keeps it enabled and the setting; removal stops and
-# disables it and keeps its data. With a release build (a development build serves without the
+# running controller on the new binary, keeps it enabled and the setting; a refused upgrade
+# (another CPU's package) leaves the installed version, binary, running process and service
+# as they were; removal stops and disables it and keeps its data. With a release build (a development build serves without the
 # launcher), the launcher under procd (M10.3c3): a staged release's trial is confirmed; the
 # launcher killed outright takes its controller along and procd starts both again; a stop stops
 # both; self-upgrade off keeps the staged release running; a trial without room to copy the
@@ -48,7 +49,7 @@ trap cleanup EXIT
 # without the host IPK check tripping first), then both versions. A feed always holds all three
 # families and both formats.
 scripts/package.sh 0.0.0-dev.1 "$bin_dir" "$pkgs/1" x86_64 aarch64 armv7 >/dev/null
-scripts/package.sh 0.0.0-dev.2 "$bin_dir" "$pkgs/2" x86_64 >/dev/null
+scripts/package.sh 0.0.0-dev.2 "$bin_dir" "$pkgs/2" x86_64 aarch64 >/dev/null
 scripts/feed.sh keys "$pkgs/keys" >/dev/null
 export FEED_KEYS=$pkgs/keys FEED_APK_KEY=$pkgs/keys/apk.pem FEED_USIGN_KEY=$pkgs/keys/usign.sec
 for family in aarch64 armv7 x86_64; do
@@ -202,6 +203,8 @@ for image in "${images[@]}"; do
     --tmpfs /opt/uniwrt:rw,exec,size=256m "$image" /sbin/init)
   until_on 'ubus call system board' 150 || fail "procd did not come up"
   docker cp "$pkgs/1/aarch64/$file" "$container:/tmp/aarch64-$file"
+  file2=${file/git1/git2}
+  docker cp "$pkgs/2/aarch64/$file2" "$container:/tmp/aarch64-$file2"
   docker cp node-agent/txn "$container:/tmp/footprint"
   for f in feed1 feed2 tampered; do docker cp "$pkgs/$f" "$container:/tmp/$f"; done
 
@@ -245,6 +248,20 @@ for image in "${images[@]}"; do
   quiet_on 'sh /etc/uniwrt/txn uninstall' || fail "the footprint didn't uninstall"
   on 'test -f /lib/upgrade/keep.d/uniwrt && test ! -e /lib/upgrade/keep.d/uniwrt-txn' ||
     fail "uninstalling management changed the package's keep list"
+
+  # A refused upgrade (another CPU's newer package): the install check stops apk before the
+  # files change (opkg stops by itself), so the version, binary, running service and pid stay.
+  before=$(pid)
+  sum=$(on 'sha256sum /usr/bin/uniwrt')
+  if on "$install /tmp/aarch64-$file2" >/dev/null 2>&1; then
+    fail "upgraded to the aarch64 package"
+  fi
+  sleep 1
+  grep -q 0.0.0_git1 <<<"$(on "$installed")" || fail "a refused upgrade changed the installed version"
+  [[ $(on 'sha256sum /usr/bin/uniwrt') == "$sum" ]] || fail "a refused upgrade replaced the binary"
+  [[ $(pid) == "$before" ]] || fail "a refused upgrade restarted the controller"
+  on '/etc/init.d/uniwrt enabled' || fail "a refused upgrade disabled the service"
+  until_on '/usr/bin/uniwrt healthcheck' || fail "no health after a refused upgrade"
 
   # A changed setting restarts it with that setting.
   before=$(pid)

@@ -1348,7 +1348,7 @@ Shell scripts, init script, configuration and keep list of the gateway package, 
 - `packaging/openwrt/keys/uniwrt.pem`: (no header comment)
 - `packaging/openwrt/keys/uniwrt.usign.pub`: (no header comment)
 - `packaging/openwrt/scripts/postinst`: OpenWrt's default: enables and starts the service. opkg runs it as postinst; apk as post-install, and as post-upgrade with PKG_UPGRADE=1 (scripts/package.sh).
-- `packaging/openwrt/scripts/preinst`: Refuses a router the controller can't run on (D-164): another CPU, under 256 MB of RAM, or, on a first install, under about 100 MB free. opkg runs it as preinst, apk as pre-install and pre-upgrade (scripts/package.sh), so upgrades check too. opkg stops at a refusal; apk-tools 3 reports it and installs the files anyway, so a refusal also leaves /var/run/uniwrt/refused, which tells postinst not to enable or start the service.
+- `packaging/openwrt/scripts/preinst`: Refuses a router the controller can't run on (D-164): another CPU, under 256 MB of RAM, or, on a first install, under about 100 MB free. opkg runs it as preinst, apk as pre-install and pre-upgrade (scripts/package.sh), so upgrades check too. opkg stops at a refusal; apk-tools 3 reports a failed hook and installs the files anyway, so the check aborts the apk process before it replaces anything.
 - `packaging/openwrt/scripts/prerm`: OpenWrt's default: stops the service and disables it (an upgrade only stops it).
 
 ## Scripts
