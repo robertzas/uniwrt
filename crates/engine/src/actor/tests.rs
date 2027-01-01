@@ -799,3 +799,59 @@ async fn a_coalesced_reconnect_with_the_same_hello_starts_a_new_session() {
     });
     set_up(&mut script).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn equal_station_facts_still_seed_roam_detection() {
+    let (a, b) = (NodeId::new(1), NodeId::new(2));
+    let mut fleet = Fleet::new();
+    let mac = "02:00:00:00:0a:00";
+    let raw = testing::collected(&[Set::Stations]);
+    let collected: uniwrt_node::proto::ops::Collected = serde_json::from_value(raw).unwrap();
+    let mut stored = uniwrt_model::facts::NodeFacts::default();
+    assert_eq!(uniwrt_node::facts::apply(&collected, &mut stored).len(), 0);
+    let station = stored
+        .stations
+        .iter_mut()
+        .find(|station| station.peer_link.is_none())
+        .expect("a client station in the capture");
+    station.mac = mac.parse().unwrap();
+    station.iface = "phy1-ap0".to_owned();
+    station.authorized = true;
+
+    let (link_a, mut script_a) = testing::link();
+    script_a.answer(move |op, args| {
+        if op != "collect" {
+            return None;
+        }
+        let sets: Vec<Set> = serde_json::from_value(args["sets"].clone()).unwrap();
+        let mut answer = testing::collected(&sets);
+        if let Some(stations) = answer["sets"].get_mut("stations") {
+            let text = stations
+                .to_string()
+                .replace("02:00:00:00:04:00", "02:00:00:00:0a:00");
+            *stations = serde_json::from_str(&text).unwrap();
+        }
+        Some(Ok(answer))
+    });
+    fleet.engine.add(a, identity(), link_a, Some(stored)).await;
+    script_a.set_state(running(hello(true)));
+    let mut script_b = fleet.node(b, true).await;
+    set_up(&mut script_a).await;
+    set_up(&mut script_b).await;
+    fleet.facts(a).await;
+    fleet.facts(b).await;
+
+    script_b.push_event(
+        "hostapd.sta-authorized",
+        &json!({"address": mac, "ifname": "phy1-ap0", "auth-alg": "sae"}),
+    );
+    let roam = fleet
+        .next(|event| match event {
+            Event::Roam { roam, .. } if roam.mac == mac.parse().unwrap() => Some(roam),
+            _ => None,
+        })
+        .await;
+    assert_eq!(roam.from.node, a);
+    assert_eq!(roam.to.node, b);
+    assert_eq!(roam.from.iface, "phy1-ap0");
+}
