@@ -247,3 +247,113 @@ async fn a_lost_apply_reply_keepalive_reconnects_and_extends() {
         job.nodes
     );
 }
+
+/// A confirm reply lost on a node whose status then cannot be read is not reported as rolled
+/// back: it may hold the new revision, and the job says its confirmation is unknown.
+#[tokio::test]
+async fn a_confirm_with_unreadable_status_is_unknown_not_rolled_back() {
+    let fleet = fleet_with_timing(&[GW, AP], timing()).await;
+    *fleet.fake(0).drop_after.lock().unwrap() = Some("confirm");
+    let confirmed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::clone(&confirmed);
+    *fleet.fake(0).exec_hook.lock().unwrap() = Some(Box::new(move |_, argv| {
+        if argv.len() >= 2 && argv[0] == TOOL && argv[1] == "confirm" {
+            seen.store(true, Ordering::SeqCst);
+        }
+        if seen.load(Ordering::SeqCst)
+            && argv.len() >= 3
+            && argv[0] == "sh"
+            && argv[1] == "-c"
+            && argv[2].contains("exec /etc/uniwrt/txn status")
+        {
+            return Some(output(
+                1,
+                r#"{"err":{"code":"failed","msg":"status unavailable"}}"#,
+            ));
+        }
+        None
+    }));
+    let job = fleet.apply().await;
+    assert_eq!(job.state, JobState::Failed);
+    let error = job.error.clone().unwrap();
+    assert_eq!(error.code, JobErrorCode::PartialApply, "{}", error.message);
+    assert!(
+        error.message.contains("confirmation is unknown"),
+        "{}",
+        error.message
+    );
+    assert!(!error.message.contains("Rolled back"), "{}", error.message);
+    let gateway = job.nodes.iter().find(|node| node.name == "gw-0").unwrap();
+    assert_eq!(gateway.state, JobNodeState::Failed, "{:?}", gateway.detail);
+    assert!(
+        gateway
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("confirmation is unknown")),
+        "{:?}",
+        gateway.detail
+    );
+    let request = uniwrt_node::txn::status();
+    let now = uniwrt_sim::txn::Now {
+        uptime_s: fleet.fake(0).uptime.load(Ordering::SeqCst),
+        unix_s: 0,
+        booted_ms: 1,
+    };
+    let status = request
+        .parse(
+            fleet
+                .fake(0)
+                .tool
+                .lock()
+                .unwrap()
+                .exec(&request.request.argv, None, now)
+                .unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        status.last.map(|last| last.outcome),
+        Some(uniwrt_node::txn::Outcome::Confirmed),
+        "the gateway kept the confirmed configuration"
+    );
+}
+
+/// A lost confirm reply followed by a transient status failure is still recovered: the status
+/// proves the confirmation and the apply succeeds.
+#[tokio::test]
+async fn a_lost_confirm_reply_recovers_after_a_transient_status_failure() {
+    let fleet = fleet_with_timing(&[GW, AP], timing()).await;
+    *fleet.fake(0).drop_after.lock().unwrap() = Some("confirm");
+    let confirmed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failed_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::clone(&confirmed);
+    let failed = Arc::clone(&failed_once);
+    *fleet.fake(0).exec_hook.lock().unwrap() = Some(Box::new(move |_, argv| {
+        if argv.len() >= 2 && argv[0] == TOOL && argv[1] == "confirm" {
+            seen.store(true, Ordering::SeqCst);
+        }
+        if seen.load(Ordering::SeqCst)
+            && !failed.load(Ordering::SeqCst)
+            && argv.len() >= 3
+            && argv[0] == "sh"
+            && argv[1] == "-c"
+            && argv[2].contains("exec /etc/uniwrt/txn status")
+        {
+            failed.store(true, Ordering::SeqCst);
+            return Some(output(
+                1,
+                r#"{"err":{"code":"failed","msg":"status unavailable"}}"#,
+            ));
+        }
+        None
+    }));
+    let job = fleet.apply().await;
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    assert!(
+        job.nodes
+            .iter()
+            .all(|node| node.state == JobNodeState::Confirmed),
+        "{:?}",
+        job.nodes
+    );
+}

@@ -67,6 +67,7 @@ impl Run<'_> {
                 live.active = live.part.next.first() == Some(&round);
                 live.moves = false;
                 live.confirmed = false;
+                live.confirm_unknown = false;
                 live.deadline = None;
             }
             let group = self.active();
