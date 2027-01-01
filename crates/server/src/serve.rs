@@ -292,7 +292,9 @@ async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
         shutdown.clone(),
     )
     .await;
+    api.close_sockets();
     let deadline = shutdown.deadline().unwrap_or_else(|| shutdown.start());
+    stop_within(deadline, "rollouts", api.stop_rollouts()).await;
     stop_within(deadline, "background tasks", async {
         tokio::join!(
             renewal.stop(),
@@ -468,13 +470,6 @@ async fn listen(
     );
     let slots = Slots::new(args.trusted_proxies.clone());
     let (drain, draining) = watch::channel(false);
-    // Draining waits for HTTP requests only; WebSockets are told to go.
-    let mut closing = draining.clone();
-    tokio::spawn(async move {
-        if closing.wait_for(|draining| *draining).await.is_ok() {
-            api.close_sockets();
-        }
-    });
     let servers = vec![
         https_server(
             TlsListener::new(https, tls.server_config()?, slots.clone())?,
@@ -483,7 +478,12 @@ async fn listen(
         ),
         http_server(PlainListener(http, slots), plain, draining),
     ];
-    Ok(serve_until(servers, &drain, stop, DRAIN_TIMEOUT, &shutdown).await?)
+    Ok(
+        serve_until(servers, &drain, stop, DRAIN_TIMEOUT, &shutdown, || {
+            api.close_sockets();
+        })
+        .await?,
+    )
 }
 
 /// The uploaded firmware images' directory in the data dir (D-122).
@@ -756,13 +756,17 @@ fn http_server(listener: PlainListener, app: Router, draining: watch::Receiver<b
 /// their graceful shutdown waits on) for up to `drain_time`, also capped by the shared
 /// `shutdown` deadline; a second request, or the end of the drain time, closes the remaining
 /// connections. A server that fails ends them all.
-async fn serve_until(
+async fn serve_until<F>(
     servers: Vec<Server>,
     drain: &watch::Sender<bool>,
     mut stop: mpsc::Receiver<&'static str>,
     drain_time: Duration,
     shutdown: &ShutdownDeadline,
-) -> io::Result<()> {
+    close: F,
+) -> io::Result<()>
+where
+    F: Fn(),
+{
     let mut running = JoinSet::new();
     for server in servers {
         running.spawn(server);
@@ -771,9 +775,13 @@ async fn serve_until(
         joined.unwrap_or_else(|err| Err(io::Error::other(err)))
     };
     let deadline = tokio::select! {
-        Some(joined) = running.join_next() => return ended(joined),
+        Some(joined) = running.join_next() => {
+            close();
+            return ended(joined);
+        }
         Some(reason) = stop.recv() => {
             info!(reason, "shutting down: draining connections");
+            close();
             shutdown.start()
         }
     };
@@ -847,10 +855,9 @@ mod tests {
         let (drain_tx, draining) = watch::channel(false);
         let listener = PlainListener(listener, Slots::new(Vec::new()));
         let servers = vec![http_server(listener, app, draining)];
-        let server =
-            tokio::spawn(
-                async move { serve_until(servers, &drain_tx, rx, drain, &shutdown).await },
-            );
+        let server = tokio::spawn(async move {
+            serve_until(servers, &drain_tx, rx, drain, &shutdown, || {}).await
+        });
         (addr, tx, server)
     }
 
@@ -940,7 +947,15 @@ mod tests {
         let (stop, rx) = mpsc::channel(2);
         let shutdown = ShutdownDeadline::default();
         let server = tokio::spawn(async move {
-            serve_until(servers, &drain_tx, rx, Duration::from_secs(5), &shutdown).await
+            serve_until(
+                servers,
+                &drain_tx,
+                rx,
+                Duration::from_secs(5),
+                &shutdown,
+                || {},
+            )
+            .await
         });
 
         let response = fetch(http_addr, "/nodes").await;
@@ -961,6 +976,35 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failing_listener_closes_sockets_before_returning() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let closed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&closed);
+        let servers: Vec<super::Server> = vec![
+            Box::pin(async { Err(std::io::Error::other("listener failed")) }),
+            Box::pin(std::future::pending()),
+        ];
+        let (drain_tx, _draining) = watch::channel(false);
+        let (stop, rx) = mpsc::channel(2);
+        let shutdown = ShutdownDeadline::default();
+        let result = serve_until(
+            servers,
+            &drain_tx,
+            rx,
+            Duration::from_secs(5),
+            &shutdown,
+            || flag.store(true, Ordering::SeqCst),
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(closed.load(Ordering::SeqCst));
+        drop(stop);
     }
 
     #[tokio::test]

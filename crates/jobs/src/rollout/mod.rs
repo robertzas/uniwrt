@@ -34,7 +34,7 @@ use std::{
 
 use tokio::{
     sync::{Notify, broadcast},
-    task::AbortHandle,
+    task::JoinHandle,
 };
 use tracing::{error, warn};
 use uniwrt_core::{NodeId, RolloutId, UserId};
@@ -123,7 +123,7 @@ struct Inner {
     edit: tokio::sync::Mutex<()>,
     wake: Notify,
     updates: broadcast::Sender<Arc<Rollout>>,
-    task: Mutex<Option<AbortHandle>>,
+    task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Rollouts {
@@ -170,13 +170,23 @@ impl Rollouts {
                 }
             }
         });
-        *self.task() = Some(task.abort_handle());
+        *self.task() = Some(task);
     }
 
     /// Stops the driver; the active rollout carries on at the next start.
     pub fn stop(&self) {
         if let Some(task) = self.task().take() {
             task.abort();
+        }
+    }
+
+    /// Stops the driver and waits for it to be cancelled, so nothing it runs can touch the
+    /// store or start a job after the server stops them.
+    pub async fn stop_and_join(&self) {
+        let task = self.task().take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
         }
     }
 
@@ -419,7 +429,7 @@ impl Rollouts {
         &self.inner.jobs.shared.store
     }
 
-    fn task(&self) -> std::sync::MutexGuard<'_, Option<AbortHandle>> {
+    fn task(&self) -> std::sync::MutexGuard<'_, Option<JoinHandle<()>>> {
         self.inner
             .task
             .lock()

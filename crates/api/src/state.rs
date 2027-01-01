@@ -309,6 +309,12 @@ impl Api {
         self.inner.rollouts.stop();
     }
 
+    /// Waits for the rollout driver cancelled by [`Self::close_sockets`] to finish, before
+    /// the server stops the jobs and closes the store.
+    pub async fn stop_rollouts(&self) {
+        self.inner.rollouts.stop_and_join().await;
+    }
+
     /// Waits up to `timeout` for detached state-changing handlers to finish; true when none is
     /// left in flight. The server calls this after its listeners drain and before it closes the
     /// store and stops the jobs.
