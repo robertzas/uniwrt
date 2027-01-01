@@ -43,6 +43,7 @@ export const lifecycle = {
     untouched:
       "If you didn't touch the device, find out why its key changed first: something may be impersonating it.",
     pinned: "Pinned key, no longer presented",
+    discard: "Discard the root password you typed?",
     changedAgain:
       "This is not the key it presented when uniwrt stopped connecting. Compare it with the device's own before you go on.",
     same: "The device presents its pinned key again. Trusting it reconnects.",

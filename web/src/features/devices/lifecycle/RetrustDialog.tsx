@@ -11,7 +11,7 @@ import { createJobsView } from "../../../lib/jobs";
 import { LiveContext } from "../../../lib/live";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../../ui/Dialog";
 import { JobErrorNote, JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
 import { JobSteps } from "../../../ui/JobSteps";
 import { TextField } from "../../../ui/TextField";
@@ -37,15 +37,38 @@ export function RetrustDialog(props: {
   open: boolean;
   onClose: () => void;
 }) {
+  const [password, setPassword] = createSignal("");
+  const [remember, setRemember] = createSignal(false);
+  const [pending, setPending] = createSignal(false);
+  const canClose = () =>
+    confirmDiscard({
+      busy: pending(),
+      dirty: password() !== "" || remember(),
+      message: r.discard,
+    });
+  const close = () => {
+    if (canClose()) props.onClose();
+  };
   return (
     <Dialog
       open={props.open}
       onOpenChange={(open) => {
         if (!open) props.onClose();
       }}
+      confirmClose={canClose}
       title={r.title(props.node.name)}
     >
-      <Wizard node={props.node} change={props.change} onClose={props.onClose} />
+      <Wizard
+        node={props.node}
+        change={props.change}
+        onClose={close}
+        password={password}
+        setPassword={setPassword}
+        remember={remember}
+        setRemember={setRemember}
+        pending={pending}
+        setPending={setPending}
+      />
     </Dialog>
   );
 }
@@ -61,14 +84,22 @@ export function readopted(job: Job): boolean {
   return job.steps.some((step) => step.name === "install_key" && step.state === "done");
 }
 
-function Wizard(props: { node: Node; change: KeyChange; onClose: () => void }) {
+function Wizard(props: {
+  node: Node;
+  change: KeyChange;
+  onClose: () => void;
+  password: () => string;
+  setPassword: (value: string) => void;
+  remember: () => boolean;
+  setRemember: (value: boolean) => void;
+  pending: () => boolean;
+  setPending: (value: boolean) => void;
+}) {
   const live = useContext(LiveContext);
   const [jobs, addJobs] = createJobsView(live);
   const [stage, setStage] = createSignal<Stage>({ kind: "reading" });
-  const [password, setPassword] = createSignal("");
-  const [remember, setRemember] = createSignal(false);
-  const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal<string>();
+  const { password, setPassword, remember, setRemember, pending, setPending } = props;
 
   const run = async (work: () => Promise<void>) => {
     if (pending()) return;
@@ -101,6 +132,11 @@ function Wizard(props: { node: Node; change: KeyChange; onClose: () => void }) {
         if (password() && remember()) body.remember_password = true;
       }
       const job = await api.nodes.retrust(props.node.id, body);
+      // The secret is in the job now; don't keep it in the form or prompt to discard it.
+      if (withPassword) {
+        setPassword("");
+        setRemember(false);
+      }
       addJobs([job]);
       setStage({ kind: "progress", probe, job: job.id, withPassword });
     });

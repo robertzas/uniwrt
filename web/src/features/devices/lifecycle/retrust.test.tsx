@@ -197,6 +197,33 @@ describe("Device › a changed host key", () => {
     expect(await within(dialog).findByText(/Adopted back in observe mode/)).toBeInTheDocument();
   });
 
+  it("asks before discarding a typed root password, from Escape and Cancel", async () => {
+    const user = userEvent.setup();
+    const { ws } = await renderQuarantined();
+    const dialog = await open(user);
+    await user.click(await within(dialog).findByRole("button", { name: "It matches, trust it" }));
+    await within(dialog).findByText("Trusting gw's new host key");
+    const refused = job("failed", {
+      error: { code: "auth_rejected", message: "root@10.0.0.1 rejected the login" },
+    });
+    ws.receive({ type: "jobs_delta", topic: "jobs", jobs: [refused] });
+    await user.click(await within(dialog).findByRole("button", { name: "Change the password" }));
+    const field = await within(dialog).findByLabelText("Root password");
+    await user.type(field, "s3cret");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledWith("Discard the root password you typed?");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(field).toHaveValue("s3cret");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    confirm.mockRestore();
+  });
+
   it("closes on another device, whose message says to replace it", async () => {
     const user = userEvent.setup();
     const { ws } = await renderQuarantined();
