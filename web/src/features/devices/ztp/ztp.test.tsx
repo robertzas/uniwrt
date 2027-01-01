@@ -2,6 +2,7 @@ import { memoryHistory } from "@solidjs/router";
 import { render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
+import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ImageBuild } from "../../../api/gen/ImageBuild";
 import type { Job } from "../../../api/gen/Job";
@@ -394,6 +395,10 @@ describe("Waiting for adoption", () => {
       "href",
       "/api/v1/ztp/script?role=gateway",
     );
+    // At the end the command only called home; it was not in the first boot script. Switching
+    // tabs kept the one-liner mounted, so going back still shows the command it made.
+    await user.click(within(dialog).getByRole("tab", { name: "One-liner" }));
+    expect(await within(dialog).findByTestId("one-liner")).toHaveTextContent(oneLiner.command);
   }, 15_000);
   it("builds an image of a model through ASU and lists its downloads", async () => {
     const user = userEvent.setup();
@@ -483,6 +488,12 @@ describe("Waiting for adoption", () => {
       "href",
       "https://openwrt.org/start?do=search&q=GL.iNet%20GL-MT6000",
     );
+    // The build stayed alive through a tab switch: its progress and download remain.
+    await user.click(within(dialog).getByRole("tab", { name: "One-liner" }));
+    await user.click(within(dialog).getByRole("tab", { name: "Build an image" }));
+    expect(
+      await within(dialog).findByRole("link", { name: "Download Factory image" }),
+    ).toBeVisible();
   }, 15_000);
 });
 
@@ -502,7 +513,7 @@ describe("one-liner polling", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
-        if (url === "/api/v1/ztp/one-liners/Xk3abc") {
+        if (url === "/api/v1/ztp/one-liners/Xk3abc" && (init?.method ?? "GET") === "GET") {
           return new Promise<Response>((resolve) => {
             release = resolve;
           });
@@ -519,6 +530,70 @@ describe("one-liner polling", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onCalledHome).not.toHaveBeenCalled();
     expect(screen.queryByTestId("one-liner")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Make a command" })).toBeInTheDocument();
+  });
+
+  it("asks before closing a dirty setup dialog and withdraws an active command", async () => {
+    const user = userEvent.setup();
+    const calls = stubApi({
+      "POST /api/v1/ztp/one-liners": () => oneLiner,
+      "DELETE /api/v1/ztp/one-liners/Xk3abc": () => undefined,
+    });
+    const [open, setOpen] = createSignal(true);
+    render(() => <SetupDialog open={open()} onOpenChange={setOpen} onCalledHome={() => {}} />);
+
+    // A typed name is dirty.
+    await user.type(screen.getByLabelText("Name"), "Attic");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(open()).toBe(true);
+    confirm.mockReturnValue(true);
+    await user.click(screen.getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement);
+    await waitFor(() => expect(open()).toBe(false));
+    expect(calls).toEqual([]);
+    confirm.mockRestore();
+  });
+
+  it("withdraws an active command before closing, even from another tab", async () => {
+    const user = userEvent.setup();
+    const calls = stubApi({
+      "POST /api/v1/ztp/one-liners": () => oneLiner,
+      "GET /api/v1/ztp/releases": () => ({ releases: [] }),
+      "DELETE /api/v1/ztp/one-liners/Xk3abc": () => undefined,
+    });
+    const [open, setOpen] = createSignal(true);
+    render(() => <SetupDialog open={open()} onOpenChange={setOpen} onCalledHome={() => {}} />);
+    await user.click(screen.getByRole("button", { name: "Make a command" }));
+    expect(await screen.findByTestId("one-liner")).toBeVisible();
+    await user.click(screen.getByRole("tab", { name: "Build an image" }));
+
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const close = screen.getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement;
+    await user.click(close);
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(open()).toBe(true);
+    expect(calls.filter(([key]) => key.startsWith("DELETE"))).toEqual([]);
+
+    confirm.mockReturnValue(true);
+    await user.click(close);
+    await waitFor(() => expect(open()).toBe(false));
+    expect(calls).toContainEqual(["DELETE /api/v1/ztp/one-liners/Xk3abc", undefined]);
+    confirm.mockRestore();
+  });
+
+  it("withdraws an active command on Make another", async () => {
+    const user = userEvent.setup();
+    const calls = stubApi({
+      "POST /api/v1/ztp/one-liners": () => oneLiner,
+      "DELETE /api/v1/ztp/one-liners/Xk3abc": () => undefined,
+    });
+    render(() => <SetupDialog open onOpenChange={() => {}} onCalledHome={() => {}} />);
+    await user.click(screen.getByRole("button", { name: "Make a command" }));
+    expect(await screen.findByTestId("one-liner")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Make another" }));
+    await waitFor(() => expect(screen.queryByTestId("one-liner")).not.toBeInTheDocument());
+    expect(calls).toContainEqual(["DELETE /api/v1/ztp/one-liners/Xk3abc", undefined]);
     expect(screen.getByRole("button", { name: "Make a command" })).toBeInTheDocument();
   });
 

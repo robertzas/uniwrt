@@ -1,12 +1,12 @@
 import { Download, ShieldCheck, Terminal } from "lucide";
-import { createEffect, createSignal, Match, Show, Switch } from "solid-js";
+import { createEffect, createSignal, Match, onCleanup, Show, Switch } from "solid-js";
 import type { ZtpOneLiner } from "../../../api/gen/ZtpOneLiner";
 import { api, errorText } from "../../../lib/api";
 import { copyText } from "../../../lib/clipboard";
 import { visibleInterval } from "../../../lib/poll";
 import { relative } from "../../../lib/rf";
 import { Button } from "../../../ui/Button";
-import { Dialog, DialogFooter } from "../../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../../ui/Dialog";
 import { Icon } from "../../../ui/Icon";
 import { JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
 import { Tab, TabList, TabPanel, Tabs } from "../../../ui/Tabs";
@@ -36,15 +36,41 @@ const scriptRoles = [...oneLinerRoles, { value: "gateway", label: role.gateway }
  * first-boot script for an image built elsewhere. `onCalledHome` refreshes the inbox once a
  * one-liner was used.
  */
+interface OneLinerHandle {
+  dirty: () => boolean;
+  busy: () => boolean;
+  /** Withdraws an active command; false when that failed and the dialog must stay open. */
+  discard: () => Promise<boolean>;
+}
+
 export function SetupDialog(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCalledHome: () => void;
 }) {
+  let oneLiner: OneLinerHandle | undefined;
+  const canClose = () =>
+    confirmDiscard({
+      busy: oneLiner?.busy() ?? false,
+      dirty: oneLiner?.dirty() ?? false,
+      message: strings.common.discard,
+    });
+  const finishClose = async () => {
+    if (oneLiner && !(await oneLiner.discard())) return;
+    props.onOpenChange(false);
+  };
+  const close = async () => {
+    if (!canClose()) return;
+    await finishClose();
+  };
   return (
     <Dialog
       open={props.open}
-      onOpenChange={props.onOpenChange}
+      onOpenChange={(open) => {
+        if (open) props.onOpenChange(true);
+        else void finishClose();
+      }}
+      confirmClose={canClose}
       title={t.title}
       description={t.description}
       size="lg"
@@ -56,10 +82,16 @@ export function SetupDialog(props: {
             <Tab value="image">{t.tabs.image}</Tab>
             <Tab value="script">{t.tabs.script}</Tab>
           </TabList>
-          <TabPanel value="one-liner" class="pt-4">
-            <OneLiner open={props.open} onCalledHome={props.onCalledHome} />
+          <TabPanel value="one-liner" class="pt-4" keepMounted>
+            <OneLiner
+              open={props.open}
+              onCalledHome={props.onCalledHome}
+              onHandle={(handle) => {
+                oneLiner = handle;
+              }}
+            />
           </TabPanel>
-          <TabPanel value="image" class="pt-4">
+          <TabPanel value="image" class="pt-4" keepMounted>
             <ImageTab open={props.open} />
           </TabPanel>
           <TabPanel value="script" class="pt-4">
@@ -67,14 +99,18 @@ export function SetupDialog(props: {
           </TabPanel>
         </Tabs>
         <DialogFooter class="mt-4">
-          <Button onClick={() => props.onOpenChange(false)}>{t.close}</Button>
+          <Button onClick={() => void close()}>{t.close}</Button>
         </DialogFooter>
       </div>
     </Dialog>
   );
 }
 
-function OneLiner(props: { open: boolean; onCalledHome: () => void }) {
+function OneLiner(props: {
+  open: boolean;
+  onCalledHome: () => void;
+  onHandle: (handle: OneLinerHandle | undefined) => void;
+}) {
   const [setupRole, setSetupRole] = createSignal<"ap" | "bridge">("ap");
   const [name, setName] = createSignal("");
   const [made, setMadeSignal] = createSignal<ZtpOneLiner>();
@@ -87,8 +123,36 @@ function OneLiner(props: { open: boolean; onCalledHome: () => void }) {
   };
   const [error, setError] = createSignal<string>();
   const [pending, setPending] = createSignal(false);
+  const [withdrawing, setWithdrawing] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
   const [now, setNow] = createSignal(Date.now());
+  const activeToken = () => {
+    const one = made();
+    return one && (one.state === "waiting" || one.state === "fetched") ? one.token : undefined;
+  };
+  const dirty = () => {
+    if (made()) return activeToken() !== undefined;
+    return name().trim() !== "" || setupRole() !== "ap";
+  };
+  const discard = async (): Promise<boolean> => {
+    const token = activeToken();
+    if (!token) return true;
+    setWithdrawing(true);
+    setError(undefined);
+    try {
+      await api.ztp.oneLiners.withdraw(token);
+      setMade(undefined);
+      return true;
+    } catch (err) {
+      setError(errorText(err));
+      showToast({ title: o.withdrawFailed, description: errorText(err), tone: "crit" });
+      return false;
+    } finally {
+      setWithdrawing(false);
+    }
+  };
+  props.onHandle({ dirty, busy: () => pending() || withdrawing(), discard });
+  onCleanup(() => props.onHandle(undefined));
 
   // A clock for the countdown, while open.
   createEffect(
@@ -164,12 +228,20 @@ function OneLiner(props: { open: boolean; onCalledHome: () => void }) {
     }
   };
   const withdraw = async (token: string) => {
+    setWithdrawing(true);
     try {
       await api.ztp.oneLiners.withdraw(token);
       setMade(await api.ztp.oneLiners.get(token));
     } catch (err) {
       setError(errorText(err));
+    } finally {
+      setWithdrawing(false);
     }
+  };
+  const another = async () => {
+    if (pending() || withdrawing()) return;
+    if (activeToken() && !(await discard())) return;
+    setMade(undefined);
   };
   const copy = async (command: string) => {
     if (await copyText(command)) setCopied(true);
@@ -239,7 +311,8 @@ function OneLiner(props: { open: boolean; onCalledHome: () => void }) {
                     size="sm"
                     variant="ghost"
                     class="ml-auto"
-                    onClick={() => withdraw(one().token)}
+                    disabled={withdrawing()}
+                    onClick={() => void withdraw(one().token)}
                   >
                     {o.withdraw}
                   </Button>
@@ -277,7 +350,11 @@ function OneLiner(props: { open: boolean; onCalledHome: () => void }) {
               </li>
             </ul>
             <div>
-              <Button size="sm" onClick={() => setMade(undefined)}>
+              <Button
+                size="sm"
+                disabled={pending() || withdrawing()}
+                onClick={() => void another()}
+              >
                 {o.another}
               </Button>
             </div>

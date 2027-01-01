@@ -142,6 +142,7 @@ export const ztp = {
       copied: "Copied",
       another: "Make another",
       withdraw: "Withdraw",
+      withdrawFailed: "The command could not be withdrawn",
       expires: (when: string) => `Single-use; expires ${when}.`,
       state: {
         waiting: "Waiting for the device to fetch the script.",
