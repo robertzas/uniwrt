@@ -357,3 +357,65 @@ async fn a_lost_confirm_reply_recovers_after_a_transient_status_failure() {
         job.nodes
     );
 }
+
+/// When one node fails its verify, the others' wait for `applied` stops at once instead of
+/// sleeping out the rest of the verify window.
+#[tokio::test(start_paused = true)]
+async fn a_failing_node_stops_the_other_nodes_timer_wait() {
+    let timing = ApplyTiming {
+        poll: Duration::from_millis(50),
+        verify: Duration::from_secs(100),
+        verify_uplink: Duration::from_secs(100),
+        timer: Duration::from_secs(30),
+        timer_uplink: Duration::from_secs(30),
+        ..ApplyTiming::default()
+    };
+    let fleet = fleet_with_timing(&[GW, AP], timing).await;
+    // The gateway stays reloading for the whole verify window.
+    fleet.fake(0).tool.lock().unwrap().faults.reloading_s = 1_000;
+    // The access point reports its transaction gone as soon as verify checks it.
+    let triggered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let armed = Arc::clone(&triggered);
+    *fleet.fake(1).exec_hook.lock().unwrap() = Some(Box::new(move |tool, argv| {
+        let status = argv.first().is_some_and(|arg| arg == "sh")
+            && argv
+                .get(2)
+                .is_some_and(|script| script.contains("exec /etc/uniwrt/txn status"));
+        if status && tool.open().is_some() && !armed.swap(true, Ordering::SeqCst) {
+            return Some(output(
+                0,
+                r#"{"ok":{"version":"test","open":null,"last":null}}"#,
+            ));
+        }
+        None
+    }));
+    let revision = fleet.head().await.meta.id;
+    let mut updates = fleet.jobs.subscribe();
+    let started = fleet.jobs.apply(revision, None).await.unwrap();
+    let mut done = None;
+    // The verify window is 100 s; with the stop flag the job ends well within this loop.
+    for _ in 0..500 {
+        while let Ok(job) = updates.try_recv() {
+            if job.id == started.id && job.state != JobState::Running {
+                done = Some((*job).clone());
+            }
+        }
+        if done.is_some() {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(50)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    }
+    let job = done.expect("the apply ended promptly instead of waiting out the verify window");
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(
+        job.error.as_ref().map(|error| error.code),
+        Some(JobErrorCode::RolledBack),
+        "{:?}",
+        job.error
+    );
+    let gateway = job.nodes.iter().find(|node| node.name == "gw-0").unwrap();
+    assert_eq!(gateway.state, JobNodeState::RolledBack);
+}

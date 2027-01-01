@@ -102,15 +102,19 @@ async fn verify(
 }
 
 /// Waits until `live`'s transaction reports `applied`, logging in again at `candidates` when
-/// the login drops.
+/// the login drops. Stops at once when another node's verify failed.
 pub(super) async fn wait_applied(
     shared: &Shared,
     txn: &TxnId,
     live: &mut Live,
     candidates: &[String],
     until: Instant,
+    stop: Option<&AtomicBool>,
 ) -> Result<(), String> {
     loop {
+        if stop.is_some_and(|stop| stop.load(Ordering::SeqCst)) {
+            return Err(STOPPED.to_owned());
+        }
         match live.tool(&txn::status()).await {
             Ok(status) => {
                 let status = status.ok_or_else(|| "The transaction tool is gone".to_owned())?;
@@ -214,7 +218,7 @@ async fn check(
     }
 
     if !live.follows() {
-        wait_applied(shared, txn, live, &candidates, until).await?;
+        wait_applied(shared, txn, live, &candidates, until, Some(stop)).await?;
         extend_timer(shared, txn, live).await?;
     }
     super::ssh::check(shared, live, &candidates, until, stop).await?;
