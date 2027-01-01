@@ -321,6 +321,7 @@ impl Jobs {
     /// [`start`](Self::start) with the apply's `timing`, for tests that can't wait
     /// production's timers.
     pub async fn start_with(config: JobsConfig, timing: apply::ApplyTiming) -> Result<Self> {
+        crate::backup::restore::reconcile(&config.store).await;
         let resumable = config.store.resumable_jobs().await?;
         let interrupted = config.store.interrupt_jobs(interrupted()).await?;
         if interrupted > 0 {

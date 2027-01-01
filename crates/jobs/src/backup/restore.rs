@@ -17,9 +17,10 @@
 
 use std::{collections::BTreeMap, net::IpAddr, sync::Arc};
 
-use tokio::time::Instant;
+use serde::de::DeserializeOwned;
+use tokio::{sync::Mutex as AsyncMutex, time::Instant};
 use tracing::{info, warn};
-use uniwrt_core::{BackupId, UserId};
+use uniwrt_core::{BackupId, NodeId, UserId};
 use uniwrt_model::{
     facts::NodeFacts,
     inventory::{Backup, BackupReason},
@@ -29,9 +30,9 @@ use uniwrt_model::{
 use uniwrt_node::{
     archive,
     proto::ops::Set,
-    txn::{self, TxnId, current},
+    txn::{self, OpenState, Outcome, TxnId, current},
 };
-use uniwrt_store::{ApplyRepo as _, NodeRepo as _};
+use uniwrt_store::{ApplyRepo as _, NodeRepo as _, SettingsRepo as _, Store};
 
 use super::take;
 use crate::{
@@ -56,6 +57,13 @@ const SETS: [Set; 5] = [
     Set::Stations,
 ];
 
+/// The setting holding the restores whose confirm was started, by node: reconciled at start
+/// so a crash between the node's confirmation and clearing its applied revision can't leave a
+/// stale revision record behind.
+const INTENT_KEY: &str = "restore/pending";
+
+static INTENTS_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+
 const STEPS: [StepName; 7] = [
     StepName::Connect,
     StepName::Check,
@@ -65,6 +73,98 @@ const STEPS: [StepName; 7] = [
     StepName::Verify,
     StepName::Confirm,
 ];
+
+async fn read_intents(store: &Store) -> uniwrt_store::Result<BTreeMap<i64, i64>> {
+    let Some(value) = store.setting(INTENT_KEY).await? else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(map) = value.as_object() else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(map
+        .iter()
+        .filter_map(|(node, backup)| Some((node.parse().ok()?, backup.as_i64()?)))
+        .collect())
+}
+
+async fn write_intents(store: &Store, intents: &BTreeMap<i64, i64>) -> uniwrt_store::Result<()> {
+    let value = if intents.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::Value::Object(
+            intents
+                .iter()
+                .map(|(node, backup)| (node.to_string(), serde_json::json!(backup)))
+                .collect(),
+        )
+    };
+    store.put_setting(INTENT_KEY, value).await
+}
+
+/// Records that `node`'s restore is about to confirm `backup`.
+pub(crate) async fn mark_intent(
+    store: &Store,
+    node: NodeId,
+    backup: BackupId,
+) -> Result<(), JobError> {
+    let _lock = INTENTS_LOCK.lock().await;
+    let mut intents = read_intents(store)
+        .await
+        .map_err(|err| internal("reading restore intents", &err))?;
+    intents.insert(node.get(), backup.get());
+    write_intents(store, &intents)
+        .await
+        .map_err(|err| internal("recording the restore intent", &err))
+}
+
+async fn clear_intent(store: &Store, node: NodeId) {
+    let _lock = INTENTS_LOCK.lock().await;
+    let result = async {
+        let mut intents = read_intents(store).await?;
+        if intents.remove(&node.get()).is_some() {
+            write_intents(store, &intents).await?;
+        }
+        Ok::<(), uniwrt_store::Error>(())
+    }
+    .await;
+    if let Err(err) = result {
+        warn!(%err, "cannot clear the restore intent");
+    }
+}
+
+/// Clears the applied revision of every node whose restore was interrupted after its confirm
+/// was started. The next apply repairs the node's real state either way.
+pub(crate) async fn reconcile(store: &Store) {
+    let _lock = INTENTS_LOCK.lock().await;
+    let intents = match read_intents(store).await {
+        Ok(intents) => intents,
+        Err(err) => {
+            warn!(%err, "cannot read restore intents");
+            return;
+        }
+    };
+    if intents.is_empty() {
+        return;
+    }
+    let mut remaining = BTreeMap::new();
+    for (node, backup) in intents {
+        let id = NodeId::new(node);
+        match store.clear_applied(id).await {
+            Ok(_) => info!(
+                node = %id,
+                backup,
+                "reconciled an interrupted restore: forgot the site's revision on it"
+            ),
+            Err(err) => {
+                warn!(node = %id, %err, "cannot reconcile an interrupted restore");
+                remaining.insert(node, backup);
+            }
+        }
+    }
+    if let Err(err) = write_intents(store, &remaining).await {
+        warn!(%err, "cannot update restore intents");
+    }
+}
 
 pub(crate) fn job(node: &Node, backup: &Backup, by: Option<UserId>) -> NewJob {
     NewJob {
@@ -121,6 +221,14 @@ async fn restore(
         Ok(Some(checked)) => checked,
         Ok(None) => {
             remote.close().await;
+            // Proven to hold the backup: it no longer holds the site's revision, even when a
+            // previous restore confirmed it and failed before bookkeeping finished.
+            shared
+                .store
+                .clear_applied(node.id)
+                .await
+                .map_err(|err| internal("clearing the applied revision", &err))?;
+            clear_intent(&shared.store, node.id).await;
             for step in &STEPS[2..] {
                 progress
                     .skip(*step, "It holds the backup's configuration already")
@@ -173,30 +281,104 @@ async fn restore(
     let remote = verify(shared, node, &checked, &txn, progress).await?;
     // Restores a backup's packages onto its node, and forgets the revision the site thought it
     // held: it now holds the backup's configuration, not the site's.
-    async {
-        progress.start(StepName::Confirm).await;
-        let command = txn::confirm(&txn);
-        let confirmed = remote
-            .exec(command.request.clone())
-            .await
-            .and_then(|output| command.parse(output));
+    progress.start(StepName::Confirm).await;
+    if let Err(err) = mark_intent(&shared.store, node.id, backup).await {
         remote.close().await;
-        confirmed.map_err(|err| txn_error(&err, "Confirming the restored configuration"))?;
-        shared
-            .store
-            .clear_applied(node.id)
-            .await
-            .map_err(|err| internal("clearing the applied revision", &err))?;
-        progress
-            .done(Some(
-                "It holds the backup's configuration; the site's revision differs from it until \
-                 the next apply"
-                    .to_owned(),
-            ))
-            .await;
-        Ok(())
+        return Err(err);
     }
-    .await
+    let confirmed = confirm(shared, node, &txn, remote.as_ref()).await;
+    remote.close().await;
+    confirmed?;
+    shared
+        .store
+        .clear_applied(node.id)
+        .await
+        .map_err(|err| internal("clearing the applied revision", &err))?;
+    clear_intent(&shared.store, node.id).await;
+    progress
+        .done(Some(
+            "It holds the backup's configuration; the site's revision differs from it until \
+             the next apply"
+                .to_owned(),
+        ))
+        .await;
+    Ok(())
+}
+
+/// Confirms the restored transaction; a lost reply logs in again, reads the node's status and
+/// confirms idempotently instead of reporting a failed restore after the node confirmed.
+async fn confirm(
+    shared: &Shared,
+    node: &Node,
+    txn: &TxnId,
+    remote: &dyn Remote,
+) -> Result<(), JobError> {
+    let command = txn::confirm(txn);
+    let first = remote
+        .exec(command.request.clone())
+        .await
+        .and_then(|output| command.parse(output));
+    if first.is_ok() {
+        return Ok(());
+    }
+    let err = first.err().unwrap_or_else(|| {
+        uniwrt_node::Error::Protocol("confirm failed without an error".to_owned())
+    });
+    let fresh = manage::login(shared, node).await;
+    let probe = match &fresh {
+        Ok(remote) => remote.as_ref(),
+        Err(_) => remote,
+    };
+    let status = call(probe, &txn::status()).await;
+    let outcome = node_outcome(&status, txn.as_str());
+    let open_applied = status
+        .as_ref()
+        .ok()
+        .and_then(|status| status.as_ref()?.open.as_ref())
+        .is_some_and(|open| open.id == txn.as_str() && open.state == OpenState::Applied);
+    if outcome == Some(Outcome::Confirmed) {
+        // Best effort: an idempotent confirm finishes the node's journal.
+        let _ = call(probe, &command).await;
+        if let Ok(remote) = fresh {
+            remote.close().await;
+        }
+        return Ok(());
+    }
+    if open_applied && call(probe, &command).await.is_ok() {
+        if let Ok(remote) = fresh {
+            remote.close().await;
+        }
+        return Ok(());
+    }
+    if let Ok(remote) = fresh {
+        remote.close().await;
+    }
+    Err(txn_error(&err, "Confirming the restored configuration"))
+}
+
+fn node_outcome(status: &uniwrt_node::Result<Option<txn::Status>>, id: &str) -> Option<Outcome> {
+    let Ok(Some(status)) = status else {
+        return None;
+    };
+    if let Some(last) = &status.last
+        && last.id == id
+    {
+        return Some(last.outcome);
+    }
+    if let Some(open) = &status.open
+        && open.id == id
+        && open.state == OpenState::Confirmed
+    {
+        return Some(Outcome::Confirmed);
+    }
+    None
+}
+
+async fn call<T: DeserializeOwned>(
+    remote: &dyn Remote,
+    command: &txn::Command<T>,
+) -> uniwrt_node::Result<T> {
+    command.parse(remote.exec(command.request.clone()).await?)
 }
 
 /// The Check step: `None` when the node holds the backup's packages already.
