@@ -99,7 +99,7 @@ export function Picker(props: {
               placeholder={t.filter}
               value={filter()}
               onInput={(event) => setFilter(event.currentTarget.value)}
-              class="h-9 w-full bg-transparent text-sm outline-none placeholder:text-fg-subtle"
+              class="h-9 w-full rounded-control bg-transparent text-sm placeholder:text-fg-subtle focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2"
             />
           </div>
           <div class="min-h-0 flex-1 overflow-auto p-2">
