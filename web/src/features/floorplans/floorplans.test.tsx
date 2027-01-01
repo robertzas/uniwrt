@@ -254,6 +254,32 @@ describe("the floor plans page", () => {
     expect(within(list).getByRole("listitem")).toHaveTextContent("Attic AP, Online");
   });
 
+  it("places a device when the click lands on an existing marker", async () => {
+    floors = [floor({ nodes: [{ node: 1, at: { x: 100, y: 200 } }] })];
+    await renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Place Attic AP" }));
+    const marker = await screen.findByRole("img", { name: "Gateway" });
+    const at = { clientX: 20 + 95, clientY: 15 + 190, button: 0, pointerId: 1 };
+    fireEvent.pointerDown(marker, at);
+    fireEvent.pointerUp(marker, at);
+    await waitFor(() => expect(sent("PUT", /\/floors\/1\/nodes\/2$/)).toHaveLength(1));
+  });
+
+  it("pans the plan when a viewer drags starting on a marker", async () => {
+    floors = [floor({ nodes: [{ node: 2, at: { x: 100, y: 200 } }] })];
+    await renderPage("viewer");
+    const marker = await screen.findByRole("img", { name: "Attic AP" });
+    const plan = screen.getByRole("img", { name: "Plan of Ground" });
+    const canvas = screen.getByRole("group", { name: "Plan of Ground controls" });
+    const before = plan.getAttribute("transform");
+    // A pointerdown on the SVG captures the drag, so later moves target the canvas.
+    fireEvent.pointerDown(marker, { clientX: 100, clientY: 200, button: 0, pointerId: 1 });
+    fireEvent.pointerMove(canvas, { clientX: 130, clientY: 215, button: 0, pointerId: 1 });
+    fireEvent.pointerUp(canvas, { clientX: 130, clientY: 215, button: 0, pointerId: 1 });
+    await waitFor(() => expect(plan.getAttribute("transform")).not.toBe(before));
+  });
+
   it("returns a marker to the server's floor when placement fails", async () => {
     floors = [floor({ nodes: [{ node: 2, at: { x: 100, y: 200 } }] })];
     let fail = true;

@@ -37,9 +37,10 @@ export function Markers(props: {
 }) {
   let dragging: { node: number; pointer: number; moved: boolean } | undefined;
   const down = (event: PointerEvent, node: number) => {
-    // The canvas pans on the background only.
-    event.stopPropagation();
+    // An editable marker drags instead of panning; every other mode (place, scale, walls, or a
+    // viewer) leaves the pointer to the plan underneath it.
     if (!props.editable || event.button !== 0) return;
+    event.stopPropagation();
     dragging = { node, pointer: event.pointerId, moved: false };
     (event.currentTarget as Element).setPointerCapture?.(event.pointerId);
   };
