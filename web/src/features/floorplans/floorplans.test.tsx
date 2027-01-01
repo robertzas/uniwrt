@@ -303,6 +303,24 @@ describe("the floor plans page", () => {
     await waitFor(() => expect(sent("PUT", /\/floors\/1\/nodes\/2$/)).toHaveLength(1));
   });
 
+  it("keeps a pending nudge on the floor it started on when another floor is selected", async () => {
+    floors = [
+      floor({ nodes: [{ node: 2, at: { x: 100, y: 200 } }] }),
+      floor({ id: 2, name: "Attic", level: 1 }),
+    ];
+    await renderPage(undefined, [summary(1, "Gateway", { role: "gateway" })]);
+    const user = userEvent.setup();
+    const marker = await screen.findByRole("button", { name: /^Node 2: drag/ });
+    marker.focus();
+    await user.keyboard("{ArrowRight}");
+    await user.click(screen.getByRole("button", { name: "Attic" }));
+    await waitFor(() => expect(sent("PUT", /\/floors\/1\/nodes\/2$/)).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(sent("PUT", /\/floors\/1\/nodes\/2$/)).toHaveLength(1);
+    expect(sent("PUT", /\/floors\/2\/nodes\/2$/)).toHaveLength(0);
+    expect(screen.getByRole("img", { name: "Plan of Attic" })).toBeInTheDocument();
+  });
+
   it("places a device and sets the scale with the keyboard", async () => {
     floors = [floor()];
     await renderPage();
