@@ -109,6 +109,22 @@ fn secret_named_options_must_be_sealed() {
 }
 
 #[test]
+fn empty_raw_options_and_lists_are_rejected() {
+    let mut empty = RawSection::new("network", "route", None);
+    empty.options.insert("target".to_owned(), one(""));
+    empty
+        .options
+        .insert("gateway".to_owned(), RawValue::List(Vec::new()));
+    assert_eq!(
+        errors_with(vec![empty]),
+        [
+            "nodes/1/raw/0/options/gateway",
+            "nodes/1/raw/0/options/target"
+        ]
+    );
+}
+
+#[test]
 fn removals_unsets_and_matches_are_checked() {
     let mut both = RawSection::new("network", "route", None);
     (both.merge, both.remove) = (true, true);

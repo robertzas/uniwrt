@@ -157,8 +157,18 @@ fn option_value(option: &str, value: &RawValue, at: &str, issues: &mut Issues) {
         issues.error(at, format!("{option:?} is not a UCI option name"));
     }
     let values = match value {
-        RawValue::Option(value) => std::slice::from_ref(value),
-        RawValue::List(values) => values.as_slice(),
+        RawValue::Option(value) => {
+            if value.is_empty() {
+                issues.error(at, "An empty option is no option");
+            }
+            std::slice::from_ref(value)
+        }
+        RawValue::List(values) => {
+            if values.is_empty() {
+                issues.error(at, "A list needs an item");
+            }
+            values.as_slice()
+        }
         RawValue::Secret { .. } => &[],
     };
     if values
