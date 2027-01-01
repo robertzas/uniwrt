@@ -34,6 +34,10 @@ use password::{MAX_PASSWORD_BYTES, MAX_USERNAME_BYTES, MIN_PASSWORD_CHARS};
 use session::CurrentUser;
 use setup::SetupState;
 
+/// The limiter's username key for first-run setup: there is only one admin to create, so
+/// varying the username must not buy more tries.
+const SETUP_KEY: &str = "setup";
+
 /// What the login page needs to know.
 #[derive(Debug, Serialize, TS)]
 #[ts(export)]
@@ -141,17 +145,32 @@ pub(crate) async fn setup(
     let (username, password) = body?.0.split();
     let username = password::username(&username)?;
     password::check_new(&password)?;
-    let hash = api.passwords().hash(password).await?;
+    if let Some(wait) = api.limiter().wait(client.ip, SETUP_KEY) {
+        return Err(ApiError::TooManyRequests(wait));
+    }
+    let (hash, permit) = api
+        .passwords()
+        .hash_checked(api.limiter(), (client.ip, SETUP_KEY), password)
+        .await?;
     let user = match api
         .store()
         .create_first_user(&username, Role::Admin, &hash)
         .await
     {
-        Ok(user) => user,
+        Ok(user) => {
+            api.limiter().succeeded(SETUP_KEY);
+            drop(permit);
+            user
+        }
         Err(uniwrt_store::Error::Conflict { .. }) => {
+            api.limiter().failed(client.ip, SETUP_KEY);
+            drop(permit);
             return Err(ApiError::Conflict("Setup is done; log in".to_owned()));
         }
-        Err(err) => return Err(err.into()),
+        Err(err) => {
+            drop(permit);
+            return Err(err.into());
+        }
     };
     api.setup().finish();
     audit(&api, AuditAction::Setup, Some(&user), None, &client).await?;

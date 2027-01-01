@@ -6,40 +6,62 @@
 //!
 //! Because that task outlives the connection, the API also keeps a count of writes in flight
 //! ([`WriteTracker`]) and [`crate::Api::drain_writes`] lets the server wait a bounded time for
-//! them before it closes the store and the jobs.
+//! them before it closes the store and the jobs. The writes are bounded too: a flood of requests
+//! cannot pile up detached tasks without end, and writes to public unauthenticated routes have
+//! a small share of the slots.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     extract::{Request, State},
     middleware::Next,
     response::{IntoResponse as _, Response},
 };
-use tokio::sync::watch;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tracing::Instrument as _;
 
-use crate::{Api, ApiError, security};
+use crate::{Api, ApiError, auth::roles, security};
 
-/// The writes in flight, so shutdown can wait for detached handlers.
+/// The writes in flight at once, all routes together.
+pub(crate) const MAX_IN_FLIGHT: usize = 64;
+/// The share of those slots writes to public unauthenticated routes may hold.
+pub(crate) const MAX_PUBLIC_IN_FLIGHT: usize = 8;
+
+/// The writes in flight, so shutdown can wait for detached handlers and a flood is refused.
 #[derive(Clone)]
 pub(crate) struct WriteTracker {
     in_flight: watch::Sender<usize>,
+    total: Arc<Semaphore>,
+    public: Arc<Semaphore>,
 }
 
 impl Default for WriteTracker {
     fn default() -> Self {
         Self {
             in_flight: watch::channel(0).0,
+            total: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            public: Arc::new(Semaphore::new(MAX_PUBLIC_IN_FLIGHT)),
         }
     }
 }
 
 impl WriteTracker {
-    /// Counts one more write until the returned guard drops.
-    pub(crate) fn begin(&self) -> WriteGuard {
+    /// Counts one more write until the returned guard drops; `None` when the write slots are
+    /// full (`public` writes take a slot from both budgets).
+    pub(crate) fn begin(&self, public: bool) -> Option<WriteGuard> {
+        let public_permit = if public {
+            Some(Arc::clone(&self.public).try_acquire_owned().ok()?)
+        } else {
+            None
+        };
+        let total_permit = Arc::clone(&self.total).try_acquire_owned().ok()?;
         self.in_flight
             .send_modify(|count| *count = count.saturating_add(1));
-        WriteGuard(self.clone())
+        Some(WriteGuard {
+            tracker: self.clone(),
+            _total: total_permit,
+            _public: public_permit,
+        })
     }
 
     pub(crate) fn in_flight(&self) -> usize {
@@ -65,11 +87,15 @@ impl WriteTracker {
     }
 }
 
-pub(crate) struct WriteGuard(WriteTracker);
+pub(crate) struct WriteGuard {
+    tracker: WriteTracker,
+    _total: OwnedSemaphorePermit,
+    _public: Option<OwnedSemaphorePermit>,
+}
 
 impl Drop for WriteGuard {
     fn drop(&mut self) {
-        self.0
+        self.tracker
             .in_flight
             .send_modify(|count| *count = count.saturating_sub(1));
     }
@@ -79,8 +105,13 @@ pub(crate) async fn writes(State(api): State<Api>, request: Request, next: Next)
     if security::reads(request.method()) {
         return next.run(request).await;
     }
+    let path = request.uri().path();
+    let path = path.strip_prefix("/api").unwrap_or(path);
+    let public = roles::open_write(&api, request.method(), path);
     // Counted before the task starts, so a shutdown draining immediately cannot miss it.
-    let guard = api.write_tracker().begin();
+    let Some(guard) = api.write_tracker().begin(public) else {
+        return ApiError::TooManyRequests(Duration::from_secs(1)).into_response();
+    };
     let handled = tokio::spawn(
         async move {
             let _guard = guard;
@@ -104,11 +135,11 @@ mod tests {
         Router,
         body::Body,
         extract::Request,
-        http::{Method, header},
+        http::{Method, StatusCode, header},
         middleware,
-        routing::get,
+        routing::{get, post},
     };
-    use tokio::sync::{Notify, mpsc};
+    use tokio::sync::{Notify, Semaphore, mpsc};
     use tower::ServiceExt as _;
     use uniwrt_core::SystemClock;
     use uniwrt_engine::{Engine, EngineConfig};
@@ -208,6 +239,85 @@ mod tests {
         });
         gate.notify_one();
         assert!(drain.await.unwrap());
+        assert_eq!(api.writes_in_flight(), 0);
+    }
+
+    #[test]
+    fn the_write_tracker_bounds_writes_in_all_and_publicly() {
+        let tracker = super::WriteTracker::default();
+        let public: Vec<_> = (0..super::MAX_PUBLIC_IN_FLIGHT)
+            .map(|_| tracker.begin(true).expect("a public slot"))
+            .collect();
+        assert!(tracker.begin(true).is_none(), "the public budget is full");
+        let private = tracker
+            .begin(false)
+            .expect("a private write still has its share");
+        let more: Vec<_> = (0..super::MAX_IN_FLIGHT - public.len() - 1)
+            .map(|_| tracker.begin(false).expect("a total slot"))
+            .collect();
+        assert_eq!(tracker.in_flight(), super::MAX_IN_FLIGHT);
+        assert!(tracker.begin(false).is_none(), "the total budget is full");
+        assert!(tracker.begin(true).is_none());
+        drop(private);
+        assert_eq!(tracker.in_flight(), super::MAX_IN_FLIGHT - 1);
+        drop(more);
+        drop(public);
+        assert_eq!(tracker.in_flight(), 0);
+        assert!(tracker.begin(true).is_some());
+    }
+
+    #[tokio::test]
+    async fn public_writes_over_the_budget_are_refused_without_spawning() {
+        let (_dir, api) = api().await;
+        let gate = Arc::new(Semaphore::new(0));
+        let slow = {
+            let gate = Arc::clone(&gate);
+            move || {
+                let gate = Arc::clone(&gate);
+                async move {
+                    let _permit = gate.acquire().await;
+                }
+            }
+        };
+        let app = Router::new()
+            .route("/v1/auth/setup", post(slow))
+            .route("/", post(|| async {}))
+            .layer(middleware::from_fn_with_state(api.clone(), super::writes));
+        let send = |uri: &'static str| {
+            let app = app.clone();
+            async move {
+                app.oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let mut running = Vec::new();
+        for _ in 0..super::MAX_PUBLIC_IN_FLIGHT {
+            let future = send("/v1/auth/setup");
+            running.push(tokio::spawn(future));
+        }
+        for _ in 0..200 {
+            if api.writes_in_flight() == super::MAX_PUBLIC_IN_FLIGHT {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(api.writes_in_flight(), super::MAX_PUBLIC_IN_FLIGHT);
+        let refused = send("/v1/auth/setup").await;
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(api.writes_in_flight(), super::MAX_PUBLIC_IN_FLIGHT);
+        // Other routes still have their share of the write slots.
+        assert_eq!(send("/").await.status(), StatusCode::OK);
+        gate.add_permits(super::MAX_PUBLIC_IN_FLIGHT);
+        for task in running {
+            assert_eq!(task.await.unwrap().status(), StatusCode::OK);
+        }
         assert_eq!(api.writes_in_flight(), 0);
     }
 }

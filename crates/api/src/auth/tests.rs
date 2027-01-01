@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 use uniwrt_core::{ManualClock, Timestamp};
 use uniwrt_engine::{Engine, EngineConfig};
-use uniwrt_model::user::AuditAction;
+use uniwrt_model::user::{AuditAction, Role};
 use uniwrt_sim::SimLink;
-use uniwrt_store::{AuditRepo as _, Store};
+use uniwrt_store::{AuditRepo as _, Store, UserRepo as _};
 
 use crate::{
     Client, SETUP_WINDOW,
@@ -248,6 +248,58 @@ async fn setup_closes_ten_minutes_after_start() {
             .unwrap()
             .contains("restart")
     );
+}
+
+/// A pre-existing user makes each setup attempt hash and then lose, so the fixed setup key
+/// counts the failures.
+async fn conflict_setup(h: &Harness, username: &str) -> Response {
+    h.send(post(
+        "/v1/auth/setup",
+        Some(credentials(username, PASSWORD)),
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn setup_attempts_are_throttled_under_a_fixed_key() {
+    let h = harness().await;
+    h.store
+        .create_first_user("admin", Role::Admin, "not-a-hash")
+        .await
+        .unwrap();
+    for i in 0..5 {
+        let res = conflict_setup(&h, &format!("admin{i}")).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT, "attempt {i}");
+    }
+    // Varying the username doesn't buy another try.
+    let res = conflict_setup(&h, "owner").await;
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(res.headers()[header::RETRY_AFTER], "60");
+}
+
+/// Like a burst of guesses, setup requests sent at once pass the first look at the limiter;
+/// those still queued for the hasher are refused when it is reached.
+#[tokio::test]
+async fn a_burst_of_setup_attempts_is_held_to_the_same_limit() {
+    let h = harness().await;
+    h.store
+        .create_first_user("admin", Role::Admin, "not-a-hash")
+        .await
+        .unwrap();
+    let names: Vec<_> = (0..40).map(|i| format!("admin{i}")).collect();
+    let burst = names.iter().map(|name| conflict_setup(&h, name));
+    let statuses: Vec<_> = join_all(burst).await.iter().map(Response::status).collect();
+    let checked = statuses
+        .iter()
+        .filter(|status| **status == StatusCode::CONFLICT)
+        .count();
+    let refused = statuses
+        .iter()
+        .filter(|status| **status == StatusCode::TOO_MANY_REQUESTS)
+        .count();
+    assert_eq!(checked + refused, 40, "{statuses:?}");
+    // Five are free; the hasher's other turn may be at work as the fifth is counted.
+    assert!((5..=5 + CONCURRENT - 1).contains(&checked), "{checked}");
 }
 
 #[tokio::test]

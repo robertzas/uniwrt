@@ -110,10 +110,10 @@
 //!   need a user take [`CurrentUser`].
 //! - **Auth** (features/security.md; D-040): setup creates the admin only within 10 minutes of a
 //!   start without users. Passwords are Argon2id (19 MiB, 2 passes) on the blocking pool, two at
-//!   a time; unknown users cost the same as wrong passwords. Logins are throttled per client and
-//!   per username. Sessions are 256-bit tokens in a `__Host-` cookie (`HttpOnly`, `Secure`,
-//!   SameSite=Strict), stored as SHA-256, ending after 7 idle days or 30 in all. Setup, logins,
-//!   failed logins and logouts go to the audit log.
+//!   a time; unknown users cost the same as wrong passwords. Logins and setup are throttled per
+//!   client and per key, asked again at the hasher. Sessions are 256-bit tokens in a `__Host-`
+//!   cookie (`HttpOnly`, `Secure`, SameSite=Strict), stored as SHA-256, ending after 7 idle days
+//!   or 30 in all. Setup, logins, failed logins and logouts go to the audit log.
 //! - **Invariants:** state-changing requests need `X-Uniwrt-Csrf: 1` and, when they send one, our
 //!   `Origin` ([`security`]); roles are enforced at the router (`auth::roles`): a session
 //!   everywhere but the public routes, admins for every write but shared view preferences and

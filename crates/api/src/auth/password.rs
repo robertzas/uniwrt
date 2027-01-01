@@ -81,12 +81,37 @@ impl Passwords {
 
     /// The PHC string (`$argon2id$v=19$m=…`) of `password`, with a fresh 128-bit salt.
     pub(crate) async fn hash(&self, password: Zeroizing<String>) -> Result<String, ApiError> {
+        let permit = self.permit().await?;
+        self.hash_with(permit, password).await.map(|(hash, _)| hash)
+    }
+
+    /// Hashes a first-run setup's password after asking `limiter` again with the hasher's
+    /// permit held. The permit is returned with the hash so the caller can count the attempt's
+    /// outcome before the next queued request gets its turn, as [`Self::verify`] does.
+    pub(crate) async fn hash_checked(
+        &self,
+        limiter: &LoginLimiter,
+        (ip, username): (IpAddr, &str),
+        password: Zeroizing<String>,
+    ) -> Result<(String, OwnedSemaphorePermit), ApiError> {
+        let permit = self.permit().await?;
+        if let Some(wait) = limiter.wait(ip, username) {
+            return Err(ApiError::TooManyRequests(wait));
+        }
+        self.hash_with(permit, password).await
+    }
+
+    async fn hash_with(
+        &self,
+        permit: OwnedSemaphorePermit,
+        password: Zeroizing<String>,
+    ) -> Result<(String, OwnedSemaphorePermit), ApiError> {
         let mut salt = [0; 16];
         SystemRandom::new()
             .fill(&mut salt)
             .map_err(|_| ApiError::Internal("the random number generator failed".to_owned()))?;
         let argon2 = Arc::clone(&self.argon2);
-        self.blocking(move || {
+        Self::with(permit, move || {
             argon2
                 .hash_password_with_salt(password.as_bytes(), &salt)
                 .map(|hash| hash.to_string())
@@ -148,14 +173,6 @@ impl Passwords {
             .acquire_owned()
             .await
             .map_err(|_| ApiError::Internal("the password hasher is closed".to_owned()))
-    }
-
-    async fn blocking<T: Send + 'static>(
-        &self,
-        work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
-    ) -> Result<T, ApiError> {
-        let permit = self.permit().await?;
-        Self::with(permit, work).await.map(|(done, _)| done)
     }
 
     /// Runs `work` on the blocking pool and gives `permit` back with its result. The work holds
