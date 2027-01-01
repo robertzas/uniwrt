@@ -11,6 +11,7 @@ import {
   networkOf,
   withNetwork,
 } from "../../features/networks/draft";
+import { passphraseOk } from "../../features/wifi/draft";
 import { isCountry } from "../../lib/countries";
 import { type Cidr, cidr, formatIpv4, ipv4, isHost, isPrivate, subnetText } from "../../lib/ipv4";
 import { withNode } from "../../lib/site";
@@ -253,7 +254,7 @@ export function checkWifi(draft: WifiDraft, stored = false): WifiErrors {
   const bytes = new TextEncoder().encode(draft.ssid).length;
   if (draft.ssid.trim() === "" || bytes > 32) errors.ssid = e.ssid;
   const kept = stored && draft.passphrase === "";
-  if (!kept && (draft.passphrase.length < 8 || draft.passphrase.length > 63)) {
+  if (!kept && !passphraseOk(draft.passphrase)) {
     errors.passphrase = e.passphrase;
   }
   if (!isCountry(draft.country)) errors.country = e.country;

@@ -162,6 +162,18 @@ describe("BackupsTab", () => {
     expect(screen.queryByRole("region", { name: "Restore" })).not.toBeInTheDocument();
   });
 
+  it("counts backup passphrase characters as the server does", async () => {
+    status = statusOf({ passphrase_set: false });
+    const user = userEvent.setup();
+    withQueries(() => <BackupsTab admin />);
+    const card = await screen.findByRole("region", { name: "Passphrase" });
+    await user.type(within(card).getByLabelText("New passphrase"), "😀😀😀😀abcd");
+    await user.type(within(card).getByLabelText("Confirm passphrase"), "😀😀😀😀abcd");
+    await user.click(within(card).getByRole("button", { name: "Set passphrase" }));
+    expect(within(card).getByText("At least 12 characters.")).toBeInTheDocument();
+    expect(calls.some((call) => call.url.endsWith("/passphrase"))).toBe(false);
+  });
+
   it("sets the passphrase once it is long enough and confirmed", async () => {
     status = statusOf({ passphrase_set: false });
     const user = userEvent.setup();
