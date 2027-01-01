@@ -31,6 +31,7 @@ config wifi-device 'radio0'
 	option band '2g'
 	option channel '11'
 	option htmode 'HT40'
+	option txpower '12'
 config wifi-device 'radio1'
 	option type 'mac80211'
 	option path 'platform/soc/18000000.wifi+1'
@@ -144,6 +145,7 @@ async fn applied_wireless_and_batman_config_reach_facts_scans_and_topology() {
     assert_eq!(g2.band, Band::G2);
     assert_eq!(g2.channel, Some(11));
     assert_eq!(g2.width, Some(ChannelWidth::Mhz40));
+    assert_eq!(g2.tx_power_dbm, Some(12));
     assert!(!g2.disabled && g2.up);
     assert!(g2.ifaces.iter().any(|iface| {
         iface.mode == WifiIfaceMode::Mesh

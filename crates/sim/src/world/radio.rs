@@ -58,6 +58,14 @@ impl Band {
         }
     }
 
+    /// The power a radio runs at when its config caps none.
+    pub(crate) const fn default_txpower(self) -> u8 {
+        match self {
+            Self::G2 => 20,
+            Self::G5 => 23,
+        }
+    }
+
     pub(crate) fn freq(self, channel: u8) -> u32 {
         match self {
             Self::G2 => 2407 + 5 * u32::from(channel),

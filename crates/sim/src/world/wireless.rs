@@ -35,6 +35,10 @@ fn radios(radios: &mut [Radio; 2], package: &Package, aps: &AccessPoints) {
         }
         radio.width_mhz = device.option("htmode").and_then(width).unwrap_or(20);
         radio.disabled = flag(device.option("disabled"), false);
+        radio.txpower = match device.option("txpower") {
+            Some(power) => power.parse::<u8>().map_or(radio.txpower, |dbm| dbm.min(30)),
+            None => radio.band.default_txpower(),
+        };
     }
     for (index, radio) in radios.iter_mut().enumerate() {
         radio.aps = if aps.any_iface {
@@ -211,6 +215,35 @@ config interface 'bat0'
         assert_eq!(node.routing_algo, "BATMAN_V");
         assert_eq!(node.gw_mode, "off");
         assert!(node.bat0);
+    }
+
+    #[test]
+    fn txpower_from_wireless_reaches_the_radio_and_its_signals() {
+        let mut world = World::new(
+            &SimConfig::default(),
+            Timestamp::from_unix_ms(1_793_245_539_000),
+        );
+        let spot = world.clients[0].pos;
+        let before_client = world.signal_at(1, Band::G5, spot, 0.0);
+        let before_mesh = world.mesh_signal(1, 0);
+        let node = &mut world.nodes[1];
+        apply_config(
+            node,
+            Some(
+                "config wifi-device 'radio0'\n\toption band '2g'\n\toption channel '6'\n\
+                 \toption htmode 'HT20'\n\toption txpower '12'\n\
+                 config wifi-device 'radio1'\n\toption band '5g'\n\toption channel '36'\n\
+                 \toption htmode 'HE80'\n\toption txpower '10'\n\
+                 config wifi-iface 'mesh'\n\toption device 'radio1'\n\toption mode 'mesh'\n\
+                 \toption mesh_id 'm'\n",
+            ),
+            None,
+        );
+        assert_eq!((node.radios[0].txpower, node.radios[1].txpower), (12, 10));
+        let after_client = world.signal_at(1, Band::G5, spot, 0.0);
+        let after_mesh = world.mesh_signal(1, 0);
+        assert!((after_client - before_client + 13.0).abs() < 1e-6);
+        assert!((after_mesh - before_mesh + 13.0).abs() < 1e-6);
     }
 
     #[test]
