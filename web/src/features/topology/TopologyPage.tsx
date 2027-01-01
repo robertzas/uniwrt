@@ -84,6 +84,31 @@ export function TopologyPage() {
   let controls: CanvasControls | undefined;
   let map!: HTMLDivElement;
   let sheet: HTMLElement | undefined;
+  let listButton: HTMLButtonElement | undefined;
+  /** Where focus goes when the details panel closes: the list button or the map. */
+  let opener: HTMLElement | undefined;
+  const canvas = () => map?.querySelector<HTMLElement>("canvas") ?? undefined;
+  const closeDetails = (target?: HTMLElement) => {
+    const focusTo = target ?? opener ?? canvas();
+    setSelected(null);
+    setWhatIf(null);
+    queueMicrotask(() => {
+      if (focusTo?.isConnected) focusTo.focus({ preventScroll: true });
+    });
+  };
+  const selectFromMap = (id: string | null) => {
+    if (id === null) {
+      closeDetails(canvas());
+      return;
+    }
+    opener = canvas();
+    setSelected(id);
+  };
+  const selectFromList = (id: string) => {
+    opener = listButton;
+    setSelected(id);
+    setListOpen(false);
+  };
 
   onSettled(() => {
     api.topology.layout().then(
@@ -218,6 +243,9 @@ export function TopologyPage() {
         </Show>
         <div class="ms-auto flex flex-wrap items-center gap-2">
           <Button
+            ref={(element) => {
+              listButton = element;
+            }}
             variant="ghost"
             size="sm"
             icon={List}
@@ -314,7 +342,7 @@ export function TopologyPage() {
                 emphasis={emphasis()}
                 flows={!replaying()}
                 label={t.canvas(counts().devices, counts().clients)}
-                onSelect={setSelected}
+                onSelect={selectFromMap}
                 onActivate={(id) => {
                   const host = hostOf(id);
                   if (host) toggleGroup(host);
@@ -340,10 +368,7 @@ export function TopologyPage() {
                     ref={(element) => {
                       sheet = element;
                     }}
-                    onClose={() => {
-                      setSelected(null);
-                      setWhatIf(null);
-                    }}
+                    onClose={() => closeDetails()}
                     onSelect={(member) => {
                       const host = hostOf(id());
                       if (host && grouped(host)) toggleGroup(host);
@@ -388,10 +413,7 @@ export function TopologyPage() {
                     <button
                       type="button"
                       class="w-full rounded-control px-2 py-2 text-left text-sm hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent"
-                      onClick={() => {
-                        setSelected(vertex.id);
-                        setListOpen(false);
-                      }}
+                      onClick={() => selectFromList(vertex.id)}
                     >
                       {vertex.label}, {t.kind[vertex.kind]}
                     </button>
@@ -404,10 +426,7 @@ export function TopologyPage() {
                     <button
                       type="button"
                       class="w-full rounded-control px-2 py-2 text-left text-sm hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent"
-                      onClick={() => {
-                        setSelected(link.id);
-                        setListOpen(false);
-                      }}
+                      onClick={() => selectFromList(link.id)}
                     >
                       {t.linkItem(
                         labelOf(link.source),
