@@ -267,11 +267,13 @@ impl World {
             return;
         }
         if !self.nodes[node].radios[band.index()].has_ap() {
-            // Its radio was disabled or lost its access points: the client drops off and can
-            // join an enabled band at once.
+            // Its radio was disabled or lost its access points: hostapd drops the client and it
+            // can join an enabled band at once. A fast transition's pending farewell belongs to
+            // another access point and stays.
+            let mac = self.clients[c].mac;
             self.clients[c].assoc = None;
-            self.clients[c].farewell = None;
             self.clients[c].hold_until = now;
+            self.disassociated(node, band, mac, true, out);
             return;
         }
         let signal = self.client_signal(c, node, band);
