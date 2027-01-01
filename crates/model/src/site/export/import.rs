@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use super::{
     FileError, FileNode, SiteFile,
-    secrets::{placeholder, resolve_secrets},
+    secrets::{import_plain_raw_secrets, placeholder, resolve_secrets},
 };
 use crate::{
     node::Node,
@@ -146,11 +146,12 @@ pub fn import(
             .copied()
             .or_else(|| (!file_ids.contains(&node)).then_some(node))
     });
-    let values: BTreeMap<String, Zeroizing<String>> = values
+    let mut values: BTreeMap<String, Zeroizing<String>> = values
         .unwrap_or_default()
         .into_iter()
         .filter_map(|(path, value)| Some((local_path(&path, &map)?, value)))
         .collect();
+    import_plain_raw_secrets(&mut site, head.config, &mut values);
     let mut rejected = Vec::new();
     let (secrets, sealed) = resolve_secrets(&mut site, head, &values, &mut rejected);
     let head = head.config;

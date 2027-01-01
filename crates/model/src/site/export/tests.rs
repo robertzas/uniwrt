@@ -535,6 +535,48 @@ fn a_missing_raw_secret_can_be_filled() {
 }
 
 #[test]
+fn a_legacy_file_s_plain_secret_raw_options_are_sealed() {
+    let file = SiteFile::parse(
+        serde_json::from_str(include_str!(
+            "../../../fixtures/site-file/legacy-v1-plain-secrets.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let head = head();
+    let none = BTreeMap::new();
+    let at = Head {
+        config: &head,
+        values: &none,
+    };
+    let imported = import(file, None, at, &adopted()).unwrap();
+    assert!(
+        !has_errors(&imported.preview.issues),
+        "{:?}",
+        imported.preview.issues
+    );
+    let token = match &imported.site.nodes[0].raw[0].options["token"] {
+        RawValue::Secret { secret } => secret,
+        other => panic!("token isn't sealed: {other:?}"),
+    };
+    assert_eq!(imported.values[token].as_str(), "tok-123");
+    let community = match &imported.site.nodes[1].raw[0].options["community"] {
+        RawValue::Secret { secret } => secret,
+        other => panic!("community isn't sealed: {other:?}"),
+    };
+    assert_eq!(imported.values[community].as_str(), "public private");
+    let listed = sources(&imported);
+    assert!(
+        listed.contains(&("nodes/1/raw/0/token", SecretSource::File)),
+        "{listed:?}"
+    );
+    assert!(
+        listed.contains(&("nodes/2/raw/0/community", SecretSource::File)),
+        "{listed:?}"
+    );
+}
+
+#[test]
 fn a_raw_secret_without_a_value_goes() {
     let file = exported(&head(), &adopted());
     let mut there = head();

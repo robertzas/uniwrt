@@ -9,10 +9,53 @@ use zeroize::Zeroizing;
 use super::import::{Head, SecretImport, SecretSource};
 use crate::site::{
     SecretRef, SiteConfig, check_secret,
-    node::RawValue,
+    node::{RawValue, is_secret_option},
     validate::{Issue, Severity},
     vpn,
 };
+
+/// Seals plaintext raw options whose names now mark secrets ([`is_secret_option`]) in a legacy
+/// file before validation, as the store's migration does for stored revisions: each becomes a
+/// placeholder secret with the file's value written into `values` at its path (a secret-named
+/// list's items are joined with spaces, since a secret is one value).
+pub(super) fn import_plain_raw_secrets(
+    site: &mut SiteConfig,
+    head: &SiteConfig,
+    values: &mut BTreeMap<String, Zeroizing<String>>,
+) {
+    let mut taken: BTreeSet<SecretRef> = head
+        .secrets()
+        .iter()
+        .chain(site.secrets().iter())
+        .filter_map(|slot| slot.value.cloned())
+        .collect();
+    let mut next = 1_u128;
+    for config in &mut site.nodes {
+        for (i, raw) in config.raw.iter_mut().enumerate() {
+            for (option, value) in &mut raw.options {
+                if !is_secret_option(option) || matches!(value, RawValue::Secret { .. }) {
+                    continue;
+                }
+                let plain = match value {
+                    RawValue::Option(text) => std::mem::take(text),
+                    RawValue::List(items) => std::mem::take(items).join(" "),
+                    RawValue::Secret { .. } => unreachable!(),
+                };
+                while taken.contains(&SecretRef::numbered(next)) {
+                    next += 1;
+                }
+                let placeholder = SecretRef::numbered(next);
+                next += 1;
+                taken.insert(placeholder.clone());
+                *value = RawValue::Secret {
+                    secret: placeholder,
+                };
+                let path = format!("nodes/{}/raw/{i}/{option}", config.node);
+                values.entry(path).or_insert_with(|| Zeroizing::new(plain));
+            }
+        }
+    }
+}
 
 /// Points every secret slot the imported document sets at its value: the file's (under a
 /// placeholder, returned to seal, unless the latest revision holds it at the same path), the
