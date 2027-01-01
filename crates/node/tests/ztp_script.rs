@@ -274,6 +274,9 @@ fn config_modes_preserve_existing_files_without_stat_and_make_new_ones_readable(
     file("dropbear", 0o600);
     file("firewall", 0o644);
     file("wireless", 0o640);
+    file("suid", 0o4755);
+    file("setgid", 0o2755);
+    file("sticky", 0o1777);
     // A BusyBox-like PATH: the tools the mode helpers need, and no `stat`.
     let bin = root.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
@@ -317,7 +320,7 @@ fn config_modes_preserve_existing_files_without_stat_and_make_new_ones_readable(
             .unwrap()
             .permissions()
             .mode()
-            & 0o777
+            & 0o7777
     };
     for private in ["network", "dhcp", "dropbear"] {
         assert_eq!(
@@ -332,6 +335,21 @@ fn config_modes_preserve_existing_files_without_stat_and_make_new_ones_readable(
         "an existing readable file is restored"
     );
     assert_eq!(mode("wireless"), 0o640, "an existing mode is kept exactly");
+    assert_eq!(
+        mode("suid"),
+        0o4755,
+        "the setuid bit and execute bit survive"
+    );
+    assert_eq!(
+        mode("setgid"),
+        0o2755,
+        "the setgid bit and execute bit survive"
+    );
+    assert_eq!(
+        mode("sticky"),
+        0o1777,
+        "the sticky bit and execute bit survive"
+    );
     assert_eq!(mode("created"), 0o644, "a new config file is readable");
 }
 
