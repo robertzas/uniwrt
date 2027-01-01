@@ -257,6 +257,29 @@ literal_buildkit=$(grep -nE 'moby/buildkit|buildkit-syft-scanner' .github/workfl
 [[ -z $literal_buildkit ]] || fail "ci.yml names a mutable buildx/BuildKit image:
 $literal_buildkit"
 
+# The QEMU binfmt helper image is pinned by version and digest too, and every setup-qemu step
+# passes it (the action's default is the mutable tonistiigi/binfmt:latest) with its cache off.
+binfmt_image=$(sed -n 's/^  BINFMT_IMAGE: "\([^"]*\)"/\1/p' .github/workflows/ci.yml)
+[[ $binfmt_image =~ ^tonistiigi/binfmt:[a-z0-9._-]+@sha256:[0-9a-f]{64}$ ]] ||
+  fail "ci.yml doesn't digest-pin BINFMT_IMAGE: $binfmt_image"
+[[ $binfmt_image != *:latest@* ]] || fail "BINFMT_IMAGE must name a version tag, not latest"
+[[ $(grep -c '^  BINFMT_IMAGE:' .github/workflows/ci.yml) == 1 ]] ||
+  fail "ci.yml defines BINFMT_IMAGE more than once"
+qemu_count=$(grep -c 'uses: docker/setup-qemu-action@' .github/workflows/ci.yml)
+expect "setup-qemu steps" "$qemu_count" \
+  "$(grep -cF "image: \${{ env.BINFMT_IMAGE }}" .github/workflows/ci.yml)"
+expect "setup-qemu cache disabled" "$qemu_count" \
+  "$(grep -cF 'cache-image: false' .github/workflows/ci.yml)"
+((qemu_count > 0)) || fail "ci.yml has no setup-qemu step"
+mutable=$(grep -rn 'tonistiigi/binfmt' .github/workflows \
+  --exclude=ci.yml --exclude=pins.test.sh | grep -v '@sha256:' || true)
+[[ -z $mutable ]] || fail "mutable binfmt image references:
+$mutable"
+literal_binfmt=$(grep -n 'tonistiigi/binfmt' .github/workflows/ci.yml |
+  grep -v '@sha256:' || true)
+[[ -z $literal_binfmt ]] || fail "ci.yml names a mutable binfmt image:
+$literal_binfmt"
+
 # cross.sh's container pins match CI too: cargo-zigbuild by the image tag, cargo-auditable by the
 # version it installs in the container.
 zigbuild_version=$(sed -n 's/^zigbuild_version=\([0-9.]*\)$/\1/p' scripts/cross.sh | head -n 1)
