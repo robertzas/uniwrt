@@ -345,5 +345,12 @@ for f in scripts/*.test.sh; do
   grep -qF "$name" .github/workflows/ci.yml || fail "ci.yml doesn't run $f"
 done
 
+# The Dockerfile's EXPOSE matches the runtime contract's Ports row (BUILD.md; guide install.md).
+contract_ports=$(sed -n 's/^| Ports | //p' docs/dev/BUILD.md |
+  grep -oE '[0-9]+/(tcp|udp)(\+udp)?' | sed -E 's#([0-9]+)/tcp\+udp#\1/tcp \1/udp#' |
+  tr ' ' '\n' | sort -u | tr '\n' ' ')
+docker_ports=$(sed -n 's/^EXPOSE //p' Dockerfile | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ')
+expect "Dockerfile EXPOSE vs BUILD.md Ports" "$contract_ports" "$docker_ports"
+
 if ((fails)); then exit 1; fi
 echo "pins.test.sh: ok"

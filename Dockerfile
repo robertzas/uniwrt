@@ -20,7 +20,7 @@ ENV UNIWRT_DATA_DIR=/data
 # SQLite's temp files are also pointed at the private directory under the data dir by the store.
 ENV SQLITE_TMPDIR=/data
 VOLUME ["/data"]
-EXPOSE 8080/tcp 8443/tcp 5514/tcp 5514/udp
+EXPOSE 8080/tcp 8443/tcp 5514/tcp 5514/udp 5201/tcp
 # Probes every second while starting, so the container turns healthy right after the server is up.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=1s CMD ["/uniwrt", "healthcheck"]
 LABEL org.opencontainers.image.title="uniwrt" \
