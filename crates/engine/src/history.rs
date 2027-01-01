@@ -9,7 +9,6 @@ use tokio::{
         broadcast::{self, error::RecvError},
         oneshot,
     },
-    task::JoinHandle,
     time::Instant,
 };
 use tracing::warn;
@@ -18,6 +17,7 @@ use uniwrt_node::NodeLink;
 use uniwrt_store::{TopologyFrame, TopologyRepo};
 use uniwrt_topo::{Topology, TopologyDelta};
 
+use crate::task::AbortTask;
 use crate::{Engine, Event, engine::Context};
 
 /// How the history is kept.
@@ -49,7 +49,7 @@ impl Default for HistoryConfig {
 #[derive(Debug)]
 pub struct TopologyHistory {
     stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    task: AbortTask,
 }
 
 impl TopologyHistory {
@@ -63,7 +63,10 @@ impl TopologyHistory {
         let bus = engine.subscribe();
         let (stop, stopped) = oneshot::channel();
         let task = tokio::spawn(run(ctx, bus, Writer::new(repo, config), stopped));
-        Self { stop, task }
+        Self {
+            stop,
+            task: task.into(),
+        }
     }
 
     /// Records the last change, and stops.

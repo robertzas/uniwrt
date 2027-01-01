@@ -9,8 +9,9 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use tokio::task::JoinHandle;
 
-use tokio::{net::TcpListener, task::JoinHandle, time};
+use tokio::{net::TcpListener, time};
 use uniwrt_core::NodeId;
 use uniwrt_model::diag::iperf3::{Iperf3Direction, MAX_SECONDS, MAX_STREAMS};
 use uniwrt_node::{

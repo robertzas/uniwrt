@@ -222,10 +222,18 @@ impl Receiver {
     }
 
     /// Stops listening and closes the connections.
-    pub async fn stop(self) {
+    pub async fn stop(mut self) {
         let _ = self.stop.send(true);
-        for task in self.tasks {
+        for task in &mut self.tasks {
             let _ = task.await;
+        }
+    }
+}
+
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
         }
     }
 }

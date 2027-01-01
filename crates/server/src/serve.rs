@@ -347,6 +347,9 @@ where
             what,
             "still stopping at the shutdown deadline; closing anyway"
         );
+        // Dropping the stop future aborts the tasks its handles own; give the runtime a
+        // bounded turn to finish cancelling them before the caller closes the store.
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -1068,6 +1071,40 @@ mod tests {
             .unwrap();
         assert!(started.elapsed() >= Duration::from_millis(150));
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn stop_within_times_out_by_aborting_supervised_children() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let health = uniwrt_api::HealthState::default();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&dropped);
+        let task = crate::supervisor::spawn_observed("stuck", &health, false, move |_| {
+            let flag = Arc::clone(&flag);
+            async move {
+                struct Guard(Arc<AtomicBool>);
+                impl Drop for Guard {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::SeqCst);
+                    }
+                }
+                let _guard = Guard(flag);
+                std::future::pending::<()>().await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(20);
+        stop_within(deadline, "stuck", task.stop()).await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !dropped.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the supervised child was aborted when the stop future was cancelled");
     }
 
     #[tokio::test]

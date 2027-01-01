@@ -8,10 +8,10 @@
 //! instance asking the main one for local names.
 
 use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Duration};
+use tokio::task::JoinHandle;
 
 use tokio::{
     sync::mpsc,
-    task::JoinHandle,
     time::{Instant, MissedTickBehavior},
 };
 use tracing::warn;

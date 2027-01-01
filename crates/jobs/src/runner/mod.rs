@@ -19,7 +19,7 @@ use std::{
 
 use tokio::{
     sync::{Semaphore, broadcast},
-    task::AbortHandle,
+    task::JoinHandle,
 };
 use tracing::{Instrument as _, error, info, info_span, warn};
 use uniwrt_core::{Clock, JobId, NodeId};
@@ -104,7 +104,7 @@ pub(crate) struct Shared {
 #[derive(Default)]
 struct Running {
     /// Each job's targets, and its task unless it runs in another job's (a child, [`Shared::claim`]).
-    tasks: BTreeMap<JobId, (Vec<String>, Option<AbortHandle>)>,
+    tasks: BTreeMap<JobId, (Vec<String>, Option<JoinHandle<()>>)>,
     /// Every target some job holds.
     targets: BTreeSet<String>,
     /// Which jobs hold each target: normally one, or a parent and its child apply.
@@ -514,9 +514,7 @@ impl Jobs {
             }
             .instrument(span),
         );
-        running
-            .tasks
-            .insert(job.id, (keys, Some(task.abort_handle())));
+        running.tasks.insert(job.id, (keys, Some(task)));
     }
 
     pub async fn job(&self, id: JobId) -> Result<Option<Job>> {
@@ -550,9 +548,13 @@ impl Jobs {
         for task in tasks.values().filter_map(|(_, task)| task.as_ref()) {
             task.abort();
         }
-        if !tasks.is_empty()
-            && let Err(err) = self.shared.store.interrupt_jobs(interrupted()).await
-        {
+        let had_tasks = !tasks.is_empty();
+        for (_, task) in tasks.into_values() {
+            if let Some(task) = task {
+                let _ = task.await;
+            }
+        }
+        if had_tasks && let Err(err) = self.shared.store.interrupt_jobs(interrupted()).await {
             warn!(%err, "cannot record the interrupted jobs");
         }
     }

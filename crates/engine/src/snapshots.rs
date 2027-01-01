@@ -3,19 +3,20 @@
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use tokio::{sync::oneshot, task::JoinHandle, time::MissedTickBehavior};
+use tokio::{sync::oneshot, time::MissedTickBehavior};
 use tracing::warn;
 use uniwrt_core::{NodeId, Timestamp};
 use uniwrt_node::NodeLink;
 use uniwrt_store::FactsRepo;
 
+use crate::task::AbortTask;
 use crate::{Engine, engine::Context};
 
 /// Saves the facts that changed every period, and once more when stopped.
 #[derive(Debug)]
 pub struct Snapshots {
     stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    task: AbortTask,
 }
 
 impl Snapshots {
@@ -35,7 +36,10 @@ impl Snapshots {
             .collect();
         let (stop, stopped) = oneshot::channel();
         let task = tokio::spawn(run(ctx, Writer { repo, saved }, every, stopped));
-        Self { stop, task }
+        Self {
+            stop,
+            task: task.into(),
+        }
     }
 
     /// Saves what changed since the last time, and stops.

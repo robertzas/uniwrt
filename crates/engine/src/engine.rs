@@ -9,10 +9,10 @@ use std::{
     task::{Context as TaskContext, Poll},
     time::Duration,
 };
+use tokio::task::JoinHandle;
 
 use tokio::{
     sync::{broadcast, watch},
-    task::JoinHandle,
     time::Instant,
 };
 use tracing::{Instrument as _, error, info_span};

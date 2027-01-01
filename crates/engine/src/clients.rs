@@ -5,18 +5,16 @@
 
 use std::{sync::Arc, time::Duration};
 
-use tokio::{
-    sync::{
-        broadcast::{self, error::RecvError},
-        oneshot,
-    },
-    task::JoinHandle,
+use tokio::sync::{
+    broadcast::{self, error::RecvError},
+    oneshot,
 };
 use tracing::warn;
 use uniwrt_clients::Changes;
 use uniwrt_node::NodeLink;
 use uniwrt_store::ClientRepo;
 
+use crate::task::AbortTask;
 use crate::{ClockGuard, Engine, Event, engine::Context};
 
 #[derive(Debug, Clone, Copy)]
@@ -43,7 +41,7 @@ impl Default for RecorderConfig {
 #[derive(Debug)]
 pub struct ClientRecorder {
     stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    task: AbortTask,
 }
 
 impl ClientRecorder {
@@ -69,7 +67,10 @@ impl ClientRecorder {
         }
         let (stop, stopped) = oneshot::channel();
         let task = tokio::spawn(run(ctx, bus, repo, config, stopped));
-        Self { stop, task }
+        Self {
+            stop,
+            task: task.into(),
+        }
     }
 
     /// Saves what is left, and stops.

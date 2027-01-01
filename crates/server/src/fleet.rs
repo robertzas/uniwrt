@@ -273,6 +273,9 @@ impl Fleet {
             .is_err()
         {
             warn!("fleet services still stopping at the shutdown deadline; closing anyway");
+            // Dropping the stop future aborts the services' task handles; let cancellation
+            // land before the caller closes the store.
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 

@@ -22,15 +22,13 @@ mod tests;
 
 use std::{sync::Arc, time::Duration};
 
-use tokio::{
-    sync::{broadcast, oneshot},
-    task::JoinHandle,
-};
+use tokio::sync::{broadcast, oneshot};
 use uniwrt_model::job::Job;
 use uniwrt_node::NodeLink;
 use uniwrt_store::RevisionRepo;
 
 use crate::Engine;
+use crate::task::AbortTask;
 
 #[derive(Debug, Clone)]
 pub struct LedScheduleConfig {
@@ -57,7 +55,7 @@ impl Default for LedScheduleConfig {
 /// Keeps the LEDs to the schedule until stopped.
 pub struct LedSchedule {
     stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    task: AbortTask,
 }
 
 impl LedSchedule {
@@ -76,7 +74,10 @@ impl LedSchedule {
         let (stop, stopped) = oneshot::channel();
         let task = task::Task::new(engine.clone(), repo, config);
         let task = tokio::spawn(task.run(bus, jobs, stopped));
-        Self { stop, task }
+        Self {
+            stop,
+            task: task.into(),
+        }
     }
 
     pub async fn stop(self) {

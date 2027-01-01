@@ -10,12 +10,9 @@
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
-use tokio::{
-    sync::{
-        broadcast::{self, error::RecvError},
-        mpsc, oneshot,
-    },
-    task::JoinHandle,
+use tokio::sync::{
+    broadcast::{self, error::RecvError},
+    mpsc, oneshot,
 };
 use tracing::warn;
 use uniwrt_core::{AlertId, Timestamp};
@@ -27,6 +24,7 @@ use uniwrt_model::{
 use uniwrt_node::NodeLink;
 use uniwrt_store::AlertRepo;
 
+use crate::task::AbortTask;
 use crate::{ClockGuard, Engine, Event, engine::Context};
 
 #[derive(Debug, Clone, Copy)]
@@ -119,7 +117,7 @@ impl Alerts {
 #[derive(Debug)]
 pub struct AlertEngine {
     stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    task: AbortTask,
     handle: Alerts,
 }
 
@@ -164,7 +162,7 @@ impl AlertEngine {
         let task = tokio::spawn(task.run(bus, jobs, received, config, stopped));
         Self {
             stop,
-            task,
+            task: task.into(),
             handle: Alerts { commands },
         }
     }

@@ -17,12 +17,9 @@ use std::{
     time::Duration,
 };
 
-use tokio::{
-    sync::{
-        broadcast::{self, error::RecvError},
-        mpsc, oneshot,
-    },
-    task::JoinHandle,
+use tokio::sync::{
+    broadcast::{self, error::RecvError},
+    mpsc, oneshot,
 };
 use tracing::{error, warn};
 use uniwrt_metrics::{Retention, Sampler};
@@ -30,6 +27,7 @@ use uniwrt_model::metric::Sample;
 use uniwrt_node::{NodeLink, proto::ops::Set};
 use uniwrt_store::{MetricsPrune, MetricsRepo};
 
+use crate::task::AbortTask;
 use crate::{ClockGuard, Engine, Event, engine::Context};
 
 #[derive(Debug, Clone, Copy)]
@@ -81,7 +79,7 @@ const PRUNE_BUDGET: Duration = Duration::from_secs(2);
 #[derive(Debug)]
 pub struct MetricsRecorder {
     stop: oneshot::Sender<()>,
-    tasks: [JoinHandle<()>; 3],
+    tasks: [AbortTask; 3],
     stopping: Arc<AtomicBool>,
     degraded: Arc<AtomicBool>,
     store_failures: Arc<AtomicU64>,
@@ -145,7 +143,7 @@ impl MetricsRecorder {
         ));
         Self {
             stop,
-            tasks: [sampling, writer, upkeep],
+            tasks: [sampling.into(), writer.into(), upkeep.into()],
             stopping,
             degraded,
             store_failures,

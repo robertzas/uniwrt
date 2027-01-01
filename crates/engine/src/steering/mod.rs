@@ -30,14 +30,12 @@ mod task;
 
 use std::{sync::Arc, time::Duration};
 
-use tokio::{
-    sync::{broadcast, oneshot, watch},
-    task::JoinHandle,
-};
+use tokio::sync::{broadcast, oneshot, watch};
 use uniwrt_model::job::Job;
 use uniwrt_node::NodeLink;
 use uniwrt_store::RevisionRepo;
 
+use crate::task::AbortTask;
 use crate::{Engine, neighbors::OwnReports};
 
 #[derive(Debug, Clone)]
@@ -65,7 +63,7 @@ impl Default for SteeringConfig {
 /// Steers clients until stopped.
 pub struct ClientSteering {
     stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    task: AbortTask,
 }
 
 impl ClientSteering {
@@ -85,7 +83,10 @@ impl ClientSteering {
         let (stop, stopped) = oneshot::channel();
         let task = task::Task::new(engine.clone(), repo, own, config);
         let task = tokio::spawn(task.run(jobs, stopped));
-        Self { stop, task }
+        Self {
+            stop,
+            task: task.into(),
+        }
     }
 
     pub async fn stop(self) {

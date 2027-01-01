@@ -21,7 +21,6 @@ use tokio::{
         broadcast::{self, error::RecvError},
         mpsc, oneshot,
     },
-    task::JoinHandle,
     time::Instant,
 };
 use tracing::{debug, warn};
@@ -35,6 +34,7 @@ use uniwrt_notify::{Item, Kind, Message, Names, Policy, Secrets, Send, SendError
 use uniwrt_store::{AlertRepo, NodeRepo, NotifierRepo, SettingsRepo, VaultRepo};
 
 use self::worker::{MAX_DIGEST, Pending, Shared, Stats, Worker};
+use crate::task::AbortTask;
 use crate::{Engine, Event, engine::Context};
 
 /// Where pending deliveries are kept across a stop, until the next start takes them over.
@@ -136,7 +136,7 @@ impl Notify {
 /// Sends notifications until stopped.
 pub struct Notifications {
     stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    task: AbortTask,
     handle: Notify,
 }
 
@@ -197,7 +197,7 @@ impl Notifications {
         let task = tokio::spawn(task.run(bus, received, tick_every, stopped, restored_done_rx));
         Self {
             stop,
-            task,
+            task: task.into(),
             handle: Notify {
                 commands,
                 sender,

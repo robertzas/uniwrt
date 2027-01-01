@@ -28,16 +28,14 @@ mod task;
 
 use std::{sync::Arc, time::Duration};
 
-use tokio::{
-    sync::{broadcast, mpsc, oneshot},
-    task::JoinHandle,
-};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use uniwrt_core::{MacAddr, NodeId};
 use uniwrt_model::job::Job;
 use uniwrt_node::NodeLink;
 use uniwrt_store::RevisionRepo;
 
 use crate::Engine;
+use crate::task::AbortTask;
 
 #[derive(Debug, Clone)]
 pub struct BansConfig {
@@ -102,7 +100,7 @@ pub enum BansError {
 pub struct ClientBans {
     stop: oneshot::Sender<()>,
     commands: mpsc::Sender<task::Command>,
-    task: JoinHandle<()>,
+    task: AbortTask,
 }
 
 /// The API's way to the bans. Clones share it.
@@ -131,7 +129,7 @@ impl ClientBans {
         Self {
             stop,
             commands,
-            task,
+            task: task.into(),
         }
     }
 
