@@ -3,21 +3,42 @@
 # Packages), checking that the feed's keys are the published keys (the committed ones unless
 # FEED_KEYS names another directory) and the service answers its health check. Run by CI's
 # post-release `verify` job after scripts/feed.sh verify, and by scripts/test-package.sh on PRs.
-# Usage: scripts/verify-feed-install.sh FEED [VERSION] [release…]
+# Usage: scripts/verify-feed-install.sh FEED [--version VERSION] [release…]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=scripts/pins.sh
 source scripts/pins.sh
 
-(($# >= 1)) || { echo "usage: scripts/verify-feed-install.sh FEED [VERSION] [release…]" >&2 && exit 2; }
+usage() {
+  echo "usage: scripts/verify-feed-install.sh FEED [--version VERSION] [release…]" >&2
+  exit 2
+}
+(($# >= 1)) || usage
 feed=$(realpath "$1")
 shift
 version=""
-if (($# >= 1)) && [[ $1 != 24.* && $1 != 25.* ]]; then
-  version=$1
-  shift
-fi
-releases=("$@")
+releases=()
+while (($#)); do
+  case $1 in
+  --version)
+    (($# >= 2)) || usage
+    version=$2
+    shift 2
+    ;;
+  --version=*)
+    version=${1#*=}
+    shift
+    ;;
+  -*)
+    echo "verify-feed-install.sh: unknown option: $1" >&2
+    usage
+    ;;
+  *)
+    releases+=("$1")
+    shift
+    ;;
+  esac
+done
 if ((${#releases[@]} == 0)); then releases=("${OPENWRT_RELEASES[@]}"); fi
 [[ -f $feed/keys/uniwrt.pem && -f $feed/keys/uniwrt.usign.pub ]] ||
   { echo "verify-feed-install.sh: $feed has no keys" >&2; exit 1; }
