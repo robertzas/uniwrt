@@ -80,6 +80,9 @@ pub(crate) fn exec(
             }
             ok(table.into_bytes())
         }
+        ["sh", "-c", script, "sh", "reconcile"] if script.contains("uniwrt-lend") => {
+            ok(b"reconciled\n".to_vec())
+        }
         ["sh", "-c", script, "sh", verb, port, rest @ ..] if script.contains("uniwrt-lend") => {
             let seconds = match (*verb, rest) {
                 ("lend", [_interface, seconds]) => seconds.parse().unwrap_or(0),

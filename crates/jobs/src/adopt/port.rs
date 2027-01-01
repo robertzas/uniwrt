@@ -155,6 +155,8 @@ async fn through(
     gateway: &mut Gateway<'_>,
     progress: &mut Progress,
 ) -> Result<(), JobError> {
+    // Recover a stale lend whose watcher died before checking whether the segment is up.
+    let _ = gateway.text(lend::reconcile()).await;
     let status = gateway.text(lend::segment_status()).await;
     let up = status.is_some_and(|status| lend::segment_up(&status, site.port.address));
     let Some(tunnel) = gateway.remote.dial().filter(|_| up) else {
