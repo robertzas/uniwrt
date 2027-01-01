@@ -90,10 +90,11 @@ import { Row } from "./parts/Row";'
 }
 
 # run NAME EXPECTED: runs the check; EXPECTED is "pass" or a regex its failure must print.
+# RUN_PATH prepends a directory to PATH for the check (to stub cargo).
 run() {
-  local out status=0
+  local out status=0 path_prefix=${RUN_PATH:+$RUN_PATH:}
   cargo generate-lockfile --offline --quiet
-  out=$("$script" "$PWD" 2>&1) || status=$?
+  out=$(PATH="$path_prefix$PATH" "$script" "$PWD" 2>&1) || status=$?
   if [[ $2 == pass && $status == 0 ]] || [[ $2 != pass && $status != 0 && $out =~ $2 ]]; then
     printf 'ok    %s\n' "$1"
   else
@@ -126,6 +127,20 @@ fixture
 krate model 'uniwrt-core = { path = "../core" }
 tokio = { path = "../../vendor/tokio" }'
 run 'tokio in an L0 crate fails' 'crates/model \(L0\) depends on tokio'
+
+# A failing cargo tree must fail the L0 purity check, not pass with no output.
+fixture
+mkdir -p "$tmp/bin"
+real_cargo=$(command -v cargo)
+cat >"$tmp/bin/cargo" <<EOF
+#!/usr/bin/env bash
+if [[ \$1 == tree ]]; then echo "simulated cargo tree failure" >&2; exit 1; fi
+exec "$real_cargo" "\$@"
+EOF
+chmod +x "$tmp/bin/cargo"
+RUN_PATH=$tmp/bin run 'a failing cargo tree fails the L0 purity check' \
+  'cargo tree failed for uniwrt-core \(L0 purity check could not run\)'
+unset RUN_PATH
 
 fixture
 krate core '' 'uniwrt-model = { path = "../model" }'
