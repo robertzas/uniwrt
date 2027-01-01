@@ -305,6 +305,8 @@ fn bitrate(rate: Rate) -> Value {
         Standard::Ht => value["mcs"] = json!(rate.mcs + 8 * (rate.streams - 1)),
     }
     match rate.width_mhz {
+        320 => value["width_320"] = json!(true),
+        160 => value["width_160"] = json!(true),
         80 => value["width_80"] = json!(true),
         40 => value["width_40"] = json!(true),
         _ => {}
@@ -384,4 +386,22 @@ fn mesh_peers(world: &World, n: usize) -> Vec<Value> {
             }))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bitrate_reports_every_width() {
+        for (width, flag) in [
+            (40, "width_40"),
+            (80, "width_80"),
+            (160, "width_160"),
+            (320, "width_320"),
+        ] {
+            let value = bitrate(Rate::for_snr(50.0, Standard::He, 2, width));
+            assert_eq!(value[flag], json!(true), "{width}: {value}");
+        }
+    }
 }

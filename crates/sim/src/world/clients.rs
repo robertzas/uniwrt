@@ -365,11 +365,15 @@ impl World {
     /// lower, as clients transmit weaker.
     pub(super) fn rates(&self, c: usize, node: usize, band: Band, signal: f64) -> (Rate, Rate) {
         let spec = self.clients[c].spec;
-        let width = if band == Band::G2 || spec.standard == Standard::Ht {
-            20
-        } else {
-            band.width_mhz()
+        let standard_cap = match spec.standard {
+            Standard::Ht => 40,
+            Standard::Vht => 160,
+            Standard::He => 320,
         };
+        let width = self.nodes[node].radios[band.index()]
+            .width_mhz
+            .min(band.max_width())
+            .min(standard_cap);
         let snr = signal - self.nodes[node].radios[band.index()].noise;
         (
             Rate::for_snr(snr + 3.0, spec.standard, spec.streams, width),

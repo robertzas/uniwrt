@@ -66,6 +66,14 @@ impl Band {
         }
     }
 
+    /// The widest channel the band runs.
+    pub(crate) const fn max_width(self) -> u32 {
+        match self {
+            Self::G2 => 40,
+            Self::G5 => 160,
+        }
+    }
+
     pub(crate) fn freq(self, channel: u8) -> u32 {
         match self {
             Self::G2 => 2407 + 5 * u32::from(channel),
@@ -173,11 +181,15 @@ impl Rate {
             Standard::Vht | Standard::Ht => VHT_20[usize::from(mcs)],
         };
         let width = match (standard, width_mhz) {
-            (_, 20) => 1.0,
             (Standard::He, 40) => 2.0,
-            (Standard::He, _) => 4.19,
+            (Standard::He, 80) => 4.19,
+            (Standard::He, 160) => 8.38,
+            (Standard::He, 320) => 16.76,
             (_, 40) => 2.077,
-            (_, _) => 4.5,
+            (_, 80) => 4.5,
+            (_, 160) => 9.0,
+            (_, 320) => 18.0,
+            _ => 1.0,
         };
         Self {
             standard,
@@ -235,6 +247,9 @@ mod tests {
         let iot = Rate::for_snr(50.0, Standard::Ht, 1, 20);
         assert_eq!((iot.mcs, iot.bitrate), (7, 650));
         assert_eq!(Rate::for_snr(2.0, Standard::He, 1, 20).mcs, 0);
+        assert_eq!(Rate::for_snr(50.0, Standard::He, 2, 160).bitrate, 24_034);
+        assert_eq!(Rate::for_snr(50.0, Standard::He, 2, 320).bitrate, 48_068);
+        assert_eq!(Rate::for_snr(50.0, Standard::Vht, 1, 160).bitrate, 7_803);
         assert!(Band::G5.path_loss(10.0) > Band::G2.path_loss(10.0));
         assert_eq!((tq(-50.0), tq(-75.0), tq(-95.0)), (255, 128, 0));
     }
