@@ -380,6 +380,44 @@ fn a_legacy_file_that_omits_referenced_nodes_keeps_their_references() {
 }
 
 #[test]
+fn a_node_the_file_only_references_keeps_the_head_s_overrides() {
+    let mut site = head();
+    site.nodes.retain(|entry| entry.node != NodeId::new(2));
+    site.wlans[1].nodes = NodeScope::Except(vec![NodeId::new(2)]);
+    site.wlans[2].nodes = NodeScope::Only(vec![NodeId::new(1), NodeId::new(2)]);
+    let file = exported(&site, &adopted());
+    assert!(
+        file.nodes.iter().any(|entry| entry.node == NodeId::new(2)),
+        "the referenced node is named for its MAC"
+    );
+    let mut there = head();
+    there.nodes[1].hostname = Some("custom-b".to_owned());
+    let none = BTreeMap::new();
+    let at = Head {
+        config: &there,
+        values: &none,
+    };
+    let imported = import(file, None, at, &adopted()).unwrap();
+    assert_eq!(imported.preview.kept, [NodeId::new(2)]);
+    let kept = imported
+        .site
+        .nodes
+        .iter()
+        .find(|entry| entry.node == NodeId::new(2))
+        .unwrap();
+    assert_eq!(kept.hostname.as_deref(), Some("custom-b"));
+    assert_eq!(
+        imported.site.wlans[1].nodes,
+        NodeScope::Except(vec![NodeId::new(2)])
+    );
+    assert!(
+        !has_errors(&imported.preview.issues),
+        "{:?}",
+        imported.preview.issues
+    );
+}
+
+#[test]
 fn an_export_drops_references_to_nodes_it_cannot_name() {
     let mut site = head();
     site.wlans[0].nodes = NodeScope::Only(vec![NodeId::new(1), NodeId::new(9)]);

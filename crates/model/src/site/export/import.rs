@@ -155,8 +155,9 @@ pub fn import(
     let mut rejected = Vec::new();
     let (secrets, sealed) = resolve_secrets(&mut site, head, &values, &mut rejected);
     let head = head.config;
-    // The adopted nodes the file doesn't name keep their overrides.
-    let named: BTreeSet<NodeId> = map.values().copied().collect();
+    // The adopted nodes the file has no overrides for keep their overrides; `file.nodes` only
+    // names the nodes the document references, so that their MACs map.
+    let named: BTreeSet<NodeId> = site.nodes.iter().map(|entry| entry.node).collect();
     let kept: Vec<NodeId> = head
         .nodes
         .iter()
