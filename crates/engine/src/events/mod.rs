@@ -413,7 +413,7 @@ async fn write_batches<S: EventRepo>(
 ) {
     while let Some(batch) = queued.recv().await {
         folder.expire(ctx.clock.now());
-        let writes = folder.plan(batch);
+        let (writes, mut planned) = folder.plan(batch);
         let keys: Vec<Option<String>> = writes
             .iter()
             .map(|write| match write {
@@ -429,10 +429,11 @@ async fn write_batches<S: EventRepo>(
                     for (key, record) in keys.iter().cloned().zip(records) {
                         let Some(record) = record else { continue };
                         if let Some(key) = key {
-                            folder.opened(key, record.id, record.last_at);
+                            planned.opened(key, record.id, record.last_at);
                         }
                         stored.push(record);
                     }
+                    *folder = planned;
                     if !stored.is_empty() {
                         ctx.publish(Event::Recorded {
                             events: stored.into(),
