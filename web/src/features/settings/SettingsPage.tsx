@@ -53,7 +53,7 @@ export function SettingsPage() {
           <Tab value="users">{t.tabs.users}</Tab>
           <Tab value="support">{t.tabs.support}</Tab>
         </TabList>
-        <TabPanel value="site">
+        <TabPanel value="site" keepMounted>
           <SiteTab admin={admin()} />
         </TabPanel>
         <TabPanel value="notifications">

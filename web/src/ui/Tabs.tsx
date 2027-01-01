@@ -1,5 +1,6 @@
 import * as KTabs from "@kobalte/core/tabs";
 import type { JSX } from "@solidjs/web";
+import { createEffect, createSignal } from "solid-js";
 
 /** Tabs with arrow-key navigation (Kobalte). Compose Tabs > TabList > Tab, then TabPanels. */
 export function Tabs(props: {
@@ -44,9 +45,31 @@ export function Tab(props: { value: string; disabled?: boolean; children: JSX.El
   );
 }
 
-export function TabPanel(props: { value: string; children: JSX.Element; class?: string }) {
+export function TabPanel(props: {
+  value: string;
+  children: JSX.Element;
+  class?: string;
+  /**
+   * Mounts the panel on its first activation and keeps it mounted, hidden, when another tab is
+   * selected: its inline drafts and running work survive tab switches. Use it only for panels
+   * that hold drafts; lazy tabs stay unmounted until first opened.
+   */
+  keepMounted?: boolean;
+}) {
+  const tabs = KTabs.useTabsContext();
+  const active = () => tabs.listState().selectedKey() === props.value;
+  const [mounted, setMounted] = createSignal(false);
+  createEffect(active, (isActive) => {
+    if (isActive) setMounted(true);
+  });
+  const kept = () => Boolean(props.keepMounted && mounted());
   return (
-    <KTabs.Content value={props.value} class={["pt-4 outline-none", props.class]}>
+    <KTabs.Content
+      value={props.value}
+      forceMount={kept() || undefined}
+      hidden={kept() && !active() ? true : undefined}
+      class={["pt-4 outline-none", props.class]}
+    >
       {props.children}
     </KTabs.Content>
   );

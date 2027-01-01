@@ -327,6 +327,33 @@ describe("Tabs", () => {
     expect(screen.getByRole("tab", { name: "Radios" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tabpanel")).toHaveTextContent("Radios panel");
   });
+
+  it("keeps a keepMounted panel's draft across switches and mounts it only on first open", async () => {
+    const user = userEvent.setup();
+    render(() => (
+      <Tabs defaultValue="overview" aria-label="Settings">
+        <TabList>
+          <Tab value="overview">Overview</Tab>
+          <Tab value="radios">Radios</Tab>
+        </TabList>
+        <TabPanel value="overview" keepMounted>
+          <label>
+            Draft
+            <input />
+          </label>
+        </TabPanel>
+        <TabPanel value="radios">Radios panel</TabPanel>
+      </Tabs>
+    ));
+    const input = screen.getByRole("textbox", { name: "Draft" });
+    await user.type(input, "unsaved");
+    expect(screen.queryByText("Radios panel")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Radios" }));
+    expect(screen.queryByRole("textbox", { name: "Draft" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tabpanel")).toHaveTextContent("Radios panel");
+    await user.click(screen.getByRole("tab", { name: "Overview" }));
+    expect(screen.getByRole("textbox", { name: "Draft" })).toHaveValue("unsaved");
+  });
 });
 
 describe("Toast", () => {

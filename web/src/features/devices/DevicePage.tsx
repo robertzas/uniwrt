@@ -278,7 +278,7 @@ function Overview(props: {
             )}
           </Show>
         </TabPanel>
-        <TabPanel value="ports">
+        <TabPanel value="ports" keepMounted>
           <TabBody>
             <PortsTab node={node()} facts={props.detail.facts} />
           </TabBody>
@@ -288,12 +288,12 @@ function Overview(props: {
             <MeshTab node={node()} facts={props.detail.facts} />
           </TabBody>
         </TabPanel>
-        <TabPanel value="config">
+        <TabPanel value="config" keepMounted>
           <TabBody>
             <ConfigTab node={node()} facts={props.detail.facts} />
           </TabBody>
         </TabPanel>
-        <TabPanel value="tools">
+        <TabPanel value="tools" keepMounted>
           <TabBody>
             <ToolsTab node={node()} facts={props.detail.facts} />
           </TabBody>
@@ -303,7 +303,7 @@ function Overview(props: {
             <TerminalTab node={node()} />
           </TabBody>
         </TabPanel>
-        <TabPanel value="uci">
+        <TabPanel value="uci" keepMounted>
           <TabBody>
             <UciTab node={node()} />
           </TabBody>
