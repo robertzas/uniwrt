@@ -11,6 +11,7 @@ use std::{collections::BTreeMap, fmt::Write as _, time::Duration};
 
 use serde::de::DeserializeOwned;
 use tokio::time::Instant;
+use tracing::warn;
 use uniwrt_model::{
     apply::{CableEnd, PlanAction},
     job::{JobError, JobErrorCode, JobNodeState},
@@ -374,11 +375,20 @@ impl<'a> Run<'a> {
             }
             // Best effort: verifying extends it again over a new login.
             let command = txn::extend(&self.txn, timeout);
-            if self.lives[j].tool(&command).await.is_err() {
+            let mut extended = self.lives[j].tool(&command).await.is_ok();
+            if !extended {
                 let candidates = self.lives[j].candidates();
                 if self.lives[j].reconnect(self.shared, &candidates).await {
-                    let _ = self.lives[j].tool(&command).await;
+                    extended = self.lives[j].tool(&command).await.is_ok();
                 }
+            }
+            if extended {
+                self.lives[j].deadline = Some(Instant::now() + timeout);
+            } else {
+                warn!(
+                    node = %self.lives[j].node.id,
+                    "cannot extend the dead-man timer while applying the other nodes"
+                );
             }
         }
     }

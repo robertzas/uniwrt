@@ -419,3 +419,59 @@ async fn a_failing_node_stops_the_other_nodes_timer_wait() {
     let gateway = job.nodes.iter().find(|node| node.name == "gw-0").unwrap();
     assert_eq!(gateway.state, JobNodeState::RolledBack);
 }
+
+/// A keepalive extension updates the controller's deadline, so later nodes don't extend the
+/// same timer again on a stale deadline.
+#[tokio::test(start_paused = true)]
+async fn a_keepalive_extension_updates_the_controller_deadline() {
+    let fleet = fleet_with_timing(
+        &[
+            (NodeRole::Gateway, "192.168.1.1"),
+            (NodeRole::Ap, "192.168.1.21"),
+            (NodeRole::Ap, "192.168.1.22"),
+        ],
+        timing(),
+    )
+    .await;
+    // Apply order leaves first: AP1, AP2, gateway. AP2 takes 16 s (more than half the 30 s
+    // timer of AP1), and the gateway takes 10 s: with a stale deadline the gateway's keepalive
+    // would extend AP1 a second time, though 20 s of its extended timer remain.
+    *fleet.fake(2).delay_command.lock().unwrap() = Some(("apply", Duration::from_secs(16)));
+    *fleet.fake(0).delay_command.lock().unwrap() = Some(("apply", Duration::from_secs(10)));
+    let revision = fleet.head().await.meta.id;
+    let mut updates = fleet.jobs.subscribe();
+    let started = fleet.jobs.apply(revision, None).await.unwrap();
+    let mut done = None;
+    for iteration in 0u32..5000 {
+        while let Ok(job) = updates.try_recv() {
+            if job.id == started.id && job.state != JobState::Running {
+                done = Some((*job).clone());
+            }
+        }
+        if done.is_some() {
+            break;
+        }
+        assert!(
+            iteration < 4999,
+            "the apply timed out: {:?}",
+            fleet.journal()
+        );
+        tokio::time::advance(Duration::from_millis(250)).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+    let job = done.unwrap();
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    let extensions = fleet
+        .journal()
+        .into_iter()
+        .filter(|line| line == "192.168.1.21 extend")
+        .count();
+    assert_eq!(
+        extensions,
+        2,
+        "one keepalive extension and one verify extension: {:?}",
+        fleet.journal()
+    );
+}
