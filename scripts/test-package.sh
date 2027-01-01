@@ -8,7 +8,9 @@
 # there; an upgrade from the feed runs the install check (apk's pre-upgrade hook), restarts the
 # running controller on the new binary, keeps it enabled and the setting; a refused upgrade
 # (another CPU's package) leaves the installed version, binary, running process and service
-# as they were; removal stops and disables it and keeps its data. With a release build (a development build serves without the
+# as they were; turning management on writes its own keep list beside the package's without
+# clobbering it, and turning it off keeps the package's; removal stops and
+# disables it and keeps its data. With a release build (a development build serves without the
 # launcher), the launcher under procd (M10.3c3): a staged release's trial is confirmed; the
 # launcher killed outright takes its controller along and procd starts both again; a stop stops
 # both; self-upgrade off keeps the staged release running; a trial without room to copy the
