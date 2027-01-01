@@ -34,6 +34,7 @@ pub struct Message {
 pub fn parse(bytes: &[u8], received: Timestamp) -> Option<Message> {
     let bytes = &bytes[..bytes.len().min(MAX_MESSAGE)];
     let text = String::from_utf8_lossy(bytes);
+    let text = truncate(&text, MAX_MESSAGE);
     let text = text.trim_end_matches(['\n', '\r', '\0']);
     if text.trim().is_empty() {
         return None;
@@ -47,6 +48,18 @@ pub fn parse(bytes: &[u8], received: Timestamp) -> Option<Message> {
     message.entry.facility = priority >> 3;
     message.entry.severity = Severity::from_code(priority);
     Some(message)
+}
+
+/// At most `max` bytes of `text`, ending on a character boundary.
+fn truncate(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// `<PRI>` with PRI from 0 to 191, and what follows.
@@ -291,6 +304,11 @@ mod tests {
         let long = format!("<13>{}", "é".repeat(10_000));
         let m = parsed(&long);
         assert!(m.entry.message.len() <= super::MAX_MESSAGE);
+        // Invalid UTF-8 expands to three-byte replacement characters; the decoded message is
+        // still bounded by MAX_MESSAGE.
+        let m = parse(&vec![0xFF; super::MAX_MESSAGE], AT).unwrap();
+        assert!(m.entry.message.len() <= super::MAX_MESSAGE);
+        assert!(m.entry.message.is_char_boundary(m.entry.message.len()));
     }
 
     proptest! {
