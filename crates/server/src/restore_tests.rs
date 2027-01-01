@@ -252,7 +252,7 @@ async fn a_restore_staged_over_an_interrupted_apply_is_refused_until_discarded()
 
     // Discarding the interrupted restore clears its state and replaced files, so the new backup
     // stages and applies cleanly instead of pairing its key with the old database.
-    staging.discard().await;
+    staging.discard().await.unwrap();
     assert!(!data.path().join("restore/apply.json").exists());
     assert!(!data.path().join("restore/replaced").exists());
     staging.stage(file_b, PASS).await.unwrap();

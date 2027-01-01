@@ -33,6 +33,9 @@ const SEALED_KEY: &str = "master.key.sealed";
 /// Identifies one staging of a restore, so an interrupted apply never resumes against a
 /// different staged backup.
 const RESTORE_ID: &str = "restore.id";
+/// Cross-process lock file serialising staging changes (the CLI stages while the controller
+/// serves); never removed.
+const LOCK: &str = ".lock";
 const SEALED_KEY_AAD: &str = "controller_backup/staged_key/v1";
 const HOST_KEY_ENV: &str = "UNIWRT_MASTER_KEY";
 /// The most the database may unpack to per byte of the backup read so far, plus
@@ -444,8 +447,12 @@ impl Staging {
 
     /// Removes leftovers of interrupted uploads, staging or restore migrations: the partial
     /// upload (unless one is streaming now), `ready.part`, `apply.json.tmp` and any migration
-    /// snapshots inside the staged restore (which could hold legacy plaintext).
+    /// snapshots inside the staged restore (which could hold legacy plaintext). Takes the
+    /// cross-process lock, skipping the sweep when another process is staging now.
     pub fn sweep_leftovers(&self) -> Result<()> {
+        let Some(_lock) = try_lock_file(&self.root)? else {
+            return Ok(());
+        };
         if !self.uploading.load(Ordering::SeqCst) {
             let part = self.upload_part_path();
             remove_path(&part).map_err(io_err(&part))?;
@@ -459,12 +466,12 @@ impl Staging {
         sync_dir_if_exists(&self.root).map_err(io_err(&self.root))
     }
 
-    /// What is staged.
+    /// What is staged. Read-only: it never sweeps or changes staging files, so a running
+    /// controller's status reads cannot race a CLI restore staging in another process.
     pub async fn state(&self) -> RestoreState {
         let _one = self.lock.lock().await;
         let staging = self.clone();
         task::spawn_blocking(move || {
-            let _ = staging.sweep_leftovers();
             if let Some(manifest) = read_manifest(&staging.ready_dir()) {
                 return RestoreState::Ready { manifest };
             }
@@ -497,7 +504,18 @@ impl Staging {
         self.stage_locked(file, passphrase).await
     }
 
+    async fn lock_staging(&self) -> Result<FileLock> {
+        let lock = task::spawn_blocking({
+            let root = self.root.clone();
+            move || try_lock_file(&root)
+        })
+        .await
+        .map_err(|_| Error::Aborted)??;
+        lock.ok_or(Error::StagingBusy)
+    }
+
     async fn stage_locked(&self, file: PathBuf, passphrase: &[u8]) -> Result<BackupManifest> {
+        let _lock = self.lock_staging().await?;
         self.ensure_no_apply_pending()?;
         let part = self.root.join("ready.part");
         let ready = self.ready_dir();
@@ -596,11 +614,13 @@ impl Staging {
         finished.map(|()| manifest)
     }
 
-    /// Forgets the upload and the restore.
-    pub async fn discard(&self) {
+    /// Forgets the upload and the restore, including an interrupted apply's state and replaced
+    /// files. Fails with [`Error::StagingBusy`] while another process stages a restore.
+    pub async fn discard(&self) -> Result<()> {
         let _one = self.lock.lock().await;
         let root = self.root.clone();
-        let _ = task::spawn_blocking(move || {
+        task::spawn_blocking(move || -> Result<()> {
+            let _lock = try_lock_file(&root)?.ok_or(Error::StagingBusy)?;
             let _ = remove_path(&root.join("upload.age"));
             let _ = remove_path(&root.join("upload.age.part"));
             let _ = remove_path(&root.join("ready.part"));
@@ -609,8 +629,10 @@ impl Staging {
             let _ = remove_path(&root.join("apply.json"));
             let _ = remove_path(&root.join("apply.json.tmp"));
             let _ = sync_dir_if_exists(&root);
+            Ok(())
         })
-        .await;
+        .await
+        .map_err(|_| Error::Aborted)?
     }
 
     /// The restore ready, for the start that applies it (blocking; before the store opens).
@@ -636,6 +658,40 @@ impl Staging {
     /// [`Self::previous_dir`] once the restored one is in place.
     pub fn replaced_dir(&self) -> PathBuf {
         self.root.join("replaced")
+    }
+}
+
+/// An exclusive cross-process lock on the staging root; released when dropped.
+struct FileLock {
+    _file: File,
+}
+
+/// Takes the staging root's cross-process lock without waiting, returning `None` when another
+/// process holds it.
+fn try_lock_file(root: &Path) -> Result<Option<FileLock>> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(root)
+        .map_err(io_err(root))?;
+    let path = root.join(LOCK);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)
+        .map_err(io_err(&path))?;
+    match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(FileLock { _file: file })),
+        Err(err) if err == rustix::io::Errno::WOULDBLOCK || err == rustix::io::Errno::AGAIN => {
+            Ok(None)
+        }
+        Err(err) => Err(Error::Io {
+            what: path.display().to_string(),
+            source: io::Error::from_raw_os_error(err.raw_os_error()),
+        }),
     }
 }
 

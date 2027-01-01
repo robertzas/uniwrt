@@ -403,7 +403,7 @@ async fn an_oversized_or_incomplete_upload_is_refused_and_leaves_no_part() {
 }
 
 #[tokio::test]
-async fn an_interrupted_upload_leftover_is_swept_by_state_delete_and_a_new_upload() {
+async fn an_interrupted_upload_leftover_is_swept_by_delete_and_a_new_upload_not_state_reads() {
     let h = harness(true).await;
     let restore = h.dir.path().join("restore");
     std::fs::create_dir_all(&restore).unwrap();
@@ -412,9 +412,8 @@ async fn an_interrupted_upload_leftover_is_swept_by_state_delete_and_a_new_uploa
     let (status, state) = h.send(Method::GET, "/v1/controller/restore", None).await;
     assert_eq!(status, StatusCode::OK, "{state}");
     assert_eq!(state, json!({ "state": "none" }));
-    assert!(!part.exists(), "reading the state swept the leftover part");
+    assert!(part.exists(), "reading the state is read-only");
 
-    std::fs::write(&part, b"partial upload").unwrap();
     let (status, _) = h.send(Method::DELETE, "/v1/controller/restore", None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(!part.exists(), "DELETE swept the leftover part");

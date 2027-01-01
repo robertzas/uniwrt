@@ -365,7 +365,7 @@ pub(crate) async fn upload(
         }
         None => MAX_UPLOAD_BYTES,
     };
-    staging.discard().await;
+    staging.discard().await.map_err(restore_error)?;
     let path = upload_path;
     let part = staging.upload_part_path();
     let _uploading = staging.uploading();
@@ -543,7 +543,12 @@ pub(crate) async fn discard(
     let user = restorer(&api, &headers).await?;
     let _one = backups.restoring.try_lock().map_err(|_| busy())?;
     let staged = backups.config.staging.state().await != RestoreState::None;
-    backups.config.staging.discard().await;
+    backups
+        .config
+        .staging
+        .discard()
+        .await
+        .map_err(restore_error)?;
     if staged {
         audit(
             &api,
@@ -576,6 +581,9 @@ fn restore_error(err: uniwrt_store::Error) -> ApiError {
             "A restore is already partly applied: start the controller once to finish it, or \
              discard the staged restore before staging another"
                 .to_owned(),
+        ),
+        Error::StagingBusy => ApiError::Conflict(
+            "Another process is changing the staged restore; try again".to_owned(),
         ),
         Error::WrongMasterKey { .. } => {
             ApiError::BadRequest("The backup's master key doesn't open its database".to_owned())

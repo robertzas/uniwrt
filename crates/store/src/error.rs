@@ -95,6 +95,8 @@ pub enum Error {
         "a restore is already partly applied; start the controller once to finish it, or discard the staged restore before staging another"
     )]
     ApplyPending,
+    #[error("another process is changing the staged restore; try again")]
+    StagingBusy,
     #[error("cannot open the staged restore's sealed key: {0}")]
     StagedKey(String),
     #[error("secret {name} is sealed with {alg}, which this uniwrt does not know")]
