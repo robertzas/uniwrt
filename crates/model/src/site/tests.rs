@@ -774,7 +774,7 @@ fn wireless_rules() {
 
 #[test]
 fn radio_channels_and_widths_must_fit_their_band() {
-    // Every UI-offered choice passes: 2.4 GHz channels 1–13 at 20 or 40 MHz, 5 GHz 132–144 at
+    // Every UI-offered choice passes: 2.4 GHz channels 1–14 at 20 or 40 MHz, 5 GHz 132–144 at
     // 160 MHz, and 6 GHz's trailing channels at 320 MHz.
     let issues = issues_after(|c| {
         let two = &mut c.radio.bands[0];
@@ -787,6 +787,22 @@ fn radio_channels_and_widths_must_fit_their_band() {
             band: Band::G6,
             channel: Channel::Fixed(233),
             width: ChannelWidth::Mhz320,
+            tx_power: super::wireless::TxPower::Auto,
+        });
+    });
+    assert!(
+        !issues
+            .iter()
+            .any(|(path, severity)| path.starts_with("radio/bands") && *severity == Severity::Error),
+        "{issues:?}"
+    );
+    // Channel 14 is accepted on 2.4 GHz, and the 6 GHz channel 2 too.
+    let issues = issues_after(|c| {
+        c.radio.bands[0].channel = Channel::Fixed(14);
+        c.radio.bands.push(BandPolicy {
+            band: Band::G6,
+            channel: Channel::Fixed(2),
+            width: ChannelWidth::Mhz20,
             tx_power: super::wireless::TxPower::Auto,
         });
     });

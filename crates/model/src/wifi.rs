@@ -25,13 +25,13 @@ impl Band {
     /// offers (`web/src/lib/radio.ts`, `BAND_CHANNELS`).
     pub fn has_channel(self, channel: u16) -> bool {
         match self {
-            Self::G2 => (1..=13).contains(&channel),
+            Self::G2 => (1..=14).contains(&channel),
             Self::G5 => {
                 ((36..=64).contains(&channel) || (100..=144).contains(&channel))
                     && channel.is_multiple_of(4)
                     || (149..=177).contains(&channel) && channel % 4 == 1
             }
-            Self::G6 => (1..=233).contains(&channel) && channel % 4 == 1,
+            Self::G6 => (1..=233).contains(&channel) && (channel == 2 || channel % 4 == 1),
             Self::G60 => (1..=6).contains(&channel),
         }
     }
@@ -429,10 +429,23 @@ mod tests {
     }
 
     #[test]
+    fn channel_14_and_6_ghz_channel_2_are_accepted() {
+        // Legal 2.4 GHz channel 14 (Japan), and the 6 GHz channel 2 the frequency map knows.
+        assert!(Band::G2.has_channel(14));
+        assert!(Band::G2.has_block(14, ChannelWidth::Mhz20));
+        assert_eq!(Band::G2.frequency(14), 2484);
+        assert_eq!(Band::G2.channel(2484), Some(14));
+        assert!(Band::G6.has_channel(2));
+        assert!(Band::G6.has_block(2, ChannelWidth::Mhz20));
+        assert_eq!(Band::G6.frequency(2), 5935);
+        assert_eq!(Band::G6.channel(5935), Some(2));
+    }
+
+    #[test]
     fn non_ui_channels_and_unsupported_widths_are_rejected() {
         for (band, channel, width) in [
             (Band::G2, 0, ChannelWidth::Mhz20),
-            (Band::G2, 14, ChannelWidth::Mhz20),
+            (Band::G2, 15, ChannelWidth::Mhz20),
             (Band::G2, 6, ChannelWidth::Mhz80),
             (Band::G2, 6, ChannelWidth::Mhz320),
             (Band::G5, 0, ChannelWidth::Mhz20),
@@ -444,7 +457,6 @@ mod tests {
             (Band::G5, 179, ChannelWidth::Mhz20),
             (Band::G5, 36, ChannelWidth::Mhz320),
             (Band::G6, 0, ChannelWidth::Mhz20),
-            (Band::G6, 2, ChannelWidth::Mhz20),
             (Band::G6, 3, ChannelWidth::Mhz20),
             (Band::G6, 235, ChannelWidth::Mhz20),
         ] {

@@ -16,9 +16,9 @@ const range = (from: number, to: number, step: number) =>
  * narrows them.
  */
 export const BAND_CHANNELS: Record<RadioBand, readonly number[]> = {
-  "2g": range(1, 13, 1),
+  "2g": range(1, 14, 1),
   "5g": [...range(36, 64, 4), ...range(100, 144, 4), ...range(149, 177, 4)],
-  "6g": range(1, 233, 4),
+  "6g": [...range(1, 2, 1), ...range(5, 233, 4)],
 };
 
 /** The widths each band has (`Band::has_width`). */
