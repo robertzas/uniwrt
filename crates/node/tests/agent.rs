@@ -429,11 +429,12 @@ async fn the_synchronous_mode_serves_the_same_ops() {
 /// container has no Wi-Fi and no working dnsmasq (the hwsim lab covers those topics).
 #[tokio::test]
 #[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+#[allow(clippy::too_many_lines)]
 async fn under_the_event_loop_the_agent_pushes_ticks_logs_and_netifd_events() {
     if !has_event_loop() {
         return;
     }
-    let (_, node) = adopt().await;
+    let (session, node) = adopt().await;
     let (link, _) = link(&node, AgentLaunch::Bundle).await;
     let mut pushes = link.events();
 
@@ -516,6 +517,34 @@ async fn under_the_event_loop_the_agent_pushes_ticks_logs_and_netifd_events() {
         assert_eq!((entry.facility, entry.severity), (3, Severity::Warning));
         // logd's sequence numbers come only with polling.
         assert_eq!(entry.seq.is_some(), mode == LogMode::Poll);
+    }
+    // A stream backfill larger than logd's buffer keeps every line: none is dropped as a
+    // readiness marker.
+    let existing = run(&session, &["sh", "-c", "logread -t -l 1000 | wc -l"])
+        .await
+        .trim()
+        .parse::<usize>()
+        .unwrap();
+    assert!(
+        existing < 1000,
+        "logd holds {existing} entries; use a larger backfill"
+    );
+    let mut full = LogFollow::new(LogMode::Stream);
+    full.backfill = 1000;
+    assert_eq!(
+        link.request(&full, LONG).await.unwrap().mode,
+        LogMode::Stream
+    );
+    let mut got = 0;
+    while got < existing {
+        got += next_push(&mut pushes, LONG, |push| match push {
+            Push::Log {
+                entries,
+                dropped: 0,
+            } => Some(entries.len()),
+            _ => None,
+        })
+        .await;
     }
     let off = link
         .request(&LogFollow::new(LogMode::Off), LONG)
