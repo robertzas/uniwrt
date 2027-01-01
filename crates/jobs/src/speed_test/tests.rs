@@ -202,6 +202,146 @@ fn the_idle_phase_pings_with_busybox_s_whole_second_interval() {
     assert!(!calls.contains("-i 0."), "{calls}");
 }
 
+#[test]
+fn load_workers_back_off_on_failed_transfers() {
+    use std::{fs, os::unix::fs::PermissionsExt as _, process::Command};
+
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let calls = root.path().join("fetch.calls");
+    let write = |name: &str, body: &str| {
+        let path = bin.join(name);
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    write(
+        "uclient-fetch",
+        "#!/bin/sh\necho call >>\"$FETCH_CALLS\"\nexit 1\n",
+    );
+    write("ping", "#!/bin/sh\necho '64 bytes time=1.0 ms'\n");
+    let script = root.path().join("speedtest.sh");
+    let text = include_str!("../../../../node-agent/speedtest.sh").replace(
+        "work=/var/run/uniwrt-speedtest",
+        &format!("work={}", root.path().join("work").display()),
+    );
+    fs::write(&script, text).unwrap();
+    let output = Command::new("sh")
+        .arg(&script)
+        .args([
+            "down",
+            "lo",
+            "1",
+            "2",
+            "0",
+            "http://example.invalid/",
+            "1.1.1.1",
+        ])
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("FETCH_CALLS", &calls)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let calls = fs::read_to_string(&calls).unwrap();
+    let count = calls.lines().count();
+    assert!(
+        count <= 6,
+        "two workers each backed off for a second: {count} fetch attempts"
+    );
+}
+
+#[test]
+fn cleanup_terminates_transfers_when_the_script_stops() {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt as _,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let pids = root.path().join("fetch.pids");
+    let write = |name: &str, body: &str| {
+        let path = bin.join(name);
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    write(
+        "uclient-fetch",
+        "#!/bin/sh\necho $$ >>\"$FETCH_PIDS\"\nexec sleep 30\n",
+    );
+    write("ping", "#!/bin/sh\nsleep 30\n");
+    let script = root.path().join("speedtest.sh");
+    let text = include_str!("../../../../node-agent/speedtest.sh").replace(
+        "work=/var/run/uniwrt-speedtest",
+        &format!("work={}", root.path().join("work").display()),
+    );
+    fs::write(&script, text).unwrap();
+    let mut child = Command::new("sh")
+        .arg(&script)
+        .args([
+            "down",
+            "lo",
+            "5",
+            "2",
+            "0",
+            "http://example.invalid/",
+            "1.1.1.1",
+        ])
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("FETCH_PIDS", &pids)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if fs::read_to_string(&pids).is_ok_and(|text| text.lines().count() >= 2) {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "no transfer started"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let status = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "the script did not stop"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let pids = fs::read_to_string(&pids).unwrap();
+    let alive = |pid: &str| {
+        fs::read_to_string(format!("/proc/{pid}/status"))
+            .is_ok_and(|status| !status.lines().any(|line| line == "State:\tZ (zombie)"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pids.lines().any(alive) {
+        assert!(
+            Instant::now() < deadline,
+            "a transfer outlived the script: {pids}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 #[tokio::test]
 async fn a_speed_test_needs_the_wan_up_and_a_managed_gateway_to_bypass_sqm() {
     let fleet = fleet(&[GW]).await;
