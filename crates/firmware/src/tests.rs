@@ -31,7 +31,12 @@ async fn the_catalog_lists_supported_releases_and_their_devices() {
     let titles: Vec<&str> = profiles.iter().map(|p| p.titles[0].as_str()).collect();
     assert_eq!(
         titles,
-        ["Acme Refused", "Generic x86/64", "GL.iNet GL-MT6000"]
+        [
+            "Acme Refused",
+            "Generic x86/64",
+            "GL.iNet GL-MT3000",
+            "GL.iNet GL-MT6000"
+        ]
     );
     assert!(matches!(
         asu.profiles("23.05.6").await,
@@ -79,7 +84,10 @@ async fn a_build_carries_the_mesh_essentials_and_the_script_then_finishes() {
     assert_eq!(done.images[0].sha256, SHA256);
     assert_eq!(
         done.images[0].url,
-        format!("{}/store/{HASH}/openwrt-squashfs-factory.bin", fake.url())
+        format!(
+            "{}/store/{HASH}/openwrt-25.12.6-mediatek-filogic-glinet_gl-mt6000-squashfs-factory.bin",
+            fake.url()
+        )
     );
 }
 

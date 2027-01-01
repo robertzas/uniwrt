@@ -252,11 +252,21 @@ async fn asu_images(
         .offers(&facts.board.release, &facts.board.board_name)
         .await
         .map_err(firmware_error)?;
-    if !offers.iter().any(|offer| offer.release == release) {
-        return Err(ApiError::NotFound(why.unwrap_or_else(|| {
-            format!("{release} isn't an upgrade on offer for the device")
-        })));
-    }
+    let offer =
+        offers
+            .iter()
+            .find(|offer| offer.release == release)
+            .ok_or_else(|| {
+                ApiError::NotFound(why.unwrap_or_else(|| {
+                    format!("{release} isn't an upgrade on offer for the device")
+                }))
+            })?;
+    let profile = offer.profile.as_deref().ok_or_else(|| {
+        ApiError::NotFound(format!(
+            "OpenWrt {release} has no image for {}",
+            facts.board.board_name
+        ))
+    })?;
     let build = asu.status(hash).await.map_err(firmware_error)?;
     if build.state != ImageBuildState::Done {
         return Err(ApiError::Conflict(
@@ -275,6 +285,15 @@ async fn asu_images(
     if !of_release {
         return Err(ApiError::Conflict(format!(
             "ASU's build {hash} isn't of {release}"
+        )));
+    }
+    // Bind the build to the node: ASU's image names carry the target and profile built.
+    let target = facts.board.release.target.replace('/', "-");
+    let named = format!("-{target}-{profile}-");
+    if build.images.is_empty() || !build.images.iter().all(|image| image.name.contains(&named)) {
+        return Err(ApiError::Conflict(format!(
+            "ASU's build {hash} isn't for {} ({profile})",
+            facts.board.board_name
         )));
     }
     Ok(build.images)

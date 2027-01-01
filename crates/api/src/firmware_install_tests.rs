@@ -130,10 +130,11 @@ async fn an_asu_build_must_be_done_and_of_the_release() {
     );
 
     // Once ASU names the release it built (`version_number`), it installs as that one only.
+    let profile = older["board"].as_str().unwrap().replace(',', "_");
     asu.build(ImageRequest {
         release: "24.10.8",
         target: "mediatek/filogic",
-        profile: "glinet_gl-mt6000",
+        profile: &profile,
         script: "",
     })
     .await
@@ -143,7 +144,7 @@ async fn an_asu_build_must_be_done_and_of_the_release() {
     asu.build(ImageRequest {
         release: "25.12.6",
         target: "mediatek/filogic",
-        profile: "glinet_gl-mt6000",
+        profile: &profile,
         script: "",
     })
     .await
@@ -151,6 +152,22 @@ async fn an_asu_build_must_be_done_and_of_the_release() {
     let (status, job) = install_built(&demo, id, &built("25.12.6")).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{job}");
     assert!(job["target"].as_str().unwrap().ends_with("to 25.12.6"));
+
+    // A build for another target and profile of the same release is refused before a job.
+    asu.build(ImageRequest {
+        release: "25.12.6",
+        target: "x86/64",
+        profile: "generic",
+        script: "",
+    })
+    .await
+    .unwrap();
+    let (status, answer) = install_built(&demo, id, &built("25.12.6")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert!(
+        answer["detail"].as_str().unwrap().contains("isn't for"),
+        "{answer}"
+    );
 
     // A viewer can't.
     let res = demo

@@ -83,8 +83,14 @@ async fn the_catalog_and_a_build_from_request_to_images() {
     assert_eq!(releases, json!({"releases": ["25.12.6", "24.10.8"]}));
     let (status, profiles) = h.get("/v1/ztp/profiles?release=25.12.6").await;
     assert_eq!(status, StatusCode::OK);
+    let profile = profiles
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|profile| profile["id"] == "glinet_gl-mt6000")
+        .expect("the MT6000 profile");
     assert_eq!(
-        profiles[2],
+        *profile,
         json!({"id": "glinet_gl-mt6000", "target": "mediatek/filogic", "titles": ["GL.iNet GL-MT6000"]})
     );
     let (status, _) = h.get("/v1/ztp/profiles?release=19.07.10").await;
