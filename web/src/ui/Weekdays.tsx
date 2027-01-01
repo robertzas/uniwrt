@@ -19,6 +19,8 @@ export function Weekdays(props: {
   days: readonly Day[];
   onChange: (days: Day[]) => void;
   disabled?: boolean;
+  /** Which time span these days belong to, when several are edited side by side. */
+  span?: number;
 }) {
   const toggle = (day: Day) =>
     props.onChange(
@@ -31,7 +33,11 @@ export function Weekdays(props: {
           <button
             type="button"
             aria-pressed={props.days.includes(day) ? "true" : "false"}
-            aria-label={t.dayNames[day]}
+            aria-label={
+              props.span === undefined
+                ? t.dayNames[day]
+                : t.dayAt(t.dayNames[day] ?? day, props.span)
+            }
             class={[TOGGLE, "px-2", toggled(props.days.includes(day))]}
             disabled={props.disabled}
             onClick={() => toggle(day)}
