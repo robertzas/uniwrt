@@ -185,12 +185,22 @@ const CHANNELS_5G: [u8; 25] = [
 )]
 pub(crate) fn scan(world: &World, n: usize, ifname: &str) -> Option<Value> {
     let node = &world.nodes[n];
-    let band = match ifname {
-        "phy0-ap0" => Band::G2,
-        "phy1-ap0" => Band::G5,
-        other if node.mesh_ifname().as_deref() == Some(other) => node.mesh_band()?,
-        _ => return None,
-    };
+    let band = Band::BOTH
+        .into_iter()
+        .find(|&band| {
+            let radio = &node.radios[band.index()];
+            !radio.disabled
+                && radio
+                    .aps
+                    .iter()
+                    .enumerate()
+                    .any(|(k, _)| band.ap_iface_at(k) == ifname)
+        })
+        .or_else(|| {
+            (node.mesh_ifname().as_deref() == Some(ifname))
+                .then(|| node.mesh_band())
+                .flatten()
+        })?;
     if node.radios[band.index()].disabled {
         return None;
     }
@@ -206,7 +216,7 @@ pub(crate) fn scan(world: &World, n: usize, ifname: &str) -> Option<Value> {
     {
         let (_, other) = other;
         let radio = &other.radios[band.index()];
-        if radio.disabled {
+        if !radio.has_ap() && other.mesh_radio != Some(band.index()) {
             continue;
         }
         let signal = f64::from(radio.txpower) + 3.0 - band.path_loss(distance(node.pos, other.pos))
@@ -229,12 +239,14 @@ pub(crate) fn scan(world: &World, n: usize, ifname: &str) -> Option<Value> {
             None,
         );
         heard.push((band.freq(radio.channel), width, center, signal));
-        bss.push(entry(
-            &other.bssid(band).to_string(),
-            band.freq(radio.channel),
-            signal,
-            &elements,
-        ));
+        if radio.has_ap() {
+            bss.push(entry(
+                &other.bssid(band).to_string(),
+                band.freq(radio.channel),
+                signal,
+                &elements,
+            ));
+        }
         if other.mesh_radio == Some(band.index())
             && let Some(mesh_id) = &other.mesh_id
         {

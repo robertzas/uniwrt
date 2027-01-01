@@ -4,13 +4,17 @@
 use uniwrt_uci::{Package, Section};
 
 use super::{Node, Radio};
-use crate::render::config::iface_name;
+use crate::render::{
+    config::{AccessPoints, aps_from_package, iface_name},
+    wifi::SSID,
+};
 
 /// Applies the node's current `wireless` and `network` files to its radios, mesh point and
 /// batman-adv settings.
 pub(crate) fn apply_config(node: &mut Node, wireless: Option<&str>, network: Option<&str>) {
     if let Some(package) = wireless.and_then(|text| uniwrt_uci::parse("wireless", text).ok()) {
-        radios(&mut node.radios, &package);
+        let aps = aps_from_package(&package);
+        radios(&mut node.radios, &package, &aps);
         mesh(node, &package);
     }
     if let Some(package) = network.and_then(|text| uniwrt_uci::parse("network", text).ok()) {
@@ -18,7 +22,7 @@ pub(crate) fn apply_config(node: &mut Node, wireless: Option<&str>, network: Opt
     }
 }
 
-fn radios(radios: &mut [Radio; 2], package: &Package) {
+fn radios(radios: &mut [Radio; 2], package: &Package, aps: &AccessPoints) {
     for device in package.sections_of("wifi-device") {
         let Some(index) = radio_index(device) else {
             continue;
@@ -31,6 +35,18 @@ fn radios(radios: &mut [Radio; 2], package: &Package) {
         }
         radio.width_mhz = device.option("htmode").and_then(width).unwrap_or(20);
         radio.disabled = flag(device.option("disabled"), false);
+    }
+    for (index, radio) in radios.iter_mut().enumerate() {
+        radio.aps = if aps.any_iface {
+            let device = format!("radio{index}");
+            aps.list
+                .iter()
+                .filter(|(_, on, _)| *on == device)
+                .map(|(_, _, ssid)| ssid.clone())
+                .collect()
+        } else {
+            vec![SSID.to_owned()]
+        };
     }
 }
 

@@ -224,6 +224,86 @@ async fn applied_wireless_and_batman_config_reach_facts_scans_and_topology() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_mesh_only_radio_serves_no_clients_or_stations() {
+    let fleet = SimFleet::spawn(
+        &SimConfig {
+            reboot_every: None,
+            ..SimConfig::default()
+        },
+        &SystemClock,
+    );
+    let link = fleet.link(1).unwrap();
+    let wireless = "
+config wifi-device 'radio0'
+	option type 'mac80211'
+	option path 'platform/soc/18000000.wifi'
+	option band '2g'
+	option channel '11'
+	option htmode 'HT40'
+config wifi-device 'radio1'
+	option type 'mac80211'
+	option path 'platform/soc/18000000.wifi+1'
+	option band '5g'
+	option channel '149'
+	option htmode 'HE80'
+config wifi-iface 'uw_home_2g'
+	option device 'radio0'
+	option network 'lan'
+	option mode 'ap'
+	option ssid 'uniwrt-demo'
+config wifi-iface 'uw_mesh'
+	option device 'radio1'
+	option network 'batmesh'
+	option mode 'mesh'
+	option mesh_id 'uniwrt-demo-mesh'
+";
+    let before = facts_of(&fleet, 1).await;
+    assert!(
+        before
+            .stations
+            .iter()
+            .any(|station| station.iface == "phy1-ap0")
+    );
+    apply(&link, "mesh-only-radio1", &[("wireless", wireless)]).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let facts = facts_of(&fleet, 1).await;
+    let five = facts
+        .radios
+        .iter()
+        .find(|radio| radio.name == "radio1")
+        .unwrap();
+    assert!(!five.disabled && five.up);
+    assert!(
+        !five
+            .ifaces
+            .iter()
+            .any(|iface| iface.mode == WifiIfaceMode::Ap),
+        "{:?}",
+        five.ifaces
+    );
+    assert!(
+        five.ifaces
+            .iter()
+            .any(|iface| iface.mode == WifiIfaceMode::Mesh),
+        "{:?}",
+        five.ifaces
+    );
+    assert!(
+        facts
+            .stations
+            .iter()
+            .all(|station| station.iface != "phy1-ap0"),
+        "{:?}",
+        facts.stations
+    );
+    assert!(
+        facts.devices.iter().all(|device| device.name != "phy1-ap0"),
+        "{:?}",
+        facts.devices
+    );
+}
+
+#[tokio::test(start_paused = true)]
 #[allow(clippy::too_many_lines)]
 async fn disabled_radio_has_no_clients_mesh_or_devices_and_reenable_restores() {
     let fleet = SimFleet::spawn(

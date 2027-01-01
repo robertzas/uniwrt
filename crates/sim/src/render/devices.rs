@@ -194,7 +194,7 @@ pub(super) fn devices(world: &World, n: usize) -> Value {
     }
     let mut bridged = lan;
     for radio in &node.radios {
-        if radio.disabled {
+        if !radio.has_ap() {
             continue;
         }
         let iface = radio.band.ap_iface();

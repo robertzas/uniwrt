@@ -35,6 +35,15 @@ impl Band {
         }
     }
 
+    /// The kernel interface of the radio's `k`th access point.
+    pub(crate) fn ap_iface_at(self, k: usize) -> String {
+        if k == 0 {
+            self.ap_iface().to_owned()
+        } else {
+            format!("phy{}-ap{k}", self.index())
+        }
+    }
+
     pub(crate) const fn uci(self) -> &'static str {
         match self {
             Self::G2 => "2g",

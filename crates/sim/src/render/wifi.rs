@@ -52,14 +52,7 @@ pub(crate) fn ap_ifaces(
         .iter()
         .filter(|(_, on, _)| *on == device)
         .enumerate()
-        .map(|(k, (section, _, ssid))| {
-            let ifname = if k == 0 {
-                band.ap_iface().to_owned()
-            } else {
-                format!("phy{index}-ap{k}")
-            };
-            (section.clone(), ifname, ssid.clone())
-        })
+        .map(|(k, (section, _, ssid))| (section.clone(), band.ap_iface_at(k), ssid.clone()))
         .collect()
 }
 
@@ -223,19 +216,27 @@ pub(super) fn radios(
     })
 }
 
-/// The stations of node `n`'s interfaces; those of a disabled radio or a BSS in `off` are gone
-/// with it.
-pub(super) fn stations(world: &World, n: usize, off: &BTreeSet<String>) -> Value {
+/// The stations of node `n`'s interfaces; a disabled radio, a radio without an access point or
+/// a BSS in `off` has none. `aps` are the access points the node's `wireless` sets up.
+pub(super) fn stations(
+    world: &World,
+    n: usize,
+    aps: &AccessPoints,
+    off: &BTreeSet<String>,
+) -> Value {
     let now_ms = world.now_ms();
     let node = &world.nodes[n];
     let mesh_ifname = node.mesh_ifname();
-    let enabled = node.radios.iter().filter(|radio| !radio.disabled);
     let mut stations: Map<String, Value> = Map::new();
     let mut clients: Map<String, Value> = Map::new();
-    for radio in enabled {
-        let iface = radio.band.ap_iface().to_owned();
-        stations.insert(iface.clone(), json!([]));
-        clients.insert(iface, json!({}));
+    for radio in node.radios.iter().filter(|radio| !radio.disabled) {
+        for (_, ifname, _) in ap_ifaces(aps, radio.band.index(), radio.band) {
+            if off.contains(&ifname) {
+                continue;
+            }
+            stations.insert(ifname.clone(), json!([]));
+            clients.insert(ifname, json!({}));
+        }
     }
     if let Some(ifname) = &mesh_ifname {
         stations.insert(ifname.clone(), json!([]));

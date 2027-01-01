@@ -138,6 +138,12 @@ pub(crate) fn aps(files: &BTreeMap<String, String>) -> AccessPoints {
     else {
         return AccessPoints::default();
     };
+    aps_from_package(&wireless)
+}
+
+/// The access points `wireless` sets up, as `(section, device, ssid)`, in its order; an
+/// anonymous `wifi-iface` gets a stable synthetic section name.
+pub(crate) fn aps_from_package(wireless: &uniwrt_uci::Package) -> AccessPoints {
     let mut aps = AccessPoints::default();
     for (position, iface) in wireless.sections_of("wifi-iface").enumerate() {
         aps.any_iface = true;

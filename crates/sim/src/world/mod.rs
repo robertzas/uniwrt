@@ -173,6 +173,9 @@ pub(crate) struct Radio {
     pub(crate) channel: u8,
     pub(crate) width_mhz: u32,
     pub(crate) disabled: bool,
+    /// The SSIDs of the access points `wireless` puts on this radio, in order; empty when it has
+    /// none. The first is `band.ap_iface()`.
+    pub(crate) aps: Vec<String>,
     /// dBm.
     pub(crate) txpower: u8,
     pub(crate) noise: f64,
@@ -180,6 +183,13 @@ pub(crate) struct Radio {
     pub(crate) busy: f64,
     pub(crate) ap: Counters,
     pub(crate) mesh: Counters,
+}
+
+impl Radio {
+    /// Whether the radio is enabled and serves at least one access point.
+    pub(crate) fn has_ap(&self) -> bool {
+        !self.disabled && !self.aps.is_empty()
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -422,14 +432,14 @@ impl World {
         f64::from(a.radios[band.index()].txpower) + 6.0 - band.path_loss(distance(a.pos, b.pos))
     }
 
-    /// The clients associated with `node` on radios that are up.
+    /// The clients associated with `node` on radios that serve an access point.
     pub(crate) fn stations(&self, node: usize) -> impl Iterator<Item = (&Client, &Assoc)> {
         self.clients.iter().filter_map(move |client| {
             client
                 .assoc
                 .as_ref()
                 .filter(|assoc| {
-                    assoc.node == node && !self.nodes[node].radios[assoc.band.index()].disabled
+                    assoc.node == node && self.nodes[node].radios[assoc.band.index()].has_ap()
                 })
                 .map(|assoc| (client, assoc))
         })

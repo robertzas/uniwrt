@@ -96,7 +96,7 @@ pub(crate) fn collect(world: &World, node: usize, sets: &[Set], disk: &Disk) -> 
                 Set::Interfaces => net::interfaces(world, node, files),
                 Set::Leases => l2::leases(world, node, files),
                 Set::Radios => wifi::radios(world, node, &aps, off, &disk.netifd_channels()),
-                Set::Stations => wifi::stations(world, node, off),
+                Set::Stations => wifi::stations(world, node, &aps, off),
                 Set::Services => {
                     services::services(world, node, files, &disk.tool.services, &disk.tmp)
                 }
@@ -130,7 +130,9 @@ fn set_of(world: &World, n: usize, set: Set) -> Value {
             &BTreeSet::new(),
             &BTreeMap::new(),
         ),
-        Set::Stations => wifi::stations(world, n, &BTreeSet::new()),
+        Set::Stations => {
+            wifi::stations(world, n, &config::AccessPoints::default(), &BTreeSet::new())
+        }
         Set::Services => services::services(
             world,
             n,
