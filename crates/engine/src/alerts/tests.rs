@@ -450,3 +450,70 @@ async fn refused_alert_writes_are_retried_when_the_store_recovers() {
         .expect("the clear resolved the stored alert");
     alerts.stop().await;
 }
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn the_shutdown_flush_ignores_a_pending_retry_backoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(START));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let repo = FlakyAlerts {
+        store: store.clone(),
+        fail: Arc::clone(&fail),
+        attempts: Arc::clone(&attempts),
+    };
+    let engine = Engine::<crate::testing::SharedLink>::new(EngineConfig::default(), clock.clone());
+    let alerts = AlertEngine::start(
+        &engine,
+        repo,
+        None,
+        AlertsConfig {
+            tick_every: Duration::from_millis(5),
+            ..AlertsConfig::default()
+        },
+    )
+    .await;
+    let record = EventRecord::new(
+        EventId::new(1),
+        NewEvent::new(
+            clock.now(),
+            EventKind::NodeOffline {
+                reasons: Vec::new(),
+            },
+        )
+        .node(NODE),
+    );
+    let mut record = record;
+    record.condition = Some(Condition {
+        key: "node:3/offline".to_owned(),
+        raised: true,
+    });
+    engine.context().publish(Event::Recorded {
+        events: Arc::from([record]),
+    });
+    let wait_attempt = async {
+        while attempts.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(2), wait_attempt)
+        .await
+        .expect("the first alert write was attempted");
+    // The store recovers while the 250 ms retry backoff is still pending, and stop arrives
+    // before the backoff expires: the final flush must still attempt the write.
+    fail.store(false, std::sync::atomic::Ordering::Relaxed);
+    alerts.stop().await;
+    let active = AlertFilter {
+        active: true,
+        ..AlertFilter::default()
+    };
+    assert_eq!(
+        store.alerts(active, None, 10).await.unwrap().len(),
+        1,
+        "the pending alert was stored by the shutdown flush"
+    );
+}
