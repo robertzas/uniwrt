@@ -376,21 +376,24 @@ fn ids(adopted: &[Node]) -> std::collections::BTreeSet<uniwrt_core::NodeId> {
     adopted.iter().map(|node| node.id).collect()
 }
 
-/// Takes the held preview named `id`, if it hasn't expired.
+/// Takes the held preview named `id`, if it hasn't expired; an expired one is dropped so its
+/// secrets are zeroized.
 fn take(api: &Api, id: &str) -> ApiResult<SiteImport> {
     let mut held = api.site_imports();
-    let fresh = held.as_ref().is_some_and(|held| {
-        held.import.preview.id == id && api.now().saturating_duration_since(held.at) <= HELD
-    });
-    match held.take() {
-        Some(held) if fresh => Ok(held.import),
-        other => {
-            *held = other;
-            Err(ApiError::NotFound(
-                "This preview is no longer held: import the file again".to_owned(),
-            ))
-        }
+    let gone =
+        || ApiError::NotFound("This preview is no longer held: import the file again".to_owned());
+    let (at, matches) = match held.as_ref() {
+        Some(held) => (held.at, held.import.preview.id == id),
+        None => return Err(gone()),
+    };
+    if api.now().saturating_duration_since(at) > HELD {
+        *held = None;
+        return Err(gone());
     }
+    if !matches {
+        return Err(gone());
+    }
+    held.take().map(|held| held.import).ok_or_else(gone)
 }
 
 fn file_error(err: &FileError) -> ApiError {

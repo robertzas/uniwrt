@@ -180,21 +180,22 @@ pub(crate) async fn accept(
     Ok(Json(view(&api, meta, draft.site).await?))
 }
 
-/// Takes the held preview named `id`, if it hasn't expired.
+/// Takes the held preview named `id`, if it hasn't expired; an expired one is dropped.
 fn take(api: &Api, id: &str) -> ApiResult<ImportDraft> {
     let mut held = api.imports();
-    let fresh = held.as_ref().is_some_and(|held| {
-        held.draft.preview.id == id && api.now().saturating_duration_since(held.at) <= HELD
-    });
-    match held.take() {
-        Some(held) if fresh => Ok(held.draft),
-        other => {
-            *held = other;
-            Err(ApiError::NotFound(
-                "This preview is no longer held: import again".to_owned(),
-            ))
-        }
+    let gone = || ApiError::NotFound("This preview is no longer held: import again".to_owned());
+    let (at, matches) = match held.as_ref() {
+        Some(held) => (held.at, held.draft.preview.id == id),
+        None => return Err(gone()),
+    };
+    if api.now().saturating_duration_since(at) > HELD {
+        *held = None;
+        return Err(gone());
     }
+    if !matches {
+        return Err(gone());
+    }
+    held.take().map(|held| held.draft).ok_or_else(gone)
 }
 
 fn import_error(err: uniwrt_jobs::Error) -> ApiError {
