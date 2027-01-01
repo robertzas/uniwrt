@@ -34,7 +34,7 @@ pub(super) fn wan(config: &SiteConfig, issues: &mut Issues) {
             issues.error("wan/mtu", format!("The MTU is {least} to 9000"));
         }
     }
-    proto(wan, issues);
+    proto(config, issues);
     ipv6(wan, issues);
     if let Some(sqm) = &wan.sqm {
         self::sqm(sqm, issues);
@@ -45,14 +45,29 @@ pub(super) fn wan(config: &SiteConfig, issues: &mut Issues) {
 }
 
 /// How IPv4 arrives.
-fn proto(wan: &WanConfig, issues: &mut Issues) {
+fn proto(config: &SiteConfig, issues: &mut Issues) {
+    let wan = &config.wan;
     match &wan.proto {
         WanProto::Dhcp(client) => dhcp(client, issues),
         WanProto::Static {
             address,
             gateway,
             dns,
-        } => static_ipv4("wan/proto", *address, *gateway, dns, issues),
+        } => {
+            static_ipv4("wan/proto", *address, *gateway, dns, issues);
+            if config.adoption_port.is_some()
+                && super::network::overlap(address.trunc(), AdoptionPort::SUBNET)
+            {
+                issues.error(
+                    "wan/proto/address",
+                    format!(
+                        "The WAN's {} overlaps the adoption port's {}",
+                        address.trunc(),
+                        AdoptionPort::SUBNET
+                    ),
+                );
+            }
+        }
         WanProto::Pppoe {
             username,
             password,
@@ -308,6 +323,28 @@ pub(super) fn adoption_port(config: &SiteConfig, issues: &mut Issues) {
                 ),
             );
         }
+    }
+    if let Some(wan) = super::network::wan_subnet(config)
+        && super::network::overlap(wan, subnet)
+    {
+        issues.error(
+            "adoption_port",
+            format!(
+                "The WAN's {wan} overlaps 192.168.1.0/24, which the adoption port keeps for \
+                 factory-default devices: change the WAN's address or remove the adoption port"
+            ),
+        );
+    }
+    if let Some(failover) = super::network::failover_subnet(config)
+        && super::network::overlap(failover, subnet)
+    {
+        issues.error(
+            "adoption_port",
+            format!(
+                "The backup line's {failover} overlaps 192.168.1.0/24, which the adoption port \
+                 keeps for factory-default devices: change it or remove the adoption port"
+            ),
+        );
     }
 }
 

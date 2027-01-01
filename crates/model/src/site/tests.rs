@@ -1022,6 +1022,32 @@ fn failover_and_networks_stay_clear_of_the_adoption_port() {
         !paths.contains(&"wan/failover/proto/address".to_owned()),
         "{paths:?}"
     );
+    // A static WAN in the adoption port's subnet clashes too, on both sides.
+    let paths = error_paths(|c| {
+        c.wan.proto = WanProto::Static {
+            address: "192.168.1.50/24".parse().unwrap(),
+            gateway: "192.168.1.1".parse().unwrap(),
+            dns: vec!["9.9.9.9".parse().unwrap()],
+        };
+    });
+    assert!(
+        paths.contains(&"wan/proto/address".to_owned())
+            && paths.contains(&"adoption_port".to_owned()),
+        "{paths:?}"
+    );
+    let paths = error_paths(|c| {
+        c.adoption_port = None;
+        c.wan.proto = WanProto::Static {
+            address: "192.168.1.50/24".parse().unwrap(),
+            gateway: "192.168.1.1".parse().unwrap(),
+            dns: vec!["9.9.9.9".parse().unwrap()],
+        };
+    });
+    assert!(
+        !paths.contains(&"wan/proto/address".to_owned())
+            && !paths.contains(&"adoption_port".to_owned()),
+        "{paths:?}"
+    );
 }
 
 #[test]
