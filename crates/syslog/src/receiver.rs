@@ -102,6 +102,7 @@ pub struct Receiver {
 #[derive(Debug, Default)]
 struct Hooks {
     parse_calls: AtomicU64,
+    pre_scan_bytes: AtomicU64,
     panics: AtomicU64,
     panic_next: std::sync::atomic::AtomicBool,
 }
@@ -206,6 +207,11 @@ impl Receiver {
     }
 
     #[cfg(test)]
+    fn pre_scan_bytes(&self) -> u64 {
+        self.hooks.pre_scan_bytes.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
     fn panic_count(&self) -> u64 {
         self.hooks.panics.load(Ordering::Relaxed)
     }
@@ -230,17 +236,28 @@ impl Shared {
     }
 
     fn deliver(&self, peer: IpAddr, tcp: bool, connection: Option<u64>, bytes: &[u8]) {
+        // Cheap checks before parsing: a full queue cannot place anything, so reject it before
+        // touching the payload at all.
+        if self.tx.capacity() == 0 {
+            self.drop_one(peer);
+            return;
+        }
         let now = Instant::now();
-        // Cheap checks before parsing: a full queue, or a sender over the rate of the class
-        // the raw message looks like, cannot place anything. A single-class flood is thus
-        // rejected before the syslog parser runs.
-        let guessed = looks_like_query(bytes);
-        if self.tx.capacity() == 0
-            || !self
-                .limiter_for(guessed)
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .allow(peer, now)
+        // Only a short prefix is looked at: syslog headers and the query log's leading words fit
+        // there, and a false guess is corrected by the second limiter check after parsing. A
+        // sender over the rate of the class the prefix looks like cannot place anything, so
+        // single-class floods are still rejected before the syslog parser runs.
+        let prefix = &bytes[..bytes.len().min(PRE_SCAN)];
+        #[cfg(test)]
+        self.hooks
+            .pre_scan_bytes
+            .fetch_add(prefix.len() as u64, Ordering::Relaxed);
+        let guessed = looks_like_query(prefix);
+        if !self
+            .limiter_for(guessed)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .allow(peer, now)
         {
             self.drop_one(peer);
             return;
@@ -291,6 +308,9 @@ impl Shared {
         }
     }
 }
+
+/// The most bytes of a datagram the pre-parse query guess inspects.
+const PRE_SCAN: usize = 512;
 
 /// The months of RFC 3164 timestamps, as bytes.
 const MONTHS: [&[u8]; 12] = [
@@ -1188,6 +1208,107 @@ mod tests {
             ]
         );
         assert_eq!(receiver.parse_calls(), 2);
+        receiver.stop().await;
+    }
+
+    #[tokio::test]
+    async fn rejected_packets_bound_the_pre_scan_and_a_full_queue_skips_it() {
+        let limited = ReceiverConfig {
+            rate: 1,
+            burst: 1,
+            query_rate: 1,
+            query_burst: 1,
+            queue: 4,
+            ..config()
+        };
+        let (receiver, mut rx) = Receiver::bind(
+            &limited,
+            Arc::new(ManualClock::new(Timestamp::from_unix_ms(0))),
+        )
+        .await
+        .unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = receiver.udp_addr().unwrap();
+        let first = b"<13>a: one";
+        udp.send_to(first, addr).await.unwrap();
+        let Received::Message { message, .. } = next(&mut rx).await else {
+            panic!("a message");
+        };
+        assert_eq!(message.entry.message, "one");
+        let scanned = receiver.pre_scan_bytes();
+        assert_eq!(scanned, first.len() as u64);
+        // The sender's normal rate is spent: a maximum-size datagram is rejected after looking
+        // at only the short pre-scan prefix.
+        udp.send_to(&vec![b'x'; 60_000], addr).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while receiver.dropped() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            receiver.pre_scan_bytes() - scanned,
+            u64::try_from(super::PRE_SCAN).unwrap()
+        );
+        receiver.stop().await;
+
+        // A full queue also rejects before the pre-scan.
+        let small = ReceiverConfig {
+            queue: 1,
+            rate: 100,
+            burst: 100,
+            ..config()
+        };
+        let (receiver, _rx) = Receiver::bind(
+            &small,
+            Arc::new(ManualClock::new(Timestamp::from_unix_ms(0))),
+        )
+        .await
+        .unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = receiver.udp_addr().unwrap();
+        udp.send_to(b"<13>a: one", addr).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while receiver.parse_calls() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let scanned = receiver.pre_scan_bytes();
+        udp.send_to(&vec![b'x'; 60_000], addr).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while receiver.dropped() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(receiver.pre_scan_bytes(), scanned);
+        receiver.stop().await;
+
+        // When a payload is scanned, at most PRE_SCAN bytes of it are.
+        let (receiver, mut rx) = Receiver::bind(
+            &ReceiverConfig {
+                rate: 100,
+                burst: 100,
+                queue: 4,
+                ..config()
+            },
+            Arc::new(ManualClock::new(Timestamp::from_unix_ms(0))),
+        )
+        .await
+        .unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        udp.send_to(&vec![b'x'; 60_000], receiver.udp_addr().unwrap())
+            .await
+            .unwrap();
+        assert!(matches!(next(&mut rx).await, Received::Message { .. }));
+        assert_eq!(
+            receiver.pre_scan_bytes(),
+            u64::try_from(super::PRE_SCAN).unwrap()
+        );
         receiver.stop().await;
     }
 
