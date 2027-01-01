@@ -205,6 +205,44 @@ describe("Settings › Revisions", () => {
     await waitFor(() => expect(lastHistory?.get()).toBe("/changes"));
   });
 
+  it("blocks closing a restore in flight, and starts fresh on reopen", async () => {
+    const user = userEvent.setup();
+    const base = globalThis.fetch;
+    let release: (() => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url.endsWith("/restore")) {
+          return new Promise<Response>((resolve) => {
+            release = () => resolve(Response.json(siteView(4)));
+          });
+        }
+        return base(url, init);
+      }),
+    );
+    const list = await renderRevisions("admin");
+    await user.click(await within(list).findByRole("button", { name: /IoT network/ }));
+    await user.click(await within(list).findByRole("button", { name: "Restore revision 2" }));
+    const dialog = await screen.findByRole("dialog", { name: "Restore revision 2?" });
+    await user.click(within(dialog).getByRole("button", { name: "Restore" }));
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog", { name: "Restore revision 2?" })).toBeInTheDocument();
+    expect(within(dialog).queryByText("Revision 2 restored as revision 4")).toBeNull();
+    await waitFor(() => expect(release).toBeDefined());
+    release?.();
+    expect(await within(dialog).findByText("Revision 2 restored as revision 4")).toBeVisible();
+    await user.click(
+      within(dialog).getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement,
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await user.click(within(list).getByRole("button", { name: "Restore revision 2" }));
+    const reopened = await screen.findByRole("dialog", { name: "Restore revision 2?" });
+    expect(within(reopened).getByRole("button", { name: "Restore" })).toBeEnabled();
+    expect(within(reopened).queryByText("Revision 2 restored as revision 4")).toBeNull();
+  });
+
   it("offers viewers no restore", async () => {
     const user = userEvent.setup();
     const list = await renderRevisions();
