@@ -68,7 +68,10 @@ export function TabPanel(props: {
       value={props.value}
       forceMount={kept() || undefined}
       hidden={kept() && !active() ? true : undefined}
-      class={["pt-4 outline-none", props.class]}
+      class={[
+        "rounded-control pt-4 focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2",
+        props.class,
+      ]}
     >
       {props.children}
     </KTabs.Content>

@@ -328,6 +328,22 @@ describe("Tabs", () => {
     expect(screen.getByRole("tabpanel")).toHaveTextContent("Radios panel");
   });
 
+  it("gives a focusable tab panel a visible focus ring", async () => {
+    render(() => (
+      <Tabs defaultValue="support" aria-label="Settings">
+        <TabList>
+          <Tab value="support">Support</Tab>
+        </TabList>
+        <TabPanel value="support">Nothing to focus here</TabPanel>
+      </Tabs>
+    ));
+    const panel = screen.getByRole("tabpanel");
+    await waitFor(() => expect(panel).toHaveAttribute("tabindex", "0"));
+    expect(panel).toHaveClass("focus-visible:outline-2");
+    expect(panel).toHaveClass("focus-visible:outline-accent");
+    expect(panel.className.split(" ")).not.toContain("outline-none");
+  });
+
   it("keeps a keepMounted panel's draft across switches and mounts it only on first open", async () => {
     const user = userEvent.setup();
     render(() => (
