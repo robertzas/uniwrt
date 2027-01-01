@@ -30,33 +30,50 @@ export function createHistogramFeed(query: () => LogQuery, buckets: () => number
     let timer: ReturnType<typeof setTimeout> | undefined;
     let busy = false;
     let generation = 0;
+    /** The window last answered or failed, so a visibility event does not reread it needlessly. */
+    let readKey: string | undefined;
     const every = histogramEvery(q.range);
+    const schedule = () => {
+      if (every !== null && !controller.signal.aborted)
+        timer = setTimeout(() => void read(), every);
+    };
     const read = async () => {
       if (busy || controller.signal.aborted) return;
+      if (document.hidden) {
+        schedule();
+        return;
+      }
+      const now = Date.now();
+      const window = windowOf(q.range, now);
+      const to = window.to ?? now;
+      const windowKey = `${window.from}:${to}`;
+      if (readKey === windowKey) {
+        schedule();
+        return;
+      }
       busy = true;
       const attempt = ++generation;
       clearTimeout(timer);
       try {
-        if (!document.hidden) {
-          const window = windowOf(q.range, Date.now());
-          // A live range ends now, which the histogram needs to name for its last bar.
-          const filter = withWindow(q.filter, { from: window.from, to: window.to ?? Date.now() });
-          const next = await api.logs.histogram(filter, n, controller.signal);
-          if (controller.signal.aborted || attempt !== generation) return;
-          setAnswer(next);
-          setFailedKey(undefined);
-        }
+        // A live range ends now, which the histogram needs to name for its last bar.
+        const filter = withWindow(q.filter, { from: window.from, to });
+        const next = await api.logs.histogram(filter, n, controller.signal);
+        if (controller.signal.aborted || attempt !== generation) return;
+        setAnswer(next);
+        setFailedKey(undefined);
+        readKey = windowKey;
       } catch {
-        if (!controller.signal.aborted && attempt === generation) setFailedKey(current);
+        if (!controller.signal.aborted && attempt === generation) {
+          setFailedKey(current);
+          readKey = windowKey;
+        }
       } finally {
         busy = false;
       }
-      if (every !== null && !controller.signal.aborted && attempt === generation) {
-        timer = setTimeout(read, every);
-      }
+      if (attempt === generation) schedule();
     };
     const onVisible = () => {
-      if (!document.hidden && every !== null) void read();
+      if (!document.hidden) void read();
     };
     document.addEventListener("visibilitychange", onVisible);
     void read();
