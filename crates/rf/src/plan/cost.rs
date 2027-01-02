@@ -144,7 +144,11 @@ impl<'a> Model<'a> {
                                 SAME_NODE
                             } else {
                                 rssi(i, j).map_or(0.0, |s| {
-                                    let s = if shifted { s + radios[j].1 } else { s };
+                                    let s = if shifted {
+                                        s.saturating_add(radios[j].1)
+                                    } else {
+                                        s
+                                    };
                                     load[i] * weight(s)
                                 })
                             }
@@ -236,7 +240,13 @@ impl<'a> Model<'a> {
             }
         }
         let change = match current {
-            Some(c) if planned && (c.primary, c.width) != (choice.primary, choice.width) => CHANGE,
+            Some(c)
+                if planned
+                    && (c.primary, c.width, c.span)
+                        != (choice.primary, choice.width, choice.span) =>
+            {
+                CHANGE
+            }
             _ => 0.0,
         };
         let halvings = (self.units[self.unit_of[i]].widest.mhz() / choice.width.mhz().max(1))

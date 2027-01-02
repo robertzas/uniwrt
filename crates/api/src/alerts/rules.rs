@@ -30,6 +30,8 @@ use crate::{Api, ApiError, ApiResult, Client, CurrentUser, extract::ApiPath};
 
 /// The most rules a controller keeps: each is evaluated against every window and event.
 const MAX_RULES: usize = 200;
+/// Serialises the rule-count check with the insert so concurrent requests cannot exceed the cap.
+static CREATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A rule, and whether a built-in one differs from what shipped.
 #[derive(Debug, Clone, Serialize, TS)]
@@ -87,12 +89,15 @@ pub(crate) async fn create(
     admin(&user, "change alert rules")?;
     let Json(mut spec) = body?;
     check(&mut spec)?;
-    if api.store().alert_rules().await?.len() >= MAX_RULES {
-        return Err(ApiError::Conflict(format!(
-            "A controller keeps at most {MAX_RULES} alert rules"
-        )));
-    }
-    let rule = api.store().create_alert_rule(spec).await?;
+    let rule = {
+        let _capping = CREATE_LOCK.lock().await;
+        if api.store().alert_rules().await?.len() >= MAX_RULES {
+            return Err(ApiError::Conflict(format!(
+                "A controller keeps at most {MAX_RULES} alert rules"
+            )));
+        }
+        api.store().create_alert_rule(spec).await?
+    };
     reload(&api).await;
     let detail = format!("created rule {} ({:?})", rule.id, rule.spec.name);
     audit(&api, &user, &client, AuditAction::AlertRule, detail).await?;

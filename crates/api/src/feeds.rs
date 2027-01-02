@@ -88,10 +88,14 @@ pub(crate) async fn put_settings(
 ) -> ApiResult<Json<FeedsView>> {
     admin(&user, "change the feed mirror")?;
     let feeds = api.feeds()?;
+    let previous = api.store().setting(MirrorSettings::KEY).await?;
     let value = serde_json::to_value(settings)
         .map_err(|err| ApiError::Internal(format!("cannot encode the settings: {err}")))?;
     api.store().put_setting(MirrorSettings::KEY, value).await?;
-    feeds.reload().await.map_err(|err| stopped(&err))?;
+    if let Err(err) = feeds.reload().await {
+        restore_settings(&api, previous).await;
+        return Err(stopped(&err));
+    }
     let detail = format!(
         "set the feed mirror {}{}",
         if settings.enabled { "on" } else { "off" },
@@ -101,8 +105,27 @@ pub(crate) async fn put_settings(
             ""
         }
     );
-    audit(&api, &user, &client, AuditAction::Packages, detail).await?;
+    if let Err(err) = audit(&api, &user, &client, AuditAction::Packages, detail).await {
+        restore_settings(&api, previous).await;
+        return Err(err);
+    }
     Ok(Json(view(feeds)))
+}
+
+/// Puts back the mirror settings saved before a failed reload/audit and reloads the mirror.
+async fn restore_settings(api: &Api, previous: Option<serde_json::Value>) {
+    let value = previous
+        .or_else(|| serde_json::to_value(MirrorSettings::default()).ok())
+        .unwrap_or_default();
+    if let Err(err) = api.store().put_setting(MirrorSettings::KEY, value).await {
+        tracing::warn!(%err, "cannot restore the feed mirror settings after a failure");
+        return;
+    }
+    if let Ok(feeds) = api.feeds()
+        && let Err(err) = feeds.reload().await
+    {
+        tracing::warn!(%err, "cannot reload the feed mirror after restoring its settings");
+    }
 }
 
 pub(crate) async fn refresh(

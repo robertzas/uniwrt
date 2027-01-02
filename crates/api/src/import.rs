@@ -126,7 +126,7 @@ pub(crate) async fn accept(
         text if text.is_empty() => "Imported from the nodes".to_owned(),
         text => text,
     };
-    let draft = take(&api, &id)?;
+    let (held_at, draft) = take(&api, &id)?;
     if has_errors(&draft.preview.issues) {
         let errors = draft
             .preview
@@ -136,10 +136,7 @@ pub(crate) async fn accept(
             .count();
         let issues = draft.preview.issues.clone();
         // Kept: the user can still read it, though it can't be accepted as it is.
-        *api.imports() = Some(Held {
-            at: api.now(),
-            draft,
-        });
+        *api.imports() = Some(Held { at: held_at, draft });
         let detail = if errors == 1 {
             "The import has an error".to_owned()
         } else {
@@ -181,7 +178,7 @@ pub(crate) async fn accept(
 }
 
 /// Takes the held preview named `id`, if it hasn't expired; an expired one is dropped.
-fn take(api: &Api, id: &str) -> ApiResult<ImportDraft> {
+fn take(api: &Api, id: &str) -> ApiResult<(Timestamp, ImportDraft)> {
     let mut held = api.imports();
     let gone = || ApiError::NotFound("This preview is no longer held: import again".to_owned());
     let (at, matches) = match held.as_ref() {
@@ -195,7 +192,9 @@ fn take(api: &Api, id: &str) -> ApiResult<ImportDraft> {
     if !matches {
         return Err(gone());
     }
-    held.take().map(|held| held.draft).ok_or_else(gone)
+    held.take()
+        .map(|held| (held.at, held.draft))
+        .ok_or_else(gone)
 }
 
 fn import_error(err: uniwrt_jobs::Error) -> ApiError {

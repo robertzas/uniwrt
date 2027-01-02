@@ -73,6 +73,7 @@ const WHOLE_STEPS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 50
  */
 export function TimeChart(props: TimeChartProps) {
   const statusId = createUniqueId();
+  const zoomKeysId = createUniqueId();
   const [hover, setHover] = createSignal<number | null>(null);
   const aligned = createMemo(() => align(props.lines));
   const empty = () => !hasData(aligned());
@@ -239,7 +240,10 @@ export function TimeChart(props: TimeChartProps) {
           }}
           role="img"
           aria-label={props.title}
-          aria-describedby={empty() ? statusId : undefined}
+          aria-describedby={
+            [empty() ? statusId : "", props.onZoom ? zoomKeysId : ""].filter(Boolean).join(" ") ||
+            undefined
+          }
           aria-keyshortcuts={props.onZoom ? "+ -" : undefined}
           tabindex={props.onZoom ? 0 : undefined}
           onKeyDown={onKeyDown}
@@ -259,6 +263,11 @@ export function TimeChart(props: TimeChartProps) {
           >
             {props.loading ? `${strings.chart.loading}…` : (props.empty ?? strings.chart.empty)}
           </p>
+        </Show>
+        <Show when={props.onZoom}>
+          <span id={zoomKeysId} class="sr-only">
+            {strings.chart.zoomKeys}
+          </span>
         </Show>
       </div>
       <div class="sr-only">

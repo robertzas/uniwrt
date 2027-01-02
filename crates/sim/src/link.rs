@@ -395,13 +395,51 @@ impl SimLink {
     /// The `exec` op: the same command engine as [`NodeLink::exec`], answering the agent's
     /// `{"code","signal","stdout","stderr"}` shape.
     fn exec_op(&self, world: &mut crate::world::World, op: &str, args: &RawValue) -> Result<Value> {
-        let request: uniwrt_node::proto::ops::Exec = serde_json::from_str(args.get())
+        let raw: Value = serde_json::from_str(args.get())
             .map_err(|err| bad_request(op, &format!("arguments: {err}")))?;
-        let request = ExecRequest::new(request.argv)
-            .timeout(Duration::from_millis(request.timeout_ms.max(1)))
-            .max_output(usize::try_from(request.max_output).unwrap_or(usize::MAX));
+        let Some(parts) = raw.get("argv").and_then(Value::as_array) else {
+            return Err(bad_request(op, "argv must be a non-empty array"));
+        };
+        if parts.is_empty() {
+            return Err(bad_request(op, "argv must be a non-empty array"));
+        }
+        let mut list = Vec::with_capacity(parts.len());
+        for arg in parts {
+            let Some(text) = arg.as_str() else {
+                return Err(bad_request(op, "argv must hold strings without NUL bytes"));
+            };
+            if text.contains('\0') {
+                return Err(bad_request(op, "argv must hold strings without NUL bytes"));
+            }
+            list.push(text.to_owned());
+        }
+        let timeout_ms = match raw.get("timeout_ms") {
+            None | Some(Value::Null) => uniwrt_node::proto::ops::Exec::DEFAULT_TIMEOUT_MS,
+            Some(value) => value
+                .as_u64()
+                .ok_or_else(|| bad_request(op, "timeout_ms must be between 1 and 600000"))?,
+        };
+        if !(1..=600_000).contains(&timeout_ms) {
+            return Err(bad_request(op, "timeout_ms must be between 1 and 600000"));
+        }
+        let max_output = match raw.get("max_output") {
+            None | Some(Value::Null) => uniwrt_node::proto::ops::Exec::DEFAULT_MAX_OUTPUT,
+            Some(value) => value
+                .as_u64()
+                .ok_or_else(|| bad_request(op, "max_output must be between 0 and 16777216"))?,
+        };
+        if max_output > 16 * 1024 * 1024 {
+            return Err(bad_request(op, "max_output must be between 0 and 16777216"));
+        }
+        let request = ExecRequest::new(list)
+            .timeout(Duration::from_millis(timeout_ms))
+            .max_output(usize::try_from(max_output).unwrap_or(usize::MAX));
         let output = self.run_with_world(world, &request);
-        if !within_limit(output.stdout.len(), output.stderr.len(), request.max_output) {
+        if !within_limit(
+            output.stdout.len(),
+            output.stderr.len(),
+            usize::try_from(max_output).unwrap_or(usize::MAX),
+        ) {
             return Err(remote(op, "too_large", "the command's output is too large"));
         }
         let (code, signal) = match &output.status {

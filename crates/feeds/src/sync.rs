@@ -248,6 +248,7 @@ pub(crate) async fn refresh_index(
             Err(why) => entry.error = Some(why.clone()),
         }
     });
+    inner.schedule_state_save();
     match result {
         Ok(Some((_, index))) => {
             inner.remember(&path, Some(now), index);

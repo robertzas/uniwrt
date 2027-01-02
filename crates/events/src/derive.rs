@@ -149,6 +149,7 @@ impl Deriver {
             }
             NodeState::Offline => {
                 state.online_since = None;
+                state.radios.offline(conditions, node);
                 conditions.unknown(&degraded);
                 if status.reasons.contains(&StatusReason::Stopped) {
                     // The controller stopped watching it: nothing happened to the node.

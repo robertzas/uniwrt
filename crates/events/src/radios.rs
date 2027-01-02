@@ -16,6 +16,7 @@ use crate::{DeriveConfig, conditions::Conditions, derive::key, ms};
 #[derive(Debug, Default)]
 pub(crate) struct Radios {
     channels: BTreeMap<String, u16>,
+    known: std::collections::BTreeSet<String>,
     radar: Option<Timestamp>,
 }
 
@@ -23,7 +24,15 @@ impl Radios {
     pub(crate) fn seeded(facts: &NodeFacts) -> Self {
         Self {
             channels: channels(facts).collect(),
+            known: facts.radios.iter().map(|r| r.name.clone()).collect(),
             radar: None,
+        }
+    }
+
+    /// The node went offline: no pending radio congestion may mature while it is unseen.
+    pub(crate) fn offline(&mut self, conditions: &mut Conditions, node: NodeId) {
+        for name in &self.known {
+            conditions.unknown(&key(node, &format!("radio:{name}/busy")));
         }
     }
 
@@ -40,6 +49,14 @@ impl Radios {
         now: Timestamp,
     ) -> Vec<NewEvent> {
         let mut events = Vec::new();
+        let current: std::collections::BTreeSet<String> =
+            facts.radios.iter().map(|r| r.name.clone()).collect();
+        for name in &self.known {
+            if !current.contains(name) {
+                conditions.unknown(&key(node, &format!("radio:{name}/busy")));
+            }
+        }
+        self.known = current;
         for radio in &facts.radios {
             let busy = key(node, &format!("radio:{}/busy", radio.name));
             let (Some(to), true) = (radio.channel, radio.up && !radio.disabled) else {

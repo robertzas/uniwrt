@@ -133,15 +133,29 @@ impl MetricsRepo for Store {
             let minutes_due = floor(until, MINUTE);
             let earliest_minutes = floor(earliest, MINUTE);
             let stored_minutes = done_until(conn, "minute")?;
-            // Start where the last call stopped, clamped to what can still matter: an old
-            // watermark never makes a call grind through windows older than `earliest`, while a
-            // clock that stepped back rewinds the watermark to what is now due (rollups are
-            // idempotent, so redoing those windows is harmless, whereas keeping a future
-            // watermark would skip every window written until the clock catches up).
-            let minutes_from = stored_minutes
-                .unwrap_or(earliest_minutes)
-                .max(earliest_minutes)
-                .min(minutes_due);
+            // Start where the last call stopped. An old watermark is clamped to `earliest`
+            // unless unrolled raw rows (or minutes) older than that still wait, in which case
+            // they are rolled up first so retention cannot prune a hole into the coarser
+            // series. A clock that stepped back rewinds the watermark to what is now due
+            // (rollups are idempotent, so redoing those windows is harmless, whereas keeping a
+            // future watermark would skip every window written until the clock catches up).
+            let minutes_from = {
+                let stored = stored_minutes.unwrap_or(earliest_minutes);
+                let old_raw = if stored_minutes.is_some_and(|done| done < earliest_minutes) {
+                    conn.query_row(
+                        "SELECT MIN(ts) FROM metrics_raw WHERE ts >= ?1 AND ts < ?2",
+                        [stored, earliest_minutes],
+                        |row| row.get::<_, Option<i64>>(0),
+                    )?
+                } else {
+                    None
+                };
+                match old_raw {
+                    Some(ts) => floor(ts, MINUTE).max(stored),
+                    None => stored.max(earliest_minutes),
+                }
+                .min(minutes_due)
+            };
             if stored_minutes.is_some_and(|done| done != minutes_from) {
                 set_done_until(conn, "minute", minutes_from)?;
             }
@@ -153,10 +167,23 @@ impl MetricsRepo for Store {
             let hours_due = floor(minutes_done, HOUR);
             let earliest_hours = floor(earliest, HOUR);
             let stored_hours = done_until(conn, "hour")?;
-            let hours_from = stored_hours
-                .unwrap_or(earliest_hours)
-                .max(earliest_hours)
-                .min(hours_due);
+            let hours_from = {
+                let stored = stored_hours.unwrap_or(earliest_hours);
+                let old_minutes = if stored_hours.is_some_and(|done| done < earliest_hours) {
+                    conn.query_row(
+                        "SELECT MIN(ts) FROM metrics_1m WHERE ts >= ?1 AND ts < ?2",
+                        [stored, earliest_hours],
+                        |row| row.get::<_, Option<i64>>(0),
+                    )?
+                } else {
+                    None
+                };
+                match old_minutes {
+                    Some(ts) => floor(ts, HOUR).max(stored),
+                    None => stored.max(earliest_hours),
+                }
+                .min(hours_due)
+            };
             if stored_hours.is_some_and(|done| done != hours_from) {
                 set_done_until(conn, "hour", hours_from)?;
             }

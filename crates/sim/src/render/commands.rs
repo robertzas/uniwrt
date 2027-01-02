@@ -457,7 +457,7 @@ fn migrate_blocklist(tmp: &mut super::tmp::Tmp, tool: &mut Tool, booted_ms: i64)
     }
     let legacy = LEGACY_CONF_DIRS
         .iter()
-        .any(|dir| format!("{dir},*.conf") == conf);
+        .any(|dir| format!("{dir},*.conf") == conf || conf == *dir);
     if !legacy {
         let conf = if conf.is_empty() { "none" } else { &conf };
         return failed(
@@ -467,7 +467,7 @@ fn migrate_blocklist(tmp: &mut super::tmp::Tmp, tool: &mut Tool, booted_ms: i64)
             ),
         );
     }
-    if tool.open().is_some() {
+    if tool.open().is_some() || tool.has_staged("dhcp") {
         return failed(
             1,
             "a node transaction is open; the blocklist directory will be migrated after it ends\n"

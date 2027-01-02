@@ -127,6 +127,7 @@ test("sets the backups' passphrase and backs up now", async ({ page }) => {
   // A retry meets the backup its first attempt took: wait for a new row, not just for the
   // empty-state line to hide.
   const rows = backups.getByRole("listitem");
+  await expect(backUp).toBeEnabled({ timeout: 90_000 });
   const before = await rows.count();
   await backUp.click();
   await expect(rows).toHaveCount(before + 1, { timeout: 90_000 });

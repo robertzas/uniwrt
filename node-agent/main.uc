@@ -13,7 +13,7 @@ import * as fs from "fs";
 import { OPS, shutdown } from "./ops.uc";
 import { SETS } from "./collect.uc";
 import { TOPICS } from "./streams.uc";
-import { RUN } from "./exec.uc";
+import { RUN, cleanup_probes } from "./exec.uc";
 import { PROTO, BAD_REQUEST, FAILED, send, answer, failure } from "./proto.uc";
 import { read, shvars } from "./util.uc";
 import { cleanup as cleanup_tailscale } from "./tailscale.uc";
@@ -110,7 +110,9 @@ if (loop && !input) {
 }
 fs.mkdir("/var/run/uniwrt", 0o700);
 fs.mkdir(RUN, 0o700);
-// A previous agent killed outright may have left an auth-key file; only stale ones go.
+// A previous agent killed outright may have left probe ping directories or an auth-key file;
+// only stale ones go.
+cleanup_probes();
 cleanup_tailscale();
 
 send({

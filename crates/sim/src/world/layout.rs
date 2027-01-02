@@ -162,6 +162,7 @@ fn node(rng: &mut Rng, index: usize, config: &SimConfig, epoch_ms: i64, wide: bo
         band,
         channel,
         width_mhz: band.width_mhz(),
+        htmode: format!("HE{}", band.width_mhz()),
         disabled: false,
         aps: vec![crate::render::wifi::SSID.to_owned()],
         txpower,

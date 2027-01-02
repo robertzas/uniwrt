@@ -96,10 +96,9 @@ while :; do
 	go=''
 	for d in $(uci -q show network | sed -n 's/^network\.\([^.]*\)=device$/\1/p'); do
 		name=$(uci -q get "network.$d.name")
-		mtu=$(uci -q get "network.$d.mtu")
 		drop=''
-		[ "$mtu" = 1532 ] && drop=1
-		for dev in $mesh_devices; do
+		for dev in $mesh_devices;
+		do
 			[ "$name" = "$dev" ] && drop=1
 		done
 		[ -n "$drop" ] || continue

@@ -162,9 +162,9 @@ impl Gateway {
                         if self.confdir == CONF_DIR_OPTION {
                             return Some(Ok(json!({"code": 0, "stdout": "current\n"})));
                         }
-                        let legacy = LEGACY_CONF_DIRS
-                            .iter()
-                            .any(|dir| format!("{dir},*.conf") == self.confdir);
+                        let legacy = LEGACY_CONF_DIRS.iter().any(|dir| {
+                            self.confdir == format!("{dir},*.conf") || self.confdir == *dir
+                        });
                         if !legacy {
                             return Some(Ok(json!({
                                 "code": 1,

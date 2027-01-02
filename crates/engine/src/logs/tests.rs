@@ -237,6 +237,7 @@ async fn syslog_takes_over_from_the_agent_and_hands_back() {
         .send(Received::Closed {
             peer: IpAddr::from(GATEWAY),
             connection: 1,
+            open: 0,
         })
         .await
         .unwrap();
@@ -409,6 +410,7 @@ async fn another_tcp_connection_keeps_the_agent_from_following_after_one_closes(
         .send(Received::Closed {
             peer: IpAddr::from(GATEWAY),
             connection: 1,
+            open: 1,
         })
         .await
         .unwrap();
@@ -418,6 +420,7 @@ async fn another_tcp_connection_keeps_the_agent_from_following_after_one_closes(
         .send(Received::Closed {
             peer: IpAddr::from(GATEWAY),
             connection: 2,
+            open: 0,
         })
         .await
         .unwrap();

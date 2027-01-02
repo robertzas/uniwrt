@@ -112,6 +112,24 @@ function kill_all() {
 	}
 }
 
+// Removes the WAN probe's ping directories left behind by a probe that was killed before its
+// normal exit (its PID can no longer be matched to a live process). Only called at startup.
+function cleanup_probes() {
+	for (let name in fs.lsdir(RUN) ?? []) {
+		if (index(name, "probe.") != 0)
+			continue;
+		let dir = `${RUN}/${name}`;
+		let entries = fs.lsdir(dir);
+		if (entries != null) {
+			for (let file in entries)
+				fs.unlink(`${dir}/${file}`);
+			fs.rmdir(dir);
+		} else {
+			fs.unlink(dir);
+		}
+	}
+}
+
 // Runs a parsed request to completion, blocking: returns { ok: { code, signal, stdout,
 // stderr } } or { err: [code, msg] }. Under the event loop it runs in a task of its own; `base`
 // is the prefix the parent reserved, so it can kill the command if the task is cancelled.
@@ -160,9 +178,11 @@ function shell_word(arg) {
 }
 
 // Runs a read-only argv through a pipe (never a file) with a hard whole-second timeout: the
-// watchdog kills the command after `seconds` and `read_pipe` returns null when it timed out, could
-// not start or wrote more than `max_bytes`. Only constants and the agent's own paths are passed.
-function read_pipe(argv, seconds, max_bytes) {
+// watchdog kills the command after `seconds`. Returns null when it timed out, could not start or
+// wrote more than `max_bytes`; with `strict` those failures are reported as an error instead,
+// so callers never mistake a failed read for an absent tunnel or service. Only constants and the
+// agent's own paths are passed.
+function read_pipe(argv, seconds, max_bytes, strict) {
 	if (seconds < 1)
 		return null;
 	// A unique marker file tells whether the watchdog fired; it is never read as output.
@@ -175,13 +195,16 @@ function read_pipe(argv, seconds, max_bytes) {
 	let p = fs.popen(line + " 2>/dev/null", "r");
 	if (!p) {
 		fs.unlink(flag);
+		if (strict)
+			die(sprintf("cannot run %s: could not start", argv[0]));
 		return null;
 	}
 	let text = "";
+	let overflow = false;
 	let chunk = p.read(PIPE_CHUNK);
 	while (chunk != null && length(chunk)) {
 		if (length(text) + length(chunk) > max_bytes) {
-			text = null;
+			overflow = true;
 			break;
 		}
 		text += chunk;
@@ -190,11 +213,22 @@ function read_pipe(argv, seconds, max_bytes) {
 	p.close();
 	let timed_out = fs.access(flag) == true;
 	fs.unlink(flag);
-	if (text == null || timed_out)
+	if (timed_out) {
+		if (strict)
+			die(sprintf("cannot read %s: did not finish within %d s", argv[0], int(seconds)));
 		return null;
-	if (!length(text) || substr(text, length(text) - 1) != READ_MARK)
+	}
+	if (overflow) {
+		if (strict)
+			die(sprintf("cannot read %s: wrote more than %d bytes", argv[0], max_bytes));
 		return null;
+	}
+	if (!length(text) || substr(text, length(text) - 1) != READ_MARK) {
+		if (strict)
+			die(sprintf("cannot read %s: ended without an answer", argv[0]));
+		return null;
+	}
 	return substr(text, 0, length(text) - 1);
 }
 
-export { RUN, parse, run, status, reserve, kill, kill_all, read_pipe, terminate };
+export { RUN, parse, run, status, reserve, kill, kill_all, cleanup_probes, read_pipe, terminate };

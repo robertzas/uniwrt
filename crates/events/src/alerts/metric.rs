@@ -27,12 +27,17 @@ impl Book {
         if let Some(tracked) = self.active(&key) {
             let state = &mut tracked.state;
             if op.beyond(value, condition.clear_at()) {
+                let advanced = state.last_at != end;
                 tracked.seen_at = end;
                 state.last_at = end;
+                let mut updated = false;
                 if let AlertCause::Metric { worst, .. } = &mut state.cause
                     && op.beyond(value, *worst)
                 {
                     *worst = value;
+                    updated = true;
+                }
+                if updated || advanced {
                     out.push(AlertWrite::Update {
                         rule: rule.id,
                         state: state.clone(),

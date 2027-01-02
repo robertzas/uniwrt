@@ -313,12 +313,19 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
         if (message.type === "log_snapshot") {
           s.snapshots += 1;
           // After a reconnect the snapshot holds only the newest 200: read the page again.
-          if (s.snapshots > 1 && s.early === undefined) {
-            // Capture the newest entry before the snapshot merges into the list, or the page's
-            // gap test sees the snapshot's newest entries and misses the >200 it skipped.
-            s.reconnectNewest = current()?.records[0] ?? s.reconnectNewest;
-            s.retryAttempt = 0;
-            void read(s, true);
+          if (s.snapshots > 1) {
+            if (s.early === undefined) {
+              // Capture the newest entry before the snapshot merges into the list, or the page's
+              // gap test sees the snapshot's newest entries and misses the >200 it skipped.
+              s.reconnectNewest = current()?.records[0] ?? s.reconnectNewest;
+              s.retryAttempt = 0;
+              void read(s, true);
+            } else if (current()?.status === "failed") {
+              // The initial read failed while the socket stayed up: a reconnect snapshot catches
+              // it up, flushing the arrivals buffered in `early` once the first page lands.
+              patch(s, () => ({ status: "loading" }));
+              void read(s, false);
+            }
           }
           arrive(s, message.entries.filter(s.admit));
         } else if (message.type === "log_delta") {

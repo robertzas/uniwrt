@@ -369,11 +369,15 @@ impl<L: NodeLink> Intake<L> {
                         .push(annotated_at(Some(node), None, at, message.entry));
                 }
             }
-            Received::Closed { peer, connection } => {
+            Received::Closed {
+                peer,
+                connection,
+                open,
+            } => {
                 let empty = match self.connections.get_mut(&peer) {
-                    Some(open) => {
-                        open.remove(&connection);
-                        if open.is_empty() {
+                    Some(ids) => {
+                        ids.remove(&connection);
+                        if ids.is_empty() {
                             self.connections.remove(&peer);
                             true
                         } else {
@@ -382,8 +386,9 @@ impl<L: NodeLink> Intake<L> {
                     }
                     None => true,
                 };
-                // Another TCP connection from the same sender may still be delivering its log.
-                if !empty {
+                // Another TCP connection from the same sender may still be delivering its log
+                // (or connected silently: the receiver counts every open connection).
+                if !empty || open > 0 {
                     return;
                 }
                 let Some(node) = self.peers.node(&self.engine, peer) else {

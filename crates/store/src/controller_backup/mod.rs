@@ -281,9 +281,11 @@ impl ControllerBackups {
     pub async fn list(&self) -> Result<Vec<ControllerBackup>> {
         let (dir, extra) = (self.dir.clone(), self.extra.clone());
         task::spawn_blocking(move || {
-            let mut backups: Vec<ControllerBackup> = backups_in(&dir)
+            let mut found = backups_in(&dir);
+            found.sort_by_key(|b| std::cmp::Reverse((b.1, b.2)));
+            let backups: Vec<ControllerBackup> = found
                 .into_iter()
-                .filter_map(|(name, taken_at)| {
+                .filter_map(|(name, taken_at, _)| {
                     let size_bytes = fs::metadata(dir.join(&name)).ok()?.len();
                     let copied = extra
                         .as_ref()
@@ -296,7 +298,6 @@ impl ControllerBackups {
                     })
                 })
                 .collect();
-            backups.sort_by_key(|b| std::cmp::Reverse(b.taken_at));
             backups
         })
         .await
@@ -366,38 +367,42 @@ fn unique_file_name(dir: &Path, extra: Option<&Path>, at: Timestamp) -> String {
     unreachable!("u32 has enough suffixes for one second's backups")
 }
 
-/// When the backup named `name` was taken, if it is a backup's name.
-fn parse_name(name: &str) -> Option<Timestamp> {
+/// When the backup named `name` was taken, its time and same-second suffix.
+fn parse_name(name: &str) -> Option<(Timestamp, u32)> {
     let time = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
     // 2026-11-18T020000Z, optionally -<n> when another backup was taken that second.
     let base = time.get(..18)?;
     let rest = &time[18..];
-    if !rest.is_empty() {
+    let attempt = if rest.is_empty() {
+        1
+    } else {
         let digits = rest.strip_prefix('-')?;
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-    }
+        digits.parse::<u32>().ok()?
+    };
     if !base.is_ascii() {
         return None;
     }
-    Timestamp::parse_utc(&format!(
+    let at = Timestamp::parse_utc(&format!(
         "{}:{}:{}",
         &base[..13],
         &base[13..15],
         &base[15..]
-    ))
+    ))?;
+    Some((at, attempt))
 }
 
-fn backups_in(dir: &Path) -> Vec<(String, Timestamp)> {
+fn backups_in(dir: &Path) -> Vec<(String, Timestamp, u32)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
     entries
         .filter_map(|entry| {
             let name = entry.ok()?.file_name().into_string().ok()?;
-            let at = parse_name(&name)?;
-            Some((name, at))
+            let (at, attempt) = parse_name(&name)?;
+            Some((name, at, attempt))
         })
         .collect()
 }
@@ -405,8 +410,8 @@ fn backups_in(dir: &Path) -> Vec<(String, Timestamp)> {
 /// Deletes all but the newest [`KEEP`] backups in `dir`.
 fn prune(dir: &Path) {
     let mut backups = backups_in(dir);
-    backups.sort_by_key(|b| std::cmp::Reverse(b.1));
-    for (name, _) in backups.into_iter().skip(KEEP) {
+    backups.sort_by_key(|b| std::cmp::Reverse((b.1, b.2)));
+    for (name, _, _) in backups.into_iter().skip(KEEP) {
         if let Err(err) = fs::remove_file(dir.join(&name)) {
             warn!(%err, name, "cannot delete an old controller backup");
         }

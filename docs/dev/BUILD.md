@@ -96,7 +96,7 @@ The controller on its gateway (D-164; `scripts/package.sh`, files in `packaging/
 
 ## CI/CD: `.github/workflows/ci.yml`
 
-**Triggers:** pushes to any branch except Dependabot's (those get CI through their pull requests), pull requests, and workflow_dispatch (with an optional `reproducible` checkbox for the package reproducibility job and an optional `repair_version` `X.Y.Z` to repair/promote/feed/verify an existing release tag at HEAD). A rerun on `main` for an already tagged HEAD (for example after a later job failed) also resolves to that release's version instead of skipping the release jobs.
+**Triggers:** pull requests, pushes to `main` (Dependabot's branches get CI through their pull requests), and workflow_dispatch (with an optional `reproducible` checkbox for the package reproducibility job and an optional `repair_version` `X.Y.Z` to repair/promote/feed/verify an existing release tag at HEAD). A rerun on `main` for an already tagged HEAD (for example after a later job failed) also resolves to that release's version instead of skipping the release jobs. Pull requests targeting a feature branch run only the fast smoke jobs (`version`, `ui`, `audit` and no CodeQL) unless labelled `ci:full`; a PR to `main` can opt down with `ci:light` when its stack's top PR runs the full suite.
 **Concurrency:** one group per ref. On `main`, runs queue instead of cancelling, so releases stay in order. GitHub keeps only the newest pending run, so several rapid pushes can coalesce into one release.
 
 | Job | Runs for | What it does |

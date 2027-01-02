@@ -235,13 +235,31 @@ pub(crate) fn open_reader(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-/// Creates SQLite's private temporary directory beside the database, if needed.
+/// Creates SQLite's private temporary directory beside the database, if needed. Staged restores
+/// (under `<data dir>/restore/ready.part`) share the live store's `<data dir>/sqlite-tmp`:
+/// `temp_store_directory` is process-global, and a directory under the staging area disappears
+/// when the staged restore is renamed or swept.
 fn prepare_temp_dir(path: &Path) -> Result<PathBuf> {
-    let dir = path
+    let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .join(TEMP_DIR);
+        .unwrap_or_else(|| Path::new("."));
+    let base = if matches!(
+        parent.file_name().and_then(|name| name.to_str()),
+        Some("ready" | "ready.part" | "replaced")
+    ) && parent
+        .parent()
+        .and_then(|restore| restore.file_name().and_then(|name| name.to_str()))
+        == Some("restore")
+    {
+        parent
+            .parent()
+            .and_then(std::path::Path::parent)
+            .unwrap_or(parent)
+    } else {
+        parent
+    };
+    let dir = base.join(TEMP_DIR);
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

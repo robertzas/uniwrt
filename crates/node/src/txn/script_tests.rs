@@ -281,6 +281,18 @@ fn an_oversized_put_leaves_no_partial_package() {
         root.read("var/run/uniwrt/txn/t1/config/system"),
         "config system\n"
     );
+    // A declared length that the stdin didn't meet leaves the previous package untouched.
+    let short = root.run_input(&["put", "t1", "system", "100"], b"config system\n");
+    assert_failed(&short);
+    assert!(
+        String::from_utf8_lossy(&short.stdout).contains("arrived truncated"),
+        "{}",
+        String::from_utf8_lossy(&short.stdout)
+    );
+    assert_eq!(
+        root.read("var/run/uniwrt/txn/t1/config/system"),
+        "config system\n"
+    );
 }
 
 #[test]
@@ -435,19 +447,6 @@ fn a_confirmed_transaction_is_never_rolled_back_by_its_timer_or_a_rollback_reque
     assert_eq!(root.read("etc/uniwrt/journal/j6/state"), "confirmed\n");
     assert_eq!(root.read("etc/uniwrt/journal/current"), "j6\n");
 
-    // The timer at the deadline must not restore the snapshot or reload a confirmed one.
-    let timer = root.run(&["wait", "j6"]);
-    assert!(
-        timer.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&timer.stdout),
-        String::from_utf8_lossy(&timer.stderr)
-    );
-    assert_eq!(root.read("etc/config/system"), "applied\n");
-    assert_eq!(root.read("etc/uniwrt/journal/j6/state"), "confirmed\n");
-    assert_eq!(root.read("etc/uniwrt/journal/current"), "j6\n");
-    assert!(root.path("etc/uniwrt/journal/j6/config/system").is_file());
-
     // Nor may an explicit rollback undo it: it is refused with its own code.
     let rollback = root.run(&["rollback", "j6"]);
     assert!(
@@ -468,14 +467,31 @@ fn a_confirmed_transaction_is_never_rolled_back_by_its_timer_or_a_rollback_reque
     assert!(!log.contains("reload\n"), "{log}");
     assert!(!log.contains("service dnsmasq"), "{log}");
 
-    // Once the flash works again, the timer finishes and cleans the confirmed journal.
-    fs::remove_dir_all(root.path("etc/uniwrt/journal/last.tmp")).unwrap();
-    let wait = root.run(&["wait", "j6"]);
+    // The confirmed timer keeps retrying on its backoff; once the flash works again it finishes
+    // and cleans the confirmed journal without restoring the snapshot or reloading anything.
+    let blocker = root.path("etc/uniwrt/journal/last.tmp");
+    let sleeps = root.path("sleeps");
+    let sleep = root.path("bin/sleep");
+    fs::write(
+        &sleep,
+        format!(
+            "#!/bin/sh\necho x >>{sleeps}\nn=$(wc -l <{sleeps})\n[ $n -lt 3 ] || rm -rf {blocker}\n",
+            sleeps = sleeps.display(),
+            blocker = blocker.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&sleep, fs::Permissions::from_mode(0o755)).unwrap();
+    let timer = root.run(&["wait", "j6"]);
     assert!(
-        wait.status.success(),
+        timer.status.success(),
         "{}{}",
-        String::from_utf8_lossy(&wait.stdout),
-        String::from_utf8_lossy(&wait.stderr)
+        String::from_utf8_lossy(&timer.stdout),
+        String::from_utf8_lossy(&timer.stderr)
+    );
+    assert!(
+        fs::read_to_string(&sleeps).unwrap().lines().count() >= 3,
+        "the timer retried"
     );
     assert_eq!(root.read("etc/config/system"), "applied\n");
     assert!(!root.path("etc/uniwrt/journal/current").exists());
@@ -484,6 +500,9 @@ fn a_confirmed_transaction_is_never_rolled_back_by_its_timer_or_a_rollback_reque
         root.read("etc/uniwrt/journal/last")
             .contains("\"outcome\":\"confirmed\"")
     );
+    let log = root.log();
+    assert!(!log.contains("reload\n"), "{log}");
+    assert!(!log.contains("service dnsmasq"), "{log}");
 }
 
 #[test]

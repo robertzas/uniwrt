@@ -20,7 +20,7 @@ const button =
 
 /** Below `lg` the panel is a modal sheet; on wider screens it sits beside the page. */
 function usePhoneSheet() {
-  const query = window.matchMedia("(max-width: 1023px)");
+  const query = window.matchMedia("(width < 64rem)");
   const [sheet, setSheet] = createSignal(query.matches);
   const update = () => setSheet(query.matches);
   query.addEventListener("change", update);

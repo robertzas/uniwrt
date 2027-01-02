@@ -365,8 +365,7 @@ pub(crate) async fn upload(
         }
         None => MAX_UPLOAD_BYTES,
     };
-    staging.discard().await.map_err(restore_error)?;
-    let path = upload_path;
+    staging.begin_upload().await.map_err(restore_error)?;
     let part = staging.upload_part_path();
     let _uploading = staging.uploading();
     let mut part_guard = PartGuard::new(&part);
@@ -395,13 +394,7 @@ pub(crate) async fn upload(
             });
         }
     };
-    if let Err(err) = tokio::fs::rename(&part, &path).await {
-        let _ = tokio::fs::remove_file(&part).await;
-        return Err(ApiError::Internal(format!(
-            "cannot keep the restore upload at {}: {err}",
-            path.display()
-        )));
-    }
+    staging.finish_upload().await.map_err(restore_error)?;
     part_guard.disarm();
     let state = staging.state().await;
     audit(

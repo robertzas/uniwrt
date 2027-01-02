@@ -113,11 +113,23 @@ async fn the_exec_op_applies_command_delays_and_limits_each_stream() {
     }
     let mut request = Exec::new(["cat", "/etc/openwrt_release"]);
     request.max_output = u64::MAX;
-    let out = link
+    let err = link
         .request(&request, Duration::from_secs(5))
         .await
-        .unwrap();
-    assert!(out.stdout.contains("OpenWrt"), "{out:?}");
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::Remote { code, .. } if code == "bad_request"),
+        "an over-limit max_output is refused: {err:?}"
+    );
+    let empty = Exec::new(Vec::<String>::new());
+    let err = link
+        .request(&empty, Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::Remote { code, .. } if code == "bad_request"),
+        "an empty argv is refused: {err:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -139,6 +151,12 @@ async fn the_agent_op_exec_answers_commands_like_the_exec_path() {
         .unwrap();
     assert_eq!(missing.code, Some(127));
     assert!(missing.stderr.contains("not found"), "{missing:?}");
+    let direct = link
+        .exec(ExecRequest::new(["cat", "/etc/openwrt_release"]))
+        .await
+        .unwrap();
+    assert_eq!(direct.status, uniwrt_node::ExitStatus::Code(0));
+    assert_eq!(direct.stdout, out.stdout.as_bytes());
 }
 
 #[tokio::test(start_paused = true)]

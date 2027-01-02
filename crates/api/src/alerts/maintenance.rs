@@ -31,6 +31,8 @@ const MAX_AHEAD: Duration = Duration::from_hours(365 * 24);
 const MAX_NOTE: usize = 200;
 const MAX_NODES: usize = 32;
 const MAX_WINDOWS: usize = 100;
+/// Serialises the window-count check with the insert so concurrent requests cannot exceed the cap.
+static CREATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, Clone, Serialize, TS)]
 #[ts(export)]
@@ -78,15 +80,17 @@ pub(crate) async fn create(
             "A window names at most {MAX_NODES} devices"
         )));
     }
-    if api.store().maintenance_windows(now).await?.len() >= MAX_WINDOWS {
-        return Err(ApiError::Conflict(format!(
-            "At most {MAX_WINDOWS} windows are on or to come"
-        )));
-    }
-    let window = api
-        .store()
-        .create_maintenance_window(window, Some(user.user.id))
-        .await?;
+    let window = {
+        let _capping = CREATE_LOCK.lock().await;
+        if api.store().maintenance_windows(now).await?.len() >= MAX_WINDOWS {
+            return Err(ApiError::Conflict(format!(
+                "At most {MAX_WINDOWS} windows are on or to come"
+            )));
+        }
+        api.store()
+            .create_maintenance_window(window, Some(user.user.id))
+            .await?
+    };
     reload(&api).await;
     let nodes = if window.nodes.is_empty() {
         "every device".to_owned()

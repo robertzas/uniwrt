@@ -210,18 +210,52 @@ impl JobRepo for Store {
     async fn prune_jobs(&self, keep_finished: usize) -> Result<usize> {
         let keep = i64::try_from(keep_finished).unwrap_or(i64::MAX);
         self.write(move |conn| {
-            Ok(conn
+            // Job ids a retained rollout still names for a node's upgrade; pruning them makes
+            // resuming that rollout halt with "its upgrade job is gone".
+            let mut referenced = std::collections::HashSet::new();
+            let mut rollouts = conn.prepare_cached("SELECT nodes FROM rollouts")?;
+            let nodes: Vec<String> = rollouts
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for text in nodes {
+                if let Ok(serde_json::Value::Array(items)) =
+                    serde_json::from_str::<serde_json::Value>(&text)
+                {
+                    for item in items {
+                        if let Some(id) = item.get("job").and_then(serde_json::Value::as_i64) {
+                            referenced.insert(id);
+                        }
+                    }
+                }
+            }
+            let Some(cutoff): Option<i64> = conn
+                .query_row(
+                    "SELECT id FROM jobs WHERE state <> 'running' ORDER BY id DESC LIMIT 1 OFFSET ?1",
+                    [keep],
+                    |row| row.get(0),
+                )
+                .optional()?
+            else {
+                return Ok(0);
+            };
+            let candidates: Vec<i64> = conn
                 .prepare_cached(
-                    "DELETE FROM jobs WHERE id IN (
-                         SELECT id FROM jobs
-                         WHERE state <> 'running' AND resume IS NULL
-                           AND id NOT IN (SELECT job_id FROM speed_tests)
-                           AND id <= (
-                               SELECT id FROM jobs WHERE state <> 'running'
-                               ORDER BY id DESC LIMIT 1 OFFSET ?1)
-                     )",
+                    "SELECT id FROM jobs
+                     WHERE state <> 'running' AND resume IS NULL
+                       AND id NOT IN (SELECT job_id FROM speed_tests)
+                       AND id <= ?1",
                 )?
-                .execute([keep])?)
+                .query_map([cutoff], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut delete = conn.prepare_cached("DELETE FROM jobs WHERE id = ?1")?;
+            let mut deleted = 0usize;
+            for id in candidates {
+                if referenced.contains(&id) {
+                    continue;
+                }
+                deleted += delete.execute([id])?;
+            }
+            Ok(deleted)
         })
         .await
     }

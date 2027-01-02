@@ -14,7 +14,7 @@ impl Span {
         let half = u32::from(width.mhz()) / 2;
         Self {
             low: center_mhz.saturating_sub(half),
-            high: center_mhz + half,
+            high: center_mhz.saturating_add(half),
         }
     }
 

@@ -194,9 +194,21 @@ where
                         if self.event_needs_reload(&event) {
                             self.reload_now = true;
                         }
-                        while let Ok(event) = events.try_recv() {
-                            if self.event_needs_reload(&event) {
-                                self.reload_now = true;
+                        loop {
+                            match events.try_recv() {
+                                Ok(event) => {
+                                    if self.event_needs_reload(&event) {
+                                        self.reload_now = true;
+                                    }
+                                }
+                                Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                                    self.reload_now = true;
+                                    break;
+                                }
+                                Err(
+                                    broadcast::error::TryRecvError::Empty
+                                    | broadcast::error::TryRecvError::Closed,
+                                ) => break,
                             }
                         }
                     }

@@ -5,7 +5,8 @@
 # controller confirms it, and /etc/init.d/uniwrt-guard rolls back an unconfirmed one at boot.
 #
 # Usage: txn stage <id> [<service>=on|off]…   start staging (in RAM), replacing any other stage
-#        txn put <id> <package>               stage a package's file, read from stdin
+#        txn put <id> <package> [bytes]     stage a package's file, read from stdin; with
+#                                            `bytes`, refuse a short or long read
 #        txn check <id>                       parse the staged packages with uci
 #        txn apply <id> <seconds> [<radio>…]  snapshot, arm the timer, install, reload in procd;
 #                                             with radios, nothing reloads what it installs (their
@@ -375,6 +376,8 @@ cmd_stage() {
 cmd_put() {
 	valid "${1:-}" || fail bad_request "bad transaction id"
 	valid "${2:-}" || fail bad_request "bad package name"
+	expected=${3:-}
+	case $expected in '' | *[!0-9]*) [ -z "$expected" ] || fail bad_request "bad byte count" ;; esac
 	dir=$STAGE/$1
 	lock
 	[ -d "$dir" ] || fail not_found "transaction $1 is not staged"
@@ -386,10 +389,14 @@ cmd_put() {
 		rm -f "$tmp"
 		fail too_large "package $2 is larger than $((MAX_BLOCKS / 2)) KiB"
 	}
-	bytes=$(wc -c <"$tmp") || {
+	bytes=$(wc -c <"$tmp" | tr -dc '0-9') || {
 		rm -f "$tmp"
 		fail failed "cannot read staged package $2"
 	}
+	if [ -n "$expected" ] && [ "$bytes" != "$expected" ]; then
+		rm -f "$tmp"
+		fail failed "package $2 arrived truncated ($bytes of $expected bytes)"
+	fi
 	mv -f "$tmp" "$dir/config/$2" || {
 		rm -f "$tmp"
 		fail failed "cannot stage package $2"
@@ -557,6 +564,9 @@ cmd_confirm() {
 		put_file "$JOURNAL/$1/state" confirmed ||
 			fail failed "cannot write the journal in $JOURNAL (is the flash full?)"
 	fi
+	# Make the confirmed state durable before answering: a power cut after `ok` must not lose
+	# the rename and roll the transaction back at boot.
+	sync
 	# Confirmed is terminal: never fail this command after recording it (a controller seeing an
 	# error could try to roll the node back). The timer or boot finishes a failing outcome write.
 	if finish_confirmed "$1"; then
@@ -614,11 +624,17 @@ cmd_wait() {
 		# Confirmed is terminal: finish its journal, never roll it back.
 		if [ "$(state_of "$1")" = confirmed ]; then
 			lock
-			if [ "$(open_id)" = "$1" ] && [ "$(state_of "$1")" = confirmed ] &&
-				finish_confirmed "$1"; then
-				guard
+			if [ "$(open_id)" = "$1" ] && [ "$(state_of "$1")" = confirmed ]; then
+				if finish_confirmed "$1"; then
+					guard
+					exit 0
+				fi
 			fi
-			exit 0
+			exec 9>&-
+			sleep "$retry"
+			retry=$((retry * 2))
+			[ "$retry" -le $RETRY_MAX_S ] || retry=$RETRY_MAX_S
+			continue
 		fi
 		deadline=$(deadline_in "$JOURNAL/$1/deadline")
 		left=$((deadline - $(uptime_s)))
@@ -628,8 +644,13 @@ cmd_wait() {
 			if [ "$(open_id)" = "$1" ] && [ "$(state_of "$1")" = confirmed ]; then
 				if finish_confirmed "$1"; then
 					guard
+					exit 0
 				fi
-				exit 0
+				exec 9>&-
+				sleep "$retry"
+				retry=$((retry * 2))
+				[ "$retry" -le $RETRY_MAX_S ] || retry=$RETRY_MAX_S
+				continue
 			fi
 			deadline=$(deadline_in "$JOURNAL/$1/deadline")
 			if [ "$(open_id)" = "$1" ] && [ "$(uptime_s)" -ge "$deadline" ]; then

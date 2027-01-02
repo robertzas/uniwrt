@@ -134,12 +134,14 @@ test("adopts the discovered access point through the wizard", async ({ page }, i
       timeout: 20_000,
     });
     await dialog.getByRole("button", { name: "Open the device" }).click();
-    await expect(page).toHaveURL(/\/devices\/\d+$/);
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("ap-garden");
-    await expect(page.getByText("Online", { exact: true }).first()).toBeVisible({
-      timeout: 20_000,
-    });
+  } else {
+    await adopted.getByRole("link").first().click();
   }
+  await expect(page).toHaveURL(/\/devices\/\d+$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("ap-garden");
+  await expect(page.getByText("Online", { exact: true }).first()).toBeVisible({
+    timeout: 20_000,
+  });
 
   await page.goto("/devices");
   await expect(devices).toBeVisible();

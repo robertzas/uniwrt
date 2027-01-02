@@ -321,9 +321,16 @@ export function createAlertHistory(live: Live, query: () => HistoryQuery): Alert
           s.active = new Set(message.alerts.map((alert) => alert.id));
           // The first snapshot answers the initial subscription; after a reconnect, read the
           // stored page again to reconcile alerts whose state changed while disconnected.
-          if (s.snapshots > 1 && s.early === undefined) {
-            s.retryAttempt = 0;
-            void refresh(s);
+          if (s.snapshots > 1) {
+            if (s.early === undefined) {
+              s.retryAttempt = 0;
+              void refresh(s);
+            } else if (current()?.status === "failed") {
+              // The initial read failed while the socket stayed up: a reconnect snapshot catches
+              // it up, flushing the arrivals buffered in `early` once the first page lands.
+              patch(s, () => ({ status: "loading" }));
+              void readInitial(s);
+            }
           }
           arrive(s, message.alerts);
         } else if (message.type === "alerts_delta") {

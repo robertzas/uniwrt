@@ -67,7 +67,7 @@ fn commands_are_argv_arrays() {
     let put = put(&id(), "network", "config interface 'lan'\n").unwrap();
     assert_eq!(
         put.request.argv,
-        ["/etc/uniwrt/txn", "put", "j42", "network"]
+        ["/etc/uniwrt/txn", "put", "j42", "network", "23"]
     );
     assert_eq!(
         put.request.stdin.as_deref(),

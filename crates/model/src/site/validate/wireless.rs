@@ -199,18 +199,6 @@ pub(super) fn mesh(config: &SiteConfig, issues: &mut Issues) {
     if !vlan_valid {
         issues.error("mesh/wired_vlan", "A VLAN ID is 1 to 4094");
     }
-    if !mesh.enabled {
-        return;
-    }
-    if mesh.mesh_id.is_empty() || mesh.mesh_id.len() > 32 {
-        issues.error("mesh/mesh_id", "A mesh ID is 1 to 32 bytes");
-    }
-    if mesh.key.is_none() {
-        issues.error("mesh/key", "The mesh needs a key");
-    }
-    if mesh.band == Some(Band::G60) {
-        issues.error("mesh/band", "60 GHz is not supported");
-    }
     if vlan_valid
         && let Some(network) = config
             .networks
@@ -224,6 +212,18 @@ pub(super) fn mesh(config: &SiteConfig, issues: &mut Issues) {
                 network.name, mesh.wired_vlan
             ),
         );
+    }
+    if !mesh.enabled {
+        return;
+    }
+    if mesh.mesh_id.is_empty() || mesh.mesh_id.len() > 32 {
+        issues.error("mesh/mesh_id", "A mesh ID is 1 to 32 bytes");
+    }
+    if mesh.key.is_none() {
+        issues.error("mesh/key", "The mesh needs a key");
+    }
+    if mesh.band == Some(Band::G60) {
+        issues.error("mesh/band", "60 GHz is not supported");
     }
 }
 
