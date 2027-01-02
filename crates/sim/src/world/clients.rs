@@ -160,7 +160,7 @@ impl World {
                 if band == Band::G5 && !self.clients[c].spec.five_ghz {
                     continue;
                 }
-                if self.nodes[node].radios[band.index()].disabled {
+                if !self.nodes[node].radios[band.index()].has_ap() {
                     continue;
                 }
                 let signal = self.client_signal(c, node, band);
@@ -266,11 +266,14 @@ impl World {
             self.clients[c].hold_until = now + 3 + self.rng.below(8);
             return;
         }
-        if self.nodes[node].radios[band.index()].disabled {
-            // Its radio was disabled: the client drops off and can join an enabled band at once.
+        if !self.nodes[node].radios[band.index()].has_ap() {
+            // Its radio was disabled or lost its access points: hostapd drops the client and it
+            // can join an enabled band at once. A fast transition's pending farewell belongs to
+            // another access point and stays.
+            let mac = self.clients[c].mac;
             self.clients[c].assoc = None;
-            self.clients[c].farewell = None;
             self.clients[c].hold_until = now;
+            self.disassociated(node, band, mac, true, out);
             return;
         }
         let signal = self.client_signal(c, node, band);
@@ -364,11 +367,15 @@ impl World {
     /// lower, as clients transmit weaker.
     pub(super) fn rates(&self, c: usize, node: usize, band: Band, signal: f64) -> (Rate, Rate) {
         let spec = self.clients[c].spec;
-        let width = if band == Band::G2 || spec.standard == Standard::Ht {
-            20
-        } else {
-            band.width_mhz()
+        let standard_cap = match spec.standard {
+            Standard::Ht => 40,
+            Standard::Vht => 160,
+            Standard::He => 320,
         };
+        let width = self.nodes[node].radios[band.index()]
+            .width_mhz
+            .min(band.max_width())
+            .min(standard_cap);
         let snr = signal - self.nodes[node].radios[band.index()].noise;
         (
             Rate::for_snr(snr + 3.0, spec.standard, spec.streams, width),

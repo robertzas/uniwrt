@@ -11,7 +11,7 @@ use crate::{
     world::{World, distance, radio::Band},
 };
 
-use super::wifi::SSID;
+use super::wifi::bss_mac;
 
 /// A network next door.
 struct Foreign {
@@ -172,10 +172,10 @@ const WALLS_DB: f64 = 12.0;
 /// What the radio cannot hear below.
 const SENSITIVITY_DBM: f64 = -92.0;
 
-const CHANNELS_2G: [u8; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-const CHANNELS_5G: [u8; 25] = [
+const CHANNELS_2G: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+const CHANNELS_5G: [u8; 28] = [
     36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144,
-    149, 153, 157, 161, 165,
+    149, 153, 157, 161, 165, 169, 173, 177,
 ];
 
 /// The scan of node `n`'s radio behind `ifname`, or `None` for an interface it lacks.
@@ -185,12 +185,22 @@ const CHANNELS_5G: [u8; 25] = [
 )]
 pub(crate) fn scan(world: &World, n: usize, ifname: &str) -> Option<Value> {
     let node = &world.nodes[n];
-    let band = match ifname {
-        "phy0-ap0" => Band::G2,
-        "phy1-ap0" => Band::G5,
-        other if node.mesh_ifname().as_deref() == Some(other) => node.mesh_band()?,
-        _ => return None,
-    };
+    let band = Band::BOTH
+        .into_iter()
+        .find(|&band| {
+            let radio = &node.radios[band.index()];
+            !radio.disabled
+                && radio
+                    .aps
+                    .iter()
+                    .enumerate()
+                    .any(|(k, _)| band.ap_iface_at(k) == ifname)
+        })
+        .or_else(|| {
+            (node.mesh_ifname().as_deref() == Some(ifname))
+                .then(|| node.mesh_band())
+                .flatten()
+        })?;
     if node.radios[band.index()].disabled {
         return None;
     }
@@ -209,6 +219,12 @@ pub(crate) fn scan(world: &World, n: usize, ifname: &str) -> Option<Value> {
         if radio.disabled {
             continue;
         }
+        let mesh_id = (other.mesh_radio == Some(band.index()))
+            .then_some(other.mesh_id.as_deref())
+            .flatten();
+        if radio.aps.is_empty() && mesh_id.is_none() {
+            continue;
+        }
         let signal = f64::from(radio.txpower) + 3.0 - band.path_loss(distance(node.pos, other.pos))
             + rng.normal() * 1.5;
         if signal < SENSITIVITY_DBM {
@@ -218,27 +234,27 @@ pub(crate) fn scan(world: &World, n: usize, ifname: &str) -> Option<Value> {
             radio.width_mhz,
             band.center_freq_for(radio.channel, radio.width_mhz),
         );
-        let mut elements = ies(
-            Some(SSID),
-            None,
-            band,
-            radio.channel,
-            width,
-            &[2, 8],
-            true,
-            None,
-        );
-        heard.push((band.freq(radio.channel), width, center, signal));
-        bss.push(entry(
-            &other.bssid(band).to_string(),
-            band.freq(radio.channel),
-            signal,
-            &elements,
-        ));
-        if other.mesh_radio == Some(band.index())
-            && let Some(mesh_id) = &other.mesh_id
-        {
-            elements = ies(
+        let freq = band.freq(radio.channel);
+        for (k, ssid) in radio.aps.iter().enumerate() {
+            let elements = ies(
+                Some(ssid),
+                None,
+                band,
+                radio.channel,
+                width,
+                &[2, 8],
+                true,
+                None,
+            );
+            bss.push(entry(
+                &bss_mac(other, band, k).to_string(),
+                freq,
+                signal,
+                &elements,
+            ));
+        }
+        if let Some(mesh_id) = mesh_id {
+            let elements = ies(
                 None,
                 Some(mesh_id),
                 band,
@@ -250,11 +266,12 @@ pub(crate) fn scan(world: &World, n: usize, ifname: &str) -> Option<Value> {
             );
             bss.push(entry(
                 &other.mesh_mac().to_string(),
-                band.freq(radio.channel),
+                freq,
                 signal + 1.0,
                 &elements,
             ));
         }
+        heard.push((freq, width, center, signal));
     }
     for net in NEIGHBORS.iter().filter(|net| net.band == band) {
         let signal = net.txpower - band.path_loss(distance(node.pos, net.pos)) - WALLS_DB
@@ -458,7 +475,7 @@ mod tests {
         let own: Vec<_> = five
             .bsss
             .iter()
-            .filter(|b| b.ssid.as_deref() == Some(super::SSID))
+            .filter(|b| b.ssid.as_deref() == Some(crate::render::wifi::SSID))
             .collect();
         assert_eq!(own.len(), world.nodes.len() - 1, "{:?}", five.bsss);
         assert!(
@@ -483,8 +500,19 @@ mod tests {
         assert!(
             smith.is_none_or(|s| s.width == ChannelWidth::Mhz40 && s.center_frequency_mhz == 5190)
         );
-        assert_eq!(five.channels.len(), 25);
+        assert_eq!(five.channels.len(), 28);
+        assert!(
+            five.channels
+                .iter()
+                .any(|c| c.frequency_mhz == 5000 + 5 * 177)
+        );
         let two = heard_by(&world, 0, "phy0-ap0", WifiBand::G2);
+        assert_eq!(two.channels.len(), 13);
+        assert!(
+            two.channels
+                .iter()
+                .any(|c| c.frequency_mhz == 2407 + 5 * 13)
+        );
         let home = two
             .bsss
             .iter()
@@ -510,5 +538,89 @@ mod tests {
             .find(|b| b.width == ChannelWidth::Mhz160)
             .expect("the 160 MHz BSS");
         assert_eq!(wide.center_frequency_mhz, 5250);
+    }
+
+    #[test]
+    fn scans_follow_configured_ssids_and_access_points() {
+        let mut world = World::new(
+            &SimConfig::default(),
+            Timestamp::from_unix_ms(1_793_245_539_000),
+        );
+        let with_aps = "
+config wifi-device 'radio0'
+	option band '2g'
+	option channel '6'
+	option htmode 'HT20'
+config wifi-device 'radio1'
+	option band '5g'
+	option channel '36'
+	option htmode 'HE80'
+config wifi-iface 'home'
+	option device 'radio1'
+	option mode 'ap'
+	option ssid 'Lab Net'
+config wifi-iface 'guest'
+	option device 'radio1'
+	option mode 'ap'
+	option ssid 'Lab Guest'
+";
+        crate::world::apply_config(&mut world.nodes[2], Some(with_aps), None);
+        let mesh_only = "
+config wifi-device 'radio0'
+	option band '2g'
+	option channel '6'
+	option htmode 'HT20'
+config wifi-device 'radio1'
+	option band '5g'
+	option channel '36'
+	option htmode 'HE80'
+config wifi-iface 'mesh'
+	option device 'radio1'
+	option mode 'mesh'
+	option mesh_id 'only-mesh'
+";
+        crate::world::apply_config(&mut world.nodes[3], Some(mesh_only), None);
+        let five = heard_by(&world, 0, "phy1-ap0", WifiBand::G5);
+        let band = crate::world::radio::Band::G5;
+        let first = crate::render::wifi::bss_mac(&world.nodes[2], band, 0);
+        let second = crate::render::wifi::bss_mac(&world.nodes[2], band, 1);
+        assert!(
+            five.bsss
+                .iter()
+                .any(|b| b.bssid == first && b.ssid.as_deref() == Some("Lab Net")),
+            "{:?}",
+            five.bsss
+        );
+        assert!(
+            five.bsss
+                .iter()
+                .any(|b| b.bssid == second && b.ssid.as_deref() == Some("Lab Guest")),
+            "{:?}",
+            five.bsss
+        );
+        let mesh = five
+            .bsss
+            .iter()
+            .find(|b| b.mesh_id.as_deref() == Some("only-mesh"))
+            .expect("the mesh-only radio still beacons its mesh");
+        assert_eq!(mesh.bssid, world.nodes[3].mesh_mac());
+        assert!(
+            five.bsss
+                .iter()
+                .all(|b| b.mesh_id.is_some() || b.bssid != world.nodes[3].bssid(band)),
+            "no phantom AP from the mesh-only radio"
+        );
+        assert!(
+            five.bsss.iter().any(|b| {
+                b.bssid == world.nodes[1].bssid(band)
+                    && b.ssid.as_deref() == Some(crate::render::wifi::SSID)
+            }),
+            "an unchanged node keeps its demo SSID"
+        );
+
+        // A radio without an access point cannot be scanned through an AP interface.
+        crate::world::apply_config(&mut world.nodes[0], Some(mesh_only), None);
+        assert!(scan(&world, 0, "phy1-ap0").is_none());
+        assert!(scan(&world, 0, "phy1-mesh0").is_some());
     }
 }

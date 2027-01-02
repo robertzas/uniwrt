@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use uniwrt_core::{MacAddr, Timestamp};
 
-use super::{Band, Happening, What, World};
+use super::{Band, Happening, What, World, catalog::Standard};
 use crate::{SimConfig, render};
 
 const START: Timestamp = Timestamp::from_unix_ms(1_793_245_539_000);
@@ -37,6 +37,38 @@ fn a_seed_tells_one_story() {
         a.clients.iter().map(|c| c.mac).collect::<Vec<_>>(),
         other.clients.iter().map(|c| c.mac).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn client_rates_follow_the_radio_width_and_client_standard() {
+    let mut world = World::new(&SimConfig::default(), START);
+    let he = world
+        .clients
+        .iter()
+        .position(|client| client.spec.standard == Standard::He && client.spec.five_ghz)
+        .expect("a 5 GHz HE client");
+    let ht = world
+        .clients
+        .iter()
+        .position(|client| client.spec.standard == Standard::Ht)
+        .expect("an HT client");
+    world.nodes[1].radios[1].width_mhz = 80;
+    let (eighty, _) = world.rates(he, 1, Band::G5, -60.0);
+    assert_eq!(eighty.width_mhz, 80);
+    world.nodes[1].radios[0].width_mhz = 20;
+    let (twenty, _) = world.rates(he, 1, Band::G2, -60.0);
+    world.nodes[1].radios[0].width_mhz = 40;
+    let (forty, _) = world.rates(he, 1, Band::G2, -60.0);
+    assert_eq!((twenty.width_mhz, forty.width_mhz), (20, 40));
+    assert_eq!(forty.bitrate, twenty.bitrate * 2);
+
+    world.nodes[1].radios[1].width_mhz = 160;
+    let (five, _) = world.rates(he, 1, Band::G5, -60.0);
+    assert_eq!(five.width_mhz, 160);
+    assert_eq!(five.bitrate, eighty.bitrate * 2);
+
+    let (ht_five, _) = world.rates(ht, 1, Band::G5, -60.0);
+    assert_eq!(ht_five.width_mhz, 40, "HT caps at 40 MHz");
 }
 
 #[test]
@@ -319,6 +351,66 @@ fn usteer_tells_where_it_hears_a_client_and_steers_nothing_itself() {
         !happenings
             .iter()
             .any(|h| matches!(h.what, What::Steered { .. }))
+    );
+}
+
+#[test]
+fn disabling_a_radio_disassociates_its_clients_with_events_and_logs() {
+    let mut world = World::new(
+        &SimConfig {
+            reboot_every: None,
+            ..SimConfig::default()
+        },
+        START,
+    );
+    let (node, c) = (1..world.nodes.len())
+        .find_map(|node| {
+            world
+                .stations(node)
+                .enumerate()
+                .find(|(_, (_, assoc))| assoc.band == Band::G5)
+                .map(|(_, (client, _))| {
+                    let c = world
+                        .clients
+                        .iter()
+                        .position(|other| other.mac == client.mac)
+                        .unwrap();
+                    (node, c)
+                })
+        })
+        .expect("a 5 GHz client on an access point");
+    let mac = world.clients[c].mac;
+    let farewell = (world.now_s + 100, (node + 1) % world.nodes.len(), Band::G2);
+    world.clients[c].farewell = Some(farewell);
+    world.nodes[node].radios[1].disabled = true;
+    let happenings = world.step();
+    assert!(
+        happenings.iter().any(|happening| {
+            happening.node == node
+                && happening.what
+                    == What::Disassoc {
+                        mac,
+                        band: Band::G5,
+                    }
+        }),
+        "{happenings:?}"
+    );
+    let logs = &world.nodes[node].logd.records;
+    assert!(
+        logs.iter().any(|record| record.msg.contains("phy1-ap0")
+            && record.msg.contains(&mac.to_string())
+            && record.msg.contains("deauthenticated due to inactivity")),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter()
+            .any(|record| { record.msg.contains(&format!("AP-STA-DISCONNECTED {mac}")) }),
+        "{logs:?}"
+    );
+    assert_eq!(
+        world.clients[c].farewell,
+        Some(farewell),
+        "another access point's pending farewell is kept"
     );
 }
 

@@ -35,6 +35,15 @@ impl Band {
         }
     }
 
+    /// The kernel interface of the radio's `k`th access point.
+    pub(crate) fn ap_iface_at(self, k: usize) -> String {
+        if k == 0 {
+            self.ap_iface().to_owned()
+        } else {
+            format!("phy{}-ap{k}", self.index())
+        }
+    }
+
     pub(crate) const fn uci(self) -> &'static str {
         match self {
             Self::G2 => "2g",
@@ -46,6 +55,22 @@ impl Band {
         match self {
             Self::G2 => 20,
             Self::G5 => 80,
+        }
+    }
+
+    /// The power a radio runs at when its config caps none.
+    pub(crate) const fn default_txpower(self) -> u8 {
+        match self {
+            Self::G2 => 20,
+            Self::G5 => 23,
+        }
+    }
+
+    /// The widest channel the band runs.
+    pub(crate) const fn max_width(self) -> u32 {
+        match self {
+            Self::G2 => 40,
+            Self::G5 => 160,
         }
     }
 
@@ -77,15 +102,23 @@ impl Band {
         match width_mhz {
             160 if self == Self::G5 => {
                 // A 160 MHz bond has eight 20 MHz channels: 36–64, 100–128 and 149–177,
-                // centred at 5250, 5570 and 5815 MHz (channels 50, 114 and 163).
-                let first = if channel >= 149 {
-                    149 + (channel - 149) / 32 * 32
-                } else if channel >= 100 {
-                    100 + (channel - 100) / 32 * 32
-                } else {
-                    36 + channel.saturating_sub(36) / 32 * 32
-                };
-                self.freq(first + 14)
+                // centred at 5250, 5570 and 5815 MHz. A primary the UI accepts outside those
+                // blocks (132–144) takes the nearest block's centre, never an invalid one.
+                let blocks = [(36_u8, 64_u8, 5250_u32), (100, 128, 5570), (149, 177, 5815)];
+                let mut best = (u16::MAX, 5250);
+                for (first, last, center) in blocks {
+                    let distance = if channel < first {
+                        u16::from(first - channel)
+                    } else if channel > last {
+                        u16::from(channel - last)
+                    } else {
+                        0
+                    };
+                    if distance < best.0 {
+                        best = (distance, center);
+                    }
+                }
+                best.1
             }
             80 if self == Self::G5 => self.center_freq(channel),
             40 => {
@@ -156,11 +189,15 @@ impl Rate {
             Standard::Vht | Standard::Ht => VHT_20[usize::from(mcs)],
         };
         let width = match (standard, width_mhz) {
-            (_, 20) => 1.0,
             (Standard::He, 40) => 2.0,
-            (Standard::He, _) => 4.19,
+            (Standard::He, 80) => 4.19,
+            (Standard::He, 160) => 8.38,
+            (Standard::He, 320) => 16.76,
             (_, 40) => 2.077,
-            (_, _) => 4.5,
+            (_, 80) => 4.5,
+            (_, 160) => 9.0,
+            (_, 320) => 18.0,
+            _ => 1.0,
         };
         Self {
             standard,
@@ -206,9 +243,31 @@ mod tests {
         assert_eq!(Band::G5.center_freq_for(128, 160), 5570);
         assert_eq!(Band::G5.center_freq_for(149, 160), 5815);
         assert_eq!(Band::G5.center_freq_for(165, 160), 5815);
+        assert_eq!(Band::G5.center_freq_for(132, 160), 5570);
+        assert_eq!(Band::G5.center_freq_for(144, 160), 5815);
         assert_eq!(Band::G5.center_freq_for(100, 80), 5530);
         assert_eq!(Band::G5.center_freq_for(149, 80), 5775);
         assert_eq!(Band::G2.center_freq_for(6, 40), 2447);
+    }
+
+    #[test]
+    fn every_accepted_160_mhz_channel_gets_a_standard_block_center() {
+        use uniwrt_model::wifi::{Band as ModelBand, ChannelWidth};
+        for channel in 36..=177_u8 {
+            if !ModelBand::G5.has_block(u16::from(channel), ChannelWidth::Mhz160) {
+                continue;
+            }
+            let center = Band::G5.center_freq_for(channel, 160);
+            assert!(
+                [5250, 5570, 5815].contains(&center),
+                "channel {channel}: {center}"
+            );
+        }
+        // The validation accepts these UI choices; neither may produce channel 146's 5730 MHz.
+        for channel in [132_u8, 144] {
+            assert!(ModelBand::G5.has_block(u16::from(channel), ChannelWidth::Mhz160));
+            assert_ne!(Band::G5.center_freq_for(channel, 160), 5730);
+        }
     }
 
     #[test]
@@ -218,6 +277,9 @@ mod tests {
         let iot = Rate::for_snr(50.0, Standard::Ht, 1, 20);
         assert_eq!((iot.mcs, iot.bitrate), (7, 650));
         assert_eq!(Rate::for_snr(2.0, Standard::He, 1, 20).mcs, 0);
+        assert_eq!(Rate::for_snr(50.0, Standard::He, 2, 160).bitrate, 24_034);
+        assert_eq!(Rate::for_snr(50.0, Standard::He, 2, 320).bitrate, 48_068);
+        assert_eq!(Rate::for_snr(50.0, Standard::Vht, 1, 160).bitrate, 7_803);
         assert!(Band::G5.path_loss(10.0) > Band::G2.path_loss(10.0));
         assert_eq!((tq(-50.0), tq(-75.0), tq(-95.0)), (255, 128, 0));
     }

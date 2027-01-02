@@ -52,14 +52,7 @@ pub(crate) fn ap_ifaces(
         .iter()
         .filter(|(_, on, _)| *on == device)
         .enumerate()
-        .map(|(k, (section, _, ssid))| {
-            let ifname = if k == 0 {
-                band.ap_iface().to_owned()
-            } else {
-                format!("phy{index}-ap{k}")
-            };
-            (section.clone(), ifname, ssid.clone())
-        })
+        .map(|(k, (section, _, ssid))| (section.clone(), band.ap_iface_at(k), ssid.clone()))
         .collect()
 }
 
@@ -223,19 +216,27 @@ pub(super) fn radios(
     })
 }
 
-/// The stations of node `n`'s interfaces; those of a disabled radio or a BSS in `off` are gone
-/// with it.
-pub(super) fn stations(world: &World, n: usize, off: &BTreeSet<String>) -> Value {
+/// The stations of node `n`'s interfaces; a disabled radio, a radio without an access point or
+/// a BSS in `off` has none. `aps` are the access points the node's `wireless` sets up.
+pub(super) fn stations(
+    world: &World,
+    n: usize,
+    aps: &AccessPoints,
+    off: &BTreeSet<String>,
+) -> Value {
     let now_ms = world.now_ms();
     let node = &world.nodes[n];
     let mesh_ifname = node.mesh_ifname();
-    let enabled = node.radios.iter().filter(|radio| !radio.disabled);
     let mut stations: Map<String, Value> = Map::new();
     let mut clients: Map<String, Value> = Map::new();
-    for radio in enabled {
-        let iface = radio.band.ap_iface().to_owned();
-        stations.insert(iface.clone(), json!([]));
-        clients.insert(iface, json!({}));
+    for radio in node.radios.iter().filter(|radio| !radio.disabled) {
+        for (_, ifname, _) in ap_ifaces(aps, radio.band.index(), radio.band) {
+            if off.contains(&ifname) {
+                continue;
+            }
+            stations.insert(ifname.clone(), json!([]));
+            clients.insert(ifname, json!({}));
+        }
     }
     if let Some(ifname) = &mesh_ifname {
         stations.insert(ifname.clone(), json!([]));
@@ -304,6 +305,8 @@ fn bitrate(rate: Rate) -> Value {
         Standard::Ht => value["mcs"] = json!(rate.mcs + 8 * (rate.streams - 1)),
     }
     match rate.width_mhz {
+        320 => value["width_320"] = json!(true),
+        160 => value["width_160"] = json!(true),
         80 => value["width_80"] = json!(true),
         40 => value["width_40"] = json!(true),
         _ => {}
@@ -333,7 +336,7 @@ fn mesh_peers(world: &World, n: usize) -> Vec<Value> {
         return Vec::new();
     };
     let radio = &node.radios[radio_index];
-    if radio.disabled {
+    if !node.on_air() || radio.disabled {
         return Vec::new();
     }
     let channel = radio.channel;
@@ -350,6 +353,7 @@ fn mesh_peers(world: &World, n: usize) -> Vec<Value> {
                 && other.mesh_radio == Some(radio_index)
                 && !other.radios[radio_index].disabled
                 && other.radios[radio_index].channel == channel
+                && other.radios[radio_index].width_mhz == width
         })
         .filter_map(|peer| {
             let signal = world.mesh_signal(n, peer);
@@ -383,4 +387,22 @@ fn mesh_peers(world: &World, n: usize) -> Vec<Value> {
             }))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bitrate_reports_every_width() {
+        for (width, flag) in [
+            (40, "width_40"),
+            (80, "width_80"),
+            (160, "width_160"),
+            (320, "width_320"),
+        ] {
+            let value = bitrate(Rate::for_snr(50.0, Standard::He, 2, width));
+            assert_eq!(value[flag], json!(true), "{width}: {value}");
+        }
+    }
 }

@@ -42,7 +42,7 @@ impl World {
         let band = self.clients[c]
             .assoc
             .as_ref()
-            .filter(|a| a.node == node && !self.nodes[node].radios[a.band.index()].disabled)
+            .filter(|a| a.node == node && self.nodes[node].radios[a.band.index()].has_ap())
             .ok_or(NotSent::NotHere)?
             .band;
         if !self.clients[c].spec.sae {
@@ -67,7 +67,7 @@ impl World {
         let target = wanted.into_iter().find_map(|(to, to_band)| {
             let usable = (to, to_band) != (node, band)
                 && self.nodes[to].on_air()
-                && !self.nodes[to].radios[to_band.index()].disabled
+                && self.nodes[to].radios[to_band.index()].has_ap()
                 && (to_band == Band::G2 || five);
             let signal = self.client_signal(c, to, to_band);
             (usable && signal >= super::clients::JOIN_FLOOR).then_some((to, to_band, signal))
@@ -118,7 +118,7 @@ impl World {
                 if band == Band::G5 && !client.spec.five_ghz {
                     continue;
                 }
-                if self.nodes[n].radios[band.index()].disabled {
+                if !self.nodes[n].radios[band.index()].has_ap() {
                     continue;
                 }
                 let signal = self.client_signal(c, n, band);

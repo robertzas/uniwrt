@@ -4,13 +4,17 @@
 use uniwrt_uci::{Package, Section};
 
 use super::{Node, Radio};
-use crate::render::config::iface_name;
+use crate::render::{
+    config::{AccessPoints, aps_from_package, iface_name},
+    wifi::SSID,
+};
 
 /// Applies the node's current `wireless` and `network` files to its radios, mesh point and
 /// batman-adv settings.
 pub(crate) fn apply_config(node: &mut Node, wireless: Option<&str>, network: Option<&str>) {
     if let Some(package) = wireless.and_then(|text| uniwrt_uci::parse("wireless", text).ok()) {
-        radios(&mut node.radios, &package);
+        let aps = aps_from_package(&package);
+        radios(&mut node.radios, &package, &aps);
         mesh(node, &package);
     }
     if let Some(package) = network.and_then(|text| uniwrt_uci::parse("network", text).ok()) {
@@ -18,7 +22,7 @@ pub(crate) fn apply_config(node: &mut Node, wireless: Option<&str>, network: Opt
     }
 }
 
-fn radios(radios: &mut [Radio; 2], package: &Package) {
+fn radios(radios: &mut [Radio; 2], package: &Package, aps: &AccessPoints) {
     for device in package.sections_of("wifi-device") {
         let Some(index) = radio_index(device) else {
             continue;
@@ -31,6 +35,22 @@ fn radios(radios: &mut [Radio; 2], package: &Package) {
         }
         radio.width_mhz = device.option("htmode").and_then(width).unwrap_or(20);
         radio.disabled = flag(device.option("disabled"), false);
+        radio.txpower = match device.option("txpower") {
+            Some(power) => power.parse::<u8>().map_or(radio.txpower, |dbm| dbm.min(30)),
+            None => radio.band.default_txpower(),
+        };
+    }
+    for (index, radio) in radios.iter_mut().enumerate() {
+        radio.aps = if aps.any_iface {
+            let device = format!("radio{index}");
+            aps.list
+                .iter()
+                .filter(|(_, on, _)| *on == device)
+                .map(|(_, _, ssid)| ssid.clone())
+                .collect()
+        } else {
+            vec![SSID.to_owned()]
+        };
     }
 }
 
@@ -86,7 +106,7 @@ fn mesh(node: &mut Node, package: &Package) {
                 .strip_prefix("radio")?
                 .parse::<usize>()
                 .ok()?;
-            if radio >= 2 {
+            if radio >= 2 || node.radios[radio].disabled {
                 return None;
             }
             Some((
@@ -195,6 +215,80 @@ config interface 'bat0'
         assert_eq!(node.routing_algo, "BATMAN_V");
         assert_eq!(node.gw_mode, "off");
         assert!(node.bat0);
+    }
+
+    #[test]
+    fn a_stale_mesh_on_a_disabled_radio_yields_to_an_enabled_one() {
+        let mut world = World::new(
+            &SimConfig::default(),
+            Timestamp::from_unix_ms(1_793_245_539_000),
+        );
+        let node = &mut world.nodes[1];
+        let wireless = "
+config wifi-device 'radio0'
+	option band '2g'
+	option channel '6'
+	option htmode 'HT20'
+config wifi-device 'radio1'
+	option band '5g'
+	option channel '36'
+	option htmode 'HE80'
+	option disabled '1'
+config wifi-iface 'stale_mesh'
+	option device 'radio1'
+	option mode 'mesh'
+	option mesh_id 'stale'
+config wifi-iface 'working_mesh'
+	option device 'radio0'
+	option mode 'mesh'
+	option mesh_id 'working'
+	option network 'uw_mesh'
+";
+        apply_config(node, Some(wireless), None);
+        assert_eq!(node.mesh_radio, Some(0));
+        assert_eq!(node.mesh_section.as_deref(), Some("working_mesh"));
+        assert_eq!(node.mesh_id.as_deref(), Some("working"));
+        assert_eq!(node.mesh_network.as_deref(), Some("uw_mesh"));
+        assert_eq!(node.mesh_ifname().as_deref(), Some("phy0-mesh0"));
+
+        // Only a mesh on the disabled radio: no mesh comes up.
+        let stale_only = wireless
+            .split("config wifi-iface 'working_mesh'")
+            .next()
+            .unwrap_or(wireless);
+        apply_config(node, Some(stale_only), None);
+        assert_eq!(node.mesh_radio, None);
+        assert_eq!(node.mesh_id, None);
+        assert_eq!(node.mesh_ifname(), None);
+    }
+
+    #[test]
+    fn txpower_from_wireless_reaches_the_radio_and_its_signals() {
+        let mut world = World::new(
+            &SimConfig::default(),
+            Timestamp::from_unix_ms(1_793_245_539_000),
+        );
+        let spot = world.clients[0].pos;
+        let before_client = world.signal_at(1, Band::G5, spot, 0.0);
+        let before_mesh = world.mesh_signal(1, 0);
+        let node = &mut world.nodes[1];
+        apply_config(
+            node,
+            Some(
+                "config wifi-device 'radio0'\n\toption band '2g'\n\toption channel '6'\n\
+                 \toption htmode 'HT20'\n\toption txpower '12'\n\
+                 config wifi-device 'radio1'\n\toption band '5g'\n\toption channel '36'\n\
+                 \toption htmode 'HE80'\n\toption txpower '10'\n\
+                 config wifi-iface 'mesh'\n\toption device 'radio1'\n\toption mode 'mesh'\n\
+                 \toption mesh_id 'm'\n",
+            ),
+            None,
+        );
+        assert_eq!((node.radios[0].txpower, node.radios[1].txpower), (12, 10));
+        let after_client = world.signal_at(1, Band::G5, spot, 0.0);
+        let after_mesh = world.mesh_signal(1, 0);
+        assert!((after_client - before_client + 13.0).abs() < 1e-6);
+        assert!((after_mesh - before_mesh + 13.0).abs() < 1e-6);
     }
 
     #[test]

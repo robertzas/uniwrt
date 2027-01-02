@@ -246,6 +246,46 @@ fn disabled_radios_have_no_clients_stations_mesh_devices_or_hardifs() {
 }
 
 #[test]
+fn off_air_nodes_report_no_mesh_peers_and_widths_must_match() {
+    let mut base = world();
+    let gateway = facts_of(&base, 0);
+    assert!(
+        gateway
+            .stations
+            .iter()
+            .any(|station| station.iface == "phy1-mesh0"),
+        "{:?}",
+        gateway.stations
+    );
+    let mut out = Vec::new();
+    assert!(base.restart(0, &mut out));
+    assert!(!base.nodes[0].on_air());
+    let down = facts_of(&base, 0);
+    assert!(
+        down.stations
+            .iter()
+            .all(|station| station.iface != "phy1-mesh0"),
+        "{:?}",
+        down.stations
+    );
+
+    let mut changed = world();
+    let other = 2;
+    let mesh_mac = changed.nodes[other].mesh_mac();
+    changed.nodes[other].radios[1].width_mhz = 40;
+    let narrow = facts_of(&changed, 0);
+    assert!(
+        narrow
+            .stations
+            .iter()
+            .filter(|station| station.iface == "phy1-mesh0")
+            .all(|station| station.mac != mesh_mac),
+        "{:?}",
+        narrow.stations
+    );
+}
+
+#[test]
 fn different_mesh_ids_form_no_links_peers_or_originators() {
     let mut world = world();
     let other = 2;
@@ -539,6 +579,38 @@ fn management_installs_and_removes_the_transaction_tool() {
     let uninstall = txn::uninstall();
     uninstall.parse(run(&uninstall.request)).unwrap();
     assert_eq!(status.parse(run(&status.request)).unwrap(), None);
+}
+
+#[test]
+fn every_configured_ap_has_station_and_client_keys() {
+    let world = world();
+    let node = (1..world.nodes.len())
+        .find(|&node| {
+            world
+                .stations(node)
+                .any(|(_, assoc)| assoc.band == Band::G2)
+        })
+        .expect("an access point with 2.4 GHz clients");
+    let mut files = super::config::files(&world, node);
+    let wireless = files.get("wireless").cloned().unwrap();
+    files.insert(
+        "wireless".to_owned(),
+        format!(
+            "{wireless}\nconfig wifi-iface 'guest_2g'\n\toption device 'radio0'\n\
+             \toption network 'lan'\n\toption mode 'ap'\n\toption ssid 'Guest'\n"
+        ),
+    );
+    let raw = collect(&world, node, &[Set::Stations], &Disk::holding(files));
+    let stations = raw["sets"]["stations"]["stations"].as_object().unwrap();
+    let clients = raw["sets"]["stations"]["clients"].as_object().unwrap();
+    for ifname in ["phy0-ap0", "phy0-ap1"] {
+        assert!(stations.contains_key(ifname), "{ifname}: {stations:?}");
+        assert!(clients.contains_key(ifname), "{ifname}: {clients:?}");
+    }
+    assert_ne!(stations["phy0-ap0"].as_array().unwrap().len(), 0);
+    assert_eq!(stations["phy0-ap1"].as_array().unwrap().len(), 0);
+    assert_ne!(clients["phy0-ap0"].as_object().unwrap().len(), 0);
+    assert_eq!(clients["phy0-ap1"].as_object().unwrap().len(), 0);
 }
 
 #[test]
