@@ -204,6 +204,7 @@ async fn through(
         ))
         .await;
 
+    let mut lent = false;
     let host = match on_lan(
         shared,
         request,
@@ -212,23 +213,27 @@ async fn through(
         &txn,
         gateway,
         lend_until,
+        &mut lent,
         progress,
     )
     .await
     {
         Ok(host) => host,
         Err(err) => {
-            let port = release_lend(gateway, &site.port.port).await;
-            let left = (armed_at + timeout).saturating_duration_since(Instant::now());
-            return Err(JobError {
-                message: format!(
-                    "{}. {port}; the device rolls back to 192.168.1.1 within {} s, then it \
-                     can be adopted again",
-                    err.message,
-                    left.as_secs()
-                ),
-                ..err
-            });
+            if lent {
+                let port = release_lend(gateway, &site.port.port).await;
+                let remaining = (armed_at + timeout).saturating_duration_since(Instant::now());
+                return Err(JobError {
+                    message: format!(
+                        "{}. {port}; the device rolls back to 192.168.1.1 within {} s, then it \
+                         can be adopted again",
+                        err.message,
+                        remaining.as_secs()
+                    ),
+                    ..err
+                });
+            }
+            return Err(err);
         }
     };
     let facts = found.facts.clone();
@@ -237,13 +242,13 @@ async fn through(
         Err(err) => {
             // The staging config was confirmed already, so the device will not roll back by
             // itself: give the port back to the adoption segment and tell the caller the device
-            // needs recovery (unplug it or adopt it over the LAN).
+            // needs recovery.
             let port = release_lend(gateway, &site.port.port).await;
             return Err(JobError {
                 message: format!(
                     "{}. {port}; the device has the staging config confirmed (Wi-Fi off, the LAN \
-                     asking for a lease that serves none) and needs recovery: unplug it to get it \
-                     back at 192.168.1.1, or adopt it over the LAN",
+                     asking for a lease that serves none) and needs recovery: connect it to a \
+                     network with DHCP and adopt it over the LAN, or recover it with failsafe/firstboot",
                     err.message
                 ),
                 ..err
@@ -268,8 +273,8 @@ async fn through(
             message: format!(
                 "The device was recorded, but the gateway could not keep the adoption port lent \
                  ({kept:?}). {port}; the device has the staging config confirmed (Wi-Fi off, the \
-                 LAN asking for a lease that serves none) and needs recovery: unplug it to get \
-                 it back at 192.168.1.1, or adopt it over the LAN"
+                 LAN asking for a lease that serves none) and needs recovery: connect it to a \
+                 network with DHCP and adopt it over the LAN, or recover it with failsafe/firstboot"
             ),
         });
     }
@@ -449,6 +454,7 @@ async fn on_lan(
     txn: &TxnId,
     gateway: &mut Gateway<'_>,
     lend_until: Instant,
+    lent: &mut bool,
     progress: &mut Progress,
 ) -> Result<IpAddr, JobError> {
     progress.start(StepName::Lease).await;
@@ -456,12 +462,15 @@ async fn on_lan(
     if lasting < shared.timing.timer_uplink / LEND_SHARE {
         return Err(failed("Too little time is left to lend the port"));
     }
+    // Leave room to record the node and keep the lend before the watcher returns the port.
+    let keep_reserve = shared.timing.poll.saturating_mul(2);
+    let ops_until = lend_until.checked_sub(keep_reserve).unwrap_or(lend_until);
     let port = &site.port.port;
     match gateway
         .lend(lend::lend(port, &site.interface, lasting), false)
         .await
     {
-        Some(Lent::Lent) => {}
+        Some(Lent::Lent) => *lent = true,
         Some(Lent::Busy) => return Err(failed("The gateway's adoption port is lent already")),
         _ => return Err(failed("The gateway cannot lend the adoption port")),
     }
@@ -472,14 +481,15 @@ async fn on_lan(
         .filter_map(|device| device.mac)
         .collect();
     let host = loop {
-        let leased =
-            gateway.leases().await.into_iter().find(|lease| {
-                lease.ip.is_ipv4() && lease.mac.is_some_and(|mac| macs.contains(&mac))
-            });
+        let leased = gateway.leases().await.into_iter().find(|lease| {
+            lease.ip.is_ipv4()
+                && lease.expires_in_s != Some(0)
+                && lease.mac.is_some_and(|mac| macs.contains(&mac))
+        });
         if let Some(lease) = leased {
             break lease.ip;
         }
-        if Instant::now() + shared.timing.poll >= lend_until {
+        if Instant::now() + shared.timing.poll >= ops_until {
             return Err(failed(&format!(
                 "The device took no lease on the {} network within {} s",
                 site.interface,
@@ -496,21 +506,64 @@ async fn on_lan(
         .await;
 
     progress.start(StepName::Verify).await;
-    let device = login_at(shared, request, host, txn, lend_until).await?;
+    let device = login_at(shared, request, host, txn, ops_until).await?;
     progress
         .done(Some(format!(
             "Logged in at {host}; the staging config is applied"
         )))
         .await;
 
+    if Instant::now() + keep_reserve > lend_until {
+        return Err(failed(
+            "Too little time is left to confirm the staging config before the port returns",
+        ));
+    }
     progress.start(StepName::Confirm).await;
     let confirmed = tool(device.as_ref(), &txn::confirm(txn)).await;
     device.close().await;
-    confirmed.map_err(|err| txn_error(&err, "Confirming the staging config"))?;
+    if let Err(err) = confirmed {
+        // The node may have recorded the confirmation before the reply was lost: confirm is
+        // terminal, so a failed probe must not send the device back to the isolated segment.
+        if confirm_was_recorded(shared, request, host, txn).await {
+            progress
+                .done(Some("Kept the staging config".to_owned()))
+                .await;
+            return Ok(host);
+        }
+        return Err(txn_error(&err, "Confirming the staging config"));
+    }
     progress
         .done(Some("Kept the staging config".to_owned()))
         .await;
     Ok(host)
+}
+
+/// Whether the device at `host` already has `txn` confirmed or finished as confirmed.
+async fn confirm_was_recorded(
+    shared: &Shared,
+    request: &AdoptRequest,
+    host: IpAddr,
+    txn: &TxnId,
+) -> bool {
+    let Some(dial) = &shared.dial else {
+        return false;
+    };
+    let target = Target::new(host.to_string(), request.target.port);
+    let credential = Credential::Key(shared.key.clone());
+    let Ok(device) = dial.connect(&target, &request.host_key, &credential).await else {
+        return false;
+    };
+    let status = tool(device.as_ref(), &txn::status()).await;
+    device.close().await;
+    status.ok().flatten().is_some_and(|status| {
+        status
+            .open
+            .as_ref()
+            .is_some_and(|open| open.id == txn.as_str() && open.state == OpenState::Confirmed)
+            || status.last.as_ref().is_some_and(|last| {
+                last.id == txn.as_str() && last.outcome == txn::Outcome::Confirmed
+            })
+    })
 }
 
 /// Logs in at the device's lease and waits for its transaction to be applied.

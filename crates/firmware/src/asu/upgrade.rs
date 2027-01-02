@@ -138,7 +138,8 @@ impl Asu {
         // An old release may be gone from the download server: then no default is removed.
         let old_defaults = match self.target(&upgrade.release.version, target).await {
             Ok(old) => old.device(upgrade.board).map(|device| old.packages(device)),
-            Err(_) => None,
+            Err(Error::NotFound(_)) => None,
+            Err(err) => return Err(err),
         };
         let available = self.index(upgrade.to, &new.arch, target).await?;
         let overview = self.overview().await?;
@@ -269,7 +270,9 @@ impl Asu {
             "{}/releases/{release}/targets/{target}/profiles.json",
             overview.upstream
         );
-        let parsed = Arc::new(device::target(&self.get(&url, MAX_CATALOG).await?)?);
+        let body = self.get(&url, MAX_CATALOG).await?;
+        let parsed = Arc::new(device::target(&body)?);
+        self.remember(&url, &body).await;
         remember(
             &mut self.cache().targets,
             key,
@@ -296,16 +299,14 @@ impl Asu {
             return Ok(cached);
         }
         let base = format!("{}/json/v1/releases/{release}", self.inner.base);
-        let mut names = device::index(
-            &self
-                .get(&format!("{base}/packages/{arch}-index.json"), MAX_CATALOG)
-                .await?,
-        )?;
-        names.extend(device::index(
-            &self
-                .get(&format!("{base}/targets/{target}/index.json"), MAX_CATALOG)
-                .await?,
-        )?);
+        let packages_url = format!("{base}/packages/{arch}-index.json");
+        let packages_body = self.get(&packages_url, MAX_CATALOG).await?;
+        let mut names = device::index(&packages_body)?;
+        self.remember(&packages_url, &packages_body).await;
+        let targets_url = format!("{base}/targets/{target}/index.json");
+        let targets_body = self.get(&targets_url, MAX_CATALOG).await?;
+        names.extend(device::index(&targets_body)?);
+        self.remember(&targets_url, &targets_body).await;
         let names = Arc::new(names);
         remember(
             &mut self.cache().indexes,

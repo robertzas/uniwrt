@@ -199,7 +199,7 @@ export function Histogram(props: {
         onPointerUp={onUp}
         onPointerCancel={() => setDrag(undefined)}
         onPointerLeave={() => {
-          setHover(undefined);
+          if (document.activeElement !== box) setHover(undefined);
         }}
       >
         <Show

@@ -83,7 +83,20 @@ fn the_hello_lists_every_op_the_link_answers() {
     ops.sort_unstable();
     assert_eq!(ops, super::OPS);
     // The real agent's ops (`node-agent/ops.uc`) are exactly these, in the same sorted order.
-    assert!(ops.contains(&"exec"));
+    let real = include_str!("../../../../node-agent/ops.uc");
+    let body = real
+        .split_once("const OPS = {")
+        .and_then(|(_, rest)| rest.split_once("};"))
+        .map(|(body, _)| body)
+        .expect("OPS in node-agent/ops.uc");
+    let mut real_ops: Vec<&str> = body
+        .split(',')
+        .filter_map(|entry| entry.split(':').next())
+        .map(str::trim)
+        .filter(|key| !key.is_empty() && !key.starts_with("//"))
+        .collect();
+    real_ops.sort_unstable();
+    assert_eq!(real_ops, ops, "sim ops match node-agent/ops.uc");
 }
 
 #[test]

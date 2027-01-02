@@ -171,13 +171,34 @@ impl Run<'_> {
     /// Plans node `i`'s transaction of `round` from what it holds now, over its current login.
     pub(super) async fn replan(&mut self, i: usize, round: Round) -> Result<(), String> {
         let live = &mut self.lives[i];
-        let remote = live
-            .remote
-            .as_deref()
-            .ok_or_else(|| "Its login dropped".to_owned())?;
-        live.reading
-            .refresh(self.shared, remote, live.node.role)
-            .await?;
+        if live.remote.is_none() {
+            let candidates = live.candidates();
+            if !live.reconnect(self.shared, &candidates).await {
+                return Err("Its login dropped".to_owned());
+            }
+        }
+        let refresh = {
+            let remote = live
+                .remote
+                .as_deref()
+                .ok_or_else(|| "Its login dropped".to_owned())?;
+            live.reading
+                .refresh(self.shared, remote, live.node.role)
+                .await
+        };
+        if let Err(why) = refresh {
+            let candidates = live.candidates();
+            if !live.reconnect(self.shared, &candidates).await {
+                return Err(why);
+            }
+            let remote = live
+                .remote
+                .as_deref()
+                .ok_or_else(|| "Its login dropped".to_owned())?;
+            live.reading
+                .refresh(self.shared, remote, live.node.role)
+                .await?;
+        }
         let node = Node {
             host: live.host.clone(),
             ..live.node.clone()

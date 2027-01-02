@@ -297,7 +297,7 @@ pub(crate) async fn accept(
         secrets,
     }) = body?;
     let text = message(text)?;
-    let mut import = take(&api, &id)?;
+    let (held_at, mut import) = take(&api, &id)?;
     let mut issues = Vec::new();
     for (path, value) in secrets.unwrap_or_default() {
         if let Err(issue) = export::fill_secret(&mut import, &path, Zeroizing::new(value)) {
@@ -321,7 +321,7 @@ pub(crate) async fn accept(
         import.preview.issues = issues.clone();
         // Kept: the user can still read it and give what it lacks.
         *api.site_imports() = Some(Held {
-            at: api.now(),
+            at: held_at,
             import,
         });
         let detail = if errors == 1 {
@@ -378,7 +378,7 @@ fn ids(adopted: &[Node]) -> std::collections::BTreeSet<uniwrt_core::NodeId> {
 
 /// Takes the held preview named `id`, if it hasn't expired; an expired one is dropped so its
 /// secrets are zeroized.
-fn take(api: &Api, id: &str) -> ApiResult<SiteImport> {
+fn take(api: &Api, id: &str) -> ApiResult<(Timestamp, SiteImport)> {
     let mut held = api.site_imports();
     let gone =
         || ApiError::NotFound("This preview is no longer held: import the file again".to_owned());
@@ -393,7 +393,9 @@ fn take(api: &Api, id: &str) -> ApiResult<SiteImport> {
     if !matches {
         return Err(gone());
     }
-    held.take().map(|held| held.import).ok_or_else(gone)
+    held.take()
+        .map(|held| (held.at, held.import))
+        .ok_or_else(gone)
 }
 
 fn file_error(err: &FileError) -> ApiError {

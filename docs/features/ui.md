@@ -9,7 +9,7 @@ Professional, modern and fast: dense but calm. It should feel like a premium pro
 
 ## Stack (D-002, D-018, D-045)
 
-- SolidJS 2.0.5 with `@solidjs/web` (D-045, D-135)
+- SolidJS 2.0.6 with `@solidjs/web` (D-045, D-135)
 - Vite, strict TypeScript
 - Tailwind CSS v4 with design tokens as CSS variables
 - Kobalte 2 (accessible headless primitives; unpatched since 2.0.0, D-158), @solidjs/router 2 (config routes, plain `<a>` links)

@@ -118,17 +118,19 @@ impl<'a> Gateway<'a> {
     ) -> Result<(), JobError> {
         progress.start(StepName::Stage).await;
         let txn = TxnId::new(id).map_err(|err| internal("naming the transaction", &err))?;
-        self.stage(&txn, file)
-            .await
-            .map_err(|why| failed(JobErrorCode::NodeFailed, why))?;
+        if let Err(why) = self.stage(&txn, file).await {
+            progress.fail(why.clone()).await;
+            return Err(failed(JobErrorCode::NodeFailed, why));
+        }
         progress
             .node(self.node.id, JobNodeState::Staged, "Staged and checked")
             .await;
         progress.done(Some("Staged and checked".to_owned())).await;
         progress.start(StepName::Apply).await;
-        self.arm(txn)
-            .await
-            .map_err(|why| failed(JobErrorCode::NodeFailed, why))?;
+        if let Err(why) = self.arm(txn).await {
+            progress.fail(why.clone()).await;
+            return Err(failed(JobErrorCode::NodeFailed, why));
+        }
         let timer = self.shared.timing.timer_uplink.as_secs();
         let detail = format!("Applied; it rolls back by itself in {timer} s");
         progress

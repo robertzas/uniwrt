@@ -126,13 +126,15 @@ fn a_metric_fires_once_it_lasts_and_clears_below_its_clear_value() {
             ..
         }
     ));
-    // Worse updates it; between 75 and 90 it keeps firing quietly.
+    // Worse updates it, and between 75 and 90 it keeps firing with its last_at advancing.
     let out = feed(&mut evaluator, 60, &[99.0, 80.0, 85.0]);
-    assert_eq!(out.len(), 1);
+    assert_eq!(out.len(), 3, "{out:?}");
     assert!(matches!(
         written(&out[0]).cause,
         AlertCause::Metric { worst: 99.0, .. }
     ));
+    assert_eq!(written(&out[0]).last_at, at(75));
+    assert_eq!(written(&out[2]).last_at, at(105));
     let out = feed(&mut evaluator, 105, &[70.0]);
     let [AlertWrite::Update { state, .. }] = out.as_slice() else {
         panic!("{out:?}");

@@ -77,8 +77,8 @@ pub(crate) async fn upload(
             MAX_UPLOAD_BYTES >> 20
         )));
     }
-    let mut receiving = api
-        .uploads()?
+    let uploads = api.uploads()?;
+    let mut receiving = uploads
         .receive_with_size(&query.name, declared)
         .await
         .map_err(upload_error)?;
@@ -100,7 +100,7 @@ pub(crate) async fn upload(
     } else {
         upload.boards.join(", ")
     };
-    audit(
+    if let Err(err) = audit(
         &api,
         &user,
         &client,
@@ -109,7 +109,13 @@ pub(crate) async fn upload(
             upload.name, upload.sha256, upload.size_bytes
         ),
     )
-    .await?;
+    .await
+    {
+        if let Err(rollback) = uploads.remove(&upload.sha256).await {
+            tracing::warn!(%rollback, sha256 = %upload.sha256, "cannot roll back a firmware upload after an audit failure");
+        }
+        return Err(err);
+    }
     Ok((StatusCode::CREATED, Json(upload)))
 }
 
@@ -129,7 +135,6 @@ pub(crate) async fn remove(
             "There is no uploaded image {sha256}"
         )));
     };
-    uploads.remove(&sha256).await.map_err(firmware_error)?;
     audit(
         &api,
         &user,
@@ -140,6 +145,7 @@ pub(crate) async fn remove(
         ),
     )
     .await?;
+    uploads.remove(&sha256).await.map_err(firmware_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

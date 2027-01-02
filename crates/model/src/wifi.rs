@@ -67,11 +67,12 @@ impl Band {
                 all.dedup();
                 return all.into_iter().map(|channel| vec![channel]).collect();
             }
-            // Two runs, each bonded from its first channel: 36–64 and 100–144, then 149–177.
+            // Two runs, each bonded from its first channel: 36–64 and 100–144, then 149–177;
+            // above channel 161 only 20 MHz channels exist, so wider blocks stop at 161.
             Self::G5 => vec![
                 (36..=64).step_by(4).collect(),
                 (100..=144).step_by(4).collect(),
-                (149..=177).step_by(4).collect(),
+                (149..=if n == 1 { 177 } else { 161 }).step_by(4).collect(),
             ],
             Self::G6 => vec![(1..=233).step_by(4).collect()],
             Self::G60 => return Vec::new(),

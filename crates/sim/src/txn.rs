@@ -118,6 +118,13 @@ struct Open {
 type Reply = Result<serde_json::Value, (&'static str, String)>;
 
 impl Tool {
+    /// Whether `package` has staged, uncommitted content in the open transaction.
+    pub fn has_staged(&self, package: &str) -> bool {
+        self.stage
+            .as_ref()
+            .is_some_and(|stage| stage.packages.contains_key(package))
+    }
+
     /// A node with OpenWrt's stock services, all enabled.
     pub fn stock() -> Self {
         Self {
@@ -192,7 +199,9 @@ impl Tool {
         }
         match (command, args) {
             ("stage", [id, services @ ..]) => self.stage(id, services),
-            ("put", [id, package]) => self.put(id, package, stdin.unwrap_or_default()),
+            ("put", [id, package, expected @ ..]) => {
+                self.put(id, package, expected, stdin.unwrap_or_default())
+            }
             ("check", [id]) => self.check(id),
             ("apply", [id, seconds, wait, rest @ ..]) if wait.starts_with('+') => {
                 let digits = &wait[1..];
@@ -314,7 +323,29 @@ impl Tool {
             .ok_or_else(|| (code::NOT_FOUND, format!("transaction {id} is not staged")))
     }
 
-    fn put(&mut self, id: &str, package: &str, content: &[u8]) -> Reply {
+    fn put(&mut self, id: &str, package: &str, expected: &[&str], content: &[u8]) -> Reply {
+        if let Some(text) = expected.first() {
+            let Ok(bytes) = text.parse::<u64>() else {
+                return Err((
+                    code::BAD_REQUEST,
+                    "the expected length is a byte count".to_owned(),
+                ));
+            };
+            if bytes != content.len() as u64 {
+                return Err((
+                    code::FAILED,
+                    format!(
+                        "package {package} arrived truncated ({} of {bytes} bytes)",
+                        content.len()
+                    ),
+                ));
+            }
+        } else if !expected.is_empty() {
+            return Err((
+                code::BAD_REQUEST,
+                "the expected length is a byte count".to_owned(),
+            ));
+        }
         let stage = self.staged(id)?;
         let text = String::from_utf8_lossy(content).into_owned();
         stage.packages.insert(package.to_owned(), text);

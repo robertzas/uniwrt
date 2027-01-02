@@ -112,7 +112,7 @@ pub(super) fn radios(
         let band = radio.band;
         let index = band.index();
         let freq = band.freq(radio.channel);
-        let htmode = format!("HE{}", radio.width_mhz);
+        let htmode = radio.htmode.clone();
         let path = if index == 0 {
             WIFI_PATH.to_owned()
         } else {

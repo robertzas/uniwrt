@@ -427,7 +427,7 @@ async fn a_clock_step_back_rewinds_the_rollup_watermark_and_keeps_late_windows()
 }
 
 #[tokio::test]
-async fn an_old_watermark_is_clamped_to_the_retained_window() {
+async fn an_old_watermark_rolls_up_raw_rows_before_the_retained_window() {
     let (_dir, store, _clock) = open().await;
     let node = Entity::Node(NODE);
     // Watermarks at 02:00, then the controller is down or stuck until long after.
@@ -441,7 +441,87 @@ async fn an_old_watermark_is_clamped_to_the_retained_window() {
         .await
         .unwrap();
 
-    // Only data since `earliest` is rolled up: the old watermark is clamped up to 99,000 s.
+    // Raw rows older than `earliest` are rolled up rather than skipped and later pruned.
+    assert!(
+        store
+            .roll_up_metrics(at(101_000), at(99_000))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .roll_up_metrics(at(101_000), at(99_000))
+            .await
+            .unwrap()
+    );
+    let minutes = store
+        .metric_points(&node, Metric::Cpu, Resolution::Minute, START, at(200_000))
+        .await
+        .unwrap();
+    assert_eq!(
+        minutes,
+        [
+            Point {
+                at: at(49_980),
+                min: 10.0,
+                avg: 10.0,
+                max: 10.0
+            },
+            Point {
+                at: at(99_960),
+                min: 20.0,
+                avg: 20.0,
+                max: 20.0
+            },
+        ]
+    );
+    let hours = store
+        .metric_points(&node, Metric::Cpu, Resolution::Hour, START, at(200_000))
+        .await
+        .unwrap();
+    assert_eq!(
+        hours,
+        [
+            Point {
+                at: at(46_800),
+                min: 10.0,
+                avg: 10.0,
+                max: 10.0
+            },
+            Point {
+                at: at(97_200),
+                min: 20.0,
+                avg: 20.0,
+                max: 20.0
+            },
+        ]
+    );
+    // Calling again is idempotent and leaves the rolled-up points unchanged.
+    assert!(
+        !store
+            .roll_up_metrics(at(101_000), at(99_000))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .metric_points(&node, Metric::Cpu, Resolution::Minute, START, at(200_000))
+            .await
+            .unwrap(),
+        minutes
+    );
+}
+
+#[tokio::test]
+async fn an_old_watermark_is_clamped_when_no_old_rows_wait() {
+    let (_dir, store, _clock) = open().await;
+    let node = Entity::Node(NODE);
+    store.roll_up_metrics(at(7_200), START).await.unwrap();
+    store.roll_up_metrics(at(7_200), START).await.unwrap();
+    store
+        .record_metrics(vec![sample(&node, Metric::Cpu, 100_000, 20.0)])
+        .await
+        .unwrap();
     assert!(
         !store
             .roll_up_metrics(at(101_000), at(99_000))
@@ -460,33 +540,6 @@ async fn an_old_watermark_is_clamped_to_the_retained_window() {
             avg: 20.0,
             max: 20.0
         }]
-    );
-    let hours = store
-        .metric_points(&node, Metric::Cpu, Resolution::Hour, START, at(200_000))
-        .await
-        .unwrap();
-    assert_eq!(
-        hours,
-        [Point {
-            at: at(97_200),
-            min: 20.0,
-            avg: 20.0,
-            max: 20.0
-        }]
-    );
-    // Calling again is idempotent and leaves the rolled-up points unchanged.
-    assert!(
-        !store
-            .roll_up_metrics(at(101_000), at(99_000))
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        store
-            .metric_points(&node, Metric::Cpu, Resolution::Minute, START, at(200_000))
-            .await
-            .unwrap(),
-        minutes
     );
 }
 

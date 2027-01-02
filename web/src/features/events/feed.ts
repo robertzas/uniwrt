@@ -275,12 +275,19 @@ export function createEventFeed(live: Live, query: () => EventQuery): EventFeed 
       const onMessage = (message: ServerMessage) => {
         if (message.type === "events_snapshot") {
           s.snapshots += 1;
-          if (s.snapshots > 1 && s.early === undefined) {
-            // Remember the newest event before merging this snapshot: the API read below uses
-            // it to recognise a gap that the snapshot's own newest events would hide.
-            s.reconnectNewest = current()?.events[0] ?? s.reconnectNewest;
-            s.retryAttempt = 0;
-            void read(s, true);
+          if (s.snapshots > 1) {
+            if (s.early === undefined) {
+              // Remember the newest event before merging this snapshot: the API read below uses
+              // it to recognise a gap that the snapshot's own newest events would hide.
+              s.reconnectNewest = current()?.events[0] ?? s.reconnectNewest;
+              s.retryAttempt = 0;
+              void read(s, true);
+            } else if (current()?.status === "failed") {
+              // The initial read failed while the socket was up: a reconnect snapshot catches it
+              // up, flushing the arrivals buffered in `early` once the first page lands.
+              patch(s, () => ({ status: "loading" }));
+              void read(s, false);
+            }
           }
           arrive(s, admitted(s, message.events));
         } else if (message.type === "events_delta") {

@@ -195,7 +195,8 @@ async fn save<S: ClientRepo>(ctx: &Context, repo: &S, changes: &Changes) -> bool
             Ok(()) => ctx.clients().acknowledge_records(&changes.records),
             Err(err) => {
                 warn!(%err, "cannot save the clients; will retry");
-                ctx.clients().requeue_records(&changes.records);
+                ctx.clients()
+                    .requeue_part(changes.seq, &changes.records, &[]);
                 ok = false;
             }
         }
@@ -205,7 +206,8 @@ async fn save<S: ClientRepo>(ctx: &Context, repo: &S, changes: &Changes) -> bool
             Ok(()) => ctx.clients().acknowledge_sessions(&changes.sessions),
             Err(err) => {
                 warn!(%err, "cannot save the clients' sessions; will retry");
-                ctx.clients().requeue_sessions(&changes.sessions);
+                ctx.clients()
+                    .requeue_part(changes.seq, &[], &changes.sessions);
                 ok = false;
             }
         }

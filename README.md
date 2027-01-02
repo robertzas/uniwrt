@@ -13,7 +13,7 @@ Adopt, configure, visualize, troubleshoot and upgrade every OpenWrt router in yo
 </div>
 
 > [!NOTE]
-> **Status: heading for 1.0.** Every feature milestone through M10 is done, including the controller's OpenWrt gateway package and signed feed; M11 (backup lines at access points) is under way. The 2026-12-22 review's fixes (D-170) are on `main`; the follow-up multi-angle hardening rounds (D-171–D-174), the dependency sweep and their review follow-ups are split into stacked PRs #67–#81, and the 2027-01-01 adversarial review round (D-175, 116 findings) is fixed in stacked PRs #82–#92, not yet merged. The 1.0 release waits for a run on real hardware. Track progress in [docs/STATUS.md](docs/STATUS.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: heading for 1.0.** Every feature milestone through M10 is implemented, pending the owner's hardware acceptance run, including the controller's OpenWrt gateway package and signed feed; M11 (backup lines at access points) is under way. The 2026-12-22 review's fixes (D-170) are on `main`; the follow-up multi-angle hardening rounds (D-171–D-174), the dependency sweep and their review follow-ups are split into stacked PRs #67–#81, and the 2027-01-01 adversarial review round (D-175, 116 findings) is fixed in stacked PRs #82–#92, not yet merged. The 1.0 release waits for a run on real hardware. Track progress in [docs/STATUS.md](docs/STATUS.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Why
 

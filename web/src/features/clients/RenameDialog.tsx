@@ -1,4 +1,4 @@
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createSignal, untrack } from "solid-js";
 import { ApiError, api } from "../../lib/api";
 import { Button } from "../../ui/Button";
 import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
@@ -19,12 +19,12 @@ export function RenameDialog(props: {
   const [name, setName] = createSignal("");
   const [error, setError] = createSignal<string>();
   const [saving, setSaving] = createSignal(false);
-  // The alias is read with `open`, so the field starts from it each time the dialog opens.
+  // Seed the field when the dialog opens (not on a live alias update while it is open).
   createEffect(
-    () => (props.open ? (props.alias ?? "") : null),
-    (initial) => {
-      if (initial !== null) {
-        setName(initial);
+    () => props.open,
+    (open, wasOpen) => {
+      if (open && !wasOpen) {
+        setName(untrack(() => props.alias ?? ""));
         setError(undefined);
       }
     },

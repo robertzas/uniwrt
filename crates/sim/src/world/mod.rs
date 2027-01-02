@@ -172,6 +172,8 @@ pub(crate) struct Radio {
     pub(crate) band: Band,
     pub(crate) channel: u8,
     pub(crate) width_mhz: u32,
+    /// The configured `htmode` (e.g. `HE80`, `VHT40`, `NOHT`) as sent by real hostapd facts.
+    pub(crate) htmode: String,
     pub(crate) disabled: bool,
     /// The SSIDs of the access points `wireless` puts on this radio, in order; empty when it has
     /// none. The first is `band.ap_iface()`.

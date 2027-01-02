@@ -308,7 +308,7 @@ async fn saved_searches_are_bounded_per_user_and_their_filters_are_bounded() {
     for filter in [
         json!({ "hosts": [long] }),
         json!({ "programs": [long] }),
-        json!({ "hosts": too_big }),
+        json!({ "hosts": too_big, "programs": too_big }),
     ] {
         let res = demo
             .send(post(

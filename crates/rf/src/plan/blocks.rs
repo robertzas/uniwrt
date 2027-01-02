@@ -111,7 +111,7 @@ mod tests {
         let eighty = firsts(Band::G5, ChannelWidth::Mhz80);
         assert_eq!(
             eighty.iter().map(|f| f.0).collect::<Vec<_>>(),
-            [36, 52, 100, 116, 132, 149, 165]
+            [36, 52, 100, 116, 132, 149]
         );
         let wide = blocks(Band::G5, ChannelWidth::Mhz160);
         assert_eq!(wide[0].channels[0], 36);

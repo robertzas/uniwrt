@@ -274,7 +274,9 @@ pub fn put(id: &TxnId, package: &str, content: impl Into<Bytes>) -> Result<Comma
             what: format!("package name {package:?}"),
         });
     }
-    let mut command = Command::tool("put", &[id.as_str(), package]);
+    let content: Bytes = content.into();
+    let bytes = content.len().to_string();
+    let mut command = Command::tool("put", &[id.as_str(), package, &bytes]);
     command.request = command.request.stdin(content);
     Ok(command)
 }

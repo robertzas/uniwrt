@@ -352,5 +352,15 @@ contract_ports=$(sed -n 's/^| Ports | //p' docs/dev/BUILD.md |
 docker_ports=$(sed -n 's/^EXPOSE //p' Dockerfile | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ')
 expect "Dockerfile EXPOSE vs BUILD.md Ports" "$contract_ports" "$docker_ports"
 
+# Every stage image in the Dockerfile is pinned by version tag and digest (scratch excepted).
+while IFS= read -r from; do
+  image=${from#* }
+  image=${image%% *}
+  [[ $image == scratch ]] && continue
+  [[ $image =~ ^[^:@]+:[^:@]+@sha256:[0-9a-f]{64}$ ]] ||
+    fail "Dockerfile FROM is not pinned by version tag and digest: $from"
+  [[ $image == *:latest@* ]] && fail "Dockerfile uses :latest: $from"
+done < <(sed -n 's/^FROM //p' Dockerfile)
+
 if ((fails)); then exit 1; fi
 echo "pins.test.sh: ok"

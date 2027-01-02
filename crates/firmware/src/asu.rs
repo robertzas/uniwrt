@@ -135,6 +135,7 @@ impl Asu {
         let url = format!("{}/releases/{release}/.overview.json", overview.upstream);
         let body = self.get(&url, MAX_CATALOG).await?;
         let profiles: Arc<[FirmwareProfile]> = catalog::profiles(&body)?.into();
+        self.remember(&url, &body).await;
         let mut cache = self.cache();
         cache.profiles.retain(|(known, _, _)| known != release);
         cache
@@ -177,7 +178,9 @@ impl Asu {
             "{}/json/v1/releases/{}/targets/{}/{}.json",
             self.inner.base, image.release, image.target, image.profile
         );
-        let info = catalog::profile_info(&self.get(&url, MAX_ANSWER).await?)?;
+        let body = self.get(&url, MAX_ANSWER).await?;
+        let info = catalog::profile_info(&body)?;
+        self.remember(&url, &body).await;
         let packages = packages(&info);
         let request = build::Request {
             version: image.release,
@@ -230,8 +233,17 @@ impl Asu {
         } else {
             catalog::overview(&body)?
         };
+        self.remember(&url, &body).await;
         self.cache().overview = Some((now, overview.clone()));
         Ok(overview)
+    }
+
+    /// Keeps a validated answer so offline reads can use it; the overview also prunes.
+    async fn remember(&self, url: &str, body: &bytes::Bytes) {
+        if let Some(kept) = &self.inner.kept {
+            let overview = url.ends_with("/json/v1/overview.json");
+            kept.store(url, body, overview).await;
+        }
     }
 
     /// A GET that must answer 200; the answer kept last when upstream can't be reached or
@@ -239,10 +251,6 @@ impl Asu {
     async fn get(&self, url: &str, max: usize) -> Result<bytes::Bytes, Error> {
         let failed = match self.inner.http.get(url, max).await {
             Ok(answer) if answer.status == 200 => {
-                if let Some(kept) = &self.inner.kept {
-                    let overview = url.ends_with("/json/v1/overview.json");
-                    kept.store(url, &answer.body, overview).await;
-                }
                 return Ok(answer.body);
             }
             Ok(answer) if answer.status == 404 => {

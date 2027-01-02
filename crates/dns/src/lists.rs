@@ -1,5 +1,5 @@
 //! [`Blocklists`]: the lists' copies in the data directory and their state. A refresh asks the
-//! [`Source`] for every wanted list at once, conditionally; a new copy replaces the old one
+//! [`Source`] for each wanted list in turn, conditionally; a new copy replaces the old one
 //! only once it is whole, so a failed download keeps the last good copy, and its error is
 //! shown beside it. Copies no longer wanted are deleted. The compile reads the copies kept.
 //!
@@ -14,7 +14,6 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tokio::task::JoinSet;
 use tracing::warn;
 use uniwrt_core::Timestamp;
 use uniwrt_model::{
@@ -156,7 +155,7 @@ impl Blocklists {
     /// copy changed.
     pub async fn refresh(&self, wanted: &[Wanted], now: Timestamp) -> bool {
         let _one = self.0.refreshing.lock().await;
-        let mut downloads = JoinSet::new();
+        let mut changed = false;
         for list in wanted {
             let validators = self
                 .index()
@@ -165,25 +164,16 @@ impl Blocklists {
                     etag: e.etag.clone(),
                     last_modified: e.last_modified.clone(),
                 });
-            let inner = Arc::clone(&self.0);
-            let url = list.url.clone();
-            downloads.spawn(async move {
-                let fetched = inner.source.fetch(&url, &validators).await;
-                let kept = match fetched {
-                    Ok(Fetched::Body { body, validators }) => keep(&inner.dir, &url, body)
-                        .await
-                        .map(|n| Some((n, validators))),
-                    Ok(Fetched::NotModified) => Ok(None),
-                    Err(err) => Err(err),
-                };
-                (url, kept)
-            });
-        }
-        let mut changed = false;
-        while let Some(done) = downloads.join_next().await {
-            let Ok((url, kept)) = done else { continue };
+            let fetched = self.0.source.fetch(&list.url, &validators).await;
+            let kept = match fetched {
+                Ok(Fetched::Body { body, validators }) => keep(&self.0.dir, &list.url, body)
+                    .await
+                    .map(|n| Some((n, validators))),
+                Ok(Fetched::NotModified) => Ok(None),
+                Err(err) => Err(err),
+            };
             let mut index = self.index();
-            let entry = index.entry(url.clone()).or_default();
+            let entry = index.entry(list.url.clone()).or_default();
             entry.attempted_at = Some(now);
             match kept {
                 Ok(new) => {
@@ -198,7 +188,7 @@ impl Blocklists {
                     }
                 }
                 Err(err) => {
-                    warn!(%url, %err, "blocklists: cannot refresh a list");
+                    warn!(url = %list.url, %err, "blocklists: cannot refresh a list");
                     entry.error = Some(err.to_string());
                 }
             }

@@ -274,35 +274,32 @@ fn snapshot_before_migration(conn: &Connection, db: &Path, from: usize) -> Resul
     let prefix = snapshot_prefix(db);
     let mut path = dir.join(format!("{prefix}.v{from}.{now}.db"));
     let mut attempt = 0u32;
-    loop {
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Ok(_) => break,
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                attempt += 1;
-                path = dir.join(format!("{prefix}.v{from}.{now}-{attempt}.db"));
-            }
-            Err(source) => {
-                return Err(Error::Io {
-                    what: format!("the pre-migration snapshot {}", path.display()),
-                    source,
-                });
-            }
-        }
+    while path.exists() {
+        attempt += 1;
+        path = dir.join(format!("{prefix}.v{from}.{now}-{attempt}.db"));
     }
-    let utf8 = path.to_str().ok_or_else(|| Error::Io {
-        what: format!("the pre-migration snapshot {}", path.display()),
+    let temp = dir.join(format!(".{prefix}.v{from}.{now}-{attempt}.part"));
+    let _ = fs::remove_file(&temp);
+    let utf8 = temp.to_str().ok_or_else(|| Error::Io {
+        what: format!("the pre-migration snapshot {}", temp.display()),
         source: io::Error::new(io::ErrorKind::InvalidInput, "the path is not UTF-8"),
     })?;
     if let Err(source) = conn.execute("VACUUM INTO ?1", [utf8]) {
-        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&temp);
         return Err(Error::Snapshot { path, source });
     }
-    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o600));
+    let published = fs::File::open(&temp)
+        .and_then(|file| file.sync_all())
+        .and_then(|()| fs::rename(&temp, &path));
+    if let Err(source) = published {
+        let _ = fs::remove_file(&temp);
+        return Err(Error::Io {
+            what: format!("the pre-migration snapshot {}", path.display()),
+            source,
+        });
+    }
+    let _ = fs::File::open(&dir).and_then(|file| file.sync_all());
     prune_snapshots(db);
     info!(path = %path.display(), "saved a pre-migration database snapshot");
     Ok(Some(path))

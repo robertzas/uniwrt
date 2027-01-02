@@ -33,7 +33,10 @@ fn radios(radios: &mut [Radio; 2], package: &Package, aps: &AccessPoints) {
         if let Some(channel) = device.option("channel").and_then(|c| c.parse::<u8>().ok()) {
             radio.channel = channel;
         }
-        radio.width_mhz = device.option("htmode").and_then(width).unwrap_or(20);
+        if let Some(htmode) = device.option("htmode") {
+            radio.htmode = String::from(htmode);
+            radio.width_mhz = width(htmode).unwrap_or(radio.width_mhz);
+        }
         radio.disabled = flag(device.option("disabled"), false);
         radio.txpower = match device.option("txpower") {
             Some(power) => power.parse::<u8>().map_or(radio.txpower, |dbm| dbm.min(30)),

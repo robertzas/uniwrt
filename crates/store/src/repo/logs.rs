@@ -44,6 +44,12 @@ fn prune_logs_tx(
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
+    if let Some(before) = before {
+        conn.execute(
+            "DELETE FROM log_sources WHERE last_seen < ?1",
+            [before.as_unix_ms()],
+        )?;
+    }
     let (Some(first), Some(_last)) = (first, last) else {
         return Ok(0);
     };
@@ -101,12 +107,6 @@ fn prune_logs_tx(
     };
     if deleted_bytes > 0 {
         store_log_bytes(conn, total.saturating_sub(deleted_bytes), now)?;
-    }
-    if let Some(before) = before {
-        conn.execute(
-            "DELETE FROM log_sources WHERE last_seen < ?1",
-            [before.as_unix_ms()],
-        )?;
     }
     Ok(deleted)
 }

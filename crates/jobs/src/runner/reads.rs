@@ -62,6 +62,10 @@ impl Jobs {
     pub async fn read_packages(&self, node: NodeId, manager: PackageManager) -> Result<Inventory> {
         self.reaches_nodes()?;
         let node = self.node(node).await?;
+        let key = manage::target(node.id);
+        if self.shared.busy(&key) {
+            return Err(Error::Busy { target: key });
+        }
         firmware::packages(&self.shared, &node, manager)
             .await
             .map_err(|err| Error::Failed(err.message))
@@ -116,6 +120,10 @@ impl Jobs {
         self.reaches_nodes()?;
         let store = &self.shared.store;
         let node = self.node(node).await?;
+        let key = manage::target(node.id);
+        if self.shared.busy(&key) {
+            return Err(Error::Busy { target: key });
+        }
         let node = managed(node)?;
         let manager = store
             .latest_facts(node.id)

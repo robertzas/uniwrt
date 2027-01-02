@@ -279,6 +279,7 @@ impl<L: NodeLink> NodeActor<L> {
         self.refresh.clear();
         self.refresh_at = None;
         self.last_refresh = None;
+        self.kick = None;
         self.drop_pending_pushes();
         self.logs.following = false;
         self.logs.retry_at = None;

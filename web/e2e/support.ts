@@ -102,7 +102,7 @@ export async function vertexPoint(
       );
       positions = hook.topologyPositions?.() ?? {};
       const now = JSON.stringify(positions);
-      if (now !== "" && now === previous) break;
+      if (Object.keys(positions).length > 0 && now === previous) break;
       previous = now;
     }
     const ids = Object.keys(positions);

@@ -167,7 +167,13 @@ fn device(
                 ),
             ));
         }
-        "auto".to_owned()
+        if plan.facts.capabilities.wifi.contains(&WifiFeature::Acs) {
+            "auto".to_owned()
+        } else {
+            // Without ACS hostapd can't choose; use the normal Auto fallback below instead of
+            // emitting `auto` to a radio that can't pick a channel.
+            channel(plan, radio, tweak, phy, planned, &at)
+        }
     } else {
         channel(plan, radio, tweak, phy, planned, &at)
     };

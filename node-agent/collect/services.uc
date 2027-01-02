@@ -76,7 +76,7 @@ function wireguard() {
 	let seconds = budget_seconds(2);
 	if (!seconds)
 		die("the collect budget ran out");
-	let text = exec.read_pipe([WG, "show", "vpn", "dump"], seconds, WG_MAX);
+	let text = exec.read_pipe([WG, "show", "vpn", "dump"], seconds, WG_MAX, true);
 	if (!budget_left())
 		die("the collect budget ran out");
 	if (text == null)
@@ -103,7 +103,7 @@ function tailscale_prefs() {
 	let seconds = budget_seconds(1);
 	if (!seconds)
 		die("the collect budget ran out");
-	let text = exec.read_pipe([TAILSCALE, "debug", "prefs"], seconds, TS_MAX);
+	let text = exec.read_pipe([TAILSCALE, "debug", "prefs"], seconds, TS_MAX, true);
 	if (!budget_left())
 		die("the collect budget ran out");
 	if (text == null)
@@ -136,7 +136,7 @@ function tailscale() {
 	let seconds = budget_seconds(2);
 	if (!seconds)
 		die("the collect budget ran out");
-	let text = exec.read_pipe([TAILSCALE, "status", "--json"], seconds, TS_MAX);
+	let text = exec.read_pipe([TAILSCALE, "status", "--json"], seconds, TS_MAX, true);
 	if (!budget_left())
 		die("the collect budget ran out");
 	if (text == null)

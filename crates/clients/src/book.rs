@@ -98,11 +98,12 @@ pub struct Book {
     active: BTreeSet<MacAddr>,
     /// A group or alias changed since the aliases were computed.
     aliases_dirty: bool,
-    /// Records produced by changes not yet acknowledged as saved; kept so a failed store write
-    /// can be retried without losing them.
-    pending_records: BTreeMap<MacAddr, ClientRecord>,
-    /// Sessions produced by changes not yet acknowledged as saved, by MAC and start.
-    pending_sessions: BTreeMap<(MacAddr, Timestamp), ClientSession>,
+    /// Records produced by changes not yet acknowledged as saved, kept so a failed store write
+    /// can be retried without losing them; with the change sequence that produced each.
+    pending_records: BTreeMap<MacAddr, (u64, ClientRecord)>,
+    /// Sessions produced by changes not yet acknowledged as saved, by MAC and start, with the
+    /// change sequence that produced each.
+    pending_sessions: BTreeMap<(MacAddr, Timestamp), (u64, ClientSession)>,
     /// Incremented for each non-empty change set returned by the book.
     generation: u64,
 }
@@ -137,29 +138,41 @@ impl Book {
     }
 
     /// Keeps the records and sessions of a change set whose store write failed, for the next
-    /// [`Book::unsaved`] retry; newer changes for the same client or session replace older ones.
+    /// [`Book::unsaved`] retry; a newer change for the same client or session is never replaced
+    /// by an older one, even when their timestamps match.
     pub fn requeue(&mut self, changes: &Changes) {
-        self.requeue_records(&changes.records);
-        self.requeue_sessions(&changes.sessions);
+        self.requeue_part(changes.seq, &changes.records, &changes.sessions);
     }
 
-    pub fn requeue_records(&mut self, records: &[ClientRecord]) {
+    pub fn requeue_part(&mut self, seq: u64, records: &[ClientRecord], sessions: &[ClientSession]) {
         for record in records {
             let replace = self
                 .pending_records
                 .get(&record.mac)
-                .is_none_or(|pending| pending.last_seen <= record.last_seen);
+                .is_none_or(|(pending_seq, _)| *pending_seq <= seq);
             if replace {
-                self.pending_records.insert(record.mac, record.clone());
+                self.pending_records
+                    .insert(record.mac, (seq, record.clone()));
+            }
+        }
+        for session in sessions {
+            let key = (session.mac, session.start);
+            let replace = self
+                .pending_sessions
+                .get(&key)
+                .is_none_or(|(pending_seq, _)| *pending_seq <= seq);
+            if replace {
+                self.pending_sessions.insert(key, (seq, session.clone()));
             }
         }
     }
 
+    pub fn requeue_records(&mut self, records: &[ClientRecord]) {
+        self.requeue_part(0, records, &[]);
+    }
+
     pub fn requeue_sessions(&mut self, sessions: &[ClientSession]) {
-        for session in sessions {
-            self.pending_sessions
-                .insert((session.mac, session.start), session.clone());
-        }
+        self.requeue_part(0, &[], sessions);
     }
 
     /// Drops the pending records and sessions of `changes` the store accepted; newer changes
@@ -174,7 +187,7 @@ impl Book {
             if self
                 .pending_records
                 .get(&record.mac)
-                .is_some_and(|pending| pending == record || pending.last_seen <= record.last_seen)
+                .is_some_and(|(_, pending)| pending == record)
             {
                 self.pending_records.remove(&record.mac);
             }
@@ -183,9 +196,13 @@ impl Book {
 
     pub fn acknowledge_sessions(&mut self, sessions: &[ClientSession]) {
         for session in sessions {
-            // A later saved state of the same session (same MAC and start) supersedes a
-            // pending earlier failure.
-            self.pending_sessions.remove(&(session.mac, session.start));
+            if self
+                .pending_sessions
+                .get(&(session.mac, session.start))
+                .is_some_and(|(_, pending)| pending == session)
+            {
+                self.pending_sessions.remove(&(session.mac, session.start));
+            }
         }
     }
 
@@ -443,20 +460,22 @@ impl Book {
         }
         let mut records = self.pending_records.clone();
         let mut sessions = self.pending_sessions.clone();
+        let seq = self.generation;
         for record in changes.records {
-            records.insert(record.mac, record);
+            records.insert(record.mac, (seq, record));
         }
         for session in changes.sessions {
-            sessions.insert((session.mac, session.start), session);
+            sessions.insert((session.mac, session.start), (seq, session));
         }
         for entry in self.entries.values() {
             for session in entry.session.iter().chain(entry.last.iter()) {
-                sessions.insert((session.mac, session.start), session.clone());
+                sessions.insert((session.mac, session.start), (seq, session.clone()));
             }
         }
         Changes {
-            records: records.into_values().collect(),
-            sessions: sessions.into_values().collect(),
+            seq,
+            records: records.into_values().map(|(_, record)| record).collect(),
+            sessions: sessions.into_values().map(|(_, session)| session).collect(),
             ..Changes::default()
         }
     }

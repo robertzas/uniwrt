@@ -32,6 +32,7 @@ pub fn span(text: &str) -> Option<Span> {
         // 80+80 counts as its first 80.
         Some(3 | 4) => ChannelWidth::Mhz80,
         Some(5) => ChannelWidth::Mhz160,
+        Some(6) => ChannelWidth::Mhz320,
         _ => ChannelWidth::Mhz20,
     };
     let center = field("cf1").filter(|&cf1| cf1 != 0 && width != ChannelWidth::Mhz20);

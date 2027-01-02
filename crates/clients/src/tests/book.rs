@@ -247,6 +247,36 @@ fn failed_changes_stay_queued_until_acknowledged() {
 }
 
 #[test]
+fn an_older_requeue_does_not_replace_a_newer_pending_change() {
+    let mut world = World::new();
+    world.lease(phone(), "Annas-iPhone", None);
+    world.associate(1, phone(), secs(-30));
+    let mut built = world.build(secs(10));
+    let record = built.records.remove(0);
+    let mut newer = record.clone();
+    newer.hostname = Some("newer".to_owned());
+    let mut older = record;
+    older.hostname = Some("older".to_owned());
+    world.book.requeue(&Changes {
+        seq: 2,
+        records: vec![newer.clone()],
+        ..Changes::default()
+    });
+    world.book.requeue(&Changes {
+        seq: 1,
+        records: vec![older],
+        ..Changes::default()
+    });
+    let pending = world.book.unsaved();
+    let kept = pending
+        .records
+        .iter()
+        .find(|record| record.mac == phone())
+        .unwrap();
+    assert_eq!(kept, &newer);
+}
+
+#[test]
 fn requeued_sessions_are_retried_and_acknowledged() {
     let mut world = World::new();
     world.associate(1, phone(), secs(0));

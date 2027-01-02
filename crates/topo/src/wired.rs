@@ -150,6 +150,9 @@ fn segment<'p>(
             Seen::Client(mac) => (graph.client(mac, directory), None),
         })
         .collect();
+    if ends.len() < 2 {
+        return;
+    }
     if let Ok(pair) = <[_; 2]>::try_from(ends.clone()) {
         graph.link(cable(pair));
         return;

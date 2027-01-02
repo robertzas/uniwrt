@@ -325,7 +325,13 @@ fn wan(
             .chain(crate::lines::vids(site))
             .chain(std::iter::once(site.mesh.wired_vlan))
             .collect();
-        let vid = isp_vlan.or_else(|| (2..4095).find(|vid| !taken.contains(vid)))?;
+        let Some(vid) = isp_vlan.or_else(|| (2..4095).find(|vid| !taken.contains(vid))) else {
+            errors.push(Issue::new(
+                "wan/vlan",
+                "The gateway has no free VLAN for its WAN: every switch VLAN is in use",
+            ));
+            return None;
+        };
         if taken.contains(&vid) {
             errors.push(Issue::new(
                 "wan/vlan",

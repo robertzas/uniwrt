@@ -441,6 +441,10 @@ async fn upkeep<S: MetricsRepo>(
         tokio::select! {
             _ = roll_up.tick() => {
                 let now = ctx.clock.now();
+                if !config.clock_guard.plausible(now) {
+                    warn!(%now, "clock is implausible; skipping the metrics rollup");
+                    continue;
+                }
                 let until = now.saturating_sub(ROLL_UP_LAG);
                 let earliest = now.saturating_sub(retention.raw);
                 let started = tokio::time::Instant::now();

@@ -162,12 +162,17 @@ function factsFrom(patch: FactsPatch): NodeFacts | undefined {
  */
 export function applyNode(state: NodeViewState, message: ServerMessage): boolean {
   switch (message.type) {
-    case "node_snapshot":
+    case "node_snapshot": {
+      const before = state.detail?.facts?.collected_at ?? null;
       state.detail = message.node;
       state.ready = true;
       state.missing = false;
-      if (message.node.facts) sample(state, message.node.facts);
+      // A reconnect snapshot repeats the newest facts: sample only when it is a new collection.
+      if (message.node.facts && message.node.facts.collected_at !== before) {
+        sample(state, message.node.facts);
+      }
       return true;
+    }
     case "error":
       state.ready = true;
       state.missing = true;
@@ -191,7 +196,13 @@ export function applyNode(state: NodeViewState, message: ServerMessage): boolean
         if (message.facts.system) sample(state, detail.facts);
       }
       if (message.events.length > 0) {
-        state.events.push(...message.events);
+        for (const event of message.events) {
+          const duplicate = state.events.some(
+            (old) =>
+              old.at === event.at && JSON.stringify(old.event) === JSON.stringify(event.event),
+          );
+          if (!duplicate) state.events.push(event);
+        }
         if (state.events.length > EVENTS) state.events.splice(0, state.events.length - EVENTS);
       }
       return true;

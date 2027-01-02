@@ -95,7 +95,7 @@ fn cleanup_script() -> String {
 fn migration_script() -> String {
     let legacy = LEGACY_CONF_DIRS
         .iter()
-        .map(|dir| format!("'{dir},*.conf'"))
+        .flat_map(|dir| [format!("'{dir},*.conf'"), format!("'{dir}'")])
         .collect::<Vec<_>>()
         .join("|");
     PREPARE_TEMPLATE

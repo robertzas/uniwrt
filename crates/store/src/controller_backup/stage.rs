@@ -12,7 +12,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
@@ -350,20 +350,20 @@ pub struct Staging {
     /// Serialises staging operations with state/discard so sweeping leftovers cannot touch an
     /// unpack in progress.
     lock: Arc<Mutex<()>>,
-    /// Set while the API streams an upload into `upload.age.part`, so sweeping leftovers in
-    /// `state` does not remove the active upload's part file.
-    uploading: Arc<AtomicBool>,
+    /// Counts the API uploads streaming into `upload.age.part`, so sweeping leftovers in
+    /// `state` does not remove an active upload's part file.
+    uploading: Arc<AtomicUsize>,
 }
 
 /// Keeps [`Staging::sweep_leftovers`] from removing the upload part while an upload streams;
 /// dropped on every exit, including cancellation.
 pub struct Uploading {
-    uploading: Arc<AtomicBool>,
+    uploading: Arc<AtomicUsize>,
 }
 
 impl Drop for Uploading {
     fn drop(&mut self) {
-        self.uploading.store(false, Ordering::SeqCst);
+        self.uploading.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -410,7 +410,7 @@ impl Staging {
 
     /// Marks an upload in progress until the returned guard drops.
     pub fn uploading(&self) -> Uploading {
-        self.uploading.store(true, Ordering::SeqCst);
+        self.uploading.fetch_add(1, Ordering::SeqCst);
         Uploading {
             uploading: Arc::clone(&self.uploading),
         }
@@ -453,13 +453,21 @@ impl Staging {
         let Some(_lock) = try_lock_file(&self.root)? else {
             return Ok(());
         };
-        if !self.uploading.load(Ordering::SeqCst) {
+        if self.uploading.load(Ordering::SeqCst) == 0 {
             let part = self.upload_part_path();
             remove_path(&part).map_err(io_err(&part))?;
         }
         let part = self.root.join("ready.part");
         remove_path(&part).map_err(io_err(&part))?;
-        let snapshots = self.ready_dir().join("migration-snapshots");
+        let ready = self.ready_dir();
+        let old = self.root.join("ready.old");
+        if !ready.exists() && old.exists() {
+            let _ = fs::rename(&old, &ready);
+        }
+        if ready.exists() && old.exists() {
+            remove_path(&old).map_err(io_err(&old))?;
+        }
+        let snapshots = ready.join("migration-snapshots");
         remove_path(&snapshots).map_err(io_err(&snapshots))?;
         let temp = self.root.join("apply.json.tmp");
         remove_path(&temp).map_err(io_err(&temp))?;
@@ -514,6 +522,10 @@ impl Staging {
         lock.ok_or(Error::StagingBusy)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "staging unpacks, validates, seals and swaps one restore in place"
+    )]
     async fn stage_locked(&self, file: PathBuf, passphrase: &[u8]) -> Result<BackupManifest> {
         let _lock = self.lock_staging().await?;
         self.ensure_no_apply_pending()?;
@@ -596,10 +608,29 @@ impl Staging {
                         ),
                     });
                 }
-                remove_path(&ready).map_err(io_err(&ready))?;
-                sync_dir_if_exists(&self.root).map_err(io_err(&self.root))?;
-                fs::rename(&part, &ready).map_err(io_err(&ready))?;
-                sync_dir_if_exists(&self.root).map_err(io_err(&self.root))
+                let old = self.root.join("ready.old");
+                if ready.exists() && old.exists() {
+                    remove_path(&old).map_err(io_err(&old))?;
+                }
+                if ready.exists() {
+                    fs::rename(&ready, &old).map_err(io_err(&old))?;
+                    sync_dir_if_exists(&self.root).map_err(io_err(&self.root))?;
+                }
+                match fs::rename(&part, &ready) {
+                    Ok(()) => {
+                        sync_dir_if_exists(&self.root).map_err(io_err(&self.root))?;
+                        let _ = remove_path(&old);
+                        let _ = sync_dir_if_exists(&self.root);
+                        Ok(())
+                    }
+                    Err(source) => {
+                        if old.exists() {
+                            let _ = fs::rename(&old, &ready);
+                            let _ = sync_dir_if_exists(&self.root);
+                        }
+                        Err(io_err(&ready)(source))
+                    }
+                }
             })();
             if result.is_err()
                 && let Some(created) = created
@@ -614,6 +645,44 @@ impl Staging {
         finished.map(|()| manifest)
     }
 
+    /// Prepares for a new upload: removes a stale partial upload, keeping any ready restore
+    /// until the new upload is complete. Fails with [`Error::StagingBusy`] while another process
+    /// stages a restore.
+    pub async fn begin_upload(&self) -> Result<()> {
+        let _one = self.lock.lock().await;
+        let root = self.root.clone();
+        task::spawn_blocking(move || -> Result<()> {
+            let _lock = try_lock_file(&root)?.ok_or(Error::StagingBusy)?;
+            let part = root.join("upload.age.part");
+            remove_path(&part).map_err(io_err(&part))?;
+            sync_dir_if_exists(&root).map_err(io_err(&root))
+        })
+        .await
+        .map_err(|_| Error::Aborted)?
+    }
+
+    /// Installs the completed upload, replacing any staged restore. Fails with
+    /// [`Error::StagingBusy`] while another process stages a restore.
+    pub async fn finish_upload(&self) -> Result<()> {
+        let _one = self.lock.lock().await;
+        let root = self.root.clone();
+        task::spawn_blocking(move || -> Result<()> {
+            let _lock = try_lock_file(&root)?.ok_or(Error::StagingBusy)?;
+            let part = root.join("upload.age.part");
+            let upload = root.join("upload.age");
+            fs::rename(&part, &upload).map_err(io_err(&upload))?;
+            let _ = remove_path(&root.join("ready.part"));
+            let _ = remove_path(&root.join("ready"));
+            let _ = remove_path(&root.join("ready.old"));
+            let _ = remove_path(&root.join("replaced"));
+            let _ = remove_path(&root.join("apply.json"));
+            let _ = remove_path(&root.join("apply.json.tmp"));
+            sync_dir_if_exists(&root).map_err(io_err(&root))
+        })
+        .await
+        .map_err(|_| Error::Aborted)?
+    }
+
     /// Forgets the upload and the restore, including an interrupted apply's state and replaced
     /// files. Fails with [`Error::StagingBusy`] while another process stages a restore.
     pub async fn discard(&self) -> Result<()> {
@@ -625,6 +694,7 @@ impl Staging {
             let _ = remove_path(&root.join("upload.age.part"));
             let _ = remove_path(&root.join("ready.part"));
             let _ = remove_path(&root.join("ready"));
+            let _ = remove_path(&root.join("ready.old"));
             let _ = remove_path(&root.join("replaced"));
             let _ = remove_path(&root.join("apply.json"));
             let _ = remove_path(&root.join("apply.json.tmp"));
@@ -822,8 +892,14 @@ fn read_staged_key(source: &HostKeySource, dir: &Path) -> Result<MasterKey> {
         })?;
         let text = std::str::from_utf8(&text)
             .map_err(|_| Error::StagedKey("the staged restore's key is malformed".to_owned()))?;
-        return MasterKey::parse(text)
-            .map_err(|_| Error::StagedKey("the staged restore's key is malformed".to_owned()));
+        let key = MasterKey::parse(text)
+            .map_err(|_| Error::StagedKey("the staged restore's key is malformed".to_owned()))?;
+        let legacy = dir.join(MASTER_KEY);
+        if legacy.is_file() {
+            let _ = fs::remove_file(&legacy);
+            let _ = sync_dir_if_exists(dir);
+        }
+        return Ok(key);
     }
     let legacy = dir.join(MASTER_KEY);
     if legacy.is_file() {

@@ -81,8 +81,13 @@ pub enum Received {
         connection: Option<u64>,
         message: Message,
     },
-    /// A TCP sender disconnected.
-    Closed { peer: IpAddr, connection: u64 },
+    /// A TCP sender disconnected; `open` is how many of its other TCP connections are still
+    /// open (they can be silent, so the controller must not hand the log back to the agent).
+    Closed {
+        peer: IpAddr,
+        connection: u64,
+        open: usize,
+    },
 }
 
 /// Listens until stopped.
@@ -255,12 +260,18 @@ impl Shared {
         // there, and a false guess is corrected by the second limiter check after parsing. A
         // sender over the rate of the class the prefix looks like cannot place anything, so
         // single-class floods are still rejected before the syslog parser runs.
-        let prefix = &bytes[..bytes.len().min(PRE_SCAN)];
+        let raw = &bytes[..bytes.len().min(PRE_SCAN)];
+        let mut end = raw.len();
+        while end > 0 && matches!(raw[end - 1], b'\n' | b'\r' | 0) {
+            end -= 1;
+        }
+        let prefix = &raw[..end];
         #[cfg(test)]
         self.hooks
             .pre_scan_bytes
-            .fetch_add(prefix.len() as u64, Ordering::Relaxed);
-        let guessed = looks_like_query(prefix);
+            .fetch_add(raw.len() as u64, Ordering::Relaxed);
+        let guessed = looks_like_query(prefix)
+            || (bytes.len() > PRE_SCAN && looks_like_query_prefix_cut(prefix));
         if !self
             .limiter_for(guessed)
             .lock()
@@ -554,6 +565,33 @@ fn looks_like_query_line(message: &[u8]) -> bool {
         || first.starts_with("dnssec-retry[")
 }
 
+/// Whether a pre-scan prefix cut at `PRE_SCAN` still looks like a query line (its tail, such as
+/// the IP, may be beyond the prefix; the post-parse limiter check corrects a false guess).
+fn looks_like_query_prefix_cut(prefix: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(prefix) else {
+        return false;
+    };
+    let message = extra_prefix(text).unwrap_or(text);
+    let first = message.split(' ').next().unwrap_or("");
+    if let Some(qtype) = first.strip_prefix("query[") {
+        return !qtype.contains(' ') && (qtype.ends_with(']') || !qtype.contains(']'));
+    }
+    matches!(
+        first,
+        "forwarded"
+            | "cached"
+            | "cached-stale"
+            | "config"
+            | "DHCP"
+            | "reply"
+            | "validation"
+            | "ipset"
+            | "nftset"
+    ) || first.starts_with("dnssec-query[")
+        || first.starts_with("dnssec-retry[")
+        || first.starts_with('/')
+}
+
 /// The query log's extra form: `<serial> <address>/<port> ` rest.
 fn extra_prefix(text: &str) -> Option<&str> {
     let (serial, rest) = text.split_once(' ')?;
@@ -632,10 +670,11 @@ async fn tcp(
                     let connection_id = shared.next_connection.fetch_add(1, Ordering::Relaxed);
                     let shared = Arc::clone(&shared);
                     let stopped = stopped.clone();
+                    let per_peer = Arc::clone(&per_peer);
                     connections.spawn(async move {
                         let _permit = permit;
                         let _slot = slot;
-                        connection(stream, peer, connection_id, &shared, stopped).await;
+                        connection(stream, peer, connection_id, &shared, stopped, &per_peer).await;
                     });
                 }
                 Err(err) => {
@@ -660,6 +699,7 @@ async fn connection(
     connection: u64,
     shared: &Shared,
     mut stopped: watch::Receiver<bool>,
+    per_peer: &Arc<Mutex<HashMap<IpAddr, usize>>>,
 ) {
     #[cfg(test)]
     if shared.hooks.panic_next.swap(false, Ordering::SeqCst) {
@@ -685,7 +725,22 @@ async fn connection(
     // Closing the connection is not a message that may be dropped by a full queue: waiting
     // for room is fine here (the connection is done reading), and the engine must learn that
     // the sender stopped or it keeps waiting for it.
-    if let Err(err) = shared.tx.send(Received::Closed { peer, connection }).await {
+    let open = per_peer
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&peer)
+        .copied()
+        .unwrap_or(1)
+        .saturating_sub(1);
+    if let Err(err) = shared
+        .tx
+        .send(Received::Closed {
+            peer,
+            connection,
+            open,
+        })
+        .await
+    {
         debug!(%peer, %err, "cannot report a closed syslog connection");
     }
 }
@@ -873,6 +928,7 @@ mod tests {
             Received::Closed {
                 peer: IpAddr::from([127, 0, 0, 1]),
                 connection: expected.unwrap(),
+                open: 0,
             }
         );
         assert_eq!(receiver.dropped(), 0);

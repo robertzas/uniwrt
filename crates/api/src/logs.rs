@@ -50,7 +50,9 @@ const MAX_SAVED_SEARCHES: usize = 100;
 /// The longest host or program name in a filter.
 const MAX_LABEL: usize = 128;
 /// The largest serialized filter a saved search may carry.
-const MAX_FILTER_BYTES: usize = 8 * 1024;
+const MAX_FILTER_BYTES: usize = 16 * 1024;
+/// Serialises the saved-search cap check with the insert so concurrent requests cannot exceed it.
+static SAVED_SEARCHES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// One page of entries, newest first.
 #[derive(Debug, Clone, Serialize, TS)]
@@ -247,28 +249,42 @@ pub(crate) async fn save_search(
         )));
     }
     check(&body.filter)?;
-    let saved = api.store().saved_searches().await?;
-    if saved
-        .iter()
-        .filter(|search| search.created_by == Some(user.user.id))
-        .count()
-        >= MAX_SAVED_SEARCHES
-    {
-        return Err(ApiError::Conflict(format!(
-            "At most {MAX_SAVED_SEARCHES} searches can be saved per user"
+    let size = serde_json::to_vec(&body.filter)
+        .map_err(|err| ApiError::Internal(format!("cannot encode the filter: {err}")))?
+        .len();
+    if size > MAX_FILTER_BYTES {
+        return Err(ApiError::BadRequest(format!(
+            "A saved filter is at most {MAX_FILTER_BYTES} bytes encoded"
         )));
     }
-    match api
-        .store()
-        .save_search(name.clone(), body.filter, Some(user.user.id))
-        .await
-    {
-        Ok(saved) => Ok((StatusCode::CREATED, Json(saved))),
-        Err(StoreError::Conflict { .. }) => Err(ApiError::Conflict(format!(
-            "A search named {name:?} is already saved"
-        ))),
-        Err(err) => Err(err.into()),
-    }
+    let saved = {
+        let _one = SAVED_SEARCHES.lock().await;
+        let saved = api.store().saved_searches().await?;
+        if saved
+            .iter()
+            .filter(|search| search.created_by == Some(user.user.id))
+            .count()
+            >= MAX_SAVED_SEARCHES
+        {
+            return Err(ApiError::Conflict(format!(
+                "At most {MAX_SAVED_SEARCHES} searches can be saved per user"
+            )));
+        }
+        match api
+            .store()
+            .save_search(name.clone(), body.filter, Some(user.user.id))
+            .await
+        {
+            Ok(saved) => saved,
+            Err(StoreError::Conflict { .. }) => {
+                return Err(ApiError::Conflict(format!(
+                    "A search named {name:?} is already saved"
+                )));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    };
+    Ok((StatusCode::CREATED, Json(saved)))
 }
 
 pub(crate) async fn delete_search(
@@ -347,14 +363,6 @@ fn check(filter: &LogFilter) -> ApiResult<()> {
                 "A host or program name is 1 to {MAX_LABEL} bytes"
             )));
         }
-    }
-    let size = serde_json::to_vec(filter)
-        .map_err(|err| ApiError::Internal(format!("cannot encode the filter: {err}")))?
-        .len();
-    if size > MAX_FILTER_BYTES {
-        return Err(ApiError::BadRequest(format!(
-            "A filter is at most {MAX_FILTER_BYTES} bytes encoded"
-        )));
     }
     Ok(())
 }
