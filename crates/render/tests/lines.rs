@@ -152,7 +152,7 @@ fn the_line_s_client_radio_ignores_the_rf_plan() {
     let facts = gateway_facts();
     let mut site = site();
     let client = site.wan.lines[0]
-        .client_radio(&facts.radios, None)
+        .client_radio(&facts.radios, None, None)
         .unwrap()
         .clone();
     let wireless = |site: &SiteConfig| {

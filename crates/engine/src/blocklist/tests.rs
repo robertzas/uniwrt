@@ -304,7 +304,7 @@ async fn a_gateway_without_the_list_gets_it_then_a_changed_list_is_signalled() {
     h.script.set_state(running(hello(true)));
     assert_eq!(
         argv(&h.next().await),
-        ["mkdir", "-p", "/tmp/dnsmasq.uniwrt.d"]
+        ["mkdir", "-p", "/var/run/uniwrt-dnsmasq.d"]
     );
     let (path, list) = uploaded(&h.next().await);
     assert_eq!(path, BLOCKLIST_FILE);

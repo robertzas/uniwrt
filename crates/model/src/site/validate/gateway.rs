@@ -40,7 +40,7 @@ pub(super) fn wan(config: &SiteConfig, issues: &mut Issues) {
         self::sqm(sqm, issues);
     }
     if let Some(failover) = &wan.failover {
-        self::failover(failover, wan, issues);
+        self::failover(config, failover, wan, issues);
     }
 }
 
@@ -142,6 +142,18 @@ pub(super) fn static_ipv4(
     dns: &[IpAddr],
     issues: &mut Issues,
 ) {
+    static_address(at, address, gateway, issues);
+    if dns.is_empty() {
+        issues.warn(
+            format!("{at}/dns"),
+            "Without DNS servers, names do not resolve",
+        );
+    }
+}
+
+/// A static IPv4 address and its gateway, without a DNS warning: for uplinks whose DNS render
+/// doesn't write (a line's static uplink resolves through the gateway).
+pub(super) fn static_address(at: &str, address: Ipv4Net, gateway: Ipv4Addr, issues: &mut Issues) {
     let subnet = address.trunc();
     if address.prefix_len() > 30
         || address.addr() == subnet.network()
@@ -152,16 +164,14 @@ pub(super) fn static_ipv4(
             "The address is a host of its subnet",
         );
     }
-    if !subnet.contains(&gateway) || gateway == address.addr() {
+    if !subnet.contains(&gateway)
+        || gateway == address.addr()
+        || (address.prefix_len() < 31
+            && (gateway == subnet.network() || gateway == subnet.broadcast()))
+    {
         issues.error(
             format!("{at}/gateway"),
             format!("The ISP's gateway is another host of {subnet}"),
-        );
-    }
-    if dns.is_empty() {
-        issues.warn(
-            format!("{at}/dns"),
-            "Without DNS servers, names do not resolve",
         );
     }
 }
@@ -186,7 +196,7 @@ fn sqm(sqm: &Sqm, issues: &mut Issues) {
     }
 }
 
-fn failover(failover: &Failover, wan: &WanConfig, issues: &mut Issues) {
+fn failover(config: &SiteConfig, failover: &Failover, wan: &WanConfig, issues: &mut Issues) {
     let device = match &failover.link {
         BackupLink::Port { port, vlan } => {
             if vlan.is_some_and(|vid| !(1..=4094).contains(&vid)) {
@@ -208,7 +218,40 @@ fn failover(failover: &Failover, wan: &WanConfig, issues: &mut Issues) {
         dns,
     } = &failover.proto
     {
+        let at = "wan/failover/proto/address";
         static_ipv4("wan/failover/proto", *address, *gateway, dns, issues);
+        let subnet = address.trunc();
+        let mut clash = |other: Ipv4Net, what: String| {
+            if super::network::overlap(subnet, other) {
+                issues.error(at, format!("The backup line's {subnet} overlaps {what}"));
+            }
+        };
+        for network in &config.networks {
+            if let Some(ipv4) = &network.ipv4 {
+                clash(ipv4.address.trunc(), format!("network {}'s", network.id));
+            }
+        }
+        if let Some(other) = super::network::wan_subnet(config) {
+            clash(other, format!("the WAN's {other}"));
+        }
+        for (id, other) in super::network::line_subnets(config) {
+            clash(other, format!("line {id}'s {other}"));
+        }
+        if let Some(other) = super::network::tunnel_subnet(config) {
+            clash(other, format!("the VPN tunnel's {other}"));
+        }
+        if config.adoption_port.is_some() {
+            clash(
+                AdoptionPort::SUBNET,
+                format!("the adoption port's {}", AdoptionPort::SUBNET),
+            );
+        }
+        if !config.wan.lines.is_empty() {
+            clash(
+                config.wan.transit,
+                format!("the transit {}", config.wan.transit),
+            );
+        }
     }
     if matches!(wan.proto, WanProto::None) {
         issues.error(

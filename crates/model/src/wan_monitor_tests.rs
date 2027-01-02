@@ -70,6 +70,7 @@ fn targets_are_checked() {
         url("http://example.com/generate_204"),
         url("https://example.com:8443/x?y"),
         url("http://[2606:4700::1111]/"),
+        url("http://[2606:4700::1111]:8080/"),
         Probe::Dns {
             via: DnsVia::Server {
                 address: "9.9.9.9".parse().unwrap(),
@@ -86,6 +87,9 @@ fn targets_are_checked() {
         url("ftp://example.com"),
         url("http://exa mple.com"),
         url("http://"),
+        url("http://::1/"),
+        url("http://::ffff:1.2.3.4/"),
+        url("http://2001:db8::1/"),
         Probe::Dns {
             via: DnsVia::Gateway,
             name: "not a name".to_owned(),

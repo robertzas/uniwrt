@@ -1,0 +1,22 @@
+id = "au-aussie-broadband-ipoe"
+name = "Aussie Broadband"
+variant = "IPoE (NBN)"
+country = "AU"
+status = "community"
+sources = [
+  "https://www.aussiebroadband.com.au/help-centre/internet/byo-router-settings-nbn-guide/",
+  "https://www.aussiebroadband.com.au/help-centre/internet/does-aussie-broadband-support-ipv6/",
+  "https://www.aussiebroadband.com.au/help-centre/internet/configuring-your-router-for-ipv6/",
+]
+notes = "Aussie Broadband NBN and Opticomm lines: IPoE/DHCP on the WAN with no VLAN tag, no username or password and no MAC clone. IPv6 is delegated over DHCPv6-PD (/48). Other NBN retailers vary: TPG's older HFC lines tag VLAN 2."
+prompts = []
+
+[ipv4]
+proto = "dhcp"
+
+[ipv6]
+mode = "dhcpv6"
+reqprefix = 48
+
+[hints]
+address = "No DHCP lease. Aussie Broadband's NBN lines use DHCP/IPoE with no VLAN tag and no login; is the WAN port connected to the NBN modem?"

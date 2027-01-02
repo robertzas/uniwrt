@@ -10,6 +10,7 @@ use uniwrt_core::Ipv4Net;
 use super::{
     SiteConfig,
     network::{Dhcp, DhcpOptions, Ipv4Config, Ipv6Clients, Ipv6Mode, Network, Purpose},
+    validate::{failover_subnet, line_subnets, wan_subnet},
 };
 
 /// The subnet factory-default OpenWrt devices use, kept free (validate warns about it).
@@ -55,11 +56,12 @@ pub fn network(config: &SiteConfig, purpose: Purpose, vlan: Option<u16>) -> Opti
 }
 
 /// The usual VLAN of a purpose (`iot` 30, `guest` 40, `mgmt` 99, others from 50 in tens), or
-/// when taken the next free one after it. The wired backhaul's VLAN is never free (D-094), nor a
-/// backup line's (D-169).
+/// when taken the next free one after it. The wired backhaul's VLAN is never free (D-094), nor
+/// the WAN's or a backup line's (D-169).
 pub fn free_vlan(config: &SiteConfig, purpose: Purpose) -> Option<u16> {
     let taken = |vid: u16| {
         vid == config.mesh.wired_vlan
+            || config.wan.vlan == Some(vid)
             || config.networks.iter().any(|n| n.vlan == Some(vid))
             || config.wan.lines.iter().any(|line| line.vlan == vid)
     };
@@ -86,6 +88,10 @@ pub fn subnet(config: &SiteConfig, vlan: Option<u16>) -> Option<Ipv4Net> {
         .filter_map(|n| n.ipv4.as_ref())
         .map(|v4| v4.address.trunc())
         .chain(config.vpn.wireguard.as_ref().map(|w| w.address.trunc()))
+        .chain(wan_subnet(config))
+        .chain(failover_subnet(config))
+        .chain(line_subnets(config).map(|(_, subnet)| subnet))
+        .chain((!config.wan.lines.is_empty()).then_some(config.wan.transit))
         .chain([FACTORY])
         .collect();
     let free = |candidate: &Ipv4Net| {

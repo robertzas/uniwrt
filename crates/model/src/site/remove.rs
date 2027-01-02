@@ -3,34 +3,20 @@
 
 use uniwrt_core::{MacAddr, NodeId};
 
-use super::{SiteConfig, wireless::NodeScope};
+use super::SiteConfig;
 
 /// Drops everything `config` says about `node`: its overrides, its backup line, its place in WLAN
 /// scopes, its radios in the RF plan, and the DHCP reservations of `macs` (its management address). A WLAN
 /// scoped to that node alone stays scoped to no node, as it was for the others. True when
 /// anything changed.
 pub fn remove_node(config: &mut SiteConfig, node: NodeId, macs: &[MacAddr]) -> bool {
-    let mut changed = false;
-    let mut keep = |kept: bool| {
-        changed |= !kept;
-        kept
-    };
-    config.nodes.retain(|entry| keep(entry.node != node));
-    // Its backup line goes with it (D-169).
-    config.wan.lines.retain(|line| keep(line.node != node));
-    for wlan in &mut config.wlans {
-        if let NodeScope::Only(nodes) | NodeScope::Except(nodes) = &mut wlan.nodes {
-            nodes.retain(|&listed| keep(listed != node));
-        }
-    }
-    config
-        .radio
-        .plan
-        .radios
-        .retain(|radio| keep(radio.node != node));
+    let mut changed =
+        super::refs::remap_node_refs(config, |listed| (listed != node).then_some(listed));
     for network in &mut config.networks {
         if let Some(dhcp) = network.ipv4.as_mut().and_then(|v4| v4.dhcp.as_mut()) {
-            dhcp.reservations.retain(|r| keep(!macs.contains(&r.mac)));
+            let before = dhcp.reservations.len();
+            dhcp.reservations.retain(|r| !macs.contains(&r.mac));
+            changed |= dhcp.reservations.len() != before;
         }
     }
     changed
@@ -45,7 +31,7 @@ mod tests {
         site::{
             network::Reservation,
             node::NodeConfig,
-            wireless::{PlannedRadio, TxPower, Wlan},
+            wireless::{NodeScope, PlannedRadio, TxPower, Wlan},
         },
         wifi::{Band, ChannelWidth},
     };

@@ -77,6 +77,23 @@ fn vlans_follow_the_purpose_then_the_next_free() {
 }
 
 #[test]
+fn wan_vlan_is_never_offered_or_taken_by_a_network() {
+    let mut config = site();
+    config.wan.vlan = Some(30);
+    assert_eq!(free_vlan(&config, Purpose::Iot), Some(31));
+    let iot = network(&config, Purpose::Iot, None).unwrap();
+    assert_eq!(iot.vlan, Some(31));
+    config.networks[0].vlan = Some(30);
+    let issues = validate(&config, &BTreeSet::new());
+    assert!(
+        issues.iter().any(|issue| issue.path == "networks/lan/vlan"
+            && issue.severity == Severity::Error
+            && issue.message == "VLAN 30 is the WAN's"),
+        "{issues:?}"
+    );
+}
+
+#[test]
 fn subnets_skip_taken_and_factory_space() {
     let mut config = site();
     config.addressing.ipv4 = "192.168.0.0/16".parse().unwrap();
@@ -89,6 +106,57 @@ fn subnets_skip_taken_and_factory_space() {
     assert_eq!(subnet(&config, Some(30)), None);
     config.addressing.ipv4 = "10.0.0.0/25".parse().unwrap();
     assert_eq!(subnet(&config, None), None);
+}
+
+#[test]
+fn ipam_avoids_wan_failover_line_and_transit_subnets() {
+    use uniwrt_core::NodeId;
+
+    use crate::site::{
+        gateway::{BackupLink, BackupProto, Failover, WanProto},
+        lines::{ApLine, Uplink},
+    };
+
+    let mut config = site();
+    config.wan.proto = WanProto::Static {
+        address: "10.0.41.10/24".parse().unwrap(),
+        gateway: "10.0.41.1".parse().unwrap(),
+        dns: Vec::new(),
+    };
+    config.wan.failover = Some(Failover {
+        link: BackupLink::Usb {
+            device: "usb0".to_owned(),
+        },
+        proto: BackupProto::Static {
+            address: "10.0.42.10/24".parse().unwrap(),
+            gateway: "10.0.42.1".parse().unwrap(),
+            dns: Vec::new(),
+        },
+    });
+    config.wan.transit = "10.0.43.0/24".parse().unwrap();
+    config.wan.lines = vec![ApLine {
+        id: 1,
+        node: NodeId::new(1),
+        vlan: 4093,
+        uplink: Uplink::Usb {
+            device: "usb0".to_owned(),
+        },
+        proto: BackupProto::Static {
+            address: "10.0.40.5/24".parse().unwrap(),
+            gateway: "10.0.40.1".parse().unwrap(),
+            dns: Vec::new(),
+        },
+    }];
+    for third in [40, 41, 42, 43] {
+        let offered = subnet(&config, Some(third)).unwrap();
+        assert_ne!(
+            offered.trunc(),
+            format!("10.0.{third}.0/24")
+                .parse::<uniwrt_core::Ipv4Net>()
+                .unwrap(),
+            "VLAN {third} must avoid the taken /24"
+        );
+    }
 }
 
 #[test]

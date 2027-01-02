@@ -138,7 +138,15 @@ fn raw(node: &NodeConfig, at: &str, issues: &mut Issues) {
             option_value(option, value, &at, issues);
         }
         for (option, value) in &section.options {
-            option_value(option, value, &format!("{at}/options/{option}"), issues);
+            let at = format!("{at}/options/{option}");
+            if is_secret_option(option) && !matches!(value, RawValue::Secret { .. }) {
+                issues.error(
+                    &at,
+                    "A secret option is sealed in the vault (a secret reference), not a plain \
+                     option or list",
+                );
+            }
+            option_value(option, value, &at, issues);
         }
     }
 }

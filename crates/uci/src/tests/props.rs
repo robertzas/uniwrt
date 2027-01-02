@@ -85,33 +85,39 @@ fn edit() -> impl Strategy<Value = Edit> {
     ]
 }
 
+/// `old` with `edits` applied.
+fn edited(old: &Package, edits: Vec<Edit>) -> Package {
+    let mut new = old.clone();
+    for edit in edits {
+        let len = new.sections.len();
+        match edit {
+            Edit::Insert(i, s) => {
+                if s.name
+                    .as_deref()
+                    .is_none_or(|name| new.section(name).is_none())
+                {
+                    new.sections.insert(i % (len + 1), s);
+                }
+            }
+            _ if len == 0 => {}
+            Edit::Remove(i) => {
+                new.sections.remove(i % len);
+            }
+            Edit::Set(i, o, v) => new.sections[i % len].set(o, v),
+            Edit::Unset(i, o) => {
+                new.sections[i % len].remove(o);
+            }
+            Edit::Swap(i, j) => new.sections.swap(i % len, j % len),
+            Edit::Retype(i, k) => k.clone_into(&mut new.sections[i % len].kind),
+        }
+    }
+    new
+}
+
 /// `a` and an edited copy of it.
 fn related() -> impl Strategy<Value = (Package, Package)> {
     (package(), vec(edit(), 0..6)).prop_map(|(old, edits)| {
-        let mut new = old.clone();
-        for edit in edits {
-            let len = new.sections.len();
-            match edit {
-                Edit::Insert(i, s) => {
-                    if s.name
-                        .as_deref()
-                        .is_none_or(|name| new.section(name).is_none())
-                    {
-                        new.sections.insert(i % (len + 1), s);
-                    }
-                }
-                _ if len == 0 => {}
-                Edit::Remove(i) => {
-                    new.sections.remove(i % len);
-                }
-                Edit::Set(i, o, v) => new.sections[i % len].set(o, v),
-                Edit::Unset(i, o) => {
-                    new.sections[i % len].remove(o);
-                }
-                Edit::Swap(i, j) => new.sections.swap(i % len, j % len),
-                Edit::Retype(i, k) => k.clone_into(&mut new.sections[i % len].kind),
-            }
-        }
+        let new = edited(&old, edits);
         (old, new)
     })
 }
@@ -150,6 +156,54 @@ fn shuffled(package: &Package) -> Package {
             .extend(sections.iter().filter(|s| s.kind == kind).cloned());
     }
     out
+}
+
+/// Representative OpenWrt configurations: options and lists, named and anonymous sections,
+/// multiple sections of one type, quotes and comments.
+const REPRESENTATIVE: [&str; 4] = [
+    "config interface 'lan'\n\toption device 'br-lan'\n\toption proto 'static'\n\tlist ipaddr '10.0.0.1/24'\n\tlist dns '9.9.9.9'\n\nconfig route\n\toption target '10.9.0.0/16'\n\toption gateway '10.0.0.2'\n",
+    "# Wi-Fi\nconfig wifi-device 'radio0'\n\toption type 'mac80211'\n\toption band '5g'\n\toption channel '36'\n\nconfig wifi-iface 'default_radio0'\n\toption device 'radio0'\n\toption network 'lan'\n\toption mode 'ap'\n\toption ssid 'home'\n\toption encryption 'psk2'\n\toption key 'hunter22'\n",
+    "config defaults\n\toption input 'ACCEPT'\n\toption forward 'REJECT'\n\toption output 'ACCEPT'\n\nconfig zone\n\toption name 'lan'\n\tlist network 'lan'\n\toption input 'ACCEPT'\n\toption output 'ACCEPT'\n\toption forward 'ACCEPT'\n\nconfig forwarding\n\toption src 'lan'\n\toption dest 'wan'\n",
+    "config dnsmasq\n\toption domainneeded '1'\n\toption localservice '1'\n\tlist server '9.9.9.9'\n\nconfig dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limit '150'\n\toption leasetime '12h'\n\nconfig host\n\toption mac 'aa:bb:cc:dd:ee:ff'\n\toption ip '10.0.0.40'\n",
+];
+
+/// One representative package, as parsed from its file.
+fn representative() -> impl Strategy<Value = Package> {
+    select(vec![0, 1, 2, 3])
+        .prop_map(|i| parse("p", REPRESENTATIVE[i]).expect("the representative config parses"))
+}
+
+/// A representative package and an edited copy of it.
+fn representative_related() -> impl Strategy<Value = (Package, Package)> {
+    (representative(), vec(edit(), 0..6)).prop_map(|(old, edits)| {
+        let new = edited(&old, edits);
+        (old, new)
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn representative_configs_round_trip(base in representative()) {
+        let text = base.to_file();
+        let parsed = parse("p", &text).unwrap();
+        prop_assert_eq!(parsed, base.clone());
+        prop_assert_eq!(parse_export(&base.to_export()), Ok(vec![base]));
+    }
+
+    #[test]
+    fn representative_edits_diff_and_apply((a, b) in representative_related()) {
+        let d = diff(&a, &b);
+        prop_assert_eq!(d.is_empty(), meaning(&a) == meaning(&b), "{}", d);
+        let applied = apply(&a, &d);
+        prop_assert!(applied.is_ok(), "{:?}\n{}", applied, d);
+        let applied = applied.unwrap();
+        prop_assert_eq!(meaning(&applied), meaning(&b), "{}", d);
+        // The applied package round-trips through its file too.
+        let text = applied.to_file();
+        prop_assert_eq!(meaning(&parse("p", &text).unwrap()), meaning(&b));
+    }
 }
 
 proptest! {

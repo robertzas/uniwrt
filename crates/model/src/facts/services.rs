@@ -76,7 +76,8 @@ pub struct WireguardPeerFacts {
     pub tx_bytes: u64,
 }
 
-/// The blocklist's files on the gateway (`/tmp/dnsmasq.uniwrt.d`, in RAM: gone after a reboot).
+/// The blocklist's files on the gateway (`/var/run/uniwrt-dnsmasq.d`, in RAM: gone after a
+/// reboot).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct BlocklistFacts {

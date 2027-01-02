@@ -129,6 +129,7 @@ impl ControllerBackups {
                 version: version.to_owned(),
                 schema: i64::try_from(crate::migrate::latest()).unwrap_or(i64::MAX),
                 taken_at: now,
+                unpacked_bytes: None,
             };
             let key_text = key.to_text();
             let passphrase = zeroize::Zeroizing::new(passphrase.to_vec());

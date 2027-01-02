@@ -1,0 +1,23 @@
+id = "ca-bell-pppoe"
+name = "Bell Canada (Fibe)"
+variant = "PPPoE"
+country = "CA"
+status = "community"
+sources = [
+  "https://openwrt.org/docs/guide-user/network/wan/isp-configurations#canada",
+  "https://superuser.com/questions/797672/bypassing-bell-canadas-router-provided-with-their-fibe-service",
+  "https://morey.tech/technical%20blog/Bell-HomeHub-4000-PPPoE-with-pfSense/",
+]
+notes = "With the Bell Home Hub out of the path and the router connected to the ONT: PPPoE on VLAN 35. The username is the b1... ID from Bell and the password is the one from your Bell account. Native IPv6 comes by DHCPv6-PD. TV service is separate and not part of this preset."
+prompts = ["username", "password"]
+
+[ipv4]
+proto = "pppoe"
+vlan = 35
+mtu = 1492
+
+[ipv6]
+mode = "dhcpv6"
+
+[hints]
+address = "No PPPoE session on VLAN 35. Bell Fibe needs the ONT connected directly (Home Hub bypassed) and the b1... username and password from Bell."

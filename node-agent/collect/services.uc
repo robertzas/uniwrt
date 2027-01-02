@@ -16,8 +16,8 @@ import * as bus from "../bus.uc";
 import { read } from "../util.uc";
 
 const RUNDIR = "/var/run/ddns";
-const BLOCKLIST = "/tmp/dnsmasq.uniwrt.d/blocklist.servers";
-const BLOCKLIST_CONF = "/tmp/dnsmasq.uniwrt.d/blocklist.conf";
+const BLOCKLIST = "/var/run/uniwrt-dnsmasq.d/blocklist.servers";
+const BLOCKLIST_CONF = "/var/run/uniwrt-dnsmasq.d/blocklist.conf";
 const WG = "/usr/bin/wg";
 // netifd names the tunnel's device after its interface (render's `interface vpn`). The command is
 // a constant: no value goes into the shell. It is read through a pipe rather than `exec`, whose

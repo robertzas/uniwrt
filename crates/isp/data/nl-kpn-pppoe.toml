@@ -1,0 +1,23 @@
+id = "nl-kpn-pppoe"
+name = "KPN"
+variant = "PPPoE (fiber)"
+country = "NL"
+status = "community"
+sources = [
+  "https://openwrt.org/docs/guide-user/network/wan/isp-configurations#netherlands",
+  "https://whynothugo.nl/journal/2023/02/11/openwrt-with-kpn-fibre-optics/",
+  "https://www.kpn.com/service/eigen-apparatuur.htm",
+]
+notes = "KPN fiber (ONT): PPPoE on VLAN 6. KPN accepts any non-empty username and password (commonly internet / internet). IPv6 is delegated over DHCPv6-PD; TV uses VLAN 4 and is not part of this internet preset. MTU 1500 needs baby jumbo frames (1508 on the VLAN); 1492 works everywhere."
+prompts = ["username", "password"]
+
+[ipv4]
+proto = "pppoe"
+vlan = 6
+mtu = 1492
+
+[ipv6]
+mode = "dhcpv6"
+
+[hints]
+address = "No PPPoE session on VLAN 6. KPN fiber needs VLAN 6 and any non-empty username and password (for example internet / internet)."

@@ -54,11 +54,22 @@ impl ClientWifi {
 
     /// Adds what an association on `band` showed; true when it learned something.
     pub fn learn(&mut self, station: &StationFacts, band: Option<Band>) -> bool {
-        let before = self.clone();
-        self.standard = self.standard.max(station.standard);
-        self.bands.extend(band);
-        self.capabilities.extend(&station.capabilities);
-        *self != before
+        let mut changed = false;
+        if station.standard > self.standard {
+            self.standard = station.standard;
+            changed = true;
+        }
+        if let Some(band) = band
+            && self.bands.insert(band)
+        {
+            changed = true;
+        }
+        for capability in &station.capabilities {
+            if self.capabilities.insert(*capability) {
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Adds one capability; true when it is new.
@@ -147,8 +158,67 @@ mod tests {
     use serde_json::json;
     use uniwrt_core::{NodeId, Timestamp};
 
-    use super::{AliasError, ClientMedium, ClientSession, SessionEnd, alias};
-    use crate::wifi::Band;
+    use super::{AliasError, ClientMedium, ClientSession, ClientWifi, SessionEnd, alias};
+    use crate::{
+        facts::{StationCapability, StationFacts},
+        wifi::{Band, WifiStandard},
+    };
+
+    fn station(standard: Option<WifiStandard>, caps: &[StationCapability]) -> StationFacts {
+        StationFacts {
+            mac: "02:00:00:00:00:01".parse().unwrap(),
+            iface: "phy1-ap0".to_owned(),
+            signal_dbm: None,
+            connected_s: 0,
+            inactive_ms: 0,
+            rx_rate: None,
+            tx_rate: None,
+            rx_bytes: 0,
+            tx_bytes: 0,
+            rx_packets: 0,
+            tx_packets: 0,
+            tx_retries: None,
+            tx_failed: None,
+            expected_throughput_kbps: None,
+            rx_airtime_us: None,
+            tx_airtime_us: None,
+            peer_link: None,
+            authorized: true,
+            standard,
+            capabilities: caps.iter().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn wifi_learning_reports_only_new_facts() {
+        let mut wifi = ClientWifi::default();
+        let first = station(Some(WifiStandard::He), &[StationCapability::FastTransition]);
+        assert!(wifi.learn(&first, Some(Band::G2)));
+        assert_eq!(wifi.standard, Some(WifiStandard::He));
+        assert_eq!(wifi.bands, [Band::G2].into());
+        assert_eq!(
+            wifi.capabilities,
+            [StationCapability::FastTransition].into()
+        );
+        // Learning the same again changes nothing.
+        assert!(!wifi.learn(&first, Some(Band::G2)));
+        assert!(!wifi.learn(&first, None));
+        // A newer standard, another band or a new capability is learned.
+        let newer = station(
+            Some(WifiStandard::Eht),
+            &[StationCapability::FastTransition, StationCapability::Wmm],
+        );
+        assert!(wifi.learn(&newer, Some(Band::G5)));
+        assert_eq!(wifi.standard, Some(WifiStandard::Eht));
+        assert_eq!(wifi.bands, [Band::G2, Band::G5].into());
+        assert_eq!(
+            wifi.capabilities,
+            [StationCapability::FastTransition, StationCapability::Wmm].into()
+        );
+        // A weaker standard never replaces the newest known.
+        assert!(!wifi.learn(&station(Some(WifiStandard::Ht), &[]), Some(Band::G5)));
+        assert_eq!(wifi.standard, Some(WifiStandard::Eht));
+    }
 
     #[test]
     fn aliases_are_trimmed_and_checked() {

@@ -202,7 +202,7 @@ fn plan_radio(
             .filter(|line| line.node == node)
             .filter_map(|line| {
                 let mesh = facts.radios.iter().find(|r| carries_mesh(r));
-                line.client_radio(&facts.radios, mesh.map(|r| r.name.as_str()))
+                line.client_radio(&facts.radios, mesh.map(|r| r.name.as_str()), None)
             })
             .any(|client| client.name == radio.name);
     if !managed || planned.uplink {

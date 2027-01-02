@@ -184,13 +184,27 @@ pub fn catalog_list(id: &str) -> Option<&'static CatalogList> {
 /// (`confdir '<dir>,*.conf'`). The controller pushes [`BLOCKLIST_FILE`] there, then
 /// [`BLOCKLIST_CONF`], which loads it: a `servers-file` that dnsmasq reads again on SIGHUP.
 /// Until the first push the directory holds nothing and dnsmasq starts unfiltered (a missing
-/// `servers-file` would keep it from starting).
-pub const CONF_DIR: &str = "/tmp/dnsmasq.uniwrt.d";
+/// `servers-file` would keep it from starting). It is a root-owned sibling of the private
+/// `/var/run/uniwrt` (mode 0700), created mode 0755 with 0644 files so dnsmasq can traverse it
+/// after dropping privileges; `/var/run` itself is root-owned and not world-writable, and the
+/// node's `/var/run` is in RAM too.
+pub const CONF_DIR: &str = "/var/run/uniwrt-dnsmasq.d";
+/// The `confdir` option value rendered into the main dnsmasq (`<dir>,*.conf`): dnsmasq reads
+/// only the controller's `blocklist.conf` there.
+pub const CONF_DIR_OPTION: &str = "/var/run/uniwrt-dnsmasq.d,*.conf";
+/// The original conf directory, in world-writable `/tmp`: an upgraded gateway can still carry
+/// it in its `dhcp` UCI until the blocklist migration or the next apply updates it. Never write
+/// through it; only remove the controller's own files from it after checking the directory.
+pub const LEGACY_CONF_DIR: &str = "/tmp/dnsmasq.uniwrt.d";
+/// The short-lived private-tree conf directory between the `/tmp` and sibling locations.
+pub const LEGACY_RUN_CONF_DIR: &str = "/var/run/uniwrt/dnsmasq.d";
+/// Every earlier conf directory in upgrade order.
+pub const LEGACY_CONF_DIRS: &[&str] = &[LEGACY_CONF_DIR, LEGACY_RUN_CONF_DIR];
 /// The compiled list in [`CONF_DIR`]: a header line, then `server=/<domain>/` (blocked) and
 /// `server=/<domain>/#` (allowed under a blocked parent) lines.
-pub const BLOCKLIST_FILE: &str = "/tmp/dnsmasq.uniwrt.d/blocklist.servers";
+pub const BLOCKLIST_FILE: &str = "/var/run/uniwrt-dnsmasq.d/blocklist.servers";
 /// The conf file in [`CONF_DIR`] that names [`BLOCKLIST_FILE`] as dnsmasq's `servers-file`.
-pub const BLOCKLIST_CONF: &str = "/tmp/dnsmasq.uniwrt.d/blocklist.conf";
+pub const BLOCKLIST_CONF: &str = "/var/run/uniwrt-dnsmasq.d/blocklist.conf";
 /// The port of the unfiltered dnsmasq instance the bypassed clients' DNS is redirected to.
 pub const UNFILTERED_PORT: u16 = 5354;
 /// The dnsmasq sections' names while a bypass is rendered: the main instance must be named
@@ -200,7 +214,21 @@ pub const UNFILTERED_INSTANCE: &str = "unfiltered";
 
 #[cfg(test)]
 mod tests {
-    use super::{CATALOG, DEFAULT_LISTS, catalog_list};
+    use super::{
+        CATALOG, CONF_DIR, CONF_DIR_OPTION, DEFAULT_LISTS, LEGACY_CONF_DIR, LEGACY_CONF_DIRS,
+        LEGACY_RUN_CONF_DIR, catalog_list,
+    };
+
+    #[test]
+    fn the_conf_directories_and_options_agree() {
+        assert_eq!(CONF_DIR_OPTION, format!("{CONF_DIR},*.conf"));
+        for dir in LEGACY_CONF_DIRS {
+            assert_ne!(*dir, CONF_DIR);
+            assert!(dir.starts_with("/tmp/") || dir.starts_with("/var/run/"));
+        }
+        assert!(LEGACY_CONF_DIRS.contains(&LEGACY_CONF_DIR));
+        assert!(LEGACY_CONF_DIRS.contains(&LEGACY_RUN_CONF_DIR));
+    }
 
     #[test]
     fn the_catalog_holds_its_defaults_once_each_with_a_url() {

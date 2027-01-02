@@ -103,6 +103,10 @@ fn a_line_needs_an_adopted_ap_of_its_own_and_a_free_vlan() {
         issues_after(|c| c.wan.lines[0].vlan = c.mesh.wired_vlan),
         error("wan/lines/1/vlan")
     );
+    assert_eq!(
+        issues_after(|c| c.wan.lines[0].vlan = c.wan.vlan.unwrap()),
+        error("wan/lines/1/vlan")
+    );
     let network = issues_after(|c| {
         let vid = c.networks.iter().find_map(|n| n.vlan).unwrap_or(1);
         c.wan.lines[0].vlan = vid;

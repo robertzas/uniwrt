@@ -218,3 +218,68 @@ impl BackhaulFailure {
         (&self.ends[0], &self.ends[1]) == (a, b) || (&self.ends[0], &self.ends[1]) == (b, a)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use uniwrt_uci::{Package, Section, Value, diff};
+
+    use super::{MASKED, mask};
+
+    #[test]
+    fn review_diffs_mask_secret_options_by_the_shared_rule() {
+        let options = [
+            ("token", "old-token"),
+            ("passphrase", "old-pass"),
+            ("key", "old-key"),
+            ("secret", "old-secret"),
+            ("api_key", "old-api"),
+            ("pre_shared_key", "old-shared"),
+            ("community", "old-community"),
+            ("privkey", "old-priv"),
+            ("auth_key", "old-auth"),
+            ("wpa_psk", "old-wpa"),
+            ("passwd", "old-passwd"),
+            ("ssid", "home"),
+            ("public_key", "pub"),
+            ("bypass", "0"),
+        ];
+        let package = |suffix: &str| {
+            let mut section = Section::named("interface", "lab");
+            for (name, value) in options {
+                let value = format!("{value}-{suffix}");
+                section.set(name, Value::Single(value));
+            }
+            let mut package = Package::new("p");
+            package.sections.push(section);
+            package
+        };
+        let mut diff = diff(&package("before"), &package("after"));
+        mask(&mut diff);
+        let shown = |name: &str| -> Option<String> {
+            diff.sections[0]
+                .options
+                .iter()
+                .find(|o| o.name == name)
+                .and_then(|o| o.after.as_ref())
+                .map(|v| v.items().join(" "))
+        };
+        for name in [
+            "token",
+            "passphrase",
+            "key",
+            "secret",
+            "api_key",
+            "pre_shared_key",
+            "community",
+            "privkey",
+            "auth_key",
+            "wpa_psk",
+            "passwd",
+        ] {
+            assert_eq!(shown(name).as_deref(), Some(MASKED), "{name}");
+        }
+        assert_eq!(shown("ssid").as_deref(), Some("home-after"));
+        assert_eq!(shown("public_key").as_deref(), Some("pub-after"));
+        assert_eq!(shown("bypass").as_deref(), Some("0-after"));
+    }
+}

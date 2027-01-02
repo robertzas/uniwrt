@@ -109,6 +109,19 @@ fn tunnel(config: &SiteConfig, address: Ipv4Net) -> Result<(), String> {
     {
         return Err("The tunnel's subnet overlaps the WAN's".to_owned());
     }
+    if let Some(failover) = super::network::failover_subnet(config)
+        && overlap(subnet, failover)
+    {
+        return Err("The tunnel's subnet overlaps the backup line's".to_owned());
+    }
+    if let Some((id, _)) =
+        super::network::line_subnets(config).find(|(_, line)| overlap(subnet, *line))
+    {
+        return Err(format!("The tunnel's subnet overlaps backup line {id}'s"));
+    }
+    if !config.wan.lines.is_empty() && overlap(subnet, config.wan.transit) {
+        return Err("The tunnel's subnet overlaps the transit".to_owned());
+    }
     Ok(())
 }
 

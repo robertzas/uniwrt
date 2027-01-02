@@ -25,9 +25,11 @@ pub mod firewall;
 pub mod gateway;
 pub mod ipam;
 pub mod lines;
+pub mod mesh;
 pub mod migrate;
 pub mod network;
 pub mod node;
+pub mod refs;
 pub mod remove;
 pub mod replace;
 pub mod revision;
@@ -42,7 +44,7 @@ pub mod wireless;
 
 use std::net::Ipv4Addr;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uniwrt_core::{Ipv4Net, Ipv6Net};
 
 use self::{
@@ -122,10 +124,45 @@ pub struct AddressPlan {
 }
 
 /// A secret held in the vault, by its name there (`config/<32 hex digits>`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(transparent)]
 pub struct SecretRef(String);
+
+impl<'de> Deserialize<'de> for SecretRef {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Self::new(name).ok_or_else(|| {
+            serde::de::Error::custom("a secret reference is config/<32 lowercase hex digits>")
+        })
+    }
+}
+
+impl TryFrom<String> for SecretRef {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        Self::new(name)
+            .ok_or_else(|| "a secret reference is config/<32 lowercase hex digits>".to_owned())
+    }
+}
+
+impl std::str::FromStr for SecretRef {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::new(name)
+            .ok_or_else(|| "a secret reference is config/<32 lowercase hex digits>".to_owned())
+    }
+}
+
+impl TryFrom<&str> for SecretRef {
+    type Error = String;
+
+    fn try_from(name: &str) -> Result<Self, Self::Error> {
+        name.parse()
+    }
+}
 
 impl SecretRef {
     /// The vault names configuration secrets start with.

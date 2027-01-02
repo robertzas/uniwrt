@@ -105,5 +105,6 @@ pub(super) fn parse(raw: Raw) -> SystemFacts {
             .reduce(f64::max)
             .map(|celsius| round(celsius, 1)),
         leds,
+        collected_at: None,
     }
 }
