@@ -430,7 +430,13 @@ async fn a_keepalive_extension_updates_the_controller_deadline() {
             (NodeRole::Ap, "192.168.1.21"),
             (NodeRole::Ap, "192.168.1.22"),
         ],
-        timing(),
+        // Keep the verify window short enough that verifying the others doesn't extend AP1 a
+        // second time while it waits (which depends on test scheduling, not the keepalive).
+        ApplyTiming {
+            verify: Duration::from_secs(5),
+            verify_uplink: Duration::from_secs(5),
+            ..timing()
+        },
     )
     .await;
     // Apply order leaves first: AP1, AP2, gateway. AP2 takes 16 s (more than half the 30 s
