@@ -1,16 +1,34 @@
 #!/bin/sh
-# OpenWrt's default: enables and starts the service (an upgrade only starts it, which restarts it
-# when the binary changed). opkg runs it as postinst; apk as post-install, and as post-upgrade
-# with PKG_UPGRADE=1 (scripts/package.sh). After a refused install check (preinst), which apk
-# doesn't stop at, it leaves the service off.
+# OpenWrt's default: enables and starts the service. opkg runs it as postinst; apk as
+# post-install, and as post-upgrade with PKG_UPGRADE=1 (scripts/package.sh). OpenWrt's start
+# does not replace an already-running instance, and opkg doesn't set PKG_UPGRADE=1, so a
+# service that was running before the package was installed or upgraded is restarted here to
+# run the new binary now; default_postinst's own start on a fresh install is not restarted. After
+# a refused install check (preinst), which apk doesn't stop at, it leaves the service off.
+# UNIWRT_TEST_ROOT stands in for the router in scripts/package.test.sh.
 [ "${IPKG_NO_SCRIPT}" = 1 ] && exit 0
-if [ -e "${IPKG_INSTROOT}/tmp/uniwrt-refused" ]; then
-	rm -f "${IPKG_INSTROOT}/tmp/uniwrt-refused"
+root=${IPKG_INSTROOT:-}
+init=/etc/init.d/uniwrt
+if [ -n "${UNIWRT_TEST_ROOT:-}" ]; then
+	root=$UNIWRT_TEST_ROOT
+	init=$UNIWRT_TEST_ROOT/etc/init.d/uniwrt
+fi
+if [ -e "$root/var/run/uniwrt/refused" ]; then
+	rm -f "$root/var/run/uniwrt/refused"
 	echo "uniwrt: not started, since this router failed the install check: remove it (apk del uniwrt)" >&2
 	exit 1
 fi
-[ -s "${IPKG_INSTROOT}/lib/functions.sh" ] || exit 0
+[ -s "$root/lib/functions.sh" ] || exit 0
 # shellcheck source=/dev/null # OpenWrt's
-. "${IPKG_INSTROOT}/lib/functions.sh"
-export root="${IPKG_INSTROOT}" pkgname=uniwrt
+. "$root/lib/functions.sh"
+export root="$root" pkgname=uniwrt
+was_running=0
+if [ -z "${IPKG_INSTROOT:-}" ] && [ -x "$init" ] && "$init" running; then
+	was_running=1
+fi
 default_postinst
+status=$?
+if [ "$was_running" = 1 ]; then
+	"$init" restart || status=$?
+fi
+exit $status

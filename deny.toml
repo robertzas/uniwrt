@@ -16,6 +16,8 @@ all-features = true
 # Every RustSec advisory fails the check, unmaintained and unsound crates included. Ignore one only
 # after review, with the reason next to its ID.
 yanked = "deny"
+unmaintained = "all"
+unsound = "all"
 ignore = []
 
 [licenses]

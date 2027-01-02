@@ -143,6 +143,6 @@ describe("Toast", () => {
     showToast({ title: "Adopted ap-upstairs", description: "Watching it live.", tone: "ok" });
     expect(await screen.findByText("Adopted ap-upstairs")).toBeInTheDocument();
     expect(screen.getByText("Watching it live.")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: /Notifications/ })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toBeInTheDocument();
   });
 });

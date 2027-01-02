@@ -10,6 +10,15 @@ on:
     branches: ["**", "!dependabot/**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      reproducible:
+        description: Rebuild the OpenWrt packages twice and compare them
+        type: boolean
+        default: false
+      repair_version:
+        description: Existing release version (X.Y.Z) whose tag is at HEAD, to repair/promote/verify
+        type: string
+        default: ""
 
 # One run per ref. On main, runs queue instead of cancelling, so releases stay in order.
 concurrency:
@@ -24,9 +33,14 @@ defaults:
 
 env:
   CARGO_TERM_COLOR: always
-  # Keep in line with the local tools: bun in docs/STATUS.md, zig in scripts/cross.sh.
-  BUN_VERSION: "1.4.4"
-  ZIG_VERSION: "0.17.0"
+  # Keep in line with the local tools: bun and zig in docs/dev/BUILD.md and scripts/cross.sh.
+  BUN_VERSION: "1.5.0"
+  ZIG_VERSION: "0.17.1"
+  # The image build's builder, BuildKit daemon and SBOM scanner, pinned by version and digest
+  # (scripts/pins.test.sh checks these and that no job uses the mutable defaults).
+  BUILDX_VERSION: "v0.39.1"
+  BUILDKIT_IMAGE: "moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
+  SBOM_GENERATOR: "docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430"
 
 jobs:
   version:
@@ -44,10 +58,18 @@ jobs:
           persist-credentials: false
       - id: version
         name: Compute the version
+        env:
+          REPAIR_VERSION: ${{ github.event.inputs.repair_version }}
         run: |
           version=""
-          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/main ]]; then
-            version=$(scripts/next-version.sh)
+          if [[ $GITHUB_REF == refs/heads/main ]]; then
+            if [[ $GITHUB_EVENT_NAME == push ]]; then
+              # An existing release tag at HEAD (a rerun after a later job failed) returns its
+              # version, so the release/promote/feed/verify jobs can repair it.
+              version=$(scripts/next-version.sh)
+            elif [[ $GITHUB_EVENT_NAME == workflow_dispatch && -n $REPAIR_VERSION ]]; then
+              version=$(scripts/next-version.sh --repair "$REPAIR_VERSION")
+            fi
           fi
           if [[ -n $version ]]; then
             release=true
@@ -137,23 +159,32 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: cargo-nextest@0.9.152,cargo-deny@0.21.0 # keep in line with `just setup`
+          tool: cargo-nextest@0.9.154,cargo-deny@0.22.3 # keep in line with `just setup`
       - name: Format
         run: cargo fmt --all --check && rustfmt --check --edition 2024 fuzz/fuzz_targets/*.rs
       - name: Code map is fresh
         run: scripts/gen-map.sh --check
+      - name: Install shellcheck (pinned, same as just setup)
+        run: scripts/shellcheck.sh "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Scripts
         run: |
-          shellcheck scripts/*.sh scripts/compat/*.sh scripts/hw-acceptance/*.sh node-agent/speedtest.sh node-agent/txn/txn node-agent/txn/uniwrt-guard node-agent/ztp/first-boot.sh node-agent/ztp/uniwrt-hello node-agent/adoption/lend.sh packaging/openwrt/scripts/*
+          shellcheck scripts/*.sh scripts/compat/*.sh scripts/hw-acceptance/*.sh scripts/cc-mold node-agent/speedtest.sh node-agent/txn/txn node-agent/txn/uniwrt-guard node-agent/txn/uniwrt-hotplug node-agent/ztp/first-boot.sh node-agent/ztp/uniwrt-hello node-agent/adoption/lend.sh packaging/openwrt/scripts/* packaging/openwrt/files/etc/init.d/uniwrt
           scripts/next-version.test.sh
+          scripts/image-attestations.test.sh
           scripts/arch-check.test.sh
+          scripts/gen-map.test.sh
           scripts/perf.test.sh
           scripts/compat.test.sh
           scripts/hw-acceptance.test.sh
           scripts/package.test.sh
           scripts/feed.test.sh
+          scripts/pins.test.sh
+          scripts/sbom.test.sh
+          scripts/uci-conformance.test.sh
+          scripts/wifi-lab.test.sh
+          scripts/init-script.test.sh
       - name: Layering (arch-check)
         run: scripts/arch-check.sh
       - name: Clippy
@@ -198,9 +229,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: zizmor@1.33.1,osv-scanner@2.7.1 # keep in line with `just setup`
+          tool: zizmor@1.33.1,osv-scanner@2.8.1 # keep in line with `just setup`
       - name: zizmor (workflows)
         env:
           GH_TOKEN: ${{ github.token }} # online audits: impostor commits, known-vulnerable actions
@@ -229,7 +260,7 @@ jobs:
           workspaces: fuzz
           shared-key: fuzz
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-fuzz@0.13.2 # keep in line with `just setup`
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -272,9 +303,9 @@ jobs:
           # The container tests share the dependencies agent builds (node, engine, jobs).
           shared-key: containers
           save-if: false
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: cargo-nextest@0.9.152 # keep in line with `just setup`
+          tool: cargo-nextest@0.9.154 # keep in line with `just setup`
       # The uci crate's fixtures against `uci` itself (TESTING.md, Fixtures).
       - name: UCI conformance on OpenWrt 24.10 and 25.12
         run: scripts/uci-conformance.sh --check
@@ -300,9 +331,9 @@ jobs:
           # The container tests share the dependencies agent builds (node, engine, jobs).
           shared-key: containers
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: cargo-nextest@0.9.152 # keep in line with `just setup`
+          tool: cargo-nextest@0.9.154 # keep in line with `just setup`
       - name: The agent on OpenWrt 24.10 and 25.12
         run: scripts/test-agent.sh
 
@@ -346,9 +377,9 @@ jobs:
           # The container tests share the dependencies agent builds (node, engine, jobs).
           shared-key: containers
           save-if: false
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: cargo-nextest@0.9.152 # keep in line with `just setup`
+          tool: cargo-nextest@0.9.154 # keep in line with `just setup`
       - name: The hwsim lab
         run: scripts/wifi-lab.sh test
 
@@ -364,18 +395,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: [24.10.8, 25.12.6] # keep in line with RELEASES in scripts/test-system.sh
+        release: [24.10.8, 25.12.6] # keep in line with OPENWRT_RELEASES in scripts/pins.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The kernel's 8021q and pppoe
+      - name: The kernel's 8021q, pppoe, sch_cake, ifb and batman-adv (D-149)
         run: |
-          if ! modinfo 8021q pppoe >/dev/null 2>&1; then
+          if ! modinfo 8021q pppoe sch_cake ifb batman-adv >/dev/null 2>&1; then
             sudo apt-get update -q
             sudo apt-get install -yq --no-install-recommends "linux-modules-extra-$(uname -r)"
           fi
-          sudo modprobe -a 8021q pppoe
+          sudo modprobe -a 8021q pppoe sch_cake ifb batman-adv
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustc --version
       - name: Install the mold linker (D-134)
@@ -385,9 +416,9 @@ jobs:
           # The container tests share the dependencies agent builds (node, engine, jobs).
           shared-key: containers
           save-if: false
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: cargo-nextest@0.9.152 # keep in line with `just setup`
+          tool: cargo-nextest@0.9.154 # keep in line with `just setup`
       - name: Rendered configs on OpenWrt ${{ matrix.release }}
         run: scripts/test-system.sh "$RELEASE"
         env:
@@ -434,9 +465,9 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: cargo-zigbuild@0.24.1,cargo-auditable@0.7.7
+          tool: cargo-zigbuild@0.25.1,cargo-auditable@0.7.8
       - name: Build
         # cargo-auditable embeds the dependency list, so the image SBOM and `cargo audit bin` see it.
         run: SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) cargo auditable zigbuild --release --locked -p uniwrt --target "$TARGET"
@@ -489,6 +520,133 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The Dockerfile builds from the prebuilt binaries and is smoke-tested on every push and pull
+  # request: version on all four platforms under qemu, then healthcheck and persisted data on amd64.
+  # Releases use the separate `image` job to push and sign the same image.
+  docker:
+    needs: [version, build]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bin-*
+          path: dist
+          merge-multiple: true
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm,arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: ${{ env.BUILDX_VERSION }}
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
+          cache-binary: false
+      - name: Build every platform and check its version
+        run: |
+          while read -r platform target slug; do
+            docker buildx build --platform "$platform" --load --tag "uniwrt:pr-$slug" .
+            docker run --rm --platform "$platform" "uniwrt:pr-$slug" version --json | tee version.json
+            jq -e --arg target "$target" --arg version "$VERSION" \
+              '.target == $target and .version == $version and .ui == "embedded"' version.json
+          done <<'EOF'
+          linux/amd64 x86_64-unknown-linux-musl amd64
+          linux/386 i686-unknown-linux-musl 386
+          linux/arm/v7 armv7-unknown-linux-musleabihf armv7
+          linux/arm64 aarch64-unknown-linux-musl arm64
+          EOF
+      - name: Healthcheck, data and restart smoke
+        run: |
+          name=uniwrt-pr-smoke
+          volume=uniwrt-pr-smoke-data
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true; docker volume rm "$volume" >/dev/null 2>&1 || true' EXIT
+          docker volume rm "$volume" >/dev/null 2>&1 || true
+          docker run --rm uniwrt:pr-amd64 version --json >version.json
+          jq -e '.target == "x86_64-unknown-linux-musl" and .ui == "embedded"' version.json
+          [[ $(docker inspect -f '{{.Config.User}}' uniwrt:pr-amd64) == 65532:65532 ]]
+          rm -rf smoke-data && mkdir -p smoke-data
+          docker run -d --name "$name" -v "$volume:/data" uniwrt:pr-amd64
+          healthy() {
+            local status _
+            for _ in $(seq 120); do
+              status=$(docker inspect -f '{{.State.Health.Status}}' "$name")
+              [[ $status == healthy ]] && return 0
+              [[ $status == unhealthy ]] && return 1
+              sleep 1
+            done
+            return 1
+          }
+          if ! healthy; then docker logs "$name" >&2 || true; exit 1; fi
+          docker exec "$name" /uniwrt healthcheck
+          docker cp "$name:/data/master.key" smoke-data/master.key
+          docker cp "$name:/data/uniwrt.db" smoke-data/uniwrt.db
+          test -s smoke-data/master.key
+          test -s smoke-data/uniwrt.db
+          key=$(sha256sum smoke-data/master.key | cut -d' ' -f1)
+          docker stop "$name" >/dev/null
+          [[ $(docker inspect -f '{{.State.ExitCode}}' "$name") == 0 ]]
+          docker rm "$name" >/dev/null
+          # A second container on the same volume keeps the key and database.
+          docker run -d --name "$name" -v "$volume:/data" uniwrt:pr-amd64
+          if ! healthy; then docker logs "$name" >&2 || true; exit 1; fi
+          docker cp "$name:/data/master.key" smoke-data/restarted.key
+          [[ $(sha256sum smoke-data/restarted.key | cut -d' ' -f1) == "$key" ]]
+          docker stop "$name" >/dev/null
+          [[ $(docker inspect -f '{{.State.ExitCode}}' "$name") == 0 ]]
+
+  # The user guide's screenshots of the demo's pages, taken on every push and pull request so a UI
+  # regression fails before a release; `pages` downloads this artifact instead of taking them again.
+  shots:
+    needs: [build]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('web/bun.lock') }}
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bin-amd64
+          path: bin
+      - name: Screenshots of demo mode
+        run: |
+          chmod +x ../bin/uniwrt-amd64
+          UNIWRT_BIN=../bin/uniwrt-amd64 node_modules/.bin/playwright test -c playwright.shots.config.ts
+      - name: The guide renders with them
+        run: bun guide/build-site.ts --images shots-out --out "$RUNNER_TEMP/site" --version 0.0.0-shots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guide-shots
+          path: web/shots-out
+          if-no-files-found: error
+          retention-days: 7
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shots-traces
+          path: web/test-results
+          retention-days: 7
+
   # The Playwright smoke test (docs/dev/TESTING.md): sign in to the x86_64 release binary serving
   # the simulated fleet, in the runner's own Chrome. The image waits for it.
   e2e:
@@ -520,7 +678,7 @@ jobs:
       - name: Smoke test
         run: |
           chmod +x ../bin/uniwrt-amd64
-          UNIWRT_BIN=../bin/uniwrt-amd64 node_modules/.bin/playwright test
+          UNIWRT_BIN=../bin/uniwrt-amd64 node_modules/.bin/playwright test --fail-on-flaky-tests
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -558,7 +716,7 @@ jobs:
   package:
     needs: [version, build]
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -594,6 +752,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      attestations: read # gh attestation verify of the older releases' assets
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -617,7 +776,7 @@ jobs:
           retention-days: 7
 
   image:
-    needs: [version, web, rust, audit, fuzz, transport, agent, wifi, system, build, e2e, perf, compat, package]
+    needs: [version, web, rust, audit, fuzz, transport, agent, wifi, system, build, docker, e2e, shots, perf, compat, package]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -625,6 +784,8 @@ jobs:
       contents: read
       packages: write # pushes the image to GHCR
       id-token: write # cosign keyless signing
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     env:
       IMAGE: ghcr.io/${{ github.repository }}
       VERSION: ${{ needs.version.outputs.version }}
@@ -642,6 +803,10 @@ jobs:
         with:
           platforms: arm,arm64
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: ${{ env.BUILDX_VERSION }}
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
+          cache-binary: false
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -664,22 +829,25 @@ jobs:
           # GitHub detects only Apache-2.0 in the repository; the project is dual-licensed.
           labels: org.opencontainers.image.licenses=MIT OR Apache-2.0
           annotations: org.opencontainers.image.licenses=MIT OR Apache-2.0
+      # Push by digest only: the release tags are promoted after the release succeeds, so a
+      # failed signature, smoke test or release never publishes a tag.
       - id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/386,linux/arm/v7,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
           provenance: mode=max
-          sbom: true
+          attests: type=sbom,generator=${{ env.SBOM_GENERATOR }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the image
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
-        run: cosign sign --yes "$IMAGE@$DIGEST"
+        run: |
+          [[ $DIGEST == sha256:* ]] || { echo "the image was pushed by digest with no digest" >&2; exit 1; }
+          cosign sign --yes "$IMAGE@$DIGEST"
       - name: Smoke-test every platform
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
@@ -701,6 +869,10 @@ jobs:
               '.target == $target and .version == $version and .ui == "embedded"' version.json
           done
 
+  # The OpenWrt packages (`package`), SBOMs and provenance-attested assets, published with the
+  # signed image's digest in the notes. The release pushes its git tag before creating the draft
+  # (so a repair dispatch finds the tag at HEAD); the image's release tags are promoted by
+  # `promote` only after this succeeds.
   release:
     needs: [version, image]
     if: needs.version.outputs.release == 'true'
@@ -727,31 +899,180 @@ jobs:
           path: openwrt-packages
       - name: The OpenWrt packages as assets
         run: scripts/feed.sh assets openwrt-packages "$VERSION" dist
+      - name: Install syft (pinned, same as just setup)
+        run: scripts/syft.sh "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: SBOMs for the UI and the OpenWrt packages
+        run: |
+          scripts/sbom.sh ui dist/SBOM-ui.spdx.json "$VERSION"
+          scripts/sbom.sh packages dist dist/SBOM-openwrt-packages.spdx.json "$VERSION"
+          scripts/sbom.sh check dist/SBOM-ui.spdx.json 10 uniwrt-ui "$VERSION"
+          scripts/sbom.sh check dist/SBOM-openwrt-packages.spdx.json 10 uniwrt-openwrt-packages "$VERSION"
       - name: Checksums
         working-directory: dist
-        run: sha256sum uniwrt-*.tar.gz uniwrt-*-openwrt-* | tee SHA256SUMS
+        run: |
+          sha256sum uniwrt-*.tar.gz uniwrt-*-openwrt-* SBOM-*.spdx.json | tee SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/uniwrt-*.tar.gz
             dist/uniwrt-*-openwrt-*
+            dist/SBOM-*.spdx.json
+            dist/SHA256SUMS
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.image.outputs.digest }}
         run: |
-          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "v$VERSION" --generate-notes
+          tag="v$VERSION"
+          notes="Container image: \`ghcr.io/$GITHUB_REPOSITORY@$DIGEST\` (tags promoted after this release). Take a controller backup before upgrading: database migrations are forward-only."
+          created_tag=0
+          release_exists=0
+          cleanup_tag() {
+            local status=$?
+            trap - EXIT
+            # A tag created by this run is removed if the release failed before any release
+            # (draft or published) existed, so it cannot poison compat's release selection. Once a
+            # release exists, keep the tag for the rerun/repair that finishes it (compat skips
+            # drafts and unpublished tags).
+            if ((status != 0 && created_tag && !release_exists)); then
+              echo "removing tag $tag created by this run after the release failed" >&2
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" >/dev/null ||
+                echo "could not remove tag $tag (remove it by hand)" >&2
+            fi
+            exit "$status"
+          }
+          trap cleanup_tag EXIT
+          # A draft release has no git tag, so push the tag at this commit explicitly: a repair
+          # dispatch (`next-version.sh --repair`) requires the tag at HEAD even when a run stops
+          # with a leftover draft. Keep an existing tag, refusing one that points elsewhere.
+          # A missing tag makes `gh api` print an error body, so only trust a full commit SHA.
+          state=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null || echo missing)
+          [[ $state == missing ]] || release_exists=1
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha 2>/dev/null || true)
+          if [[ ! $existing =~ ^[0-9a-f]{40}$ ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+            created_tag=1
+          elif [[ $existing != "$GITHUB_SHA" ]]; then
+            echo "tag $tag points at $existing, not $GITHUB_SHA" >&2
+            exit 1
+          fi
+          if [[ $state == missing ]]; then
+            # Create a draft first, upload every asset, then publish: a failure before the last
+            # step leaves no public half-release, and a rerun finds the draft and finishes it.
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "$tag" --generate-notes --notes "$notes" --draft
+            release_exists=1
+            gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY"
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+          else
+            # Rerun or repair: a release that is already public is never rewritten (its assets
+            # and notes are immutable). Only a leftover draft still filling in is finished:
+            # refresh its assets and container digest, keeping its generated notes, then publish.
+            if [[ $state == true ]]; then
+              body=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
+              if grep -q '^Container image: `' <<<"$body"; then
+                body=$(sed -E "s#^Container image: \`.*\$#$notes#" <<<"$body")
+              elif [[ -n ${body//[[:space:]]/} ]]; then
+                body="$body"$'\n\n'"$notes"
+              else
+                body=$notes
+              fi
+              gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --notes "$body"
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+            else
+              echo "release $tag is already published; leaving its assets and notes untouched"
+            fi
+          fi
+
+  # Promote the signed multi-arch digest to the user-facing tags only once the release job has
+  # succeeded. Nothing was tagged in GHCR before: a failed build, signature, smoke test or release
+  # leaves no broken or unsigned image tag behind.
+  promote:
+    needs: [version, image, release]
+    if: needs.version.outputs.release == 'true' && needs.release.result == 'success'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write # writes the release tags in GHCR
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # release-tags.sh reads every vX.Y.Z tag to decide floating tags
+          persist-credentials: false
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}},value=v${{ env.VERSION }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ env.VERSION }}
+            # From 1.0, `X` follows the compatibility promise (D-152): every X.y.z upgrades in place.
+            type=semver,pattern={{major}},value=v${{ env.VERSION }},enable=${{ !startsWith(env.VERSION, '0.') }}
+            type=raw,value=latest
+            type=sha,format=short,prefix=sha-
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: ${{ env.BUILDX_VERSION }}
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
+          cache-binary: false
+      - name: Promote the signed digest to the release tags
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          [[ $DIGEST == sha256:* ]] || { echo "no image digest to promote" >&2; exit 1; }
+          # A rerun of an older release keeps its own version tag, but floating tags are moved
+          # only when no higher release owns them (release-tags.sh), so latest/X.Y/X stay on the
+          # newest release. sha-<commit> always moves for this commit's build.
+          owned=$(scripts/release-tags.sh "$VERSION")
+          refs=()
+          while IFS= read -r tag; do
+            [[ -n $tag ]] || continue
+            suffix=${tag##*:}
+            if [[ $suffix == "$VERSION" || $suffix == sha-* ]] ||
+              grep -Fxq -- "$suffix" <<<"$owned"; then
+              refs+=("$tag")
+            else
+              echo "not moving $suffix: a newer release owns it" >&2
+            fi
+          done <<<"$TAGS"
+          args=()
+          for tag in "${refs[@]}"; do args+=(--tag "$tag"); done
+          ((${#args[@]})) || { echo "no tags to promote" >&2; exit 1; }
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$DIGEST"
+          for tag in "${refs[@]}"; do
+            got=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')
+            if [[ $got != "$DIGEST" ]]; then
+              echo "$tag resolves to $got, not $DIGEST" >&2
+              exit 1
+            fi
+          done
+          echo "Promoted \`$IMAGE@$DIGEST\` to:" >>"$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "${refs[@]}" >>"$GITHUB_STEP_SUMMARY"
 
   # The signed OpenWrt feed (D-164, D-165; docs/dev/BUILD.md, OpenWrt packages): the last three
   # releases' packages, checked against their SHA256SUMS, with indexes signed by the keys of the
   # openwrt-feed environment (deployable from main only). pages publishes it with the guide.
   feed:
     needs: [version, release]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.release.result == 'skipped')) }}
+    if: ${{ !cancelled() && needs.version.result == 'success' && github.ref == 'refs/heads/main' && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.release.result == 'skipped')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
+      attestations: read # verifies older releases' provenance before re-signing their packages
     environment:
       name: openwrt-feed
     steps:
@@ -765,7 +1086,14 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           scripts/feed.sh releases in 3
-          if [[ $RELEASE == true ]]; then test -f "in/x86_64/uniwrt-$VERSION.apk"; fi
+          # Every family and both formats must be present for this release too (`feed.sh` also
+          # enforces it for every re-signed release).
+          if [[ $RELEASE == true ]]; then
+            for family in aarch64 armv7 x86_64; do
+              test -f "in/$family/uniwrt-$VERSION.apk"
+              test -f "in/$family/uniwrt_${VERSION}_all.ipk"
+            done
+          fi
       - name: Sign the feed
         env:
           APK_KEY: ${{ secrets.FEED_APK_KEY }}
@@ -774,7 +1102,10 @@ jobs:
           keys=$(mktemp -d)
           trap 'rm -rf "$keys"' EXIT
           (umask 077 && printf '%s\n' "$APK_KEY" >"$keys/apk.pem" && printf '%s\n' "$USIGN_KEY" >"$keys/usign.sec")
+          rm -rf openwrt
           FEED_APK_KEY=$keys/apk.pem FEED_USIGN_KEY=$keys/usign.sec scripts/feed.sh build in openwrt
+      - name: Verify the signed feed
+        run: scripts/feed.sh verify openwrt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: openwrt-feed
@@ -782,12 +1113,102 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The user guide on GitHub Pages (D-151): screenshots of the release binary's demo mode in the
-  # runner's Chrome (web/shots), and the guide rendered with them (web/guide/build-site.ts). On
-  # each release once it is published; a manual run of the workflow on main publishes too.
+  # Post-release verification: the promoted tags resolve to the signed digest, the release assets
+  # match SHA256SUMS and their provenance attestations, the feed's indexes verify with the
+  # published keys, and the packages install from that feed on both OpenWrt releases.
+  verify:
+    needs: [version, image, release, promote, feed]
+    if: ${{ !cancelled() && needs.version.outputs.release == 'true' && needs.release.result == 'success' && needs.promote.result == 'success' && needs.feed.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read # pulls the image tags for cosign verify and checks their digest
+      attestations: read # gh attestation verify
+      actions: read # downloads the openwrt-feed artifact
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # release-tags.sh reads every vX.Y.Z tag to decide floating tags
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: ${{ env.BUILDX_VERSION }}
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
+          cache-binary: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The image tags resolve to the signed digest
+        run: |
+          identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci.yml@refs/heads/main"
+          tags=("$VERSION" "sha-${GITHUB_SHA::7}")
+          while IFS= read -r tag; do
+            [[ -n $tag ]] && tags+=("$tag")
+          done < <(scripts/release-tags.sh "$VERSION")
+          for tag in "${tags[@]}"; do
+            ref="$IMAGE:$tag"
+            cosign verify "$ref" --certificate-identity "$identity" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+            got=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')
+            if [[ $got != "$DIGEST" ]]; then
+              echo "$ref resolves to $got, not the signed release digest $DIGEST" >&2
+              exit 1
+            fi
+          done
+      - name: The image's provenance and SBOM attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: scripts/image-attestations.sh "$IMAGE" "$DIGEST"
+      - name: The release assets, checksums and attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf verify/assets
+          mkdir -p verify/assets
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir verify/assets \
+            --pattern SHA256SUMS --pattern 'uniwrt-*.tar.gz' \
+            --pattern 'uniwrt-*-openwrt-*' --pattern 'SBOM-*.spdx.json'
+          (cd verify/assets && sha256sum --check SHA256SUMS)
+          for f in verify/assets/*; do
+            name=${f##*/}
+            [[ $name == SHA256SUMS ]] && continue
+            grep -q "  $name\$" verify/assets/SHA256SUMS ||
+              { echo "$name isn't listed in SHA256SUMS" >&2; exit 1; }
+          done
+          scripts/sbom.sh check verify/assets/SBOM-ui.spdx.json 10 uniwrt-ui "$VERSION"
+          scripts/sbom.sh check verify/assets/SBOM-openwrt-packages.spdx.json 10 uniwrt-openwrt-packages "$VERSION"
+          for f in verify/assets/uniwrt-*.tar.gz verify/assets/uniwrt-*-openwrt-* \
+            verify/assets/SBOM-*.spdx.json verify/assets/SHA256SUMS; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" \
+              --source-ref refs/heads/main >/dev/null
+          done
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: openwrt-feed
+          path: verify/feed
+      - name: The feed's signatures and packages
+        run: |
+          scripts/feed.sh verify verify/feed
+          scripts/verify-feed-install.sh verify/feed "$VERSION"
+
+  # The user guide on GitHub Pages (D-151): the screenshots of the release binary's demo mode
+  # taken by the `shots` job (web/shots), and the guide rendered with them
+  # (web/guide/build-site.ts). On each release once it is published; a manual run of the workflow
+  # on main publishes too, and labels its build as unreleased instead of reusing the last
+  # release's version.
   pages:
-    needs: [version, build, release, feed]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.feed.result == 'success' && github.ref == 'refs/heads/main' && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.release.result == 'skipped')) }}
+    needs: [version, build, release, feed, shots]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' && needs.feed.result == 'success' && needs.shots.result == 'success' && github.ref == 'refs/heads/main' && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.release.result == 'skipped')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -799,7 +1220,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # a manual run names the guide after the last release's tag
+          fetch-depth: 0 # a manual run labels its build with the last release's tag
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -811,35 +1232,25 @@ jobs:
       - run: bun install --frozen-lockfile
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: bin-amd64
-          path: bin
-      - name: Screenshots of demo mode
-        run: |
-          chmod +x ../bin/uniwrt-amd64
-          UNIWRT_BIN=../bin/uniwrt-amd64 node_modules/.bin/playwright test -c playwright.shots.config.ts
+          name: guide-shots
+          path: web/shots-out
       - name: The guide with them
         env:
           RELEASE: ${{ needs.version.outputs.release }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           if [[ $RELEASE != true ]]; then
-            VERSION=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*')
-            VERSION=${VERSION#v}
+            tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || echo v0.0.0)
+            VERSION="${tag#v}-unreleased.${GITHUB_SHA::7}"
           fi
           bun guide/build-site.ts --images shots-out --out site --version "$VERSION"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: openwrt-feed
           path: web/site/openwrt
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: web/site
-      - if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: shots-traces
-          path: web/test-results
-          retention-days: 7
 
   pages-deploy:
     needs: [pages]
@@ -854,3 +1265,26 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # Optional reproducibility check: rebuild the OpenWrt packages twice from this run's binaries
+  # with the same SOURCE_DATE_EPOCH and compare every SHA-256. Run it with workflow_dispatch and
+  # inputs.reproducible=true (or locally with `just reproducible`).
+  reproducible:
+    needs: [build]
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.reproducible == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bin-*
+          path: bin
+          merge-multiple: true
+      - run: chmod +x bin/uniwrt-*
+      - name: Rebuild the packages twice and compare
+        run: scripts/repro.sh bin

@@ -51,6 +51,7 @@ tempfile.workspace = true
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tower = { workspace = true, features = ["util"] }
+rusqlite.workspace = true
 uniwrt-firmware = { workspace = true, features = ["testing"] }
 uniwrt-sim.workspace = true
 

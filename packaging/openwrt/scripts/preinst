@@ -1,24 +1,28 @@
 #!/bin/sh
 # Refuses a router the controller can't run on (D-164): another CPU, under 256 MB of RAM, or,
-# on a first install, under about 100 MB free. opkg stops at a refusal; apk-tools 3 reports it and
-# installs the files anyway, so a refusal also leaves /tmp/uniwrt-refused, which tells postinst
-# not to enable or start the service. A file /tmp/uniwrt-force installs anyway (apk runs
-# scripts without the caller's environment). Skipped when an image is built with the package
-# (IPKG_INSTROOT). scripts/package.sh fills in the family; UNIWRT_TEST_* stand in for the router
-# in scripts/package.test.sh.
-root=${UNIWRT_TEST_ROOT:-}
-rm -f "$root/tmp/uniwrt-refused"
+# on a first install, under about 100 MB free. opkg runs it as preinst, apk as pre-install and
+# pre-upgrade (scripts/package.sh), so upgrades check too. opkg stops at a refusal; apk-tools 3
+# reports it and installs the files anyway, so a refusal also leaves /var/run/uniwrt/refused,
+# which tells postinst not to enable or start the service. A file /var/run/uniwrt/force installs
+# anyway (apk runs scripts without the caller's environment). Both markers live in the private
+# root-owned /var/run/uniwrt (D-150), never in world-writable /tmp. Skipped when an image is
+# built with the package (IPKG_INSTROOT). scripts/package.sh fills in the family; UNIWRT_TEST_*
+# stand in for the router in scripts/package.test.sh.
+root=${UNIWRT_TEST_ROOT:-${IPKG_INSTROOT:-}}
+marker_dir=$root/var/run/uniwrt
+rm -f "$marker_dir/refused"
 [ -n "${IPKG_INSTROOT}" ] && exit 0
+mkdir -p "$marker_dir" && chmod 700 "$marker_dir" || exit 1
 
 family=@FAMILY@
 proc=${UNIWRT_TEST_PROC:-/proc}
 machine=${UNIWRT_TEST_MACHINE:-$(uname -m)}
-[ -e "$root/tmp/uniwrt-force" ] && exit 0
+[ -e "$marker_dir/force" ] && exit 0
 
 refuse() {
-	touch "$root/tmp/uniwrt-refused"
+	touch "$marker_dir/refused"
 	echo "uniwrt: $*" >&2
-	echo "uniwrt: to install it anyway: touch /tmp/uniwrt-force" >&2
+	echo "uniwrt: to install it anyway: touch /var/run/uniwrt/force" >&2
 	exit 1
 }
 

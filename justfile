@@ -114,11 +114,20 @@ perf bin="target/release/uniwrt":
     scripts/perf.sh binary {{ bin }}
     scripts/perf.sh cold-start {{ bin }}
 
-# The runtime budgets (D-149) on a release binary: sized demo fleets, idle and under the API's
-# reads (about 4 minutes; CI's `perf` job). The agent's memory is checked by `just test-agent`.
+# The runtime budgets (D-149) on a release binary: sized demo fleets, idle, under the API's
+# reads and writes, its database's size and growth, and the WS snapshots (about 8 minutes). CI's
+# `perf` job runs idle and api; the agent's memory is checked by `just test-agent`.
 perf-runtime bin="target/release/uniwrt":
     scripts/perf.sh idle {{ bin }}
     scripts/perf.sh api {{ bin }}
+    scripts/perf.sh api-write {{ bin }}
+    scripts/perf.sh storage {{ bin }}
+    scripts/perf.sh ws {{ bin }}
+
+# The criterion timing gate (D-149): quick criterion runs, medians checked against
+# scripts/perf/budgets.json (the bench_* keys); filter passes criterion's regex.
+perf-bench *args:
+    scripts/perf-bench.sh run {{ args }}
 
 # The compatibility job (D-152; CI's `compat`): older releases (default: the previous one and, from
 # 1.0, its major's first) write data through their API, which a debug build upgrades, restores and
@@ -179,21 +188,36 @@ cost transcript="":
 # `just dev` against the simulated fleet (a gateway, 3 access points, 30 clients); the seed is optional
 demo seed="": (dev "--demo" (if seed == "" { "" } else { "--demo-seed " + seed }))
 
-# Install the cargo tools (the versions CI pins) and the web dependencies
+# Install the pinned cargo tools, shellcheck/osv-scanner/syft, the fuzz nightly, mold and web deps
 setup:
-    cargo install --locked cargo-nextest@0.9.152 cargo-deny@0.21.0 cargo-insta@1.49.0 zizmor@1.33.1 cargo-fuzz@0.13.2
+    cargo install --locked cargo-nextest@0.9.154 cargo-deny@0.22.3 cargo-insta@1.49.0 zizmor@1.33.1 cargo-fuzz@0.13.2
     rustup toolchain install "$(scripts/fuzz.sh toolchain)" --profile minimal --component rust-src
     scripts/mold.sh "$HOME/.local/bin"
+    scripts/shellcheck.sh "$HOME/.local/bin"
+    scripts/osv-scanner.sh "$HOME/.local/bin"
+    scripts/syft.sh "$HOME/.local/bin"
     cd web && bun install --frozen-lockfile
+
+# Rebuild the OpenWrt packages twice from dist/ (or BIN_DIR) and compare them (reproducibility)
+reproducible bin="dist":
+    @scripts/repro.sh {{ bin }}
 
 [private]
 web-build:
     cd web && bun install --frozen-lockfile && bun run build
 
-# Refresh Sigstore's trust root (Fulcio's CAs, Rekor's keys) that verifies the controller's own
-# releases (D-123); review the diff: a new key here is trusted for every later upgrade
+# Refresh Sigstore's trust root (D-123), pinned by commit and SHA-256; review the diff: every key is trusted for later upgrades
 sigstore-root:
-    curl -fsSL https://raw.githubusercontent.com/sigstore/root-signing/main/targets/trusted_root.json -o crates/firmware/data/sigstore-trusted-root.json
+    #!/usr/bin/env bash
+    set -euo pipefail
+    commit=c9bda74ad2221f938f7d2e0295ca3aad2da710a8
+    sha256=6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66
+    tmp=$(mktemp crates/firmware/data/sigstore-trusted-root.json.XXXXXX)
+    trap 'rm -f "$tmp"' EXIT
+    curl -fsSL "https://raw.githubusercontent.com/sigstore/root-signing/$commit/targets/trusted_root.json" -o "$tmp"
+    echo "$sha256  $tmp" | sha256sum -c --quiet
+    chmod 0644 "$tmp"
+    mv "$tmp" crates/firmware/data/sigstore-trusted-root.json
 
 # Rebuild the embedded time-zone table (IANA name → POSIX TZ) from the host's tzdata
 tz *dir:

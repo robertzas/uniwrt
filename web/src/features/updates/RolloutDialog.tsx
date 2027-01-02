@@ -44,18 +44,24 @@ export function RolloutDialog(props: {
   const managed = (row: FirmwareRow) => row.node?.mode === "managed";
   const initial = untrack(() => snapshot(props.rows));
   const [selected, setSelected] = createSignal<ReadonlySet<number>>(
-    new Set(
-      initial
-        .filter((row) => managed(row) && row.state === "available")
-        .map((row) => row.firmware.node),
+    untrack(
+      () =>
+        new Set(
+          initial
+            .filter((row) => managed(row) && row.state === "available")
+            .map((row) => row.firmware.node),
+        ),
     ),
   );
   const [choices, setChoices] = createSignal<ReadonlyMap<number, UpgradeChoice>>(
-    new Map(
-      initial.flatMap((row) => {
-        const choice = defaultChoice(row);
-        return choice ? [[row.firmware.node, choice] as const] : [];
-      }),
+    untrack(
+      () =>
+        new Map(
+          initial.flatMap((row) => {
+            const choice = defaultChoice(row);
+            return choice ? [[row.firmware.node, choice] as const] : [];
+          }),
+        ),
     ),
   );
   const [plans, setPlans] = createSignal<Readonly<Record<string, PlanState>>>({});
