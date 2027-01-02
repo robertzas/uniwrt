@@ -71,6 +71,11 @@ type Lends = Arc<Mutex<Vec<String>>>;
 
 /// A gateway with the adoption port `eth2` that lends it and has `leases`.
 async fn site(setup: &Setup, leases: &str) -> (NodeId, Lends) {
+    site_keeping(setup, leases, true).await
+}
+
+/// [`site`], where `keep` either succeeds or fails.
+async fn site_keeping(setup: &Setup, leases: &str, keeps: bool) -> (NodeId, Lends) {
     let gw = gateway(setup, Some("eth2"), UP).await;
     let lends = Lends::default();
     let seen = Arc::clone(&lends);
@@ -92,6 +97,13 @@ async fn site(setup: &Setup, leases: &str) -> (NodeId, Lends) {
             seen.lock()
                 .unwrap()
                 .push(format!("{verb} {}", rest.join(" ")));
+            if *verb == "keep" && !keeps {
+                return Some(Ok(ExecOutput {
+                    status: ExitStatus::Code(1),
+                    stdout: Vec::new(),
+                    stderr: b"cannot keep\n".to_vec(),
+                }));
+            }
             Some(Ok(ok(match *verb {
                 "lend" => "lent\n",
                 "keep" => "kept\n",
@@ -362,4 +374,57 @@ async fn a_record_failure_after_confirm_returns_the_port_and_reports_recovery() 
     assert_eq!(nodes.len(), 2, "{nodes:?}");
     assert!(nodes.iter().any(|node| node.id == gw));
     assert!(nodes.iter().any(|node| node.name == "clash"));
+}
+
+#[tokio::test]
+async fn a_failure_to_keep_the_lend_fails_the_job_and_returns_the_port() {
+    let setup = setup_timed(true, timing()).await;
+    let (gw, lends) = site_keeping(
+        &setup,
+        &format!("0 {DEVICE_MAC} {LEASE} OpenWrt *\\n"),
+        false,
+    )
+    .await;
+    let device = device(&setup, true);
+    let (job, _) = setup.adopt(request(&device, gw, Some(NodeRole::Ap))).await;
+    assert_eq!(job.state, JobState::Failed, "{job:#?}");
+    let (code, message) = failed(&job);
+    assert_eq!(code, JobErrorCode::NodeFailed);
+    assert!(
+        message.contains("could not keep the adoption port lent"),
+        "{message}"
+    );
+    assert!(
+        message.contains("back on the adoption segment"),
+        "{message}"
+    );
+    assert!(message.contains("needs recovery"), "{message}");
+    let lends = lends.lock().unwrap().clone();
+    assert!(
+        lends
+            .iter()
+            .filter(|lend| lend.starts_with("keep "))
+            .count()
+            >= 2,
+        "keep was retried: {lends:?}"
+    );
+    assert_eq!(
+        lends.last().map(String::as_str),
+        Some("end eth2"),
+        "the port is returned when it cannot be kept: {lends:?}"
+    );
+    assert_eq!(
+        tool_verbs(&device).last().map(String::as_str),
+        Some("confirm")
+    );
+    assert_eq!(setup.store.nodes().await.unwrap().len(), 2);
+    assert!(
+        setup
+            .watched
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(node, ..)| node.id == gw)
+    );
 }

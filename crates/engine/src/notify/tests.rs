@@ -815,3 +815,367 @@ async fn shutdown_sends_large_pending_backlogs_in_bounded_digests() {
     );
     all_sizes.clear();
 }
+
+/// A store wrapper that can fail reading notifiers or clearing the persisted pending key.
+#[derive(Clone)]
+struct FaultyStore {
+    store: Store,
+    fail_notifiers: Arc<std::sync::atomic::AtomicBool>,
+    fail_clears: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl uniwrt_store::NotifierRepo for FaultyStore {
+    async fn notifiers(&self) -> uniwrt_store::Result<Vec<uniwrt_model::notify::Notifier>> {
+        if self
+            .fail_notifiers
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(uniwrt_store::Error::VaultLocked);
+        }
+        self.store.notifiers().await
+    }
+
+    async fn notifier(
+        &self,
+        id: NotifierId,
+    ) -> uniwrt_store::Result<Option<uniwrt_model::notify::Notifier>> {
+        self.store.notifier(id).await
+    }
+
+    async fn create_notifier(
+        &self,
+        config: NotifierConfig,
+    ) -> uniwrt_store::Result<uniwrt_model::notify::Notifier> {
+        self.store.create_notifier(config).await
+    }
+
+    async fn update_notifier(
+        &self,
+        id: NotifierId,
+        config: NotifierConfig,
+    ) -> uniwrt_store::Result<Option<uniwrt_model::notify::Notifier>> {
+        self.store.update_notifier(id, config).await
+    }
+
+    async fn delete_notifier(&self, id: NotifierId) -> uniwrt_store::Result<bool> {
+        self.store.delete_notifier(id).await
+    }
+
+    async fn record_delivery(
+        &self,
+        id: NotifierId,
+        at: Timestamp,
+        error: Option<String>,
+    ) -> uniwrt_store::Result<()> {
+        self.store.record_delivery(id, at, error).await
+    }
+}
+
+impl uniwrt_store::NodeRepo for FaultyStore {
+    async fn create_node(
+        &self,
+        node: uniwrt_model::node::NewNode,
+    ) -> uniwrt_store::Result<uniwrt_model::node::Node> {
+        self.store.create_node(node).await
+    }
+
+    async fn adopt_node(
+        &self,
+        adoption: uniwrt_store::Adoption,
+    ) -> uniwrt_store::Result<uniwrt_model::node::Node> {
+        self.store.adopt_node(adoption).await
+    }
+
+    async fn replace_node(
+        &self,
+        id: NodeId,
+        adoption: uniwrt_store::Adoption,
+    ) -> uniwrt_store::Result<Option<uniwrt_model::node::Node>> {
+        self.store.replace_node(id, adoption).await
+    }
+
+    async fn node(&self, id: NodeId) -> uniwrt_store::Result<Option<uniwrt_model::node::Node>> {
+        self.store.node(id).await
+    }
+
+    async fn nodes(&self) -> uniwrt_store::Result<Vec<uniwrt_model::node::Node>> {
+        self.store.nodes().await
+    }
+
+    async fn delete_node(&self, id: NodeId) -> uniwrt_store::Result<bool> {
+        self.store.delete_node(id).await
+    }
+
+    async fn set_node_mode(
+        &self,
+        id: NodeId,
+        mode: uniwrt_model::node::NodeMode,
+    ) -> uniwrt_store::Result<Option<uniwrt_model::node::Node>> {
+        self.store.set_node_mode(id, mode).await
+    }
+
+    async fn set_node_role(
+        &self,
+        id: NodeId,
+        role: uniwrt_model::node::NodeRole,
+    ) -> uniwrt_store::Result<Option<uniwrt_model::node::Node>> {
+        self.store.set_node_role(id, role).await
+    }
+}
+
+impl uniwrt_store::SettingsRepo for FaultyStore {
+    async fn setting(&self, key: &'static str) -> uniwrt_store::Result<Option<Value>> {
+        self.store.setting(key).await
+    }
+
+    async fn put_setting(&self, key: &'static str, value: Value) -> uniwrt_store::Result<()> {
+        if value.is_null()
+            && self
+                .fail_clears
+                .try_update(
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                    |left| left.checked_sub(1),
+                )
+                .is_ok()
+        {
+            return Err(uniwrt_store::Error::VaultLocked);
+        }
+        self.store.put_setting(key, value).await
+    }
+}
+
+impl uniwrt_store::AlertRepo for FaultyStore {
+    async fn alert_rules(&self) -> uniwrt_store::Result<Vec<uniwrt_model::alerts::AlertRule>> {
+        self.store.alert_rules().await
+    }
+
+    async fn alert_rule(
+        &self,
+        id: RuleId,
+    ) -> uniwrt_store::Result<Option<uniwrt_model::alerts::AlertRule>> {
+        self.store.alert_rule(id).await
+    }
+
+    async fn seed_alert_rules(
+        &self,
+        presets: Vec<(String, uniwrt_model::alerts::RuleSpec)>,
+    ) -> uniwrt_store::Result<usize> {
+        self.store.seed_alert_rules(presets).await
+    }
+
+    async fn create_alert_rule(
+        &self,
+        spec: uniwrt_model::alerts::RuleSpec,
+    ) -> uniwrt_store::Result<uniwrt_model::alerts::AlertRule> {
+        self.store.create_alert_rule(spec).await
+    }
+
+    async fn update_alert_rule(
+        &self,
+        id: RuleId,
+        spec: uniwrt_model::alerts::RuleSpec,
+    ) -> uniwrt_store::Result<Option<uniwrt_model::alerts::AlertRule>> {
+        self.store.update_alert_rule(id, spec).await
+    }
+
+    async fn delete_alert_rule(&self, id: RuleId) -> uniwrt_store::Result<bool> {
+        self.store.delete_alert_rule(id).await
+    }
+
+    async fn record_alerts(
+        &self,
+        writes: Vec<AlertWrite>,
+    ) -> uniwrt_store::Result<Vec<AlertRecord>> {
+        self.store.record_alerts(writes).await
+    }
+
+    async fn alerts(
+        &self,
+        filter: uniwrt_model::alerts::AlertFilter,
+        before: Option<(Timestamp, AlertId)>,
+        limit: usize,
+    ) -> uniwrt_store::Result<Vec<AlertRecord>> {
+        self.store.alerts(filter, before, limit).await
+    }
+
+    async fn alert(&self, id: AlertId) -> uniwrt_store::Result<Option<AlertRecord>> {
+        self.store.alert(id).await
+    }
+
+    async fn alerts_to_resume(&self, since: Timestamp) -> uniwrt_store::Result<Vec<AlertRecord>> {
+        self.store.alerts_to_resume(since).await
+    }
+
+    async fn acknowledge_alert(
+        &self,
+        id: AlertId,
+        ack: uniwrt_model::alerts::Acknowledgement,
+    ) -> uniwrt_store::Result<Option<AlertRecord>> {
+        self.store.acknowledge_alert(id, ack).await
+    }
+
+    async fn prune_alerts(&self, before: Timestamp) -> uniwrt_store::Result<usize> {
+        self.store.prune_alerts(before).await
+    }
+
+    async fn maintenance_windows(
+        &self,
+        after: Timestamp,
+    ) -> uniwrt_store::Result<Vec<uniwrt_model::alerts::MaintenanceWindow>> {
+        self.store.maintenance_windows(after).await
+    }
+
+    async fn create_maintenance_window(
+        &self,
+        window: uniwrt_model::alerts::NewWindow,
+        created_by: Option<uniwrt_core::UserId>,
+    ) -> uniwrt_store::Result<uniwrt_model::alerts::MaintenanceWindow> {
+        self.store
+            .create_maintenance_window(window, created_by)
+            .await
+    }
+
+    async fn delete_maintenance_window(
+        &self,
+        id: uniwrt_core::WindowId,
+    ) -> uniwrt_store::Result<bool> {
+        self.store.delete_maintenance_window(id).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_startup_reload_keeps_persisted_pending_notifications() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(START));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+        .await
+        .unwrap();
+    let (addr, mut bodies) = webhook(&[]).await;
+    let notifier = store
+        .create_notifier(config(WebhookFormat::Generic))
+        .await
+        .unwrap();
+    let mut secrets = Secrets::default();
+    secrets.url = Some(format!("http://{addr}/hook"));
+    vault
+        .put_secret(&Secrets::vault_name(notifier.id), secrets.to_json())
+        .await
+        .unwrap();
+    store
+        .put_setting(PENDING_KEY, encode_pending(&pending(notifier.id, 2)))
+        .await
+        .unwrap();
+    let fail_notifiers = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let repo = FaultyStore {
+        store: store.clone(),
+        fail_notifiers: Arc::clone(&fail_notifiers),
+        fail_clears: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let engine = Engine::<crate::testing::SharedLink>::new(EngineConfig::default(), clock);
+    let notifications = Notifications::start(
+        &engine,
+        repo,
+        vault,
+        Sender::new("uniwrt/test").unwrap(),
+        NotifyConfig {
+            tick_every: Duration::from_secs(60),
+            gather: Duration::from_millis(20),
+            retries: vec![Duration::from_mins(10)],
+            queue: 8,
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let kept = store.setting(PENDING_KEY).await.unwrap().unwrap();
+    assert_eq!(kept.as_array().map(Vec::len), Some(2), "{kept}");
+    // Once the notifiers can be read again, a reload picks the pending list up.
+    fail_notifiers.store(false, std::sync::atomic::Ordering::SeqCst);
+    notifications.handle().reload().await.unwrap();
+    let sent = next(&mut bodies).await;
+    assert_eq!(sent["alerts"].as_array().unwrap().len(), 2);
+    delivered(&store, notifier.id).await;
+    let mut cleared = false;
+    for _ in 0..500 {
+        if store
+            .setting(PENDING_KEY)
+            .await
+            .unwrap()
+            .is_none_or(|value| value.is_null())
+        {
+            cleared = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(cleared, "the restored pending list is cleared");
+    notifications.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_pending_key_clear_is_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(START));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    let vault = Vault::open(&store, &MasterKey::generate().unwrap())
+        .await
+        .unwrap();
+    let (addr, mut bodies) = webhook(&[]).await;
+    let notifier = store
+        .create_notifier(config(WebhookFormat::Generic))
+        .await
+        .unwrap();
+    let mut secrets = Secrets::default();
+    secrets.url = Some(format!("http://{addr}/hook"));
+    vault
+        .put_secret(&Secrets::vault_name(notifier.id), secrets.to_json())
+        .await
+        .unwrap();
+    store
+        .put_setting(PENDING_KEY, encode_pending(&pending(notifier.id, 1)))
+        .await
+        .unwrap();
+    let fail_clears = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+    let repo = FaultyStore {
+        store: store.clone(),
+        fail_notifiers: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        fail_clears: Arc::clone(&fail_clears),
+    };
+    let engine = Engine::<crate::testing::SharedLink>::new(EngineConfig::default(), clock);
+    let notifications = Notifications::start(
+        &engine,
+        repo,
+        vault,
+        Sender::new("uniwrt/test").unwrap(),
+        NotifyConfig {
+            tick_every: Duration::from_secs(60),
+            gather: Duration::from_millis(20),
+            retries: vec![Duration::from_mins(10)],
+            queue: 8,
+        },
+    )
+    .await;
+    let sent = next(&mut bodies).await;
+    assert_eq!(sent["alerts"][0]["id"], 1);
+    let mut cleared = false;
+    for _ in 0..500 {
+        if store
+            .setting(PENDING_KEY)
+            .await
+            .unwrap()
+            .is_none_or(|value| value.is_null())
+        {
+            cleared = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(cleared, "the failed clear was retried until it succeeded");
+    assert_eq!(fail_clears.load(std::sync::atomic::Ordering::SeqCst), 0);
+    notifications.stop().await;
+}

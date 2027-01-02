@@ -227,29 +227,29 @@ async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
     let https = bind(args.https_listen).await?;
     log_start(&http, &https, state_dir, &controller_key)?;
     info!(names = ?tls.info().names, ca_sha256 = %tls.info().ca_sha256, "HTTPS certificate");
+    let asu = asu(&args.asu_url, state_dir)?;
+    let github = github()?;
+    let updater = Updater::new(github.clone(), data_dir, args, restart.clone());
     let mut fleet = start_fleet(args, store, &controller_key, clock, retention).await?;
     let metrics_health = crate::fleet::watch_metrics(health, fleet.metrics_degraded_probe());
     fleet.fetch_packages_through(args.https_listen.port());
-    let asu = asu(&args.asu_url, state_dir)?;
     fleet.keep_upgrades_from(asu.clone());
     fleet.keep_own_files(own_files(data_dir, key_file, args.demo));
-    let jobs = fleet
-        .jobs(store, vault.clone(), &controller_key, Arc::clone(clock))
-        .await?;
+    let jobs = match fleet
+        .jobs_deferred(store, vault.clone(), &controller_key, Arc::clone(clock))
+        .await
+    {
+        Ok(jobs) => jobs,
+        Err(err) => {
+            let deadline = tokio::time::Instant::now() + SHUTDOWN_BUDGET;
+            stop_within(deadline, "metrics", metrics_health.stop()).await;
+            fleet.stop_by(deadline).await;
+            return Err(err);
+        }
+    };
     fleet.record_events(store, &vault, &jobs, state_dir).await;
     fleet.monitor_wan(store);
-    let port_watch =
-        crate::adoption_port::PortWatch::start(store.clone(), jobs.clone(), &fleet.engine, health);
-    let autotune = crate::autotune::Autotune::start(
-        store.clone(),
-        jobs.clone(),
-        fleet.engine.clone(),
-        Arc::clone(clock),
-        health,
-    );
-    let github = github()?;
-    let updater = Updater::new(github.clone(), data_dir, args, restart.clone());
-    let api = start_api(
+    let api = match start_api(
         args,
         store,
         &vault,
@@ -260,7 +260,27 @@ async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
             &jobs, state_dir, &github, &updater, backup_api, asu, health, retention,
         ),
     )
-    .await?;
+    .await
+    {
+        Ok(api) => api,
+        Err(err) => {
+            let deadline = tokio::time::Instant::now() + SHUTDOWN_BUDGET;
+            stop_within(deadline, "jobs", jobs.shutdown()).await;
+            stop_within(deadline, "metrics", metrics_health.stop()).await;
+            fleet.stop_by(deadline).await;
+            return Err(err);
+        }
+    };
+    let port_watch =
+        crate::adoption_port::PortWatch::start(store.clone(), jobs.clone(), &fleet.engine, health);
+    let autotune = crate::autotune::Autotune::start(
+        store.clone(),
+        jobs.clone(),
+        fleet.engine.clone(),
+        Arc::clone(clock),
+        health,
+    );
+    jobs.resume_pending();
     let storage_monitor = StorageMonitor::start(data_dir, store, &fleet.engine, health, clock);
     let schedules = Schedules(
         NightlyOptimizer::start(&fleet, store, &jobs, &api, clock, health),
@@ -292,7 +312,9 @@ async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
         shutdown.clone(),
     )
     .await;
+    api.close_sockets();
     let deadline = shutdown.deadline().unwrap_or_else(|| shutdown.start());
+    stop_within(deadline, "rollouts", api.stop_rollouts()).await;
     stop_within(deadline, "background tasks", async {
         tokio::join!(
             renewal.stop(),
@@ -325,6 +347,9 @@ where
             what,
             "still stopping at the shutdown deadline; closing anyway"
         );
+        // Dropping the stop future aborts the tasks its handles own; give the runtime a
+        // bounded turn to finish cancelling them before the caller closes the store.
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -468,13 +493,6 @@ async fn listen(
     );
     let slots = Slots::new(args.trusted_proxies.clone());
     let (drain, draining) = watch::channel(false);
-    // Draining waits for HTTP requests only; WebSockets are told to go.
-    let mut closing = draining.clone();
-    tokio::spawn(async move {
-        if closing.wait_for(|draining| *draining).await.is_ok() {
-            api.close_sockets();
-        }
-    });
     let servers = vec![
         https_server(
             TlsListener::new(https, tls.server_config()?, slots.clone())?,
@@ -483,7 +501,12 @@ async fn listen(
         ),
         http_server(PlainListener(http, slots), plain, draining),
     ];
-    Ok(serve_until(servers, &drain, stop, DRAIN_TIMEOUT, &shutdown).await?)
+    Ok(
+        serve_until(servers, &drain, stop, DRAIN_TIMEOUT, &shutdown, || {
+            api.close_sockets();
+        })
+        .await?,
+    )
 }
 
 /// The uploaded firmware images' directory in the data dir (D-122).
@@ -756,13 +779,17 @@ fn http_server(listener: PlainListener, app: Router, draining: watch::Receiver<b
 /// their graceful shutdown waits on) for up to `drain_time`, also capped by the shared
 /// `shutdown` deadline; a second request, or the end of the drain time, closes the remaining
 /// connections. A server that fails ends them all.
-async fn serve_until(
+async fn serve_until<F>(
     servers: Vec<Server>,
     drain: &watch::Sender<bool>,
     mut stop: mpsc::Receiver<&'static str>,
     drain_time: Duration,
     shutdown: &ShutdownDeadline,
-) -> io::Result<()> {
+    close: F,
+) -> io::Result<()>
+where
+    F: Fn(),
+{
     let mut running = JoinSet::new();
     for server in servers {
         running.spawn(server);
@@ -771,9 +798,13 @@ async fn serve_until(
         joined.unwrap_or_else(|err| Err(io::Error::other(err)))
     };
     let deadline = tokio::select! {
-        Some(joined) = running.join_next() => return ended(joined),
+        Some(joined) = running.join_next() => {
+            close();
+            return ended(joined);
+        }
         Some(reason) = stop.recv() => {
             info!(reason, "shutting down: draining connections");
+            close();
             shutdown.start()
         }
     };
@@ -847,10 +878,9 @@ mod tests {
         let (drain_tx, draining) = watch::channel(false);
         let listener = PlainListener(listener, Slots::new(Vec::new()));
         let servers = vec![http_server(listener, app, draining)];
-        let server =
-            tokio::spawn(
-                async move { serve_until(servers, &drain_tx, rx, drain, &shutdown).await },
-            );
+        let server = tokio::spawn(async move {
+            serve_until(servers, &drain_tx, rx, drain, &shutdown, || {}).await
+        });
         (addr, tx, server)
     }
 
@@ -940,7 +970,15 @@ mod tests {
         let (stop, rx) = mpsc::channel(2);
         let shutdown = ShutdownDeadline::default();
         let server = tokio::spawn(async move {
-            serve_until(servers, &drain_tx, rx, Duration::from_secs(5), &shutdown).await
+            serve_until(
+                servers,
+                &drain_tx,
+                rx,
+                Duration::from_secs(5),
+                &shutdown,
+                || {},
+            )
+            .await
         });
 
         let response = fetch(http_addr, "/nodes").await;
@@ -961,6 +999,35 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failing_listener_closes_sockets_before_returning() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let closed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&closed);
+        let servers: Vec<super::Server> = vec![
+            Box::pin(async { Err(std::io::Error::other("listener failed")) }),
+            Box::pin(std::future::pending()),
+        ];
+        let (drain_tx, _draining) = watch::channel(false);
+        let (stop, rx) = mpsc::channel(2);
+        let shutdown = ShutdownDeadline::default();
+        let result = serve_until(
+            servers,
+            &drain_tx,
+            rx,
+            Duration::from_secs(5),
+            &shutdown,
+            || flag.store(true, Ordering::SeqCst),
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(closed.load(Ordering::SeqCst));
+        drop(stop);
     }
 
     #[tokio::test]
@@ -1004,6 +1071,40 @@ mod tests {
             .unwrap();
         assert!(started.elapsed() >= Duration::from_millis(150));
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn stop_within_times_out_by_aborting_supervised_children() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let health = uniwrt_api::HealthState::default();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&dropped);
+        let task = crate::supervisor::spawn_observed("stuck", &health, false, move |_| {
+            let flag = Arc::clone(&flag);
+            async move {
+                struct Guard(Arc<AtomicBool>);
+                impl Drop for Guard {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::SeqCst);
+                    }
+                }
+                let _guard = Guard(flag);
+                std::future::pending::<()>().await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(20);
+        stop_within(deadline, "stuck", task.stop()).await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !dropped.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the supervised child was aborted when the stop future was cancelled");
     }
 
     #[tokio::test]

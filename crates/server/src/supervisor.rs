@@ -48,6 +48,13 @@ pub(crate) struct Supervised {
     name: &'static str,
 }
 
+impl Drop for Supervised {
+    fn drop(&mut self) {
+        // Cancelling a stop future must not silently detach the supervisor (or its child).
+        self.task.abort();
+    }
+}
+
 impl Supervised {
     pub(crate) async fn stop(self) {
         // Covers a parent that is itself stuck; the shared shutdown deadline can stop sooner.
@@ -63,7 +70,7 @@ impl Supervised {
             .is_err()
         {
             self.task.abort();
-            let _ = self.task.await;
+            let _ = (&mut self.task).await;
             self.health.task_stopped(self.name);
         }
     }
@@ -127,6 +134,16 @@ enum Exit {
     Hung,
 }
 
+/// The supervised child task; aborting it when the supervisor task is cancelled or panicked
+/// keeps a child that ignores its stop signal from running on detached.
+struct Child(JoinHandle<()>);
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn spawn_inner<F, Fut>(
     name: &'static str,
@@ -162,7 +179,7 @@ where
                 // Keep the failed state, but give the restart a fresh hung-detection clock.
                 task_health.beat(name);
             }
-            let mut child = tokio::spawn(make(stopped.clone()));
+            let mut child = Child(tokio::spawn(make(stopped.clone())));
             let started_at = tokio::time::Instant::now();
             let stable_sleep = tokio::time::sleep_until(started_at + STABILITY);
             tokio::pin!(stable_sleep);
@@ -175,7 +192,7 @@ where
             heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
             let outcome = loop {
                 tokio::select! {
-                    joined = &mut child => break Exit::Done(joined),
+                    joined = &mut child.0 => break Exit::Done(joined),
                     () = &mut stable_sleep, if !stable => {
                         stable = true;
                         task_health.task_started(name);
@@ -192,8 +209,8 @@ where
                                 .is_some_and(|age| age > HUNG_AFTER)
                             {
                                 error!(task = name, "a background task stopped making progress");
-                                child.abort();
-                                let _ = child.await;
+                                child.0.abort();
+                                let _ = (&mut child.0).await;
                                 break Exit::Hung;
                             }
                         } else {
@@ -202,10 +219,10 @@ where
                     }
                     () = wait_stopped(&mut stopped) => {
                         // Give the child STOP_TIMEOUT to observe its stop signal, then abort.
-                        if tokio::time::timeout(STOP_TIMEOUT, &mut child).await.is_err() {
+                        if tokio::time::timeout(STOP_TIMEOUT, &mut child.0).await.is_err() {
                             error!(task = name, "a background task did not stop in time; aborting it");
-                            child.abort();
-                            let _ = child.await;
+                            child.0.abort();
+                            let _ = (&mut child.0).await;
                         }
                         task_health.task_stopped(name);
                         return;
@@ -504,19 +521,33 @@ mod tests {
     #[tokio::test]
     async fn stopping_by_a_shared_deadline_gives_up_at_the_deadline() {
         let health = HealthState::default();
-        let task = spawn_observed(
-            "stuck-by-deadline",
-            &health,
-            false,
-            move |_stopped| async move {
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&dropped);
+        let task = spawn_observed("stuck-by-deadline", &health, false, move |_stopped| {
+            let flag = Arc::clone(&flag);
+            async move {
+                struct Guard(Arc<std::sync::atomic::AtomicBool>);
+                impl Drop for Guard {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::SeqCst);
+                    }
+                }
+                let _guard = Guard(flag);
                 std::future::pending::<()>().await;
-            },
-        );
+            }
+        });
         tokio::time::sleep(Duration::from_millis(5)).await;
         let started = tokio::time::Instant::now();
         task.stop_by(started + Duration::from_millis(20)).await;
         assert!(started.elapsed() >= Duration::from_millis(20));
         assert!(started.elapsed() < Duration::from_millis(300));
+        tokio::time::timeout(Duration::from_millis(500), async {
+            while !dropped.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("aborting the supervisor aborts its child task too");
         assert!(
             health
                 .snapshot()

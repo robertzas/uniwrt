@@ -279,3 +279,51 @@ async fn a_switched_radio_catches_up_in_the_restart_job() {
     assert_eq!(again.nodes[0].state, JobNodeState::Unchanged);
     assert_eq!(fleet.fake(1).radios.lock().unwrap().reloads, 1);
 }
+
+/// A lost apply reply in the Channels round reconnects and still switches the radios.
+#[tokio::test]
+async fn a_lost_apply_reply_in_the_channels_round_still_switches_the_radios() {
+    let fleet = applied(&[AP1]).await;
+    plan(&fleet, 6, TxPower::Auto).await;
+    *fleet.fake(1).drop_after.lock().unwrap() = Some("apply");
+    let job = fleet.apply().await;
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    let radios = fleet.fake(1).radios.lock().unwrap();
+    assert_eq!(radios.reloads, 0);
+    assert_eq!(
+        radios.switches.len(),
+        1,
+        "the radio switch was issued after reconnecting: {:?}",
+        radios.switches
+    );
+    assert_eq!(radios.switches[0].0, "phy4-ap0");
+    let (state, detail) = node_detail(&job, 1);
+    assert_eq!(state, JobNodeState::Confirmed, "{detail}");
+}
+
+/// Verify checks the radios run the planned channel and width, not only that they are up:
+/// a radio that stays on its old channel fails the move and rolls back.
+#[tokio::test]
+async fn a_channel_move_whose_radio_stays_on_the_old_channel_rolls_back() {
+    let fleet = applied(&[AP1]).await;
+    let held = fleet.fake(1).file("wireless").unwrap();
+    plan(&fleet, 6, TxPower::Auto).await;
+    fleet.fake(1).radios.lock().unwrap().answer = Switching::Stuck;
+    // Make the fallback reload a no-op too, so the radio keeps running on channel 11.
+    *fleet.fake(1).exec_hook.lock().unwrap() = Some(Box::new(|_, argv| {
+        (argv.first().map(String::as_str) == Some("wifi")).then(|| super::fleet::output(0, ""))
+    }));
+    let job = fleet.apply().await;
+    assert_eq!(job.state, JobState::Failed);
+    let error = job.error.clone().unwrap();
+    assert_eq!(error.code, JobErrorCode::PartialApply, "{}", error.message);
+    assert!(
+        error.message.contains("radio1 is not on channel 6"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        fleet.fake(1).file("wireless").as_deref(),
+        Some(held.as_str())
+    );
+}

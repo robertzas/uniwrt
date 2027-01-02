@@ -10,12 +10,9 @@
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
-use tokio::{
-    sync::{
-        broadcast::{self, error::RecvError},
-        mpsc, oneshot,
-    },
-    task::JoinHandle,
+use tokio::sync::{
+    broadcast::{self, error::RecvError},
+    mpsc, oneshot,
 };
 use tracing::warn;
 use uniwrt_core::{AlertId, Timestamp};
@@ -27,6 +24,7 @@ use uniwrt_model::{
 use uniwrt_node::NodeLink;
 use uniwrt_store::AlertRepo;
 
+use crate::task::AbortTask;
 use crate::{ClockGuard, Engine, Event, engine::Context};
 
 #[derive(Debug, Clone, Copy)]
@@ -59,6 +57,8 @@ const MAX_PENDING_WRITES: usize = 4_096;
 /// The first delay before retrying a refused alert write, doubled up to [`RETRY_MAX`].
 const RETRY_MIN: Duration = Duration::from_millis(250);
 const RETRY_MAX: Duration = Duration::from_secs(30);
+/// How long stopping keeps trying to store pending alert writes.
+const SHUTDOWN_FLUSH: Duration = Duration::from_secs(2);
 
 /// The API's way to the alert engine. Clones share it.
 #[derive(Debug, Clone)]
@@ -117,7 +117,7 @@ impl Alerts {
 #[derive(Debug)]
 pub struct AlertEngine {
     stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    task: AbortTask,
     handle: Alerts,
 }
 
@@ -162,7 +162,7 @@ impl AlertEngine {
         let task = tokio::spawn(task.run(bus, jobs, received, config, stopped));
         Self {
             stop,
-            task,
+            task: task.into(),
             handle: Alerts { commands },
         }
     }
@@ -250,7 +250,7 @@ impl<S: AlertRepo> Task<S> {
             };
             self.store(writes).await;
         }
-        self.store(Vec::new()).await;
+        self.flush_pending().await;
     }
 
     fn now(&self) -> Timestamp {
@@ -305,10 +305,17 @@ impl<S: AlertRepo> Task<S> {
     }
 
     async fn store(&mut self, writes: Vec<AlertWrite>) {
+        self.store_with(writes, false).await;
+    }
+
+    /// Tries to store everything pending; `ignore_backoff` lets the final shutdown flush try
+    /// at once instead of leaving the batch for a retry that will never run. Returns whether
+    /// nothing is left pending.
+    async fn store_with(&mut self, writes: Vec<AlertWrite>, ignore_backoff: bool) -> bool {
         self.pending.extend(writes);
         if self.pending.is_empty() {
             self.retry_at = None;
-            return;
+            return true;
         }
         if self.pending.len() > MAX_PENDING_WRITES {
             warn!(
@@ -323,15 +330,16 @@ impl<S: AlertRepo> Task<S> {
             } else {
                 Some(tokio::time::Instant::now())
             };
-            return;
+            return self.pending.is_empty();
         }
         // While a failed batch's backoff is pending, keep new writes queued behind it: events
         // and the 5 s tick must not hammer a failing store before retry_at.
-        if self
-            .retry_at
-            .is_some_and(|at| tokio::time::Instant::now() < at)
+        if !ignore_backoff
+            && self
+                .retry_at
+                .is_some_and(|at| tokio::time::Instant::now() < at)
         {
-            return;
+            return false;
         }
         let batch: Vec<AlertWrite> = self.pending.drain(..).collect();
         match self.repo.record_alerts(batch.clone()).await {
@@ -343,6 +351,7 @@ impl<S: AlertRepo> Task<S> {
                 }
                 self.retry_at = None;
                 self.retry_delay = RETRY_MIN;
+                true
             }
             Err(err) => {
                 warn!(%err, pending = batch.len(), "cannot store the alerts; retrying");
@@ -352,7 +361,32 @@ impl<S: AlertRepo> Task<S> {
                 }
                 self.retry_at = Some(tokio::time::Instant::now() + self.retry_delay);
                 self.retry_delay = (self.retry_delay * 2).min(RETRY_MAX);
+                false
             }
+        }
+    }
+
+    /// Stores pending writes at shutdown, ignoring any pending backoff and retrying within a
+    /// short bound instead of dropping the batch silently.
+    async fn flush_pending(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_FLUSH;
+        loop {
+            if self.store_with(Vec::new(), true).await {
+                return;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                warn!(
+                    pending = self.pending.len(),
+                    "cannot store the pending alerts before stopping; they are lost"
+                );
+                return;
+            }
+            let wait = self.retry_delay.min(deadline - now);
+            tokio::time::sleep(wait).await;
         }
     }
 

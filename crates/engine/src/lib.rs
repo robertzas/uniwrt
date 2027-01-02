@@ -130,6 +130,7 @@ mod snapshots;
 mod status;
 mod steering;
 mod tailscale;
+mod task;
 #[cfg(test)]
 mod testing;
 mod topology;

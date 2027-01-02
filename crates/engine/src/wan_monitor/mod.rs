@@ -19,16 +19,14 @@ mod tests;
 
 use std::{net::IpAddr, sync::Arc, time::Duration};
 
-use tokio::{
-    sync::{Notify, oneshot, watch},
-    task::JoinHandle,
-};
+use tokio::sync::{Notify, oneshot, watch};
 use uniwrt_core::{NodeId, Timestamp};
 use uniwrt_model::wan_monitor::{INTERVAL, ProbeRound, WanHealth, WanMonitorSettings};
 use uniwrt_node::NodeLink;
 use uniwrt_store::{EventRepo, MetricsRepo, SettingsRepo};
 
 use crate::Engine;
+use crate::task::AbortTask;
 
 /// The condition an outage raises.
 pub const OUTAGE_CONDITION: &str = "wan-outage";
@@ -67,7 +65,7 @@ pub struct WanMonitorState {
 pub struct WanMonitor {
     stop: oneshot::Sender<()>,
     handle: WanMonitorHandle,
-    task: JoinHandle<()>,
+    task: AbortTask,
 }
 
 #[derive(Debug, Clone)]
@@ -93,7 +91,7 @@ impl WanMonitor {
                 state: watched,
                 poke,
             },
-            task,
+            task: task.into(),
         }
     }
 

@@ -22,16 +22,14 @@ use view::sha256 as task_sha256;
 
 use std::{sync::Arc, time::Duration};
 
-use tokio::{
-    sync::{broadcast, mpsc, oneshot, watch},
-    task::JoinHandle,
-};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use uniwrt_core::NodeId;
 use uniwrt_model::{drift::DriftState, job::Job};
 use uniwrt_node::NodeLink;
 use uniwrt_store::DriftRepo;
 
 use crate::Engine;
+use crate::task::AbortTask;
 
 #[derive(Debug, Clone, Copy)]
 pub struct DriftConfig {
@@ -155,7 +153,7 @@ impl Drifts {
 /// Watches for drift until stopped.
 pub struct DriftWatch {
     stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    task: AbortTask,
     handle: Drifts,
 }
 
@@ -179,7 +177,7 @@ impl DriftWatch {
         let task = tokio::spawn(task.run(bus, jobs, received, stopped));
         Ok(Self {
             stop,
-            task,
+            task: task.into(),
             handle: Drifts { commands, state },
         })
     }

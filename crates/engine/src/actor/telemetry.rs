@@ -169,15 +169,17 @@ impl<L: NodeLink> NodeActor<L> {
                 .collect();
             (Some(next), changed)
         };
+        // Seed roam detection on every successful Stations collection, not only when the
+        // station list changed: restored facts may compare equal while the tracker is still
+        // empty, and seeded clients must be known before their roam events arrive.
+        let stations_collected = collected.sets.contains_key(&Set::Stations)
+            && !self.health.sets.contains_key(&Set::Stations);
+        if stations_collected && let Some(facts) = next.as_ref().or(before.as_deref()) {
+            self.ctx.roams().seed(self.node, now, &facts.stations);
+        }
         let Some(next) = next else {
             return;
         };
-        if collected.sets.contains_key(&Set::Stations)
-            && !self.health.sets.contains_key(&Set::Stations)
-            && (before.is_none() || changed.contains(&Set::Stations))
-        {
-            self.ctx.roams().seed(self.node, now, &next.stations);
-        }
         let facts = Arc::new(next);
         self.facts = Some(Arc::clone(&facts));
         self.ctx

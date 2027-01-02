@@ -167,3 +167,46 @@ async fn the_same_boot_after_the_restart_means_it_didn_t_restart() {
     assert!(job.error.unwrap().message.contains("didn't restart"));
     assert_eq!(setup.store.resumable_jobs().await.unwrap(), Vec::new());
 }
+
+/// Deferred startup keeps a resumable job waiting until `resume_pending`, so a failed later
+/// startup step leaves it interrupted rather than running while the store closes.
+#[tokio::test]
+async fn deferred_start_resumes_jobs_only_once_startup_finishes() {
+    let setup = setup_timed(true, timing(Duration::from_secs(60))).await;
+    let id = local(&setup).await;
+    let boot = Arc::new(Mutex::new("boot-1".to_owned()));
+    play(&setup, &boot);
+    let started = setup.jobs.reboot(&[id], None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !setup.node.commands().iter().any(|c| c == "reboot") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("reboot is sent");
+    setup.jobs.shutdown().await;
+    *boot.lock().unwrap() = "boot-2".to_owned();
+    let jobs = Jobs::start_deferred_with(
+        JobsConfig {
+            store: setup.store.clone(),
+            vault: setup.vault.clone(),
+            clock: setup.clock.clone(),
+            key: setup.key.clone(),
+            dial: Some(Arc::new(FakeDial(Arc::clone(&setup.node))) as Arc<dyn Dial>),
+            watch: Arc::clone(&setup.watched) as Arc<dyn Watch>,
+            via: setup.via.clone(),
+            own_files: Vec::new(),
+        },
+        timing(Duration::from_secs(60)),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let waiting = setup.store.job(started.id).await.unwrap().unwrap();
+    assert_eq!(waiting.state, JobState::Running, "{waiting:#?}");
+    assert_ne!(setup.store.resumable_jobs().await.unwrap().len(), 0);
+    jobs.resume_pending();
+    let done = ended(&setup.store, started.id).await;
+    assert_eq!(done.state, JobState::Succeeded, "{done:#?}");
+    assert_eq!(setup.store.resumable_jobs().await.unwrap(), Vec::new());
+}

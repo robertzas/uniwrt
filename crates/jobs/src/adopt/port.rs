@@ -148,6 +148,10 @@ async fn site(shared: &Shared, path: &PortPath) -> Result<Site, JobError> {
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the port path's steps follow in one order"
+)]
 async fn through(
     shared: &Arc<Shared>,
     request: &AdoptRequest,
@@ -246,10 +250,28 @@ async fn through(
             });
         }
     };
-    // Keep the lend only once the node is recorded; a failure above releases it first.
-    let kept = gateway.lend(lend::keep(&site.port.port), true).await;
+    // Keep the lend only once the node is recorded; a failure above releases it first. If it
+    // cannot be kept the port would return to the adoption segment at its deadline and strand
+    // the device just confirmed with the staging config, so this is a fatal step.
+    let mut kept = gateway.lend(lend::keep(&site.port.port), true).await;
+    for _ in 0..2 {
+        if kept == Some(Lent::Kept) {
+            break;
+        }
+        gateway.reconnect().await;
+        kept = gateway.lend(lend::keep(&site.port.port), false).await;
+    }
     if kept != Some(Lent::Kept) {
-        warn!(?kept, "cannot keep the adoption port's lend");
+        let port = release_lend(gateway, &site.port.port).await;
+        return Err(JobError {
+            code: JobErrorCode::NodeFailed,
+            message: format!(
+                "The device was recorded, but the gateway could not keep the adoption port lent \
+                 ({kept:?}). {port}; the device has the staging config confirmed (Wi-Fi off, the \
+                 LAN asking for a lease that serves none) and needs recovery: unplug it to get \
+                 it back at 192.168.1.1, or adopt it over the LAN"
+            ),
+        });
     }
     super::watch(shared, request, node.clone(), facts, progress).await;
     configure(shared, site.gateway.id, node, progress).await;

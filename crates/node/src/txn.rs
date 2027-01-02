@@ -45,6 +45,8 @@ pub mod code {
     pub const INVALID: &str = "invalid";
     /// The transaction ended already: its message holds how.
     pub const EXPIRED: &str = "expired";
+    /// Rollback refused: the transaction is already confirmed, which is terminal.
+    pub const CONFIRMED: &str = "confirmed";
     pub const TOO_LARGE: &str = "too_large";
     /// The node lacks what the tool needs (`flock`, procd, the guard).
     pub const UNSUPPORTED: &str = "unsupported";

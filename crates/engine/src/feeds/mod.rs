@@ -43,10 +43,7 @@ mod task;
 
 use std::time::Duration;
 
-use tokio::{
-    sync::{mpsc, oneshot, watch},
-    task::JoinHandle,
-};
+use tokio::sync::{mpsc, oneshot, watch};
 use uniwrt_feeds::{Mirror, ServeError, Served};
 use uniwrt_model::feeds::{MirrorSettings, MirrorStatus};
 use uniwrt_node::{NodeLink, pkg::via::Via};
@@ -56,6 +53,7 @@ pub use next::{NextReleases, NextSource};
 pub use plan::plan;
 
 use crate::Engine;
+use crate::task::AbortTask;
 
 #[derive(Debug, Clone)]
 pub struct FeedMirrorConfig {
@@ -109,7 +107,7 @@ pub enum FeedMirrorError {
 pub struct FeedMirrorSync {
     stop: oneshot::Sender<()>,
     handle: FeedMirror,
-    task: JoinHandle<()>,
+    task: AbortTask,
 }
 
 /// The API's way to the mirror. Clones share it.
@@ -152,7 +150,7 @@ impl FeedMirrorSync {
                 commands,
                 settings: watched,
             },
-            task,
+            task: task.into(),
         }
     }
 

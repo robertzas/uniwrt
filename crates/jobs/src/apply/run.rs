@@ -11,6 +11,7 @@ use std::{collections::BTreeMap, fmt::Write as _, time::Duration};
 
 use serde::de::DeserializeOwned;
 use tokio::time::Instant;
+use tracing::warn;
 use uniwrt_model::{
     apply::{CableEnd, PlanAction},
     job::{JobError, JobErrorCode, JobNodeState},
@@ -43,6 +44,10 @@ pub(crate) enum Holds {
 }
 
 /// A node that changes, as the apply carries it out.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the apply node's independent states"
+)]
 pub(crate) struct Live {
     pub(crate) node: Node,
     pub(crate) host_key: HostKey,
@@ -55,6 +60,8 @@ pub(crate) struct Live {
     pub(super) deadline: Option<Instant>,
     /// Its current transaction is confirmed.
     pub(crate) confirmed: bool,
+    /// Its confirm could not be resolved (the node may have recorded it).
+    pub(super) confirm_unknown: bool,
     /// Where it answered last.
     pub(crate) host: String,
     /// It takes part in the current round.
@@ -70,6 +77,8 @@ pub(crate) struct Live {
     pub(crate) backhaul: Vec<Backhaul>,
     /// What proves its LAN after each transaction, on the gateway this controller runs on.
     pub(super) proof: Option<super::proof::Proof>,
+    /// The radios its Channels round moves, checked by verify.
+    pub(super) expected: Vec<super::air::Move>,
 }
 
 impl From<Member> for Live {
@@ -89,6 +98,7 @@ impl From<Member> for Live {
             baseline: member.baseline,
             deadline: None,
             confirmed: false,
+            confirm_unknown: false,
             active: first,
             moves: false,
             holds: if changes { Holds::Before } else { Holds::Part },
@@ -99,6 +109,7 @@ impl From<Member> for Live {
             },
             backhaul: member.backhaul,
             proof: member.proof,
+            expected: Vec::new(),
             part: member.part,
         }
     }
@@ -364,11 +375,20 @@ impl<'a> Run<'a> {
             }
             // Best effort: verifying extends it again over a new login.
             let command = txn::extend(&self.txn, timeout);
-            if self.lives[j].tool(&command).await.is_err() {
+            let mut extended = self.lives[j].tool(&command).await.is_ok();
+            if !extended {
                 let candidates = self.lives[j].candidates();
                 if self.lives[j].reconnect(self.shared, &candidates).await {
-                    let _ = self.lives[j].tool(&command).await;
+                    extended = self.lives[j].tool(&command).await.is_ok();
                 }
+            }
+            if extended {
+                self.lives[j].deadline = Some(Instant::now() + timeout);
+            } else {
+                warn!(
+                    node = %self.lives[j].node.id,
+                    "cannot extend the dead-man timer while applying the other nodes"
+                );
             }
         }
     }
@@ -376,9 +396,15 @@ impl<'a> Run<'a> {
     /// Confirms every transaction in order, then the nodes that only follow an address change.
     /// A first confirm that fails rolls the rest back; a later one leaves the apply partial, and
     /// the rest still confirm. Only real confirmed transactions count: follows nodes are
-    /// confirmed after them, and rolled-back nodes update their progress.
+    /// confirmed after them, and rolled-back nodes update their progress. A confirm whose
+    /// outcome cannot be read is reported unknown, never as rolled back.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the confirm outcome rules read in one place"
+    )]
     pub(crate) async fn confirm(&mut self, progress: &mut Progress) -> Result<String, JobError> {
         let mut lost = Vec::new();
+        let mut unknown = false;
         let active = self.active();
         for &i in &active {
             if self.lives[i].follows() {
@@ -386,6 +412,7 @@ impl<'a> Run<'a> {
             }
             let id = self.lives[i].node.id;
             let name = self.lives[i].node.name.clone();
+            self.lives[i].confirm_unknown = false;
             let confirm = txn::confirm(&self.txn);
             match self.lives[i].tool(&confirm).await {
                 Ok(_) => self.mark_confirmed(i, progress).await,
@@ -402,6 +429,44 @@ impl<'a> Run<'a> {
                         let _ = self.lives[i].tool(&confirm).await;
                         self.mark_confirmed(i, progress).await;
                         continue;
+                    }
+                    let rolled_back =
+                        node_outcome(&status, self.txn.as_str()) == Some(txn::Outcome::RolledBack);
+                    if !rolled_back {
+                        // The outcome is not readable yet. Asking the node to roll back settles
+                        // it: a confirmed transaction is terminal and refuses to roll back.
+                        match self.roll_back_node(i).await {
+                            Rollback::Confirmed => {
+                                let _ = self.lives[i].tool(&confirm).await;
+                                self.mark_confirmed(i, progress).await;
+                                continue;
+                            }
+                            Rollback::Done => {}
+                            Rollback::Unknown => {
+                                unknown = true;
+                                let why = format!(
+                                    "Its confirmation is unknown: {}; check the node before \
+                                     applying again",
+                                    chain(&err)
+                                );
+                                progress.node(id, JobNodeState::Failed, &why).await;
+                                self.lives[i].confirm_unknown = true;
+                                lost.push(format!("{name}: {why}"));
+                                if !active.iter().any(|&j| self.lives[j].confirmed) {
+                                    self.roll_back(progress).await;
+                                    return Err(failed(
+                                        JobErrorCode::PartialApply,
+                                        format!(
+                                            "Partly applied: {name}'s confirmation is unknown and \
+                                             it may hold the revision; the other nodes hold what \
+                                             they had. Check it, then apply the revision or the \
+                                             previous one"
+                                        ),
+                                    ));
+                                }
+                                continue;
+                            }
+                        }
                     }
                     let why = match &err {
                         uniwrt_node::Error::Txn { code: c, .. } if c == code::EXPIRED => {
@@ -425,21 +490,21 @@ impl<'a> Run<'a> {
             // A failed node rolls back by itself at its deadline, if it hasn't already; the
             // unconfirmed ones that have no transaction simply never applied.
             for &i in &active {
-                if self.lives[i].confirmed || self.lives[i].follows() {
+                let live = &self.lives[i];
+                if live.confirmed || live.follows() || live.confirm_unknown {
                     continue;
                 }
-                let mut done = rolled_back(self.lives[i].tool(&txn::rollback(&self.txn)).await);
-                if !done {
-                    let candidates = self.lives[i].anywhere();
-                    if self.lives[i].reconnect(self.shared, &candidates).await {
-                        done = rolled_back(self.lives[i].tool(&txn::rollback(&self.txn)).await);
-                    }
+                let node_id = live.node.id;
+                let outcome = self.roll_back_node(i).await;
+                if outcome == Rollback::Confirmed {
+                    self.mark_confirmed(i, progress).await;
+                    continue;
+                }
+                if progress.node_state(node_id) == Some(JobNodeState::Failed) {
+                    continue;
                 }
                 let live = &self.lives[i];
-                if progress.node_state(live.node.id) == Some(JobNodeState::Failed) {
-                    continue;
-                }
-                let detail = if done {
+                let detail = if outcome == Rollback::Done {
                     "Rolled back after another node's confirm failed".to_owned()
                 } else {
                     let left = live.deadline.map_or(Duration::ZERO, |deadline| {
@@ -465,14 +530,21 @@ impl<'a> Run<'a> {
                 self.confirm_followers(progress).await;
             }
             self.not_applied(progress).await;
-            return Err(failed(
-                JobErrorCode::PartialApply,
+            let message = if unknown {
+                format!(
+                    "Partly applied: at least one node's confirmation is unknown and it may hold \
+                     the revision; the other unconfirmed nodes hold what they had. Check them, \
+                     then apply the revision or the previous one. {}",
+                    lost.join(". ")
+                )
+            } else {
                 format!(
                     "Partly applied: the confirmed nodes hold the revision, the others what they \
                      had. Keep them, or apply the previous revision. {}",
                     lost.join(". ")
-                ),
-            ));
+                )
+            };
+            return Err(failed(JobErrorCode::PartialApply, message));
         }
         // Every transaction confirmed: the nodes that only follow the gateway hold it too.
         self.confirm_followers(progress).await;
@@ -506,18 +578,16 @@ impl<'a> Run<'a> {
     pub(super) async fn roll_back(&mut self, progress: &mut Progress) {
         for i in self.active().into_iter().rev() {
             let live = &self.lives[i];
-            if live.deadline.is_none() || live.confirmed {
+            if live.deadline.is_none() || live.confirmed || live.confirm_unknown {
                 continue;
             }
-            let mut done = rolled_back(live.tool(&txn::rollback(&self.txn)).await);
-            if !done {
-                let candidates = live.anywhere();
-                if self.lives[i].reconnect(self.shared, &candidates).await {
-                    done = rolled_back(self.lives[i].tool(&txn::rollback(&self.txn)).await);
-                }
+            let outcome = self.roll_back_node(i).await;
+            if outcome == Rollback::Confirmed {
+                self.mark_confirmed(i, progress).await;
+                continue;
             }
             let live = &self.lives[i];
-            let detail = if done {
+            let detail = if outcome == Rollback::Done {
                 "Rolled back".to_owned()
             } else {
                 let left = live.deadline.map_or(Duration::ZERO, |deadline| {
@@ -533,6 +603,42 @@ impl<'a> Run<'a> {
                 .await;
         }
         self.not_applied(progress).await;
+    }
+
+    /// Rolls node `i`'s transaction back and proves its outcome from the node's status (an
+    /// old tool answers ok when asked to roll back a confirmed transaction, which is terminal).
+    async fn roll_back_node(&mut self, i: usize) -> Rollback {
+        let id = self.txn.as_str();
+        let mut result = self.lives[i].tool(&txn::rollback(&self.txn)).await;
+        if confirmed_error(&result) {
+            return Rollback::Confirmed;
+        }
+        if result.is_err() {
+            let candidates = self.lives[i].anywhere();
+            if self.lives[i].reconnect(self.shared, &candidates).await {
+                result = self.lives[i].tool(&txn::rollback(&self.txn)).await;
+                if confirmed_error(&result) {
+                    return Rollback::Confirmed;
+                }
+            }
+        }
+        let mut status = self.lives[i].tool(&txn::status()).await;
+        if status.is_err() {
+            let candidates = self.lives[i].anywhere();
+            if self.lives[i].reconnect(self.shared, &candidates).await {
+                status = self.lives[i].tool(&txn::status()).await;
+            }
+        }
+        match node_outcome(&status, id) {
+            Some(txn::Outcome::Confirmed) => Rollback::Confirmed,
+            Some(txn::Outcome::RolledBack) => Rollback::Done,
+            _ => match &result {
+                Err(uniwrt_node::Error::Txn { code: c, .. }) if c == code::NOT_FOUND => {
+                    Rollback::Done
+                }
+                _ => Rollback::Unknown,
+            },
+        }
     }
 
     /// Marks the nodes of the round that never applied.
@@ -573,6 +679,7 @@ impl<'a> Run<'a> {
     async fn mark_confirmed(&mut self, i: usize, progress: &mut Progress) {
         let live = &mut self.lives[i];
         live.confirmed = true;
+        live.confirm_unknown = false;
         live.holds = if live.part.next.is_empty() {
             Holds::Revision
         } else {
@@ -589,17 +696,47 @@ impl<'a> Run<'a> {
 /// Whether the node's status says transaction `id` is confirmed, even if its confirm command
 /// failed to report the result or finish its journal.
 fn node_confirmed(status: &uniwrt_node::Result<Option<txn::Status>>, id: &str) -> bool {
+    node_outcome(status, id) == Some(txn::Outcome::Confirmed)
+}
+
+/// The explicit finished outcome of transaction `id` in a node's status, if it gives one.
+fn node_outcome(
+    status: &uniwrt_node::Result<Option<txn::Status>>,
+    id: &str,
+) -> Option<txn::Outcome> {
     let Ok(Some(status)) = status else {
-        return false;
+        return None;
     };
-    status
-        .last
-        .as_ref()
-        .is_some_and(|last| last.id == id && last.outcome == txn::Outcome::Confirmed)
-        || status
-            .open
-            .as_ref()
-            .is_some_and(|open| open.id == id && open.state == txn::OpenState::Confirmed)
+    if let Some(last) = &status.last
+        && last.id == id
+    {
+        return Some(last.outcome);
+    }
+    if let Some(open) = &status.open
+        && open.id == id
+        && open.state == txn::OpenState::Confirmed
+    {
+        return Some(txn::Outcome::Confirmed);
+    }
+    None
+}
+
+/// Whether an attempted rollback settled the node's transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rollback {
+    /// The node proved it restored what it had.
+    Done,
+    /// The transaction is terminal confirmed: it was not rolled back.
+    Confirmed,
+    /// The node could not be asked or did not say which outcome holds.
+    Unknown,
+}
+
+fn confirmed_error(result: &uniwrt_node::Result<txn::Done>) -> bool {
+    matches!(
+        result,
+        Err(uniwrt_node::Error::Txn { code: c, .. }) if c == code::CONFIRMED
+    )
 }
 
 impl Live {
@@ -608,16 +745,6 @@ impl Live {
         self.part
             .address
             .map_or_else(|| self.node.host.clone(), |addr| addr.to_string())
-    }
-}
-
-/// Whether a rollback answer means the node holds what it had: it rolled back now, earlier,
-/// or never applied.
-fn rolled_back(result: uniwrt_node::Result<txn::Done>) -> bool {
-    match result {
-        Ok(_) => true,
-        Err(uniwrt_node::Error::Txn { code: c, .. }) => c == code::EXPIRED || c == code::NOT_FOUND,
-        Err(_) => false,
     }
 }
 

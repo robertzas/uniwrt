@@ -24,10 +24,7 @@ use std::{
     time::Duration,
 };
 
-use tokio::{
-    sync::{mpsc, oneshot, watch},
-    task::JoinHandle,
-};
+use tokio::sync::{mpsc, oneshot, watch};
 use uniwrt_core::NodeId;
 use uniwrt_model::{
     facts::NodeFacts,
@@ -44,6 +41,7 @@ use uniwrt_store::{EventRepo, RfRepo, SettingsRepo};
 
 use self::task::Task;
 use crate::Engine;
+use crate::task::AbortTask;
 
 #[derive(Debug, Clone)]
 pub struct RfConfig {
@@ -226,7 +224,7 @@ impl Rf {
 /// Scans and reports until stopped.
 pub struct RfScanner {
     stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    task: AbortTask,
     handle: Rf,
 }
 
@@ -244,7 +242,7 @@ impl RfScanner {
         let task = tokio::spawn(task.run(bus, received, stopped));
         Self {
             stop,
-            task,
+            task: task.into(),
             handle: Rf {
                 commands,
                 view: watched,

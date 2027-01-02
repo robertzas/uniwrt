@@ -14,7 +14,8 @@
 #                                             waits <ms> from the command's start, and the timer
 #                                             counts from then: the mesh's cutover (M6.1 b2)
 #        txn extend <id> <seconds>            move the open transaction's deadline
-#        txn confirm <id> | rollback <id>     end the open transaction
+#        txn confirm <id> | rollback <id>     end the open transaction (rollback fails with
+#                                             `confirmed` for a transaction already confirmed)
 #        txn status | uninstall | install <dir>
 #        txn pending | wait <id> | reload <id> | boot    (for the guard)
 # Every command but pending prints one JSON line, {"ok":…} or {"err":{"code":…,"msg":…}}, and
@@ -568,6 +569,12 @@ cmd_rollback() {
 	valid "${1:-}" || fail bad_request "bad transaction id"
 	lock
 	require_open "$1"
+	if [ "$(state_of "$1")" = confirmed ]; then
+		# Confirmed is terminal: say so with its own code, never report a rollback.
+		finish_confirmed "$1" || true
+		guard
+		fail confirmed "transaction $1 is confirmed"
+	fi
 	if ! roll_back "$1" requested; then
 		guard
 		fail failed "cannot restore the snapshot of transaction $1: the guard tries again"

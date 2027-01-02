@@ -16,12 +16,9 @@ use std::{
     time::Duration,
 };
 
-use tokio::{
-    sync::{
-        broadcast::{self, error::RecvError},
-        mpsc, oneshot,
-    },
-    task::JoinHandle,
+use tokio::sync::{
+    broadcast::{self, error::RecvError},
+    mpsc, oneshot,
 };
 use tracing::{error, warn};
 use uniwrt_core::Timestamp;
@@ -36,6 +33,7 @@ use uniwrt_node::{NodeLink, proto::ops::Set};
 use uniwrt_store::{EventRepo, EventsPrune};
 use uniwrt_syslog::Patterns;
 
+use crate::task::AbortTask;
 use crate::{ClockGuard, Engine, Event, engine::Context};
 
 #[derive(Debug, Clone)]
@@ -91,7 +89,7 @@ const WRITER_STABLE: Duration = Duration::from_secs(60);
 #[derive(Debug)]
 pub struct EventRecorder {
     stop: oneshot::Sender<()>,
-    tasks: [JoinHandle<()>; 3],
+    tasks: [AbortTask; 3],
     store_failures: Arc<AtomicU64>,
     dropped_batches: Arc<AtomicU64>,
     writer_restarts: Arc<AtomicU64>,
@@ -173,7 +171,7 @@ impl EventRecorder {
         let upkeep = tokio::spawn(upkeep(ctx, repo, config, upkeep_stopped));
         Self {
             stop,
-            tasks: [intake, writer, upkeep],
+            tasks: [intake.into(), writer.into(), upkeep.into()],
             store_failures,
             dropped_batches,
             writer_restarts,
@@ -415,7 +413,7 @@ async fn write_batches<S: EventRepo>(
 ) {
     while let Some(batch) = queued.recv().await {
         folder.expire(ctx.clock.now());
-        let writes = folder.plan(batch);
+        let (writes, mut planned) = folder.plan(batch);
         let keys: Vec<Option<String>> = writes
             .iter()
             .map(|write| match write {
@@ -431,10 +429,11 @@ async fn write_batches<S: EventRepo>(
                     for (key, record) in keys.iter().cloned().zip(records) {
                         let Some(record) = record else { continue };
                         if let Some(key) = key {
-                            folder.opened(key, record.id, record.last_at);
+                            planned.opened(key, record.id, record.last_at);
                         }
                         stored.push(record);
                     }
+                    *folder = planned;
                     if !stored.is_empty() {
                         ctx.publish(Event::Recorded {
                             events: stored.into(),

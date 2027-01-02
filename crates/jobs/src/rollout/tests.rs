@@ -666,3 +666,11 @@ async fn a_panicking_rollout_driver_restarts_and_finishes() {
     assert_eq!(done.nodes[0].state, RolloutNodeState::Upgraded);
     rollouts.stop();
 }
+
+#[tokio::test]
+async fn stopping_and_joining_the_driver_waits_for_cancellation() {
+    let lab = lab(NodeRole::Gateway, 0).await;
+    tokio::time::timeout(Duration::from_secs(2), lab.rollouts.stop_and_join())
+        .await
+        .expect("the rollout driver stops and joins promptly");
+}

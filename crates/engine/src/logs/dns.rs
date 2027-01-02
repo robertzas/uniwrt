@@ -8,10 +8,10 @@
 //! instance asking the main one for local names.
 
 use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Duration};
+use tokio::task::JoinHandle;
 
 use tokio::{
     sync::mpsc,
-    task::JoinHandle,
     time::{Instant, MissedTickBehavior},
 };
 use tracing::warn;
@@ -74,6 +74,11 @@ const SKEW: Duration = Duration::from_mins(5);
 const PRUNES_PER_ROUND: usize = 10_000;
 /// The site's local domain until a revision says otherwise.
 const DEFAULT_DOMAIN: &str = "lan";
+/// Retry bounds for storing a refused DNS statistics batch.
+const RETRY_MIN: Duration = Duration::from_millis(250);
+const RETRY_MAX: Duration = Duration::from_secs(30);
+/// The most raw queries kept while the store refuses writes; older ones are dropped.
+const MAX_BACKLOG_QUERIES: usize = 65_536;
 
 /// Whether `entry` is a line of dnsmasq's query log.
 pub(super) fn is_query(entry: &LogEntry) -> bool {
@@ -134,6 +139,9 @@ where
         macs: HashMap::new(),
         queries: Vec::new(),
         hours: HashMap::new(),
+        retry_at: None,
+        retry_delay: RETRY_MIN,
+        dropped: 0,
     };
     let task = tokio::spawn(run(engine.clone(), repo, config, stats, rx));
     let feed = Feed {
@@ -151,6 +159,9 @@ struct Stats {
     queries: Vec<DnsQuery>,
     /// (hour's start in ms, client) → (queries, blocked).
     hours: HashMap<(i64, String), (u64, u64)>,
+    retry_at: Option<Instant>,
+    retry_delay: Duration,
+    dropped: u64,
 }
 
 impl Stats {
@@ -195,12 +206,20 @@ impl Stats {
         }
     }
 
-    async fn store<S: DnsQueryRepo>(&mut self, repo: &S) {
-        if self.queries.is_empty() {
-            return;
+    /// Stores the collected queries and hourly counts, keeping the batch in memory when the
+    /// store refuses it. Returns whether nothing is left to store. `force` ignores a pending
+    /// retry backoff (the final shutdown flush).
+    async fn store<S: DnsQueryRepo>(&mut self, repo: &S, force: bool) -> bool {
+        if self.queries.is_empty() && self.hours.is_empty() {
+            self.retry_at = None;
+            return true;
+        }
+        if !force && self.retry_at.is_some_and(|at| Instant::now() < at) {
+            return false;
         }
         let queries = std::mem::take(&mut self.queries);
-        let hours = self
+        let count = queries.len();
+        let hours: Vec<DnsHour> = self
             .hours
             .drain()
             .map(|((hour, client), (queries, blocked))| DnsHour {
@@ -210,8 +229,41 @@ impl Stats {
                 blocked,
             })
             .collect();
-        if let Err(err) = repo.record_dns(queries, hours).await {
-            warn!(%err, "cannot store DNS queries");
+        match repo.record_dns(queries.clone(), hours.clone()).await {
+            Ok(()) => {
+                self.retry_at = None;
+                self.retry_delay = RETRY_MIN;
+                true
+            }
+            Err(err) => {
+                // Put the failed batch back ahead of anything that arrived later and retry with
+                // bounded backoff; keep the memory bounded if the store stays down.
+                warn!(%err, queries = count, "cannot store DNS queries; retrying");
+                let mut restored = queries;
+                restored.append(&mut self.queries);
+                self.queries = restored;
+                for hour in hours {
+                    let entry = self
+                        .hours
+                        .entry((hour.hour.as_unix_ms(), hour.client))
+                        .or_default();
+                    entry.0 += hour.queries;
+                    entry.1 += hour.blocked;
+                }
+                if self.queries.len() > MAX_BACKLOG_QUERIES {
+                    let excess = self.queries.len() - MAX_BACKLOG_QUERIES;
+                    self.queries.drain(..excess);
+                    self.dropped += u64::try_from(excess).unwrap_or(u64::MAX);
+                    warn!(
+                        dropped = excess,
+                        total_dropped = self.dropped,
+                        "DNS queries dropped: the store is not accepting statistics"
+                    );
+                }
+                self.retry_at = Some(Instant::now() + self.retry_delay);
+                self.retry_delay = (self.retry_delay * 2).min(RETRY_MAX);
+                false
+            }
         }
     }
 }
@@ -234,6 +286,7 @@ async fn run<L, S>(
         timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
     }
     loop {
+        let retry = stats.retry_at;
         tokio::select! {
             line = rx.recv() => match line {
                 Some(line) => stats.take(&line),
@@ -243,7 +296,7 @@ async fn run<L, S>(
                 let before = clock.now().saturating_sub(config.answer_within);
                 let expired = stats.pairing.expire(before);
                 stats.count(expired);
-                stats.store(&repo).await;
+                stats.store(&repo, false).await;
             }
             _ = refresh.tick() => {
                 stats.refresh_clients(&engine);
@@ -256,11 +309,26 @@ async fn run<L, S>(
                 stats.pairing.retain(|(node, _)| watched.contains(node));
             }
             _ = prune.tick() => prune_old(&repo, clock.now(), config).await,
+            () = async {
+                match retry {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                stats.store(&repo, false).await;
+            }
         }
     }
     let expired = stats.pairing.expire(Timestamp::from_unix_ms(i64::MAX));
     stats.count(expired);
-    stats.store(&repo).await;
+    for attempt in 0..3u32 {
+        if stats.store(&repo, true).await {
+            break;
+        }
+        if attempt < 2 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
 }
 
 async fn prune_old<S: DnsQueryRepo>(repo: &S, now: Timestamp, config: DnsStatsConfig) {
@@ -385,5 +453,122 @@ mod tests {
         )
         .await;
         assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[derive(Clone)]
+    struct FlakyDns {
+        fail: Arc<AtomicUsize>,
+        batches: Arc<std::sync::Mutex<Vec<(usize, usize)>>>,
+    }
+
+    #[allow(clippy::unused_async_trait_impl)]
+    impl DnsQueryRepo for FlakyDns {
+        async fn record_dns(
+            &self,
+            queries: Vec<DnsQuery>,
+            hours: Vec<DnsHour>,
+        ) -> uniwrt_store::Result<()> {
+            if self
+                .fail
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+            {
+                return Err(uniwrt_store::Error::VaultLocked);
+            }
+            self.batches
+                .lock()
+                .unwrap()
+                .push((queries.len(), hours.len()));
+            Ok(())
+        }
+
+        async fn dns_queries(
+            &self,
+            _filter: DnsQueryFilter,
+            _before: Option<(Timestamp, i64)>,
+            _limit: usize,
+        ) -> uniwrt_store::Result<Vec<(i64, DnsQuery)>> {
+            Ok(Vec::new())
+        }
+
+        async fn dns_totals(&self, _since: Timestamp) -> uniwrt_store::Result<DnsTotals> {
+            Ok(DnsTotals {
+                hours: Vec::<DnsHourTotal>::new(),
+                clients: Vec::<DnsClientTotal>::new(),
+            })
+        }
+
+        async fn dns_top_domains(
+            &self,
+            _since: Timestamp,
+            _blocked: bool,
+            _limit: usize,
+        ) -> uniwrt_store::Result<Vec<DomainCount>> {
+            Ok(Vec::new())
+        }
+
+        async fn dns_hours(&self, _since: Timestamp) -> uniwrt_store::Result<Vec<DnsHour>> {
+            Ok(Vec::new())
+        }
+
+        async fn dns_hours_for(
+            &self,
+            _client: &str,
+            _since: Timestamp,
+        ) -> uniwrt_store::Result<Vec<DnsHour>> {
+            Ok(Vec::new())
+        }
+
+        async fn prune_dns(&self, _prune: DnsPrune) -> uniwrt_store::Result<usize> {
+            Ok(0)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_transient_store_error_keeps_the_dns_batch_for_retry() {
+        use std::collections::HashMap;
+
+        use uniwrt_model::dns_queries::{Outcome, Pairing};
+
+        use super::{MAX_BACKLOG_QUERIES, RETRY_MIN, Stats};
+
+        let fail = Arc::new(AtomicUsize::new(1));
+        let batches = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let repo = FlakyDns {
+            fail: Arc::clone(&fail),
+            batches: Arc::clone(&batches),
+        };
+        let mut stats = Stats {
+            pairing: Pairing::new("lan"),
+            macs: HashMap::new(),
+            queries: Vec::new(),
+            hours: HashMap::new(),
+            retry_at: None,
+            retry_delay: RETRY_MIN,
+            dropped: 0,
+        };
+        let at = Timestamp::from_unix_secs(1_800_000_000);
+        let query = DnsQuery {
+            at,
+            client: "10.0.0.5".parse().unwrap(),
+            mac: None,
+            qtype: "A".to_owned(),
+            domain: "example.com".to_owned(),
+            outcome: Outcome::Forwarded,
+        };
+        let hour = at.as_unix_ms().div_euclid(3_600_000) * 3_600_000;
+        stats.queries.push(query);
+        stats.hours.insert((hour, "10.0.0.5".to_owned()), (1, 0));
+        assert!(!stats.store(&repo, false).await);
+        assert_eq!(stats.queries.len(), 1);
+        assert_eq!(stats.hours.len(), 1);
+        assert!(stats.retry_at.is_some());
+        assert!(stats.store(&repo, true).await);
+        assert_eq!(stats.queries.len(), 0);
+        assert_eq!(stats.hours.len(), 0);
+        assert_eq!(*batches.lock().unwrap(), [(1, 1)]);
+        assert_eq!(MAX_BACKLOG_QUERIES, 65_536);
     }
 }

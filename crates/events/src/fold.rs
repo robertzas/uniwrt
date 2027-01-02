@@ -7,7 +7,7 @@ use std::{collections::HashMap, time::Duration};
 use uniwrt_core::{EventId, Timestamp};
 use uniwrt_model::events::{EventWrite as Write, NewEvent};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Folder {
     window: Duration,
     /// By fold key: the record and its latest repeat.
@@ -24,7 +24,10 @@ impl Folder {
 
     /// What to store for `events`: repeats within the batch merge first, then repeats of open
     /// records fold into them. Inserts with a fold key go to [`Folder::opened`] once stored.
-    pub fn plan(&mut self, events: Vec<NewEvent>) -> Vec<Write> {
+    /// The plan does not mutate this folder: it returns the folder state to commit after the
+    /// write succeeds, so a failed or dropped batch leaves the open records as they were.
+    pub fn plan(&self, events: Vec<NewEvent>) -> (Vec<Write>, Folder) {
+        let mut open = self.open.clone();
         let mut writes: Vec<Write> = Vec::with_capacity(events.len());
         // By fold key: the index in `writes` of the batch's latest write.
         let mut latest = HashMap::<String, usize>::new();
@@ -49,7 +52,7 @@ impl Folder {
                     }
                     _ => {}
                 }
-            } else if let Some(&(id, last)) = self.open.get(&key)
+            } else if let Some(&(id, last)) = open.get(&key)
                 && at.saturating_duration_since(last) <= self.window
             {
                 latest.insert(key, writes.len());
@@ -60,18 +63,24 @@ impl Folder {
                 });
                 continue;
             }
-            self.open.remove(&key);
+            open.remove(&key);
             latest.insert(key, writes.len());
             writes.push(Write::Insert(event));
         }
         for write in &writes {
             if let Write::Fold { id, last_at, .. } = write
-                && let Some(open) = self.open.values_mut().find(|(open, _)| open == id)
+                && let Some(record) = open.values_mut().find(|(open, _)| open == id)
             {
-                open.1 = *last_at;
+                record.1 = *last_at;
             }
         }
-        writes
+        (
+            writes,
+            Folder {
+                window: self.window,
+                open,
+            },
+        )
     }
 
     /// An insert with fold key `key` was stored as `id`; its latest repeat is `last_at`.
@@ -113,7 +122,7 @@ mod tests {
     #[test]
     fn repeats_in_a_batch_merge_and_later_ones_fold() {
         let mut folder = Folder::new(Duration::from_mins(5));
-        let writes = folder.plan(vec![
+        let (writes, mut planned) = folder.plan(vec![
             wrong_password(0),
             wrong_password(10),
             wrong_password(20),
@@ -122,8 +131,9 @@ mod tests {
             panic!("one insert: {writes:?}");
         };
         assert_eq!((first.count, first.last_at.as_unix_ms()), (3, 20_000));
-        folder.opened(first.fold.clone().unwrap(), EventId::new(7), first.last_at);
-        let writes = folder.plan(vec![wrong_password(100), wrong_password(110)]);
+        planned.opened(first.fold.clone().unwrap(), EventId::new(7), first.last_at);
+        folder = planned;
+        let (writes, planned) = folder.plan(vec![wrong_password(100), wrong_password(110)]);
         assert_eq!(
             writes,
             vec![Write::Fold {
@@ -132,10 +142,12 @@ mod tests {
                 count: 2
             }]
         );
+        folder = planned;
         // The window runs from the latest repeat.
-        let writes = folder.plan(vec![wrong_password(400)]);
+        let (writes, planned) = folder.plan(vec![wrong_password(400)]);
         assert!(matches!(writes[..], [Write::Fold { count: 1, .. }]));
-        let writes = folder.plan(vec![wrong_password(800)]);
+        folder = planned;
+        let (writes, _) = folder.plan(vec![wrong_password(800)]);
         assert!(matches!(writes[..], [Write::Insert(_)]), "{writes:?}");
     }
 
@@ -143,9 +155,27 @@ mod tests {
     fn events_without_a_key_never_fold() {
         let mut folder = Folder::new(Duration::from_mins(5));
         let event = |s| NewEvent::new(Timestamp::from_unix_ms(s), EventKind::NodeAdopted);
-        assert_eq!(folder.plan(vec![event(0), event(1)]).len(), 2);
+        assert_eq!(folder.plan(vec![event(0), event(1)]).0.len(), 2);
         folder.opened("k".into(), EventId::new(1), Timestamp::from_unix_ms(0));
         folder.expire(Timestamp::from_unix_ms(301_000));
         assert!(folder.open.is_empty());
+    }
+
+    #[test]
+    fn a_dropped_plan_leaves_the_folder_unchanged() {
+        let mut folder = Folder::new(Duration::from_mins(5));
+        folder.opened(
+            "log:wifi-wrong-password:node:1".into(),
+            EventId::new(7),
+            Timestamp::from_unix_ms(0),
+        );
+        // The planned fold moves the open window to t240, but the batch is never stored.
+        let (writes, planned) = folder.plan(vec![wrong_password(240)]);
+        assert!(matches!(writes[..], [Write::Fold { count: 1, .. }]));
+        assert_ne!(planned.open, folder.open);
+        drop(planned);
+        // With the original window still ending at t0, t420 is past it and inserts anew.
+        let (writes, _) = folder.plan(vec![wrong_password(420)]);
+        assert!(matches!(writes[..], [Write::Insert(_)]), "{writes:?}");
     }
 }

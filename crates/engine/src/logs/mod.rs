@@ -25,7 +25,6 @@ use tokio::{
         broadcast::{self, error::RecvError},
         mpsc, oneshot,
     },
-    task::JoinHandle,
     time::Instant,
 };
 use tracing::{debug, error, info, warn};
@@ -40,6 +39,7 @@ use self::{
     dns::Feed,
     source::{Key, NodeLog},
 };
+use crate::task::AbortTask;
 use crate::{ClockGuard, Engine, Event, engine::Context};
 
 #[derive(Debug, Clone, Copy)]
@@ -98,7 +98,7 @@ const WRITER_STABLE: Duration = Duration::from_secs(60);
 #[derive(Debug)]
 pub struct LogRecorder {
     stop: oneshot::Sender<()>,
-    tasks: [JoinHandle<()>; 4],
+    tasks: [AbortTask; 4],
     store_failures: Arc<AtomicU64>,
     dropped_batches: Arc<AtomicU64>,
     writer_restarts: Arc<AtomicU64>,
@@ -154,7 +154,7 @@ impl LogRecorder {
         let upkeep = tokio::spawn(upkeep(ctx, repo, config, upkeep_stopped));
         Self {
             stop,
-            tasks: [intake, writer, upkeep, dns_task],
+            tasks: [intake.into(), writer.into(), upkeep.into(), dns_task.into()],
             store_failures,
             dropped_batches,
             writer_restarts,

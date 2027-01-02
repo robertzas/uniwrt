@@ -21,7 +21,7 @@ use tokio::{
         broadcast::{self, error::RecvError},
         mpsc, oneshot,
     },
-    task::JoinHandle,
+    time::Instant,
 };
 use tracing::{debug, warn};
 use uniwrt_core::{Clock, NotifierId};
@@ -34,6 +34,7 @@ use uniwrt_notify::{Item, Kind, Message, Names, Policy, Secrets, Send, SendError
 use uniwrt_store::{AlertRepo, NodeRepo, NotifierRepo, SettingsRepo, VaultRepo};
 
 use self::worker::{MAX_DIGEST, Pending, Shared, Stats, Worker};
+use crate::task::AbortTask;
 use crate::{Engine, Event, engine::Context};
 
 /// Where pending deliveries are kept across a stop, until the next start takes them over.
@@ -41,6 +42,9 @@ const PENDING_KEY: &str = "notifications.pending";
 
 /// How long stopping tries to deliver pending notifications at once before saving them.
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(2);
+/// How long a failed clearing of the persisted pending list waits before its next try.
+const CLEAR_RETRY_MIN: Duration = Duration::from_millis(250);
+const CLEAR_RETRY_MAX: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub struct NotifyConfig {
@@ -132,7 +136,7 @@ impl Notify {
 /// Sends notifications until stopped.
 pub struct Notifications {
     stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    task: AbortTask,
     handle: Notify,
 }
 
@@ -173,9 +177,13 @@ impl Notifications {
             link_url: None,
             restored_remaining: 0,
             pending_key_held: false,
+            pending_restored: false,
+            clear_retry_at: None,
+            clear_retry_delay: CLEAR_RETRY_MIN,
         };
-        task.reload().await;
-        task.restore_pending().await;
+        if task.reload().await {
+            task.restore_pending().await;
+        }
         let active = AlertFilter {
             active: true,
             ..AlertFilter::default()
@@ -189,7 +197,7 @@ impl Notifications {
         let task = tokio::spawn(task.run(bus, received, tick_every, stopped, restored_done_rx));
         Self {
             stop,
-            task,
+            task: task.into(),
             handle: Notify {
                 commands,
                 sender,
@@ -229,6 +237,10 @@ struct Task<R, V> {
     restored_remaining: usize,
     /// Whether `PENDING_KEY` still holds the restored list to clear once all are resolved.
     pending_key_held: bool,
+    /// Whether the persisted list was read (or found absent) successfully.
+    pending_restored: bool,
+    clear_retry_at: Option<Instant>,
+    clear_retry_delay: Duration,
 }
 
 impl<R, V> Task<R, V>
@@ -247,6 +259,7 @@ where
         let mut tick = tokio::time::interval(tick_every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
+            let clear_retry = self.clear_retry_at;
             let sends = tokio::select! {
                 event = bus.recv() => match event {
                     Ok(Event::Alerts { alerts }) => {
@@ -262,7 +275,9 @@ where
                 },
                 Some(command) = commands.recv() => match command {
                     Command::Reload(done) => {
-                        self.reload().await;
+                        if self.reload().await && !self.pending_restored {
+                            self.restore_pending().await;
+                        }
                         let _ = done.send(());
                         Vec::new()
                     }
@@ -273,6 +288,19 @@ where
                 }
                 Some(resolved) = restored_done.recv() => {
                     self.restored_resolved(resolved).await;
+                    Vec::new()
+                }
+                () = async {
+                    match clear_retry {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if self.pending_key_held && self.restored_remaining == 0 {
+                        self.clear_pending_key().await;
+                    } else {
+                        self.clear_retry_at = None;
+                    }
                     Vec::new()
                 }
                 _ = &mut stopped => break,
@@ -291,13 +319,42 @@ where
     }
 
     async fn clear_pending_key(&mut self) {
-        self.pending_key_held = false;
-        if let Err(err) = self
+        if self.try_clear_pending_key().await {
+            return;
+        }
+        self.pending_key_held = true;
+        self.clear_retry_at = Some(Instant::now() + self.clear_retry_delay);
+        self.clear_retry_delay = (self.clear_retry_delay * 2).min(CLEAR_RETRY_MAX);
+    }
+
+    async fn try_clear_pending_key(&mut self) -> bool {
+        match self
             .repo
             .put_setting(PENDING_KEY, serde_json::Value::Null)
             .await
         {
-            warn!(%err, "cannot clear the restored pending notifications");
+            Ok(()) => {
+                self.pending_key_held = false;
+                self.clear_retry_at = None;
+                self.clear_retry_delay = CLEAR_RETRY_MIN;
+                true
+            }
+            Err(err) => {
+                warn!(%err, "cannot clear the restored pending notifications");
+                false
+            }
+        }
+    }
+
+    /// Clears the persisted list at shutdown with a few bounded immediate retries.
+    async fn clear_pending_key_retrying(&mut self) {
+        for attempt in 0..3 {
+            if !self.pending_key_held || self.try_clear_pending_key().await {
+                return;
+            }
+            if attempt < 2 {
+                tokio::time::sleep(CLEAR_RETRY_MIN).await;
+            }
         }
     }
 
@@ -405,7 +462,7 @@ where
                 Err(err) => warn!(%err, "cannot save pending notifications"),
             }
         } else if self.pending_key_held {
-            self.clear_pending_key().await;
+            self.clear_pending_key_retrying().await;
         }
     }
 
@@ -415,12 +472,16 @@ where
     async fn restore_pending(&mut self) {
         let value = match self.repo.setting(PENDING_KEY).await {
             Ok(Some(value)) if !value.is_null() => value,
-            Ok(_) => return,
+            Ok(_) => {
+                self.pending_restored = true;
+                return;
+            }
             Err(err) => {
                 warn!(%err, "cannot read pending notifications");
                 return;
             }
         };
+        self.pending_restored = true;
         let mut dropped = 0usize;
         let mut by_notifier: HashMap<NotifierId, Vec<Pending>> = HashMap::new();
         for (id, item) in decode_pending(&value) {
@@ -455,7 +516,9 @@ where
     }
 
     /// The enabled notifiers, their secrets and the settings, from the store and the vault.
-    async fn reload(&mut self) {
+    /// Returns false when the notifiers could not be read, leaving the current workers alone:
+    /// the persisted pending list must then not be treated as having no destination.
+    async fn reload(&mut self) -> bool {
         let link_url = match self.repo.setting(NotificationSettings::KEY).await {
             Ok(Some(value)) => {
                 serde_json::from_value::<NotificationSettings>(value)
@@ -472,7 +535,7 @@ where
             Ok(notifiers) => notifiers,
             Err(err) => {
                 warn!(%err, "cannot read the notifiers");
-                return;
+                return false;
             }
         };
         let mut old = std::mem::take(&mut self.workers);
@@ -528,6 +591,7 @@ where
         self.workers = workers;
         self.policy.set_notifiers(filters);
         self.link_url = link_url;
+        true
     }
 
     async fn secrets(&self, id: NotifierId) -> Secrets {

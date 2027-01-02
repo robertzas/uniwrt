@@ -67,7 +67,9 @@ impl Run<'_> {
                 live.active = live.part.next.first() == Some(&round);
                 live.moves = false;
                 live.confirmed = false;
+                live.confirm_unknown = false;
                 live.deadline = None;
+                live.expected.clear();
             }
             let group = self.active();
             if round == Round::Air {
@@ -242,6 +244,7 @@ impl Run<'_> {
                 &mut self.lives[i],
                 &candidates,
                 until,
+                None,
             )
             .await;
             if let Err(why) = reloaded {

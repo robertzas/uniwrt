@@ -448,13 +448,18 @@ fn a_confirmed_transaction_is_never_rolled_back_by_its_timer_or_a_rollback_reque
     assert_eq!(root.read("etc/uniwrt/journal/current"), "j6\n");
     assert!(root.path("etc/uniwrt/journal/j6/config/system").is_file());
 
-    // Nor may an explicit rollback undo it.
+    // Nor may an explicit rollback undo it: it is refused with its own code.
     let rollback = root.run(&["rollback", "j6"]);
     assert!(
-        rollback.status.success(),
+        !rollback.status.success(),
         "{}{}",
         String::from_utf8_lossy(&rollback.stdout),
         String::from_utf8_lossy(&rollback.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&rollback.stdout).contains("\"code\":\"confirmed\""),
+        "{}",
+        String::from_utf8_lossy(&rollback.stdout)
     );
     assert_eq!(root.read("etc/config/system"), "applied\n");
     assert_eq!(root.read("etc/uniwrt/journal/j6/state"), "confirmed\n");

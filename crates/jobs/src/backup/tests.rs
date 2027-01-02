@@ -165,3 +165,66 @@ async fn a_restore_needs_management_and_the_node_s_own_backup() {
         Err(Error::NoBackup(node, backup)) if node == gw && backup == missing
     ));
 }
+
+/// A restore's lost confirm reply is recovered from the node's status and its applied revision
+/// is still cleared.
+#[tokio::test]
+async fn a_restore_with_a_lost_confirm_reply_still_clears_the_applied_revision() {
+    let fleet = applied().await;
+    let gw = fleet.nodes[0].0.id;
+    let before = fleet.store.backups(gw).await.unwrap()[0].id;
+    *fleet.fake(0).drop_after.lock().unwrap() = Some("confirm");
+    let job = fleet.ends(fleet.jobs.restore(gw, before, None, None)).await;
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    assert_eq!(fleet.store.applied_revisions().await.unwrap(), []);
+    let applies = fleet
+        .journal()
+        .into_iter()
+        .filter(|line| line.ends_with(" confirm"))
+        .count();
+    assert!(applies >= 2, "{:?}", fleet.journal());
+}
+
+/// A retry of a restore that finds the node holding the backup already also clears a stale
+/// applied revision record.
+#[tokio::test]
+async fn a_restore_that_finds_the_backup_already_clears_a_stale_applied_revision() {
+    let fleet = applied().await;
+    let gw = fleet.nodes[0].0.id;
+    let backup = fleet.store.backups(gw).await.unwrap()[0].id;
+    let (_, tarball) = fleet.vault.open_backup(backup).await.unwrap().unwrap();
+    let entries = uniwrt_node::archive::entries(&tarball).unwrap();
+    let files = uniwrt_node::archive::config_files(&entries)
+        .into_iter()
+        .map(|(name, data)| (name, String::from_utf8(data.to_vec()).unwrap()))
+        .collect();
+    fleet.fake(0).tool.lock().unwrap().files = files;
+    assert_eq!(fleet.store.applied_revisions().await.unwrap().len(), 1);
+    let job = fleet.ends(fleet.jobs.restore(gw, backup, None, None)).await;
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    assert_eq!(fleet.store.applied_revisions().await.unwrap(), []);
+}
+
+/// A restore completion intent left by a crash after the confirm started is reconciled at start:
+/// the node's applied revision is cleared and the intent goes.
+#[tokio::test]
+async fn a_pending_restore_intent_is_reconciled_on_start() {
+    use uniwrt_store::SettingsRepo as _;
+
+    let fleet = applied().await;
+    let gw = fleet.nodes[0].0.id;
+    let backup = fleet.store.backups(gw).await.unwrap()[0].id;
+    crate::backup::restore::mark_intent(&fleet.store, gw, backup)
+        .await
+        .unwrap();
+    crate::backup::restore::reconcile(&fleet.store).await;
+    assert_eq!(fleet.store.applied_revisions().await.unwrap(), []);
+    assert!(
+        fleet
+            .store
+            .setting("restore/pending")
+            .await
+            .unwrap()
+            .is_none_or(|value| value.is_null())
+    );
+}

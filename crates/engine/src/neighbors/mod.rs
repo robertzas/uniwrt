@@ -26,16 +26,14 @@ mod task;
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use tokio::{
-    sync::{broadcast, oneshot, watch},
-    task::JoinHandle,
-};
+use tokio::sync::{broadcast, oneshot, watch};
 use uniwrt_core::NodeId;
 use uniwrt_model::job::Job;
 use uniwrt_node::{NodeLink, proto::ops::OwnReport};
 use uniwrt_store::RevisionRepo;
 
 use crate::Engine;
+use crate::task::AbortTask;
 
 #[derive(Debug, Clone)]
 pub struct NeighborsConfig {
@@ -66,7 +64,7 @@ pub type OwnReports = BTreeMap<NodeId, Vec<OwnReport>>;
 /// Keeps the lists until stopped.
 pub struct NeighborReports {
     stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    task: AbortTask,
     own: watch::Receiver<Arc<OwnReports>>,
 }
 
@@ -87,7 +85,11 @@ impl NeighborReports {
         let (own_tx, own) = watch::channel(Arc::default());
         let task = task::Task::new(engine.clone(), repo, config, own_tx);
         let task = tokio::spawn(task.run(bus, jobs, stopped));
-        Self { stop, task, own }
+        Self {
+            stop,
+            task: task.into(),
+            own,
+        }
     }
 
     /// The BSSes' own reports, as the nodes last gave them.

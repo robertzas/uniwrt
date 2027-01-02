@@ -19,7 +19,7 @@ use std::{
 
 use tokio::{
     sync::{Semaphore, broadcast},
-    task::AbortHandle,
+    task::JoinHandle,
 };
 use tracing::{Instrument as _, error, info, info_span, warn};
 use uniwrt_core::{Clock, JobId, NodeId};
@@ -94,6 +94,8 @@ pub(crate) struct Shared {
     discovery: Discovery,
     updates: broadcast::Sender<Arc<Job>>,
     running: Mutex<Running>,
+    /// Jobs ready to resume once the controller finished starting up (D-166).
+    pending_resume: Mutex<Vec<(Job, JobResume)>>,
     /// Background bounded-retention task, stopped with the runner.
     retention: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -102,7 +104,7 @@ pub(crate) struct Shared {
 #[derive(Default)]
 struct Running {
     /// Each job's targets, and its task unless it runs in another job's (a child, [`Shared::claim`]).
-    tasks: BTreeMap<JobId, (Vec<String>, Option<AbortHandle>)>,
+    tasks: BTreeMap<JobId, (Vec<String>, Option<JoinHandle<()>>)>,
     /// Every target some job holds.
     targets: BTreeSet<String>,
     /// Which jobs hold each target: normally one, or a parent and its child apply.
@@ -315,12 +317,31 @@ async fn prune_history(store: &Store) {
 impl Jobs {
     /// Fails the jobs that a stop interrupted, then accepts new ones.
     pub async fn start(config: JobsConfig) -> Result<Self> {
-        Self::start_with(config, apply::ApplyTiming::default()).await
+        let jobs = Self::start_deferred_with(config, apply::ApplyTiming::default()).await?;
+        jobs.resume_pending();
+        Ok(jobs)
     }
 
     /// [`start`](Self::start) with the apply's `timing`, for tests that can't wait
     /// production's timers.
     pub async fn start_with(config: JobsConfig, timing: apply::ApplyTiming) -> Result<Self> {
+        let jobs = Self::start_deferred_with(config, timing).await?;
+        jobs.resume_pending();
+        Ok(jobs)
+    }
+
+    /// [`start`](Self::start) without resuming the jobs whose resume records were kept:
+    /// the caller runs [`Jobs::resume_pending`] once all remaining startup steps succeeded.
+    pub async fn start_deferred(config: JobsConfig) -> Result<Self> {
+        Self::start_deferred_with(config, apply::ApplyTiming::default()).await
+    }
+
+    /// [`start_deferred`](Self::start_deferred) with the apply's `timing`.
+    pub async fn start_deferred_with(
+        config: JobsConfig,
+        timing: apply::ApplyTiming,
+    ) -> Result<Self> {
+        crate::backup::restore::reconcile(&config.store).await;
         let resumable = config.store.resumable_jobs().await?;
         let interrupted = config.store.interrupt_jobs(interrupted()).await?;
         if interrupted > 0 {
@@ -342,6 +363,7 @@ impl Jobs {
                 timing,
                 updates: broadcast::channel(UPDATES).0,
                 running: Mutex::default(),
+                pending_resume: Mutex::new(resumable),
                 retention: Mutex::default(),
             }),
         };
@@ -358,10 +380,21 @@ impl Jobs {
         if let Ok(mut slot) = jobs.shared.retention.lock() {
             *slot = Some(task);
         }
-        for (job, resume) in resumable {
-            jobs.resume(&job, resume);
-        }
         Ok(jobs)
+    }
+
+    /// Resumes the jobs whose resume records were kept at start, once startup finished.
+    pub fn resume_pending(&self) {
+        let resumable = std::mem::take(
+            &mut *self
+                .shared
+                .pending_resume
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for (job, resume) in resumable {
+            self.resume(&job, resume);
+        }
     }
 
     /// Goes on with a job the last stop left running with a resume record (D-166).
@@ -481,9 +514,7 @@ impl Jobs {
             }
             .instrument(span),
         );
-        running
-            .tasks
-            .insert(job.id, (keys, Some(task.abort_handle())));
+        running.tasks.insert(job.id, (keys, Some(task)));
     }
 
     pub async fn job(&self, id: JobId) -> Result<Option<Job>> {
@@ -517,9 +548,13 @@ impl Jobs {
         for task in tasks.values().filter_map(|(_, task)| task.as_ref()) {
             task.abort();
         }
-        if !tasks.is_empty()
-            && let Err(err) = self.shared.store.interrupt_jobs(interrupted()).await
-        {
+        let had_tasks = !tasks.is_empty();
+        for (_, task) in tasks.into_values() {
+            if let Some(task) = task {
+                let _ = task.await;
+            }
+        }
+        if had_tasks && let Err(err) = self.shared.store.interrupt_jobs(interrupted()).await {
             warn!(%err, "cannot record the interrupted jobs");
         }
     }

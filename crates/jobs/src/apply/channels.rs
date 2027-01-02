@@ -77,8 +77,18 @@ impl Run<'_> {
             if self.lives[i].part.live.is_empty() {
                 reloaded += 1;
             } else {
-                live += 1;
-                self.switch(i, &air, progress).await;
+                let name = self.lives[i].node.name.clone();
+                match self.switch(i, &air, progress).await {
+                    Ok(()) => live += 1,
+                    Err(why) => {
+                        progress.node(id, JobNodeState::Failed, &why).await;
+                        self.roll_back(progress).await;
+                        return Err(failed(
+                            JobErrorCode::RolledBack,
+                            format!("Rolled back. {name}: {why}"),
+                        ));
+                    }
+                }
             }
             self.verify(progress).await?;
             self.confirm(progress).await?;
@@ -117,6 +127,7 @@ impl Run<'_> {
         let file = air.wireless.to_file();
         live.part.held.insert("wireless".to_owned(), file.clone());
         live.part.files = vec![("wireless".to_owned(), file)];
+        live.expected.clone_from(&air.moves);
         if air.first.is_none() && air.live() {
             live.part.live = air.moves.iter().map(|m| m.radio.clone()).collect();
         }
@@ -124,12 +135,23 @@ impl Run<'_> {
     }
 
     /// Switches each radio of node `i`'s `air`, applied without a reload, and waits until the
-    /// kernel runs it; reloads the radios that don't get there.
-    async fn switch(&mut self, i: usize, air: &Air, progress: &mut Progress) {
+    /// kernel runs it; reloads the radios that don't get there. A lost apply reply closed the
+    /// login: log in again before switching instead of silently skipping the move.
+    async fn switch(&mut self, i: usize, air: &Air, progress: &mut Progress) -> Result<(), String> {
+        if self.lives[i].remote.is_none() {
+            let candidates = self.lives[i].candidates();
+            if !self.lives[i].reconnect(self.shared, &candidates).await {
+                return Err(format!(
+                    "Cannot log in to {} to move its radios",
+                    self.lives[i].node.name
+                ));
+            }
+        }
+        let shared = self.shared;
         let live = &self.lives[i];
         let id = live.node.id;
         let Some(remote) = live.remote.as_deref() else {
-            return;
+            return Err("Its login dropped before its radios moved".to_owned());
         };
         let mut waiting: Vec<&Move> = Vec::new();
         let mut refused: Vec<String> = Vec::new();
@@ -151,7 +173,7 @@ impl Run<'_> {
         let wait = SWITCH_WAIT.min(self.shared.timing.verify);
         let until = Instant::now() + wait;
         while !waiting.is_empty() {
-            if let Ok(facts) = survey::collect(self.shared, remote, &[Set::Radios], &[]).await {
+            if let Ok(facts) = survey::collect(shared, remote, &[Set::Radios], &[]).await {
                 waiting.retain(|m| !runs(&facts.radios, m));
             }
             if waiting.is_empty() || Instant::now() >= until {
@@ -193,15 +215,15 @@ impl Run<'_> {
             detail
         };
         progress.node(id, JobNodeState::Applied, detail).await;
+        Ok(())
     }
 }
 
-/// Whether the kernel runs radio `m` where it moves: its primary and width.
-fn runs(radios: &[uniwrt_model::facts::RadioFacts], m: &Move) -> bool {
-    let Ok((_, switch)) = &m.switch else {
-        return true;
-    };
+/// Whether the kernel runs radio `m` where it moves: its channel and width.
+pub(super) fn runs(radios: &[uniwrt_model::facts::RadioFacts], m: &Move) -> bool {
     radios.iter().any(|r| {
-        r.name == m.radio && r.frequency_mhz == Some(switch.freq) && r.width == Some(m.width)
+        r.name == m.radio
+            && (m.channel == 0 || r.channel == Some(m.channel))
+            && r.width == Some(m.width)
     })
 }

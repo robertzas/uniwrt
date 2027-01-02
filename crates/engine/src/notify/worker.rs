@@ -15,10 +15,10 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+use tokio::task::JoinHandle;
 
 use tokio::{
     sync::{Notify, mpsc},
-    task::JoinHandle,
     time::Instant,
 };
 use tracing::{debug, warn};

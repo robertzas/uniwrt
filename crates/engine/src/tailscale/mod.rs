@@ -21,10 +21,7 @@ mod tests;
 
 use std::{sync::Arc, time::Duration};
 
-use tokio::{
-    sync::{broadcast, oneshot},
-    task::JoinHandle,
-};
+use tokio::sync::{broadcast, oneshot};
 use uniwrt_model::{
     facts::{TailscaleFacts, TailscaleState},
     job::Job,
@@ -34,6 +31,7 @@ use uniwrt_node::{NodeLink, proto::ops::TailscaleAction};
 use uniwrt_store::{RevisionRepo, VaultRepo};
 
 use crate::Engine;
+use crate::task::AbortTask;
 
 /// How long a `tailscale` request may take: a login waits up to 30 s for the daemon to run.
 pub const TAILSCALE_TIMEOUT: Duration = Duration::from_mins(1);
@@ -84,7 +82,7 @@ pub fn step(site: &SiteConfig, facts: &TailscaleFacts) -> Option<(TailscaleActio
 /// Keeps the gateway's Tailscale to the site until stopped.
 pub struct TailscaleSync {
     stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    task: AbortTask,
 }
 
 impl TailscaleSync {
@@ -106,7 +104,10 @@ impl TailscaleSync {
         let (stop, stopped) = oneshot::channel();
         let task = task::Task::new(engine.clone(), repo, vault, config);
         let task = tokio::spawn(task.run(bus, jobs, stopped));
-        Self { stop, task }
+        Self {
+            stop,
+            task: task.into(),
+        }
     }
 
     pub async fn stop(self) {

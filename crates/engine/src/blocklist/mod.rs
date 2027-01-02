@@ -42,16 +42,14 @@ mod task;
 
 use std::{sync::Arc, time::Duration};
 
-use tokio::{
-    sync::{broadcast, mpsc, oneshot, watch},
-    task::JoinHandle,
-};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use uniwrt_dns::Blocklists;
 use uniwrt_model::{blocklists::BlocklistState, job::Job};
 use uniwrt_node::NodeLink;
 use uniwrt_store::{ApplyRepo, RevisionRepo};
 
 use crate::Engine;
+use crate::task::AbortTask;
 
 #[derive(Debug, Clone)]
 pub struct BlocklistConfig {
@@ -97,7 +95,7 @@ pub enum BlocklistError {
 pub struct BlocklistSync {
     stop: oneshot::Sender<()>,
     handle: Blocklist,
-    task: JoinHandle<()>,
+    task: AbortTask,
 }
 
 /// The API's way to the blocklists. Clones share it.
@@ -132,7 +130,7 @@ impl BlocklistSync {
                 commands,
                 state: watched,
             },
-            task,
+            task: task.into(),
         }
     }
 
