@@ -278,3 +278,76 @@ async fn only_access_points_and_bridges_come_through_the_port() {
     }
     assert_eq!(device.commands(), Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn a_record_failure_after_confirm_returns_the_port_and_reports_recovery() {
+    use uniwrt_model::node::NewNode;
+
+    let setup = setup_timed(true, timing()).await;
+    let (gw, lends) = site(&setup, &format!("0 {DEVICE_MAC} {LEASE} OpenWrt *\\n")).await;
+    let device = device(&setup, true);
+
+    // A conflicting record appears after the device confirmed the staging config, so
+    // `record` fails after `on_lan` already confirmed and would have kept the port. The work
+    // runs on its own OS thread with a small runtime, so the scripted node can wait for it.
+    let (confirmed_tx, confirmed_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let store = setup.store.clone();
+    std::thread::spawn(move || {
+        confirmed_rx.recv().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            store
+                .create_node(NewNode {
+                    name: "clash".to_owned(),
+                    mac: DEVICE_MAC.parse().unwrap(),
+                    board_name: "other".to_owned(),
+                    host: "10.0.0.99".to_owned(),
+                    port: 22,
+                    role: NodeRole::Ap,
+                })
+                .await
+                .unwrap();
+        });
+        done_tx.send(()).unwrap();
+    });
+    let mut previous = device.script.lock().unwrap().take().unwrap();
+    *device.script.lock().unwrap() = Some(Box::new(move |argv| {
+        if let [tool, verb, ..] = argv
+            && *tool == TOOL
+            && *verb == "confirm"
+        {
+            let _ = confirmed_tx.send(());
+            let _ = done_rx.recv();
+        }
+        previous(argv)
+    }));
+
+    let (job, _) = setup.adopt(request(&device, gw, Some(NodeRole::Ap))).await;
+    assert_eq!(job.state, JobState::Failed, "{job:#?}");
+    let (code, message) = failed(&job);
+    assert_eq!(code, JobErrorCode::AlreadyAdopted);
+    assert!(
+        message.contains("back on the adoption segment"),
+        "{message}"
+    );
+    assert!(message.contains("needs recovery"), "{message}");
+    assert_eq!(
+        tool_verbs(&device).last().map(String::as_str),
+        Some("confirm")
+    );
+    let lends = lends.lock().unwrap().clone();
+    assert_eq!(
+        lends.last().map(String::as_str),
+        Some("end eth2"),
+        "the port must be returned, never kept: {lends:?}"
+    );
+    assert!(!lends.iter().any(|lend| lend == "keep eth2"), "{lends:?}");
+    let nodes = setup.store.nodes().await.unwrap();
+    assert_eq!(nodes.len(), 2, "{nodes:?}");
+    assert!(nodes.iter().any(|node| node.id == gw));
+    assert!(nodes.iter().any(|node| node.name == "clash"));
+}

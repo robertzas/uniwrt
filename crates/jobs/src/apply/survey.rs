@@ -316,7 +316,9 @@ pub(crate) async fn collect(
         .map_err(|err| format!("The agent cannot collect its facts: {}", chain(&err)))?;
     let mut facts = NodeFacts::default();
     let errors = uniwrt_node::facts::apply(&collected, &mut facts);
-    facts.collected_at = shared.clock.now();
+    let now = shared.clock.now();
+    facts.collected_at = now;
+    facts.system.collected_at = Some(now);
     match errors.into_iter().find(|err| required.contains(&err.set)) {
         Some(err) => Err(format!("Cannot read its facts: {err}")),
         None => Ok(facts),
@@ -651,5 +653,31 @@ pub(crate) fn refused(plan: &ApplyPlan) -> JobError {
     JobError {
         code: JobErrorCode::Refused,
         message: format!("Nothing changed. {}", reasons.join(". ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use uniwrt_core::Clock as _;
+    use uniwrt_node::proto::ops::Set;
+
+    use super::collect;
+    use crate::testing::{FakeRemote, setup};
+
+    #[tokio::test]
+    async fn collected_facts_stamp_both_the_whole_and_system_times() {
+        let setup = setup(true).await;
+        let remote = FakeRemote(std::sync::Arc::clone(&setup.node));
+        let facts = collect(
+            &setup.jobs.shared,
+            &remote,
+            &[Set::Board, Set::System],
+            &[Set::Board, Set::System],
+        )
+        .await
+        .unwrap();
+        let now = setup.clock.now();
+        assert_eq!(facts.collected_at, now);
+        assert_eq!(facts.system.collected_at, Some(now));
     }
 }

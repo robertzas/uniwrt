@@ -14,8 +14,9 @@ use uniwrt_model::{
 };
 use uniwrt_node::{ExecOutput, ExitStatus};
 use uniwrt_store::{
-    HostKeyRepo as _, JobRepo as _, NodeRepo as _, RevisionRepo as _, UserRepo as _,
+    HostKeyRepo as _, JobRepo as _, NodeRepo as _, RevisionRepo as _, UserRepo as _, VaultRepo as _,
 };
+use zeroize::Zeroizing;
 
 use super::Author;
 use crate::{
@@ -272,4 +273,39 @@ async fn the_gateway_goes_last() {
         setup.jobs.forget(gateway.id, None).await,
         Err(Error::NoNode(_))
     ));
+}
+
+#[tokio::test]
+async fn forgetting_a_node_clears_its_pending_and_recorded_root_passwords() {
+    let (setup, id) = adopted().await;
+    let node = setup.store.node(id).await.unwrap().unwrap();
+    for (name, value) in [
+        (format!("adopt/{}/root_password", node.mac), "pending"),
+        (format!("node/{id}/root_password"), "recorded"),
+    ] {
+        setup
+            .vault
+            .put_secret(&name, Zeroizing::new(value.as_bytes().to_vec()))
+            .await
+            .unwrap();
+    }
+    let started = setup.jobs.forget(id, None).await.unwrap();
+    let job = finished(&setup, started).await;
+    assert_eq!(job.state, JobState::Succeeded, "{job:#?}");
+    assert!(
+        setup
+            .vault
+            .secret(&format!("adopt/{}/root_password", node.mac))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        setup
+            .vault
+            .secret(&format!("node/{id}/root_password"))
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

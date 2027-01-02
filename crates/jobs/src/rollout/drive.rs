@@ -223,9 +223,9 @@ async fn next(
         return Ok(Action::Wait(look));
     };
     if let Some(window) = rollout.window {
-        let offset = site_offset(store, now).await;
-        if !window.is_open(now, offset) {
-            let opens = window.opens(now, offset);
+        let zone = site_timezone(store).await;
+        if !window.is_open_in(now, &zone) {
+            let opens = window.opens_in(now, &zone);
             rollout.waiting = Some(RolloutWait::Window { opens });
             return Ok(Action::Wait(opens.saturating_duration_since(now).min(look)));
         }
@@ -358,16 +358,17 @@ async fn save_if_changed(inner: &Inner, before: &Rollout, rollout: &Rollout) -> 
     Ok(())
 }
 
-/// The site's offset from UTC at `now`, in seconds east (UTC without a site).
-async fn site_offset(store: &Store, now: Timestamp) -> i32 {
+/// The site's POSIX time zone, which knows daylight saving time (`UTC0` without a site or an
+/// unreadable time zone).
+async fn site_timezone(store: &Store) -> String {
     match store.head_revision().await {
         Ok(Some(head)) => tz::posix(&head.config.site.timezone)
-            .and_then(|posix| tz::local(posix, now))
-            .map_or(0, |local| local.offset_s),
-        Ok(None) => 0,
+            .unwrap_or("UTC0")
+            .to_owned(),
+        Ok(None) => "UTC0".to_owned(),
         Err(err) => {
             warn!(%err, "rollout: cannot read the site's time zone");
-            0
+            "UTC0".to_owned()
         }
     }
 }

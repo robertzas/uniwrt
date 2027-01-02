@@ -178,6 +178,9 @@ async fn record(
         .put_ztp_approval(approval)
         .await
         .map_err(|err| internal("pre-approving the device", &err))?;
+    // The wiped device no longer has the old root password (and any pending adoption secret
+    // for its MAC is stale too).
+    crate::adopt::forget_passwords(shared, node.id, node.mac).await;
     progress
         .done(Some(format!(
             "{} awaits the device: adopted again by any path (its MAC address {} and board {} \

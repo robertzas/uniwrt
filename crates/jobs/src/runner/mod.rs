@@ -7,16 +7,21 @@ mod reads;
 mod site;
 
 use std::{
+    any::Any,
     collections::{BTreeMap, BTreeSet},
+    panic::{self, AssertUnwindSafe},
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    task::{Context as TaskContext, Poll},
+    time::Duration,
 };
 
 use tokio::{
     sync::{Semaphore, broadcast},
     task::AbortHandle,
 };
-use tracing::{Instrument as _, info, info_span, warn};
+use tracing::{Instrument as _, error, info, info_span, warn};
 use uniwrt_core::{Clock, JobId, NodeId};
 use uniwrt_model::{
     facts::NodeFacts,
@@ -24,7 +29,7 @@ use uniwrt_model::{
     node::{Node, NodeMode},
 };
 use uniwrt_node::{ControllerKey, HostKey, pkg::via::Via};
-use uniwrt_store::{JobRepo as _, NodeRepo as _, Store, Vault};
+use uniwrt_store::{AuditRepo as _, JobRepo as _, NodeRepo as _, RevisionRepo as _, Store, Vault};
 
 use crate::{
     BoxFuture, Dial, Error, Result, apply, discovery::Discovery, manage, progress::Progress,
@@ -89,6 +94,8 @@ pub(crate) struct Shared {
     discovery: Discovery,
     updates: broadcast::Sender<Arc<Job>>,
     running: Mutex<Running>,
+    /// Background bounded-retention task, stopped with the runner.
+    retention: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// The jobs running now and the targets they hold.
@@ -96,7 +103,10 @@ pub(crate) struct Shared {
 struct Running {
     /// Each job's targets, and its task unless it runs in another job's (a child, [`Shared::claim`]).
     tasks: BTreeMap<JobId, (Vec<String>, Option<AbortHandle>)>,
+    /// Every target some job holds.
     targets: BTreeSet<String>,
+    /// Which jobs hold each target: normally one, or a parent and its child apply.
+    holders: BTreeMap<String, BTreeSet<JobId>>,
 }
 
 impl Shared {
@@ -105,12 +115,19 @@ impl Shared {
         let _ = self.updates.send(Arc::new(job.clone()));
     }
 
-    /// Releases a finished job's target.
+    /// Releases a finished job's target (keeping it held while another job still shares it).
     pub(crate) fn finished(&self, id: JobId) {
         let mut running = self.running();
         if let Some((keys, _)) = running.tasks.remove(&id) {
             for key in keys {
-                running.targets.remove(&key);
+                let empty = running.holders.get_mut(&key).is_none_or(|holders| {
+                    holders.remove(&id);
+                    holders.is_empty()
+                });
+                if empty {
+                    running.holders.remove(&key);
+                    running.targets.remove(&key);
+                }
             }
         }
     }
@@ -126,7 +143,28 @@ impl Shared {
         keys: Vec<String>,
         new: NewJob,
     ) -> Result<(Progress, Release)> {
-        let job = self.create(&keys, new).await?;
+        self.claim_with(None, keys, new).await
+    }
+
+    /// [`Self::claim`] for a job started by the parent job's own task: keys the parent holds
+    /// are shared with the child (still busy to every other job), and keys nobody holds are
+    /// claimed as usual. The parent keeps its hold until it finishes.
+    pub(crate) async fn claim_child(
+        self: &Arc<Self>,
+        parent: JobId,
+        keys: Vec<String>,
+        new: NewJob,
+    ) -> Result<(Progress, Release)> {
+        self.claim_with(Some(parent), keys, new).await
+    }
+
+    async fn claim_with(
+        self: &Arc<Self>,
+        parent: Option<JobId>,
+        keys: Vec<String>,
+        new: NewJob,
+    ) -> Result<(Progress, Release)> {
+        let job = self.create_with(parent, &keys, new).await?;
         self.running().tasks.insert(job.id, (keys, None));
         let release = Release(Arc::clone(self), job.id);
         Ok((Progress::new(job, Arc::clone(self)), release))
@@ -134,23 +172,71 @@ impl Shared {
 
     /// Holds `keys` and records the job, or fails busy when another job holds one.
     async fn create(&self, keys: &[String], new: NewJob) -> Result<Job> {
+        self.create_with(None, keys, new).await
+    }
+
+    async fn create_with(
+        &self,
+        parent: Option<JobId>,
+        keys: &[String],
+        new: NewJob,
+    ) -> Result<Job> {
+        let mut reserved = Vec::new();
         {
             let mut running = self.running();
-            if keys.iter().any(|key| running.targets.contains(key)) {
+            if let Some(parent) = parent {
+                let parent_keys = running
+                    .tasks
+                    .get(&parent)
+                    .map(|(owned, _)| owned.clone())
+                    .ok_or_else(|| {
+                        Error::Failed(
+                            "the job that started this one is no longer running".to_owned(),
+                        )
+                    })?;
+                for key in keys {
+                    if !running.targets.contains(key) {
+                        continue;
+                    }
+                    let shared_with_parent = parent_keys.contains(key)
+                        && running
+                            .holders
+                            .get(key)
+                            .is_some_and(|holders| holders.iter().all(|id| *id == parent));
+                    if !shared_with_parent {
+                        return Err(Error::Busy { target: new.target });
+                    }
+                }
+            } else if keys.iter().any(|key| running.targets.contains(key)) {
                 return Err(Error::Busy { target: new.target });
             }
-            running.targets.extend(keys.iter().cloned());
+            for key in keys {
+                if !running.targets.contains(key) {
+                    running.targets.insert(key.clone());
+                    reserved.push(key.clone());
+                }
+            }
         }
         let job = match self.store.create_job(new).await {
             Ok(job) => job,
             Err(err) => {
                 let mut running = self.running();
-                for key in keys {
+                for key in &reserved {
                     running.targets.remove(key);
                 }
                 return Err(err.into());
             }
         };
+        {
+            let mut running = self.running();
+            for key in keys {
+                running
+                    .holders
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(job.id);
+            }
+        }
         info!(job_id = %job.id, kind = ?job.kind, target = %job.target, "starting a job");
         self.announce(&job);
         Ok(job)
@@ -159,6 +245,70 @@ impl Shared {
     /// Whether a job holds `target`.
     pub(crate) fn busy(&self, target: &str) -> bool {
         self.running().targets.contains(target)
+    }
+
+    /// Claims extra `keys` for the running job `job`, failing busy when another job holds one.
+    /// Used when adoption learns during its check that the device belongs to a record awaiting
+    /// it (a reset node), before anything on the device or in the record changes.
+    pub(crate) fn claim_targets(&self, job: JobId, keys: &[String]) -> Result<()> {
+        let mut running = self.running();
+        if !running.tasks.contains_key(&job) {
+            return Err(Error::Failed(
+                "the job is no longer running on the controller".to_owned(),
+            ));
+        }
+        let new_keys: Vec<String> = {
+            let Some((owned, _)) = running.tasks.get(&job) else {
+                return Err(Error::Failed(
+                    "the job is no longer running on the controller".to_owned(),
+                ));
+            };
+            keys.iter()
+                .filter(|key| !owned.contains(key))
+                .cloned()
+                .collect()
+        };
+        if let Some(target) = new_keys.iter().find(|key| running.targets.contains(*key)) {
+            return Err(Error::Busy {
+                target: target.clone(),
+            });
+        }
+        for key in &new_keys {
+            running.targets.insert(key.clone());
+        }
+        for key in &new_keys {
+            running.holders.entry(key.clone()).or_default().insert(job);
+        }
+        if let Some((owned, _)) = running.tasks.get_mut(&job) {
+            owned.extend(new_keys);
+        }
+        Ok(())
+    }
+}
+
+/// Bounded retention of history: keeps revisions, the audit log and finished jobs bounded (the
+/// defaults are [`uniwrt_store::REVISIONS_KEPT`], [`uniwrt_store::AUDIT_KEPT`] and
+/// [`uniwrt_store::JOBS_KEPT`]).
+async fn prune_history(store: &Store) {
+    for (what, deleted) in [
+        (
+            "revisions",
+            store.prune_revisions(uniwrt_store::REVISIONS_KEPT).await,
+        ),
+        (
+            "audit entries",
+            store.prune_audit(uniwrt_store::AUDIT_KEPT).await,
+        ),
+        (
+            "finished jobs",
+            store.prune_jobs(uniwrt_store::JOBS_KEPT).await,
+        ),
+    ] {
+        match deleted {
+            Ok(0) => {}
+            Ok(deleted) => info!(deleted, "pruned old {what}"),
+            Err(err) => warn!(%err, "cannot prune old {what}"),
+        }
     }
 }
 
@@ -176,6 +326,7 @@ impl Jobs {
         if interrupted > 0 {
             warn!(interrupted, "jobs were interrupted by the last stop");
         }
+        prune_history(&config.store).await;
         let jobs = Self {
             shared: Arc::new(Shared {
                 store: config.store,
@@ -191,8 +342,22 @@ impl Jobs {
                 timing,
                 updates: broadcast::channel(UPDATES).0,
                 running: Mutex::default(),
+                retention: Mutex::default(),
             }),
         };
+        let store = jobs.shared.store.clone();
+        let task = tokio::spawn(async move {
+            let period = Duration::from_hours(1);
+            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                prune_history(&store).await;
+            }
+        });
+        if let Ok(mut slot) = jobs.shared.retention.lock() {
+            *slot = Some(task);
+        }
         for (job, resume) in resumable {
             jobs.resume(&job, resume);
         }
@@ -249,7 +414,7 @@ impl Jobs {
     /// Records a new job and runs it in its own task, holding `keys` (its targets) meanwhile.
     pub(crate) async fn spawn<F, Fut>(&self, keys: Vec<String>, new: NewJob, run: F) -> Result<Job>
     where
-        F: FnOnce(Arc<Shared>, Progress) -> Fut,
+        F: FnOnce(Arc<Shared>, Progress) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         let job = self.shared.create(&keys, new).await?;
@@ -260,20 +425,59 @@ impl Jobs {
     /// Runs the recorded `job` in its own task, holding `keys` (its targets) meanwhile.
     fn run_job<F, Fut>(&self, keys: Vec<String>, job: &Job, run: F)
     where
-        F: FnOnce(Arc<Shared>, Progress) -> Fut,
+        F: FnOnce(Arc<Shared>, Progress) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.shared.running().targets.extend(keys.iter().cloned());
+        {
+            let mut running = self.shared.running();
+            for key in &keys {
+                running.targets.insert(key.clone());
+                running
+                    .holders
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(job.id);
+            }
+        }
         let progress = Progress::new(job.clone(), Arc::clone(&self.shared));
-        let work = run(Arc::clone(&self.shared), progress);
         let span = info_span!("job", job_id = %job.id);
+        let job_id = job.id;
+        let snapshot = job.clone();
+        let shared = Arc::clone(&self.shared);
         // Locked while spawning, so that the task finds itself registered when it finishes.
         let release = Release(Arc::clone(&self.shared), job.id);
         let mut running = self.shared.running();
         let task = tokio::spawn(
             async move {
                 let _release = release;
-                work.await;
+                // A panic must not leave the job Running and its targets held: catch it around
+                // the whole work future (including building it), then fail the stored job and
+                // announce it like any other failure.
+                let work_shared = Arc::clone(&shared);
+                let panicked = CatchUnwind(Box::pin(async move {
+                    let work = run(work_shared, progress);
+                    work.await;
+                }))
+                .await;
+                if let Err(panic) = panicked {
+                    let message = panic_message(panic.as_ref()).to_owned();
+                    error!(job_id = %job_id, panic = %message, "a job's task panicked");
+                    let job = match shared.store.job(job_id).await {
+                        Ok(Some(job)) => job,
+                        Ok(None) => snapshot,
+                        Err(err) => {
+                            warn!(
+                                job_id = %job_id,
+                                %err,
+                                "cannot read the panicked job; failing its last known state"
+                            );
+                            snapshot
+                        }
+                    };
+                    Progress::new(job, Arc::clone(&shared))
+                        .finish(Some(panic_error(panic.as_ref())))
+                        .await;
+                }
             }
             .instrument(span),
         );
@@ -296,9 +500,20 @@ impl Jobs {
         self.shared.updates.subscribe()
     }
 
-    /// Stops the running jobs and records them as interrupted.
+    /// Stops the running jobs and records them as interrupted, releasing the targets they held
+    /// so a restart or a later job does not find them stuck busy.
     pub async fn shutdown(&self) {
-        let tasks = std::mem::take(&mut self.shared.running().tasks);
+        if let Ok(mut retention) = self.shared.retention.lock()
+            && let Some(task) = retention.take()
+        {
+            task.abort();
+        }
+        let tasks = {
+            let mut running = self.shared.running();
+            running.targets.clear();
+            running.holders.clear();
+            std::mem::take(&mut running.tasks)
+        };
         for task in tasks.values().filter_map(|(_, task)| task.as_ref()) {
             task.abort();
         }
@@ -317,6 +532,47 @@ impl Drop for Release {
     fn drop(&mut self) {
         self.0.finished(self.1);
     }
+}
+
+/// Runs `future`, ending with its panic if it panics, so a claimed job's work can fail its
+/// record before the panic continues to the parent job.
+pub(crate) async fn catch_panic<F: Future>(future: F) -> Result<F::Output, Box<dyn Any + Send>> {
+    CatchUnwind(Box::pin(future)).await
+}
+
+/// The failure a panicked job is finished with.
+pub(crate) fn panic_error(panic: &(dyn Any + Send)) -> JobError {
+    JobError {
+        code: JobErrorCode::Internal,
+        message: format!(
+            "The controller failed: a job task panicked ({})",
+            panic_message(panic)
+        ),
+    }
+}
+
+/// A future that ends with its panic, if it panics.
+struct CatchUnwind<F>(Pin<Box<F>>);
+
+impl<F: Future> Future for CatchUnwind<F> {
+    type Output = Result<F::Output, Box<dyn Any + Send>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let inner = self.0.as_mut();
+        match panic::catch_unwind(AssertUnwindSafe(|| inner.poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Err(panic) => Poll::Ready(Err(panic)),
+        }
+    }
+}
+
+fn panic_message(panic: &(dyn Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("(no message)")
 }
 
 fn interrupted() -> JobError {

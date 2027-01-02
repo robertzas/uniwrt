@@ -6,7 +6,7 @@ use uniwrt_model::{
     job::{JobErrorCode, JobKind, JobNodeState, JobState, StepName, StepState},
     node::NodeRole,
 };
-use uniwrt_store::BackupRepo as _;
+use uniwrt_store::{ApplyRepo as _, BackupRepo as _};
 
 use crate::{
     Error,
@@ -115,6 +115,8 @@ async fn a_restore_puts_the_backup_s_packages_back_as_a_confirmed_transaction() 
         .map(|backup| backup.reason)
         .collect();
     assert_eq!(reasons, [BackupReason::Restore, BackupReason::Apply]);
+    // The site's revision is no longer what the node holds: config/apply must not claim it.
+    assert_eq!(fleet.store.applied_revisions().await.unwrap(), []);
 
     // Again: it holds the backup's packages already.
     let again = fleet
