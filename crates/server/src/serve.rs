@@ -4,8 +4,9 @@
 //!
 //! Shutdown is graceful: stop accepting, let in-flight requests finish for up to `DRAIN_TIMEOUT`
 //! (inside Docker's default 10 s stop grace period), then close what is left. A second signal
-//! closes everything at once. Then the engine stops and saves the nodes' last facts, and the
-//! database closes last, after committing queued writes.
+//! closes everything at once. Every stage shares one absolute deadline set when the stop signal
+//! arrives (with room left for the store to commit its queued writes), then the engine stops and
+//! saves the nodes' last facts, and the database closes last.
 //!
 //! With `--demo` the nodes are simulated, and the database lives in a `demo-*` directory
 //! inside the data directory (a scratch image has no /tmp), deleted at exit; its master key
@@ -30,7 +31,7 @@ use tokio::{
     task::JoinSet,
 };
 use tracing::{info, warn};
-use uniwrt_api::{Api, ApiConfig, Certificate as _};
+use uniwrt_api::{Api, ApiConfig, Certificate as _, HealthState};
 use uniwrt_core::{Clock, SystemClock};
 use uniwrt_node::ControllerKey;
 use uniwrt_sim::SimConfig;
@@ -49,8 +50,11 @@ use crate::{
     logging,
     master_key::{self, Source as KeySource},
     nightly::NightlyOptimizer,
+    retention::RetentionConfig,
     scheduled_backups::ScheduledBackups,
     scheduled_reboots::ScheduledReboots,
+    storage::StorageMonitor,
+    supervisor,
     tls::{
         self,
         listener::{Peer, PlainListener, TlsListener},
@@ -60,6 +64,10 @@ use crate::{
 };
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// The whole graceful shutdown from a stop request: draining connections, stopping tasks,
+/// draining detached writes, stopping jobs and the fleet (Docker's default stop grace is 10 s,
+/// so the last ~2 s are left for the store to commit queued writes and close).
+const SHUTDOWN_BUDGET: Duration = Duration::from_secs(8);
 /// The database file inside the data directory.
 pub(crate) const DATABASE: &str = "uniwrt.db";
 /// The master key file inside the data directory, unless configured elsewhere.
@@ -115,6 +123,20 @@ pub(crate) fn run(args: ServeArgs) -> anyhow::Result<u8> {
     })
 }
 
+/// What [`run_serving`] needs once the store is open.
+struct Serving<'a> {
+    args: &'a ServeArgs,
+    data_dir: &'a Path,
+    state_dir: &'a Path,
+    key_file: &'a Path,
+    store: &'a Store,
+    clock: &'a Arc<dyn Clock>,
+    health: &'a HealthState,
+    retention: RetentionConfig,
+    restart: &'a Restart,
+    stop: mpsc::Receiver<&'static str>,
+}
+
 /// Serves until a stop request; true when it was an install's restart.
 async fn serve(args: ServeArgs) -> anyhow::Result<bool> {
     let data_dir = crate::private::data_dir(&args.data_dir).await?;
@@ -135,76 +157,24 @@ async fn serve(args: ServeArgs) -> anyhow::Result<bool> {
         .as_ref()
         .map_or_else(|| data_dir.clone(), |dir| dir.path().to_owned());
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let health = HealthState::default();
+    let retention = RetentionConfig::from_args(&args);
     let key_file = restore_staged(&args, &data_dir).await?;
     let store = Store::open(state_dir.join(DATABASE), Arc::clone(&clock))
         .await
         .context("cannot open the database")?;
-    let served = async {
-        let Secured {
-            vault,
-            controller_key,
-            tls,
-            renewer,
-        } = secure(&args, &key_file, &store, &clock).await?;
-        let controller_backups = backup_dirs(&args, &state_dir);
-        let http = bind(args.http_listen).await?;
-        let https = bind(args.https_listen).await?;
-        log_start(&http, &https, &state_dir, &controller_key)?;
-        info!(names = ?tls.info().names, ca_sha256 = %tls.info().ca_sha256, "HTTPS certificate");
-        let mut fleet = start_fleet(&args, &store, &controller_key, &clock).await?;
-        fleet.fetch_packages_through(args.https_listen.port());
-        let asu = asu(&args.asu_url, &state_dir)?;
-        fleet.keep_upgrades_from(asu.clone());
-        fleet.keep_own_files(own_files(&data_dir, &key_file, args.demo));
-        let jobs = fleet
-            .jobs(&store, vault.clone(), &controller_key, Arc::clone(&clock))
-            .await?;
-        fleet.record_events(&store, &vault, &jobs, &state_dir).await;
-        fleet.monitor_wan(&store);
-        let port_watch =
-            crate::adoption_port::PortWatch::start(store.clone(), jobs.clone(), &fleet.engine);
-        let autotune = crate::autotune::Autotune::start(
-            store.clone(),
-            jobs.clone(),
-            fleet.engine.clone(),
-            Arc::clone(&clock),
-        );
-        let github = github()?;
-        let updater = Updater::new(github.clone(), &data_dir, &args, restart.clone());
-        let api = start_api(
-            &args,
-            &store,
-            &vault,
-            &fleet,
-            &clock,
-            &tls,
-            (
-                &jobs,
-                &state_dir,
-                &github,
-                &updater,
-                backup_api(&controller_backups, &state_dir, &restart),
-                asu,
-            ),
-        )
-        .await?;
-        let schedules = Schedules(
-            NightlyOptimizer::start(&fleet, &store, &jobs, &api, &clock),
-            AutoUpdate::start(updater, github, &store, &jobs, &clock),
-            ScheduledBackups::start(&fleet, &store, &jobs, &clock),
-            ScheduledReboots::start(&fleet, &store, &jobs, &clock),
-            NightlyBackups::start(&controller_backups, &store, &vault, &clock),
-        );
-        let renewal = tokio::spawn(renewer.run());
-        let served = listen(&args, api, &tls, (http, https), stop).await;
-        renewal.abort();
-        tokio::join!(autotune.stop(), schedules.stop());
-        port_watch.stop().await;
-        jobs.shutdown().await;
-        fleet.stop().await;
-        served?;
-        anyhow::Ok(())
-    }
+    let served = Box::pin(run_serving(Serving {
+        args: &args,
+        data_dir: &data_dir,
+        state_dir: &state_dir,
+        key_file: &key_file,
+        store: &store,
+        clock: &clock,
+        health: &health,
+        retention,
+        restart: &restart,
+        stop,
+    }))
     .await;
     store.close().await;
     if let Some(dir) = demo_dir
@@ -214,6 +184,181 @@ async fn serve(args: ServeArgs) -> anyhow::Result<bool> {
     }
     served?;
     Ok(stopped(restart.asked()))
+}
+
+/// Runs the secured controller until it stops and its services have shut down.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the serving wiring and shutdown order read best in one place"
+)]
+async fn run_serving(ctx: Serving<'_>) -> anyhow::Result<()> {
+    let Serving {
+        args,
+        data_dir,
+        state_dir,
+        key_file,
+        store,
+        clock,
+        health,
+        retention,
+        restart,
+        stop,
+    } = ctx;
+    let Secured {
+        vault,
+        controller_key,
+        tls,
+        renewer,
+    } = secure(args, key_file, store, clock).await?;
+    let controller_backups = backup_dirs(args, state_dir);
+    let backup_key = if args.demo {
+        state_dir.join(MASTER_KEY)
+    } else {
+        key_file.to_path_buf()
+    };
+    let backup_api = backup_api(
+        &controller_backups,
+        state_dir,
+        restart,
+        &backup_key,
+        args.master_key_file.is_some() && !args.demo,
+    );
+    let http = bind(args.http_listen).await?;
+    let https = bind(args.https_listen).await?;
+    log_start(&http, &https, state_dir, &controller_key)?;
+    info!(names = ?tls.info().names, ca_sha256 = %tls.info().ca_sha256, "HTTPS certificate");
+    let mut fleet = start_fleet(args, store, &controller_key, clock, retention).await?;
+    let metrics_health = crate::fleet::watch_metrics(health, fleet.metrics_degraded_probe());
+    fleet.fetch_packages_through(args.https_listen.port());
+    let asu = asu(&args.asu_url, state_dir)?;
+    fleet.keep_upgrades_from(asu.clone());
+    fleet.keep_own_files(own_files(data_dir, key_file, args.demo));
+    let jobs = fleet
+        .jobs(store, vault.clone(), &controller_key, Arc::clone(clock))
+        .await?;
+    fleet.record_events(store, &vault, &jobs, state_dir).await;
+    fleet.monitor_wan(store);
+    let port_watch =
+        crate::adoption_port::PortWatch::start(store.clone(), jobs.clone(), &fleet.engine, health);
+    let autotune = crate::autotune::Autotune::start(
+        store.clone(),
+        jobs.clone(),
+        fleet.engine.clone(),
+        Arc::clone(clock),
+        health,
+    );
+    let github = github()?;
+    let updater = Updater::new(github.clone(), data_dir, args, restart.clone());
+    let api = start_api(
+        args,
+        store,
+        &vault,
+        &fleet,
+        clock,
+        &tls,
+        (
+            &jobs, state_dir, &github, &updater, backup_api, asu, health, retention,
+        ),
+    )
+    .await?;
+    let storage_monitor = StorageMonitor::start(data_dir, store, &fleet.engine, health, clock);
+    let schedules = Schedules(
+        NightlyOptimizer::start(&fleet, store, &jobs, &api, clock, health),
+        AutoUpdate::start(updater, github, store, &jobs, clock, health),
+        ScheduledBackups::start(&fleet, store, &jobs, clock, health),
+        ScheduledReboots::start(&fleet, store, &jobs, clock, health),
+        NightlyBackups::start(
+            &controller_backups,
+            store,
+            &vault,
+            clock,
+            &fleet.engine,
+            health,
+        ),
+    );
+    let renewal_health = health.clone();
+    let renewal = supervisor::spawn_observed("tls-renewer", health, true, move |stopped| {
+        let renewer = renewer.clone();
+        let health = renewal_health.clone();
+        async move { renewer.run_until(stopped, health).await }
+    });
+    let shutdown = ShutdownDeadline::default();
+    let served = listen(
+        args,
+        api.clone(),
+        &tls,
+        (http, https),
+        stop,
+        shutdown.clone(),
+    )
+    .await;
+    let deadline = shutdown.deadline().unwrap_or_else(|| shutdown.start());
+    stop_within(deadline, "background tasks", async {
+        tokio::join!(
+            renewal.stop(),
+            storage_monitor.stop(),
+            metrics_health.stop(),
+            autotune.stop(),
+            schedules.stop(),
+            port_watch.stop()
+        );
+    })
+    .await;
+    if !api.drain_writes_until(deadline).await {
+        warn!("detached writes are still running after the shutdown deadline; closing anyway");
+    }
+    // Both stop their tasks or records and are bounded by the shared deadline: a hung task or
+    // store write must not keep the store from closing before the container's stop grace ends.
+    stop_within(deadline, "jobs", jobs.shutdown()).await;
+    fleet.stop_by(deadline).await;
+    served?;
+    anyhow::Ok(())
+}
+
+/// Runs a shutdown stage until it ends or the shared deadline passes, warning when it didn't.
+async fn stop_within<F>(deadline: tokio::time::Instant, what: &str, stop: F)
+where
+    F: std::future::Future<Output = ()>,
+{
+    if tokio::time::timeout_at(deadline, stop).await.is_err() {
+        warn!(
+            what,
+            "still stopping at the shutdown deadline; closing anyway"
+        );
+    }
+}
+
+/// One absolute deadline for the whole graceful shutdown, set when the stop signal arrives.
+#[derive(Clone)]
+struct ShutdownDeadline {
+    at: Arc<std::sync::OnceLock<tokio::time::Instant>>,
+    budget: Duration,
+}
+
+impl Default for ShutdownDeadline {
+    fn default() -> Self {
+        Self::new(SHUTDOWN_BUDGET)
+    }
+}
+
+impl ShutdownDeadline {
+    fn new(budget: Duration) -> Self {
+        Self {
+            at: Arc::new(std::sync::OnceLock::new()),
+            budget,
+        }
+    }
+
+    /// The deadline, fixed at the first call (the stop signal).
+    fn start(&self) -> tokio::time::Instant {
+        *self
+            .at
+            .get_or_init(|| tokio::time::Instant::now() + self.budget)
+    }
+
+    fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.at.get().copied()
+    }
 }
 
 /// Logs the stop; answers whether the controller restarts.
@@ -270,13 +415,20 @@ fn backup_api(
     backups: &ControllerBackups,
     state_dir: &Path,
     restart: &Restart,
+    key_file: &Path,
+    key_named: bool,
 ) -> uniwrt_api::controller_backups::BackupConfig {
     let restart = restart.clone();
     uniwrt_api::controller_backups::BackupConfig {
         backups: backups.clone(),
-        staging: uniwrt_store::controller_backup::Staging::new(state_dir),
+        staging: uniwrt_store::controller_backup::Staging::new_with_key(
+            state_dir,
+            uniwrt_store::controller_backup::HostKeySource::new(key_file, key_named),
+        ),
         restart: Arc::new(move || restart.ask_because("restarting to restore a backup")),
-        free_bytes: None,
+        free_bytes: Some(Arc::new(|path| {
+            crate::controller_backups::free_bytes(path).ok()
+        })),
     }
 }
 
@@ -306,6 +458,7 @@ async fn listen(
     tls: &crate::tls::Tls,
     (http, https): (TcpListener, TcpListener),
     stop: mpsc::Receiver<&'static str>,
+    shutdown: ShutdownDeadline,
 ) -> anyhow::Result<()> {
     let app = http::router(&ui::EMBEDDED, api.clone());
     let plain = http::plain::router(
@@ -330,7 +483,7 @@ async fn listen(
         ),
         http_server(PlainListener(http, slots), plain, draining),
     ];
-    Ok(serve_until(servers, &drain, stop, DRAIN_TIMEOUT).await?)
+    Ok(serve_until(servers, &drain, stop, DRAIN_TIMEOUT, &shutdown).await?)
 }
 
 /// The uploaded firmware images' directory in the data dir (D-122).
@@ -360,18 +513,23 @@ async fn start_api(
     fleet: &Fleet,
     clock: &Arc<dyn Clock>,
     tls: &crate::tls::Tls,
-    (jobs, state_dir, github, updater, controller_backups, asu): (
+    (jobs, state_dir, github, updater, controller_backups, asu, health, retention): (
         &uniwrt_jobs::Jobs,
         &Path,
         &uniwrt_firmware::GitHub,
         &Updater,
         uniwrt_api::controller_backups::BackupConfig,
         Option<uniwrt_firmware::Asu>,
+        &HealthState,
+        RetentionConfig,
     ),
 ) -> anyhow::Result<Api> {
     let uploads = uniwrt_firmware::Uploads::open(state_dir.join(UPLOADS))
         .await
-        .context("cannot open the uploaded firmware images")?;
+        .context("cannot open the uploaded firmware images")?
+        .with_free_bytes(Arc::new(|path| {
+            crate::controller_backups::free_bytes(path).ok()
+        }));
     let client = format!("uniwrt/{}", build_info::VERSION);
     let images = uniwrt_firmware::ImageCache::open(state_dir.join(IMAGES), &client)
         .await
@@ -396,6 +554,8 @@ async fn start_api(
         controller_backups: Some(controller_backups),
         // Demo mode's nodes are simulated: the host's own router is none of them.
         local_host: (!args.demo).then(uniwrt_jobs::LocalHost::system),
+        metrics_retention: retention.metrics().retention,
+        health: (*health).clone(),
         diag: uniwrt_engine::DiagConfig {
             iperf3_listen: args.iperf3_listen.0,
             ..uniwrt_engine::DiagConfig::default()
@@ -437,6 +597,7 @@ async fn start_fleet(
     store: &Store,
     controller_key: &ControllerKey,
     clock: &Arc<dyn Clock>,
+    retention: RetentionConfig,
 ) -> anyhow::Result<Fleet> {
     if args.demo {
         let mut config = if args.demo_factory {
@@ -467,10 +628,18 @@ async fn start_fleet(
             controller_key,
             Arc::clone(clock),
             args.syslog_addr(),
+            retention,
         )
         .await
     } else {
-        Fleet::start(store, controller_key, Arc::clone(clock), args.syslog_addr()).await
+        Fleet::start(
+            store,
+            controller_key,
+            Arc::clone(clock),
+            args.syslog_addr(),
+            retention,
+        )
+        .await
     }
 }
 
@@ -581,13 +750,15 @@ fn http_server(listener: PlainListener, app: Router, draining: watch::Receiver<b
 }
 
 /// Runs `servers` until the first stop request, then tells them to drain (through `drain`, which
-/// their graceful shutdown waits on) for up to `drain_time`; a second request, or the end of the
-/// drain time, closes the remaining connections. A server that fails ends them all.
+/// their graceful shutdown waits on) for up to `drain_time`, also capped by the shared
+/// `shutdown` deadline; a second request, or the end of the drain time, closes the remaining
+/// connections. A server that fails ends them all.
 async fn serve_until(
     servers: Vec<Server>,
     drain: &watch::Sender<bool>,
     mut stop: mpsc::Receiver<&'static str>,
     drain_time: Duration,
+    shutdown: &ShutdownDeadline,
 ) -> io::Result<()> {
     let mut running = JoinSet::new();
     for server in servers {
@@ -596,10 +767,13 @@ async fn serve_until(
     let ended = |joined: Result<io::Result<()>, tokio::task::JoinError>| {
         joined.unwrap_or_else(|err| Err(io::Error::other(err)))
     };
-    tokio::select! {
+    let deadline = tokio::select! {
         Some(joined) = running.join_next() => return ended(joined),
-        Some(reason) = stop.recv() => info!(reason, "shutting down: draining connections"),
-    }
+        Some(reason) = stop.recv() => {
+            info!(reason, "shutting down: draining connections");
+            shutdown.start()
+        }
+    };
     drain.send_replace(true);
     let all = async {
         while let Some(joined) = running.join_next().await {
@@ -607,9 +781,10 @@ async fn serve_until(
         }
         io::Result::Ok(())
     };
+    let drain_until = (tokio::time::Instant::now() + drain_time).min(deadline);
     tokio::select! {
         result = all => result?,
-        () = tokio::time::sleep(drain_time) => warn!(?drain_time, "connections still open after the drain time; closing them"),
+        () = tokio::time::sleep_until(drain_until) => warn!(?drain_time, "connections still open after the drain time; closing them"),
         Some(reason) = stop.recv() => warn!(reason, "second stop request; closing connections now"),
     }
     Ok(())
@@ -632,7 +807,7 @@ mod tests {
         time::timeout,
     };
 
-    use super::{http_server, https_server, serve_until};
+    use super::{ShutdownDeadline, http_server, https_server, serve_until, stop_within};
     use crate::{
         http::{self, test_api},
         tls::{
@@ -651,13 +826,28 @@ mod tests {
         mpsc::Sender<&'static str>,
         JoinHandle<std::io::Result<()>>,
     ) {
+        start_with(app, drain, ShutdownDeadline::default()).await
+    }
+
+    async fn start_with(
+        app: Router,
+        drain: Duration,
+        shutdown: ShutdownDeadline,
+    ) -> (
+        SocketAddr,
+        mpsc::Sender<&'static str>,
+        JoinHandle<std::io::Result<()>>,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = mpsc::channel(2);
         let (drain_tx, draining) = watch::channel(false);
         let listener = PlainListener(listener, Slots::new(Vec::new()));
         let servers = vec![http_server(listener, app, draining)];
-        let server = tokio::spawn(async move { serve_until(servers, &drain_tx, rx, drain).await });
+        let server =
+            tokio::spawn(
+                async move { serve_until(servers, &drain_tx, rx, drain, &shutdown).await },
+            );
         (addr, tx, server)
     }
 
@@ -679,6 +869,17 @@ mod tests {
         mpsc::Sender<&'static str>,
         JoinHandle<std::io::Result<()>>,
     ) {
+        start_stuck_with(drain, ShutdownDeadline::default()).await
+    }
+
+    async fn start_stuck_with(
+        drain: Duration,
+        shutdown: ShutdownDeadline,
+    ) -> (
+        TcpStream,
+        mpsc::Sender<&'static str>,
+        JoinHandle<std::io::Result<()>>,
+    ) {
         let entered = Arc::new(Notify::new());
         let handler = {
             let entered = Arc::clone(&entered);
@@ -687,7 +888,8 @@ mod tests {
                 std::future::pending::<&'static str>()
             }
         };
-        let (addr, stop, server) = start(Router::new().route("/stuck", get(handler)), drain).await;
+        let (addr, stop, server) =
+            start_with(Router::new().route("/stuck", get(handler)), drain, shutdown).await;
         let mut stream = TcpStream::connect(addr).await.unwrap();
         stream
             .write_all(b"GET /stuck HTTP/1.1\r\nHost: test\r\n\r\n")
@@ -733,8 +935,9 @@ mod tests {
             http_server(PlainListener(http, slots), plain, draining),
         ];
         let (stop, rx) = mpsc::channel(2);
+        let shutdown = ShutdownDeadline::default();
         let server = tokio::spawn(async move {
-            serve_until(servers, &drain_tx, rx, Duration::from_secs(5)).await
+            serve_until(servers, &drain_tx, rx, Duration::from_secs(5), &shutdown).await
         });
 
         let response = fetch(http_addr, "/nodes").await;
@@ -780,5 +983,41 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn connections_cannot_outlast_the_shared_shutdown_deadline() {
+        let (_stream, stop, server) = start_stuck_with(
+            Duration::from_secs(60),
+            ShutdownDeadline::new(Duration::from_millis(150)),
+        )
+        .await;
+        let started = Instant::now();
+        stop.send("test").await.unwrap();
+        timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn hung_tasks_and_writes_cannot_stretch_past_one_shared_deadline() {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(120);
+        let started = Instant::now();
+        // A hung task stop uses the deadline...
+        stop_within(deadline, "task", std::future::pending::<()>()).await;
+        let after_task = started.elapsed();
+        assert!(after_task >= Duration::from_millis(100), "{after_task:?}");
+        // ...and a hung write drain shares the same absolute deadline, so it gets no new slice.
+        stop_within(deadline, "write", std::future::pending::<()>()).await;
+        assert!(
+            started.elapsed() < after_task + Duration::from_millis(100),
+            "the second stage waited past the shared deadline: {:?}",
+            started.elapsed()
+        );
+        assert!(tokio::time::Instant::now() >= deadline);
     }
 }

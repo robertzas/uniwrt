@@ -17,11 +17,10 @@ use uniwrt_core::Clock;
 use uniwrt_engine::{
     AlertEngine, Alerts, AlertsConfig, Bans, BansConfig, Blocklist, BlocklistConfig, BlocklistSync,
     ClientBans, ClientRecorder, ClientSteering, DriftConfig, DriftWatch, Drifts, Engine,
-    EngineConfig, EventRecorder, EventsConfig, FeedMirror, FeedMirrorConfig, FeedMirrorSync,
-    HistoryConfig, LedSchedule, LedScheduleConfig, LogRecorder, LogsConfig, MetricsConfig,
-    MetricsRecorder, NeighborReports, NeighborsConfig, Notifications, Notify, NotifyConfig,
-    RecorderConfig, Rf, RfConfig, RfScanner, SchedulesConfig, Snapshots, SteeringConfig,
-    TailscaleConfig, TailscaleSync, TopologyHistory, WanMonitor, WanMonitorConfig,
+    EngineConfig, EventRecorder, FeedMirror, FeedMirrorConfig, FeedMirrorSync, HistoryConfig,
+    LedSchedule, LedScheduleConfig, LogRecorder, MetricsRecorder, NeighborReports, NeighborsConfig,
+    Notifications, Notify, NotifyConfig, Rf, RfConfig, RfScanner, SchedulesConfig, Snapshots,
+    SteeringConfig, TailscaleConfig, TailscaleSync, TopologyHistory, WanMonitor, WanMonitorConfig,
     WanMonitorHandle, WlanSchedules,
 };
 use uniwrt_jobs::{BoxFuture, Dial, Jobs, JobsConfig, SshDial, Watch};
@@ -36,7 +35,7 @@ use uniwrt_sim::{SimConfig, SimFleet};
 use uniwrt_store::{FactsRepo, HostKeyRepo, NodeRepo, Store, Vault};
 use uniwrt_syslog::{Receiver, ReceiverConfig};
 
-use crate::{demo::DemoDial, fleet_link::FleetLink};
+use crate::{demo::DemoDial, fleet_link::FleetLink, retention::RetentionConfig, supervisor};
 
 /// How often each node's facts are saved: recent enough for a restart to show them, rarely
 /// enough to spare the disk (D-037).
@@ -84,6 +83,8 @@ pub(crate) struct Fleet {
     own_files: Vec<std::path::PathBuf>,
     /// The catalog the feed mirror reads the upgrades on offer from.
     asu: Option<uniwrt_firmware::Asu>,
+    /// Retention settings for logs, events, metrics and clients.
+    retention: RetentionConfig,
 }
 
 impl Fleet {
@@ -94,11 +95,13 @@ impl Fleet {
         key: &ControllerKey,
         clock: Arc<dyn Clock>,
         syslog: Option<std::net::SocketAddr>,
+        retention: RetentionConfig,
     ) -> anyhow::Result<Self> {
         let syslog = receive_syslog(syslog, &clock).await?;
-        let engine = Engine::new(EngineConfig::default(), Arc::clone(&clock));
-        let clients =
-            ClientRecorder::start(&engine, store.clone(), RecorderConfig::default()).await;
+        let mut engine_config = EngineConfig::default();
+        engine_config.clients.forget_after = retention.client_retention;
+        let engine = Engine::new(engine_config, Arc::clone(&clock));
+        let clients = ClientRecorder::start(&engine, store.clone(), retention.clients()).await;
         for node in store.nodes().await.context("cannot read the nodes")? {
             let id = node.id;
             match link(store, &node, key, &clock).await {
@@ -116,10 +119,9 @@ impl Fleet {
         }
         let snapshots = Snapshots::spawn(&engine, store.clone(), SNAPSHOT_INTERVAL);
         let history = TopologyHistory::spawn(&engine, store.clone(), HistoryConfig::default());
-        let metrics = MetricsRecorder::spawn(&engine, store.clone(), MetricsConfig::default());
+        let metrics = MetricsRecorder::spawn(&engine, store.clone(), retention.metrics());
         let (syslog, received) = syslog.unzip();
-        let logs =
-            LogRecorder::start(&engine, store.clone(), received, LogsConfig::default()).await;
+        let logs = LogRecorder::start(&engine, store.clone(), received, retention.logs()).await;
         Ok(Self {
             engine,
             snapshots,
@@ -147,6 +149,7 @@ impl Fleet {
             via: Via::default(),
             own_files: Vec::new(),
             asu: None,
+            retention,
         })
     }
 
@@ -161,13 +164,15 @@ impl Fleet {
         controller_key: &ControllerKey,
         clock: Arc<dyn Clock>,
         syslog: Option<std::net::SocketAddr>,
+        retention: RetentionConfig,
     ) -> anyhow::Result<Self> {
         let syslog = receive_syslog(syslog, &clock).await?;
         let sim = SimFleet::spawn(config, clock.as_ref());
         let dial = Arc::new(DemoDial::new(&sim).context("cannot make the demo's host keys")?);
-        let engine = Engine::new(EngineConfig::default(), Arc::clone(&clock));
-        let clients =
-            ClientRecorder::start(&engine, store.clone(), RecorderConfig::default()).await;
+        let mut engine_config = EngineConfig::default();
+        engine_config.clients.forget_after = retention.client_retention;
+        let engine = Engine::new(engine_config, Arc::clone(&clock));
+        let clients = ClientRecorder::start(&engine, store.clone(), retention.clients()).await;
         let nodes = sim.nodes();
         // A factory-default gateway waits for the first-run wizard.
         let adopted = if config.factory {
@@ -204,10 +209,9 @@ impl Fleet {
         }
         let snapshots = Snapshots::spawn(&engine, store.clone(), SNAPSHOT_INTERVAL);
         let history = TopologyHistory::spawn(&engine, store.clone(), HistoryConfig::default());
-        let metrics = MetricsRecorder::spawn(&engine, store.clone(), MetricsConfig::default());
+        let metrics = MetricsRecorder::spawn(&engine, store.clone(), retention.metrics());
         let (syslog, received) = syslog.unzip();
-        let logs =
-            LogRecorder::start(&engine, store.clone(), received, LogsConfig::default()).await;
+        let logs = LogRecorder::start(&engine, store.clone(), received, retention.logs()).await;
         Ok(Self {
             engine,
             snapshots,
@@ -235,7 +239,13 @@ impl Fleet {
             via: Via::default(),
             own_files: Vec::new(),
             asu: None,
+            retention,
         })
+    }
+
+    /// A probe following whether metrics collection has degraded.
+    pub(crate) fn metrics_degraded_probe(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        self.metrics.degraded_probe()
     }
 
     /// Demo mode's first revision: the import of the simulated nodes it adopted (`None` outside
@@ -252,6 +262,17 @@ impl Fleet {
     #[cfg(test)]
     pub(crate) fn sim_link(&self, host: &str) -> Option<uniwrt_sim::SimLink> {
         self.sim.as_ref()?.1.link(host)
+    }
+
+    /// Stops the actors, saves the last snapshots and disconnects, within `deadline`: a stuck
+    /// service cannot keep the controller from closing the store before the stop grace period.
+    pub(crate) async fn stop_by(self, deadline: tokio::time::Instant) {
+        if tokio::time::timeout_at(deadline, self.stop())
+            .await
+            .is_err()
+        {
+            warn!("fleet services still stopping at the shutdown deadline; closing anyway");
+        }
     }
 
     /// Stops the actors, saves the last snapshots and disconnects.
@@ -338,10 +359,8 @@ impl Fleet {
         jobs: &Jobs,
         state_dir: &Path,
     ) {
-        let config = EventsConfig {
-            started: Some(crate::build_info::VERSION.to_owned()),
-            ..EventsConfig::default()
-        };
+        let mut config = self.retention.events();
+        config.started = Some(crate::build_info::VERSION.to_owned());
         let recorder =
             EventRecorder::start(&self.engine, store.clone(), Some(jobs.subscribe()), config).await;
         self.events = Some(recorder);
@@ -584,6 +603,47 @@ impl Fleet {
     }
 }
 
+/// Watches whether the metrics recorder has degraded, failing readiness (`/api/v1/health`)
+/// when one of its tasks panicked or stopped so metrics collection is no longer running.
+pub(crate) fn watch_metrics<F>(
+    health: &uniwrt_api::HealthState,
+    degraded: F,
+) -> supervisor::Supervised
+where
+    F: Fn() -> bool + Send + Sync + 'static,
+{
+    let task_health = health.clone();
+    let degraded = Arc::new(degraded);
+    supervisor::spawn_observed("metrics", health, false, move |mut stopped| {
+        let health = task_health.clone();
+        let degraded = Arc::clone(&degraded);
+        async move {
+            let mut check = tokio::time::interval(Duration::from_secs(1));
+            check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut pulse = supervisor::pulse();
+            loop {
+                if degraded() {
+                    return;
+                }
+                tokio::select! {
+                    _ = check.tick() => {
+                        if degraded() {
+                            return;
+                        }
+                    }
+                    _ = pulse.tick() => {
+                        if degraded() {
+                            return;
+                        }
+                        health.beat("metrics");
+                    }
+                    () = supervisor::wait_stopped(&mut stopped) => return,
+                }
+            }
+        }
+    })
+}
+
 /// The syslog receiver on UDP and TCP at `addr`, when given.
 async fn receive_syslog(
     addr: Option<std::net::SocketAddr>,
@@ -695,6 +755,7 @@ mod tests {
     use uniwrt_store::{HostKeyRepo, NodeRepo, Store};
 
     use super::Fleet;
+    use crate::retention::RetentionConfig;
 
     fn new_node(last_octet: u8, port: u16) -> NewNode {
         NewNode {
@@ -731,7 +792,9 @@ mod tests {
             .unwrap();
         let unpinned = store.create_node(new_node(2, port)).await.unwrap();
 
-        let fleet = Fleet::start(&store, &key, clock, None).await.unwrap();
+        let fleet = Fleet::start(&store, &key, clock, None, RetentionConfig::default())
+            .await
+            .unwrap();
         let view = fleet.engine.node(pinned.id).unwrap();
         assert_eq!(view.status.state, NodeState::Offline);
         assert!(fleet.engine.node(unpinned.id).is_none());
@@ -757,6 +820,7 @@ mod tests {
             &key,
             clock,
             syslog,
+            RetentionConfig::default(),
         )
         .await
         .unwrap();
@@ -787,5 +851,74 @@ mod tests {
             .await
             .unwrap();
         store.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_degraded_metrics_recorder_fails_readiness_and_a_clean_stop_does_not() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        use uniwrt_api::HealthState;
+
+        let health = HealthState::default();
+        let degraded = Arc::new(AtomicBool::new(false));
+        let task = crate::fleet::watch_metrics(&health, {
+            let degraded = Arc::clone(&degraded);
+            move || degraded.load(Ordering::Relaxed)
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if health
+                    .snapshot()
+                    .checks
+                    .iter()
+                    .any(|check| check.name == "metrics" && check.ok)
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the metrics task reports healthy at start");
+        assert!(health.snapshot().ready);
+
+        degraded.store(true, Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while health.snapshot().ready {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a degraded recorder fails readiness");
+        let snapshot = health.snapshot();
+        assert!(snapshot.checks.contains(&uniwrt_api::HealthCheck {
+            name: "metrics",
+            ok: false,
+        }));
+        task.stop().await;
+
+        // A clean stop does not leave readiness failed.
+        let health = HealthState::default();
+        let task = crate::fleet::watch_metrics(&health, || false);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if health
+                    .snapshot()
+                    .checks
+                    .iter()
+                    .any(|check| check.name == "metrics")
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the metrics task registers");
+        task.stop().await;
+        assert!(health.snapshot().ready);
     }
 }

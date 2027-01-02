@@ -25,6 +25,8 @@ use super::names::{Names, Permitted};
 
 const DAY: Duration = Duration::from_hours(24);
 const CA_LIFETIME: Duration = Duration::from_hours(3_652 * 24);
+/// A CA is replaced once it has less left than this, so clients have time to trust the new one.
+pub(crate) const CA_RENEW_BEFORE: Duration = Duration::from_hours(365 * 24);
 /// Below Apple's limit of 398 days, which its platforms enforce on every TLS server certificate.
 const LEAF_LIFETIME: Duration = Duration::from_hours(397 * 24);
 /// A leaf is renewed once it has less left than this.
@@ -43,6 +45,9 @@ pub(crate) struct Ca {
     /// The common name, which names this installation's CA in trust stores.
     pub(crate) name: String,
     pub(crate) permitted: Permitted,
+    /// When the CA starts being valid (backdated a day at creation); absent in older vaults.
+    #[serde(default)]
+    pub(crate) not_before: Option<Timestamp>,
     pub(crate) not_after: Timestamp,
 }
 
@@ -52,6 +57,9 @@ pub(crate) struct Leaf {
     cert: String,
     key: String,
     pub(crate) names: Names,
+    /// When the leaf starts being valid (backdated a day at issue); absent in older vaults.
+    #[serde(default)]
+    pub(crate) not_before: Option<Timestamp>,
     pub(crate) not_after: Timestamp,
     /// The issuing CA's common name: a leaf from another CA is reissued.
     pub(crate) issuer: String,
@@ -67,7 +75,11 @@ impl Ca {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
         let mut params = Self::params(&name, &permitted);
         let not_after = now.saturating_add(CA_LIFETIME);
-        params.not_before = datetime(now.saturating_sub(BACKDATE))?;
+        let not_before = now.saturating_sub(BACKDATE);
+        if not_before >= not_after {
+            anyhow::bail!("cannot create a CA with an empty validity window");
+        }
+        params.not_before = datetime(not_before)?;
         params.not_after = datetime(not_after)?;
         params.serial_number = Some(serial()?);
         let cert = params.self_signed(&key)?;
@@ -76,8 +88,36 @@ impl Ca {
             key: key.serialize_pem(),
             name,
             permitted,
+            not_before: Some(not_before),
             not_after,
         })
+    }
+
+    /// When the CA starts being valid; older vaults did not store it, so derive it from the
+    /// ten-year lifetime and the day of backdating it was made with.
+    pub(crate) fn not_before(&self) -> Timestamp {
+        self.not_before.unwrap_or_else(|| {
+            self.not_after
+                .saturating_sub(CA_LIFETIME)
+                .saturating_sub(BACKDATE)
+        })
+    }
+
+    /// Why the CA must be replaced at `now`, if it must: its validity is empty, over, or it has
+    /// less than [`CA_RENEW_BEFORE`] left. A clock before the CA's `not_before` never replaces
+    /// it: routers without a battery-backed clock can start before NTP, and a fresh CA made at
+    /// that wrong time would be expired once the clock catches up.
+    pub(crate) fn replacement(&self, now: Timestamp) -> Option<&'static str> {
+        let not_before = self.not_before();
+        if not_before >= self.not_after {
+            Some("its validity is empty")
+        } else if now >= self.not_after {
+            Some("it has expired")
+        } else if self.not_after.saturating_duration_since(now) < CA_RENEW_BEFORE {
+            Some("it expires soon")
+        } else {
+            None
+        }
     }
 
     /// The parameters that make the CA's subject and key identifiers, the same every time.
@@ -99,6 +139,18 @@ impl Ca {
 
     /// Signs a new leaf for `names`, which the constraints must cover.
     pub(crate) fn issue(&self, names: &Names, now: Timestamp) -> anyhow::Result<Leaf> {
+        let ca_not_before = self.not_before();
+        if ca_not_before >= self.not_after {
+            anyhow::bail!("cannot sign under a CA with an empty validity window");
+        }
+        let not_before = now.saturating_sub(BACKDATE);
+        let not_after = now.saturating_add(LEAF_LIFETIME).min(self.not_after);
+        if not_before >= not_after {
+            anyhow::bail!("cannot issue a certificate with an empty validity window");
+        }
+        if now < ca_not_before || now >= self.not_after {
+            anyhow::bail!("cannot sign under a CA that is not valid at the signing time");
+        }
         let issuer = Issuer::new(
             Self::params(&self.name, &self.permitted),
             KeyPair::from_pem(&self.key).context("the CA's key is unreadable")?,
@@ -120,8 +172,7 @@ impl Ca {
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         params.use_authority_key_identifier_extension = true;
-        let not_after = now.saturating_add(LEAF_LIFETIME).min(self.not_after);
-        params.not_before = datetime(now.saturating_sub(BACKDATE))?;
+        params.not_before = datetime(not_before)?;
         params.not_after = datetime(not_after)?;
         params.serial_number = Some(serial()?);
         let cert = params.signed_by(&key, &issuer)?;
@@ -129,6 +180,7 @@ impl Ca {
             cert: cert.pem(),
             key: key.serialize_pem(),
             names: names.clone(),
+            not_before: Some(not_before),
             not_after,
             issuer: self.name.clone(),
         })
@@ -152,6 +204,13 @@ impl Leaf {
             Some("its CA changed")
         } else if &self.names != names {
             Some("the names changed")
+        } else if self
+            .not_before
+            .is_some_and(|not_before| not_before >= self.not_after)
+        {
+            Some("its validity is empty")
+        } else if self.not_before.is_some_and(|not_before| now < not_before) {
+            Some("its validity is in the future")
         } else if self.not_after.saturating_duration_since(now) < RENEW_BEFORE {
             Some("it expires soon")
         } else {

@@ -46,9 +46,16 @@ async fn the_demo_cable_comes_over_to_the_wired_backhaul() {
         ..SimConfig::default()
     };
     let key = ControllerKey::generate().unwrap();
-    let fleet = Fleet::demo(&store, &config, &key, clock.clone(), None)
-        .await
-        .unwrap();
+    let fleet = Fleet::demo(
+        &store,
+        &config,
+        &key,
+        clock.clone(),
+        None,
+        crate::retention::RetentionConfig::default(),
+    )
+    .await
+    .unwrap();
     let vault = Vault::open(&store, &MasterKey::generate().unwrap())
         .await
         .unwrap();

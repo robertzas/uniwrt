@@ -3,11 +3,11 @@ use std::{fs, sync::Arc};
 use uniwrt_core::SystemClock;
 use uniwrt_store::{
     MasterKey, Store, Vault, VaultRepo as _,
-    controller_backup::{ControllerBackups, Staging},
+    controller_backup::{ControllerBackups, HostKeySource, Staging},
 };
 use zeroize::Zeroizing;
 
-use super::{KeyFile, apply_staged};
+use super::{KeyFile, apply_staged, apply_staged_inner};
 use crate::master_key;
 
 const PASS: &[u8] = b"a long passphrase";
@@ -109,7 +109,12 @@ async fn a_host_that_names_its_own_key_keeps_it_and_the_vault_is_resealed() {
     master_key::write(&key_path, &host).unwrap();
     let text = fs::read_to_string(&key_path).unwrap();
 
-    Staging::new(data.path()).stage(file, PASS).await.unwrap();
+    let staging = Staging::new_with_key(data.path(), HostKeySource::new(&key_path, true));
+    staging.stage(file, PASS).await.unwrap();
+    assert!(
+        !data.path().join("master.key").exists(),
+        "staging with --master-key-file created a stray default key"
+    );
     apply_staged(
         data.path(),
         &KeyFile {
@@ -125,4 +130,88 @@ async fn a_host_that_names_its_own_key_keeps_it_and_the_vault_is_resealed() {
         Some(&b"one"[..])
     );
     assert!(!data.path().join("restore/previous/master.key").exists());
+    assert!(!data.path().join("master.key").exists());
+}
+
+#[tokio::test]
+async fn the_cli_restore_key_source_matches_the_servers() {
+    let dir = std::path::Path::new("/srv/uniwrt");
+    let default = super::key_source(dir, None);
+    assert_eq!(default.path(), dir.join("master.key"));
+    assert!(!default.named());
+    let named_path = std::path::Path::new("/run/secrets/master.key");
+    let named = super::key_source(dir, Some(named_path));
+    assert_eq!(named.path(), named_path);
+    assert!(named.named());
+}
+
+#[tokio::test]
+async fn a_crash_at_any_restore_step_resumes_without_losing_the_old_database_or_key() {
+    for crash_after in 0..=7 {
+        let src = tempfile::tempdir().unwrap();
+        let (file, backup_key) = backup(src.path()).await;
+        let data = tempfile::tempdir().unwrap();
+        fs::write(data.path().join("uniwrt.db"), "old").unwrap();
+        fs::write(data.path().join("uniwrt.db-wal"), "old wal").unwrap();
+        let key_path = data.path().join("master.key");
+        master_key::write(&key_path, &MasterKey::generate().unwrap()).unwrap();
+        let old_key_text = fs::read_to_string(&key_path).unwrap();
+        // An earlier restore's previous copy: it must survive until the new restore is in place.
+        let previous = data.path().join("restore/previous");
+        fs::create_dir_all(&previous).unwrap();
+        fs::write(previous.join("uniwrt.db"), "older").unwrap();
+        fs::write(previous.join("master.key"), "older key").unwrap();
+
+        Staging::new(data.path()).stage(file, PASS).await.unwrap();
+        let key_file = KeyFile {
+            path: &key_path,
+            named: false,
+        };
+        let err = apply_staged_inner(data.path(), &key_file, Some(crash_after))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("injected"), "{err:#}");
+        if crash_after < 6 {
+            assert_eq!(
+                fs::read_to_string(previous.join("uniwrt.db")).unwrap(),
+                "older",
+                "previous copy was cleared before the restore was in place (step {crash_after})"
+            );
+            assert!(
+                data.path().join("uniwrt.db").is_file()
+                    || data.path().join("restore/replaced/uniwrt.db").is_file(),
+                "the old database was lost at step {crash_after}"
+            );
+        }
+        // Resuming finishes the restore idempotently.
+        if let Err(err) = apply_staged_inner(data.path(), &key_file, None).await {
+            panic!("step {crash_after}: {err:#}");
+        }
+        assert_eq!(
+            secret(data.path(), &backup_key).await.as_deref(),
+            Some(&b"one"[..]),
+            "step {crash_after}"
+        );
+        assert_eq!(
+            fs::read_to_string(previous.join("uniwrt.db")).unwrap(),
+            "old",
+            "step {crash_after}"
+        );
+        assert_eq!(
+            fs::read_to_string(previous.join("master.key")).unwrap(),
+            old_key_text,
+            "the old key was overwritten or lost (step {crash_after})"
+        );
+        assert!(!data.path().join("restore/ready").exists());
+        assert!(!data.path().join("restore/apply.json").exists());
+        assert!(!data.path().join("restore/replaced").exists());
+        // A second apply after completion is a no-op.
+        apply_staged_inner(data.path(), &key_file, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            secret(data.path(), &backup_key).await.as_deref(),
+            Some(&b"one"[..])
+        );
+    }
 }
