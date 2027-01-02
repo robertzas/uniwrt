@@ -1,12 +1,15 @@
 //! The mirror's task: the plan made from the store, the feeds read from nodes that have none
 //! kept, and when to sync.
 
+mod inputs;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    time::Duration,
 };
 
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tracing::{info, warn};
 use uniwrt_core::{NodeId, Timestamp};
 use uniwrt_feeds::{Mirror, Plan};
@@ -16,15 +19,30 @@ use uniwrt_model::{
     inventory::{Inventory, NodeFeed},
     status::NodeState,
 };
-use uniwrt_node::{ExecRequest, NodeLink, pkg};
+use uniwrt_node::{ExecRequest, NodeLink, pkg, proto::ops::Set};
 use uniwrt_store::{FactsRepo, InventoryRepo, SettingsRepo};
 
 use super::{
     FeedMirrorConfig, FeedMirrorError,
     next::{self, Lookups, NextSource},
-    plan::plan,
 };
-use crate::Engine;
+use crate::{Engine, Event};
+
+/// How long a non-forced reload may reuse the cached inventories and stored facts; ticks read
+/// them again every time, so a store change without an engine event is still noticed.
+const STORE_RELOAD_EVERY: Duration = Duration::from_mins(5);
+
+fn relevant(event: &Event) -> bool {
+    match event {
+        Event::Facts { changed, .. } => {
+            changed.is_empty()
+                || changed.contains(&Set::Board)
+                || changed.contains(&Set::Capabilities)
+        }
+        Event::Removed { .. } => true,
+        _ => false,
+    }
+}
 
 pub(super) enum Command {
     Refresh {
@@ -53,6 +71,7 @@ enum Done {
 
 pub(super) struct Task<L, R> {
     engine: Engine<L>,
+    nodes_changed: watch::Receiver<u64>,
     repo: R,
     mirror: Mirror,
     config: FeedMirrorConfig,
@@ -77,6 +96,14 @@ pub(super) struct Task<L, R> {
     reading: BTreeSet<NodeId>,
     /// The releases each node is offered.
     lookups: Lookups,
+    /// The inventories last read from the store, by node.
+    inventories: Option<Vec<(NodeId, Arc<Inventory>)>>,
+    /// Stored facts of the nodes the engine isn't watching, by node.
+    stored_facts: BTreeMap<NodeId, Option<Arc<NodeFacts>>>,
+    /// When the inventories and stored facts were last read.
+    store_read_at: Option<Timestamp>,
+    /// An event asked for a fresh plan.
+    reload_now: bool,
     done: (mpsc::Sender<Done>, mpsc::Receiver<Done>),
 }
 
@@ -92,8 +119,10 @@ where
         config: FeedMirrorConfig,
         settings: watch::Sender<MirrorSettings>,
     ) -> Self {
+        let nodes_changed = engine.watch_nodes();
         Self {
             engine,
+            nodes_changed,
             repo,
             mirror,
             config,
@@ -109,6 +138,10 @@ where
             unstored: BTreeMap::new(),
             reading: BTreeSet::new(),
             lookups: Lookups::default(),
+            inventories: None,
+            stored_facts: BTreeMap::new(),
+            store_read_at: None,
+            reload_now: false,
             done: mpsc::channel(8),
         }
     }
@@ -118,118 +151,87 @@ where
         mut commands: mpsc::Receiver<Command>,
         mut stopped: oneshot::Receiver<()>,
     ) {
+        let mut events = self.engine.subscribe();
+        let mut nodes_changed = self.nodes_changed.clone();
         let mut tick = tokio::time::interval(self.config.tick_every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 biased;
-                _ = &mut stopped => break,
+                _ = &mut stopped => {
+                    if let Err(err) = self.mirror.flush_state().await {
+                        warn!(%err, "cannot flush the feed mirror's state while stopping");
+                    }
+                    break;
+                }
                 Some(command) = commands.recv() => match command {
                     Command::Refresh { reply } => {
-                        self.reload().await;
+                        self.reload(true).await;
                         let on = self.read_settings.is_some_and(|s| s.enabled);
                         self.asked |= on;
                         self.step();
                         let _ = reply.send(if on { Ok(()) } else { Err(FeedMirrorError::Off) });
                     }
                     Command::Reload { reply } => {
-                        self.reload().await;
+                        self.reload(true).await;
                         self.step();
                         let _ = reply.send(());
                     }
                 },
                 Some(done) = self.done.1.recv() => self.on_done(done).await,
-                _ = tick.tick() => self.reload().await,
+                _ = tick.tick() => {
+                    // Re-read the store each tick: a node adopted or an inventory written
+                    // outside the engine (a package read, diag) must be planned promptly.
+                    self.reload(true).await;
+                },
+                changed = nodes_changed.changed() => {
+                    if changed.is_ok() {
+                        self.reload_now = true;
+                    }
+                }
+                changed = events.recv() => match changed {
+                    Ok(event) => {
+                        if self.event_needs_reload(&event) {
+                            self.reload_now = true;
+                        }
+                        while let Ok(event) = events.try_recv() {
+                            if self.event_needs_reload(&event) {
+                                self.reload_now = true;
+                            }
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => self.reload_now = true,
+                    Err(broadcast::error::RecvError::Closed) => {}
+                },
+            }
+            if self.reload_now {
+                self.reload(true).await;
             }
             self.step();
         }
     }
 
-    /// Reads the settings, the inventories and the nodes' facts, and plans from them.
-    async fn reload(&mut self) {
-        let settings = match self.repo.setting(MirrorSettings::KEY).await {
-            Ok(Some(value)) => serde_json::from_value(value).unwrap_or_else(|err| {
-                warn!(%err, "feed mirror: the settings don't read; the defaults apply");
-                MirrorSettings::default()
-            }),
-            Ok(None) => MirrorSettings::default(),
-            Err(err) => {
-                warn!(%err, "feed mirror: cannot read the settings");
-                return;
-            }
+    /// Whether an event calls for a fresh plan. A facts change for a node not in the cached
+    /// inventories counts too, even when only its System facts changed (a newly adopted node's
+    /// first collect often differs only there), so its feeds are planned promptly.
+    fn event_needs_reload(&self, event: &Event) -> bool {
+        if relevant(event) {
+            return true;
+        }
+        let Event::Facts { node, .. } = event else {
+            return false;
         };
-        let inventories = match self.repo.inventories().await {
-            Ok(inventories) => inventories,
-            Err(err) => {
-                warn!(%err, "feed mirror: cannot read the inventories");
-                return;
-            }
-        };
-        let mut nodes: Vec<(NodeId, Arc<NodeFacts>, Inventory)> = Vec::new();
-        for (node, inventory) in inventories {
-            let live = self.engine.node(node).and_then(|view| view.facts);
-            let facts = match live {
-                Some(facts) => facts,
-                None => match self.repo.latest_facts(node).await {
-                    Ok(Some(facts)) => Arc::new(facts),
-                    Ok(None) => continue,
-                    Err(err) => {
-                        warn!(%err, %node, "feed mirror: cannot read the node's facts");
-                        return;
-                    }
-                },
-            };
-            nodes.push((node, facts, inventory));
-        }
-        for (node, facts, inventory) in &nodes {
-            if inventory.feeds.is_empty() {
-                self.read_feeds(*node, facts);
-            }
-        }
-        // Watched nodes without an inventory (none is stored before adoption reads it).
-        self.unstored
-            .retain(|node, _| nodes.iter().all(|(n, ..)| n != node));
-        for (node, view) in self.engine.all() {
-            let Some(facts) = view
-                .facts
-                .filter(|_| nodes.iter().all(|(n, ..)| *n != node))
-            else {
-                continue;
-            };
-            match self.unstored.get(&node) {
-                Some(feeds) => {
-                    let inventory = Inventory {
-                        taken_at: facts.collected_at,
-                        packages: Vec::new(),
-                        feeds: feeds.clone(),
-                    };
-                    nodes.push((node, facts, inventory));
-                }
-                None => self.read_feeds(node, &facts),
-            }
-        }
-        if self.look_up_next(&nodes) {
-            let lookups = &self.lookups;
-            self.plan = Some(plan(
-                nodes.iter().map(|(node, facts, inventory)| {
-                    let next = next::running(facts).map_or(&[][..], |v| lookups.of(*node, v));
-                    (&**facts, inventory, next)
-                }),
-                settings.whole_feeds,
-            ));
-        }
-        self.read_settings = Some(settings);
-        self.config.via.set(settings.enabled);
-        self.settings.send_if_modified(|current| {
-            let moved = *current != settings;
-            *current = settings;
-            moved
-        });
+        let known = self
+            .inventories
+            .as_ref()
+            .is_some_and(|inventories| inventories.iter().any(|(id, _)| id == node))
+            || self.unstored.contains_key(node);
+        !known
     }
 
     /// Looks up the upgrades on offer of the nodes due; whether every node has been looked up
     /// for the release it runs (always, without a source).
-    fn look_up_next(&mut self, nodes: &[(NodeId, Arc<NodeFacts>, Inventory)]) -> bool {
+    fn look_up_next(&mut self, nodes: &[(NodeId, Arc<NodeFacts>, Arc<Inventory>)]) -> bool {
         let Some(source) = self.config.next.clone() else {
             return true;
         };
@@ -246,7 +248,7 @@ where
             {
                 self.lookups.start(*node, version.to_owned(), now);
                 let (source, done) = (source.clone(), self.done.0.clone());
-                let (node, facts, inventory) = (*node, facts.clone(), inventory.clone());
+                let (node, facts, inventory) = (*node, facts.clone(), Arc::clone(inventory));
                 let timeout = self.config.next_timeout;
                 tokio::spawn(async move {
                     let NextSource(source) = source;
@@ -367,7 +369,7 @@ where
             } => {
                 self.lookups.finish(node, version, answer);
                 if self.lookups.idle() {
-                    self.reload().await;
+                    self.reload(false).await;
                 }
             }
             Done::Read { node, feeds } => {
@@ -382,7 +384,7 @@ where
                         match self.repo.set_inventory(node, inventory).await {
                             Ok(()) => {
                                 info!(%node, "feed mirror: the node's feeds are read");
-                                self.reload().await;
+                                self.reload(true).await;
                             }
                             Err(err) => warn!(%err, %node, "feed mirror: cannot keep the feeds"),
                         }
@@ -390,7 +392,7 @@ where
                     Ok(Some(_)) => {}
                     Ok(None) => {
                         self.unstored.insert(node, feeds);
-                        self.reload().await;
+                        self.reload(true).await;
                     }
                     Err(err) => warn!(%err, %node, "feed mirror: cannot read the inventory"),
                 }

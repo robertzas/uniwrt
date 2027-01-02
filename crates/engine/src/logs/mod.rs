@@ -13,7 +13,10 @@ mod source;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     net::IpAddr,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -25,7 +28,7 @@ use tokio::{
     task::JoinHandle,
     time::Instant,
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 use uniwrt_core::{NodeId, Timestamp};
 use uniwrt_model::log::{LogEntry, LogVia, NewLog};
 use uniwrt_node::{NodeLink, proto::ops::Set};
@@ -37,7 +40,7 @@ use self::{
     dns::Feed,
     source::{Key, NodeLog},
 };
-use crate::{Engine, Event, engine::Context};
+use crate::{ClockGuard, Engine, Event, engine::Context};
 
 #[derive(Debug, Clone, Copy)]
 pub struct LogsConfig {
@@ -48,8 +51,12 @@ pub struct LogsConfig {
     pub retention: Duration,
     pub max_bytes: u64,
     pub prune_every: Duration,
+    /// How long one prune round may spend deleting before leaving the rest for the next round.
+    pub prune_budget: Duration,
     /// How long a node's syslog over UDP may be quiet before its agent follows the log again.
     pub syslog_quiet: Duration,
+    /// Pruning is skipped while the controller's clock is outside this window.
+    pub clock_guard: ClockGuard,
     pub dns: DnsStatsConfig,
 }
 
@@ -61,7 +68,9 @@ impl Default for LogsConfig {
             retention: Duration::from_hours(14 * 24),
             max_bytes: 1 << 30,
             prune_every: Duration::from_mins(15),
+            prune_budget: Duration::from_secs(2),
             syslog_quiet: Duration::from_mins(10),
+            clock_guard: ClockGuard::default(),
             dns: DnsStatsConfig::default(),
         }
     }
@@ -69,16 +78,30 @@ impl Default for LogsConfig {
 
 /// Batches waiting for the writer; intake waits when they are all taken.
 const QUEUED_BATCHES: usize = 64;
-/// The most prunes in one round; a longer catch-up goes on next round.
-const PRUNES_PER_ROUND: usize = 20;
+/// The most prunes in one round even on a fast store; the time budget normally ends the round.
+const PRUNES_PER_ROUND: usize = 10_000;
+/// How often the retained size is checked for the byte high-water mark between scheduled prunes.
+const HIGH_WATER_CHECK: Duration = Duration::from_secs(30);
 /// How often quiet syslog is looked for.
 const QUIET_CHECK: Duration = Duration::from_secs(30);
+/// The most attempts to store one batch before dropping it.
+const WRITE_ATTEMPTS: u32 = 3;
+/// The first delay between store attempts, doubled for each further attempt.
+const WRITE_RETRY_DELAY: Duration = Duration::from_millis(250);
+/// How long the writer waits before restarting after a panic, and its cap.
+const WRITER_RESTART_MIN: Duration = Duration::from_millis(100);
+const WRITER_RESTART_MAX: Duration = Duration::from_secs(5);
+/// A writer that ran this long resets its restart backoff.
+const WRITER_STABLE: Duration = Duration::from_secs(60);
 
 /// Records logs until stopped.
 #[derive(Debug)]
 pub struct LogRecorder {
     stop: oneshot::Sender<()>,
     tasks: [JoinHandle<()>; 4],
+    store_failures: Arc<AtomicU64>,
+    dropped_batches: Arc<AtomicU64>,
+    writer_restarts: Arc<AtomicU64>,
 }
 
 impl LogRecorder {
@@ -98,6 +121,7 @@ impl LogRecorder {
             config,
             nodes: BTreeMap::new(),
             peers: Peers::default(),
+            connections: HashMap::new(),
             pending: Vec::new(),
         };
         for (node, _) in engine.all() {
@@ -107,14 +131,50 @@ impl LogRecorder {
         let (stop, stopped) = oneshot::channel();
         let (stop_upkeep, upkeep_stopped) = oneshot::channel();
         let ctx = Arc::clone(engine.context());
-        let writer = tokio::spawn(write(Arc::clone(&ctx), repo.clone(), queued));
-        let intake =
-            tokio::spawn(intake.run(bus, syslog, repo.clone(), batches, stopped, stop_upkeep));
+        let store_failures = Arc::new(AtomicU64::new(0));
+        let dropped_batches = Arc::new(AtomicU64::new(0));
+        let writer_restarts = Arc::new(AtomicU64::new(0));
+        let writer = tokio::spawn(write(
+            Arc::clone(&ctx),
+            repo.clone(),
+            queued,
+            Arc::clone(&store_failures),
+            Arc::clone(&dropped_batches),
+            Arc::clone(&writer_restarts),
+        ));
+        let intake = tokio::spawn(intake.run(
+            bus,
+            syslog,
+            repo.clone(),
+            batches,
+            stopped,
+            stop_upkeep,
+            Arc::clone(&dropped_batches),
+        ));
         let upkeep = tokio::spawn(upkeep(ctx, repo, config, upkeep_stopped));
         Self {
             stop,
             tasks: [intake, writer, upkeep, dns_task],
+            store_failures,
+            dropped_batches,
+            writer_restarts,
         }
+    }
+
+    /// How many log write attempts the store refused so far.
+    pub fn store_failures(&self) -> u64 {
+        self.store_failures.load(Ordering::Relaxed)
+    }
+
+    /// How many log write batches were dropped (retries exhausted, a closed writer channel, or
+    /// a writer panic) so far.
+    pub fn dropped_batches(&self) -> u64 {
+        self.dropped_batches.load(Ordering::Relaxed)
+    }
+
+    /// How many times the log writer restarted after a panic.
+    pub fn writer_restarts(&self) -> u64 {
+        self.writer_restarts.load(Ordering::Relaxed)
     }
 
     /// Stores what was taken in, and stops.
@@ -132,10 +192,16 @@ struct Intake<L: NodeLink> {
     config: LogsConfig,
     nodes: BTreeMap<NodeId, NodeLog>,
     peers: Peers,
+    /// The open TCP connections of each sender address, by connection id.
+    connections: HashMap<IpAddr, HashSet<u64>>,
     pending: Vec<NewLog>,
 }
 
 impl<L: NodeLink> Intake<L> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the spawned loop's channels and counters"
+    )]
     async fn run<S: LogRepo>(
         mut self,
         mut bus: broadcast::Receiver<Event>,
@@ -144,6 +210,7 @@ impl<L: NodeLink> Intake<L> {
         batches: mpsc::Sender<Vec<NewLog>>,
         mut stopped: oneshot::Receiver<()>,
         stop_upkeep: oneshot::Sender<()>,
+        dropped: Arc<AtomicU64>,
     ) {
         let mut flush = tokio::time::interval(self.config.flush_every);
         let mut quiet = tokio::time::interval(QUIET_CHECK.min(self.config.syslog_quiet));
@@ -160,7 +227,7 @@ impl<L: NodeLink> Intake<L> {
                     Err(RecvError::Closed) => break,
                 },
                 Some(received) = recv(&mut syslog) => self.on_syslog(received),
-                _ = flush.tick() => self.flush(&batches).await,
+                _ = flush.tick() => self.flush(&batches, &dropped).await,
                 _ = quiet.tick() => self.hand_back_quiet(),
                 _ = &mut stopped => {
                     while let Ok(event) = bus.try_recv() {
@@ -170,10 +237,10 @@ impl<L: NodeLink> Intake<L> {
                 }
             }
             if self.pending.len() >= self.config.max_batch {
-                self.flush(&batches).await;
+                self.flush(&batches, &dropped).await;
             }
         }
-        self.flush(&batches).await;
+        self.flush(&batches, &dropped).await;
         let _ = stop_upkeep.send(());
     }
 
@@ -239,6 +306,11 @@ impl<L: NodeLink> Intake<L> {
             Event::Removed { node } => {
                 self.nodes.remove(&node);
                 self.peers.stale = true;
+                // A removed node's open TCP connection ids are stale now: prune them so a
+                // later node at the same address cannot inherit them.
+                self.connections.retain(|peer, _| {
+                    self.peers.addresses.get(peer).copied().flatten() != Some(node)
+                });
             }
             Event::Node { .. }
             | Event::Roam { .. }
@@ -260,9 +332,12 @@ impl<L: NodeLink> Intake<L> {
                 peer,
                 at,
                 tcp,
+                connection,
                 message,
-                connection: _,
             } => {
+                if tcp && let Some(connection) = connection {
+                    self.connections.entry(peer).or_default().insert(connection);
+                }
                 let now = Instant::now();
                 let node = self
                     .peers
@@ -294,10 +369,23 @@ impl<L: NodeLink> Intake<L> {
                         .push(annotated_at(Some(node), None, at, message.entry));
                 }
             }
-            Received::Closed {
-                peer,
-                connection: _,
-            } => {
+            Received::Closed { peer, connection } => {
+                let empty = match self.connections.get_mut(&peer) {
+                    Some(open) => {
+                        open.remove(&connection);
+                        if open.is_empty() {
+                            self.connections.remove(&peer);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    None => true,
+                };
+                // Another TCP connection from the same sender may still be delivering its log.
+                if !empty {
+                    return;
+                }
                 let Some(node) = self.peers.node(&self.engine, peer) else {
                     return;
                 };
@@ -322,10 +410,17 @@ impl<L: NodeLink> Intake<L> {
         }
     }
 
-    async fn flush(&mut self, batches: &mpsc::Sender<Vec<NewLog>>) {
+    async fn flush(&mut self, batches: &mpsc::Sender<Vec<NewLog>>, dropped: &AtomicU64) {
         if !self.pending.is_empty() {
             let batch = std::mem::take(&mut self.pending);
-            let _ = batches.send(batch).await;
+            if let Err(err) = batches.send(batch).await {
+                let count = dropped.fetch_add(1, Ordering::Relaxed) + 1;
+                error!(
+                    %err,
+                    dropped_batches = count,
+                    "the log writer stopped: a batch of log entries was dropped"
+                );
+            }
         }
     }
 }
@@ -426,14 +521,84 @@ fn claim<K: Eq + std::hash::Hash>(map: &mut HashMap<K, Option<NodeId>>, key: K, 
         .or_insert(Some(node));
 }
 
-/// Stores batches in order and announces what was stored.
-async fn write<S: LogRepo>(ctx: Arc<Context>, repo: S, mut queued: mpsc::Receiver<Vec<NewLog>>) {
+/// Stores batches in order and announces what was stored. A panic restarts the loop with the
+/// same queue, counting the batch in flight as dropped.
+async fn write<S: LogRepo>(
+    ctx: Arc<Context>,
+    repo: S,
+    mut queued: mpsc::Receiver<Vec<NewLog>>,
+    failures: Arc<AtomicU64>,
+    dropped: Arc<AtomicU64>,
+    restarts: Arc<AtomicU64>,
+) {
+    let mut delay = WRITER_RESTART_MIN;
+    loop {
+        let started = tokio::time::Instant::now();
+        let outcome = crate::engine::catch_unwind(write_batches(
+            &ctx,
+            &repo,
+            &mut queued,
+            &failures,
+            &dropped,
+        ))
+        .await;
+        match outcome {
+            Ok(()) => return,
+            Err(panic) => {
+                failures.fetch_add(1, Ordering::Relaxed);
+                dropped.fetch_add(1, Ordering::Relaxed);
+                restarts.fetch_add(1, Ordering::Relaxed);
+                error!(
+                    panic = crate::engine::panic_message(panic.as_ref()),
+                    "the log writer panicked; restarting it in {delay:?}"
+                );
+            }
+        }
+        let ran = started.elapsed();
+        tokio::time::sleep(delay).await;
+        if ran >= WRITER_STABLE {
+            delay = WRITER_RESTART_MIN;
+        } else {
+            delay = (delay * 2).min(WRITER_RESTART_MAX);
+        }
+    }
+}
+
+/// Stores one batch at a time, retrying a refused write a bounded number of times.
+async fn write_batches<S: LogRepo>(
+    ctx: &Context,
+    repo: &S,
+    queued: &mut mpsc::Receiver<Vec<NewLog>>,
+    failures: &AtomicU64,
+    dropped: &AtomicU64,
+) {
     while let Some(batch) = queued.recv().await {
-        match repo.record_logs(batch).await {
-            Ok(records) => ctx.publish(Event::Logged {
-                records: records.into(),
-            }),
-            Err(err) => warn!(%err, "cannot store log entries"),
+        let mut attempt = 1;
+        loop {
+            match repo.record_logs(batch.clone()).await {
+                Ok(records) => {
+                    ctx.publish(Event::Logged {
+                        records: records.into(),
+                    });
+                    break;
+                }
+                Err(err) => {
+                    let count = failures.fetch_add(1, Ordering::Relaxed) + 1;
+                    if attempt >= WRITE_ATTEMPTS {
+                        let batches = dropped.fetch_add(1, Ordering::Relaxed) + 1;
+                        warn!(
+                            %err,
+                            failures = count,
+                            dropped_batches = batches,
+                            "cannot store log entries; the batch was dropped after retries"
+                        );
+                        break;
+                    }
+                    warn!(%err, failures = count, attempt, "cannot store log entries; retrying");
+                    tokio::time::sleep(WRITE_RETRY_DELAY * attempt).await;
+                    attempt += 1;
+                }
+            }
         }
     }
 }
@@ -445,24 +610,75 @@ async fn upkeep<S: LogRepo>(
     mut stopped: oneshot::Receiver<()>,
 ) {
     let mut prune = tokio::time::interval(config.prune_every);
-    prune.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut high_water = tokio::time::interval(config.prune_every.min(HIGH_WATER_CHECK));
+    for timer in [&mut prune, &mut high_water] {
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    }
     loop {
         tokio::select! {
-            _ = prune.tick() => {
-                let before = ctx.clock.now().saturating_sub(config.retention);
-                let limits = LogsPrune { before, max_bytes: config.max_bytes };
-                for _ in 0..PRUNES_PER_ROUND {
-                    match repo.prune_logs(limits).await {
-                        Ok(0) => break,
-                        Ok(_) => {}
-                        Err(err) => {
-                            warn!(%err, "cannot prune the logs");
-                            break;
-                        }
-                    }
+            _ = prune.tick() => prune_logs_round(&ctx, &repo, config, true).await,
+            _ = high_water.tick() => prune_logs_round(&ctx, &repo, config, false).await,
+            _ = &mut stopped => return,
+        }
+    }
+}
+
+/// One bounded prune round: always when a scheduled prune is due, or when the retained logs
+/// exceed `max_bytes` at the high-water check. The elapsed time budget leaves any remaining
+/// backlog for the next round so a large cleanup never holds the writer.
+async fn prune_logs_round<S: LogRepo>(
+    ctx: &Context,
+    repo: &S,
+    config: LogsConfig,
+    scheduled: bool,
+) {
+    let now = ctx.clock.now();
+    let before = config.clock_guard.prune_before(now, config.retention);
+    if scheduled && before.is_none() {
+        warn!(%now, "clock is implausible; skipping the logs age prune");
+        return;
+    }
+    if !scheduled {
+        match repo.log_bytes().await {
+            Ok(bytes) if bytes <= config.max_bytes => return,
+            Ok(_) => {}
+            Err(err) => {
+                warn!(%err, "cannot read the retained log size");
+                return;
+            }
+        }
+    }
+    let started = Instant::now();
+    let mut pruned = 0usize;
+    for _ in 0..PRUNES_PER_ROUND {
+        // With an implausible clock the byte cap still applies: delete the oldest rows by size
+        // only, without any age cutoff.
+        let result = match before {
+            Some(before) => {
+                repo.prune_logs(LogsPrune {
+                    before,
+                    max_bytes: config.max_bytes,
+                })
+                .await
+            }
+            None => repo.prune_logs_by_size(config.max_bytes).await,
+        };
+        match result {
+            Ok(0) => break,
+            Ok(deleted) => {
+                pruned = pruned.saturating_add(deleted);
+                if started.elapsed() >= config.prune_budget {
+                    warn!(
+                        pruned,
+                        "the logs prune used its time budget; the backlog continues next round"
+                    );
+                    break;
                 }
             }
-            _ = &mut stopped => return,
+            Err(err) => {
+                warn!(%err, "cannot prune the logs");
+                break;
+            }
         }
     }
 }

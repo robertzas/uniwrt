@@ -26,7 +26,7 @@ use uniwrt_node::{
     AgentEvent, AgentState, Error, Hello, LinkState, NodeLink,
     proto::{
         AgentCaps,
-        ops::{LogFollow, LogMode, Set, Topic},
+        ops::{LogFollow, LogMode, Set, Topic, code},
     },
 };
 
@@ -35,7 +35,7 @@ use crate::{
     bus::Event,
     engine::Context,
     interest::Interests,
-    schedule::{Plan, Poller},
+    schedule::{Plan, Poller, stagger},
     status::{self, Health, Tracker},
 };
 
@@ -43,6 +43,9 @@ use crate::{
 const LOG_RETRY: Duration = Duration::from_secs(30);
 /// How long after a follow ended on the node it starts again.
 const LOG_RESTART: Duration = Duration::from_secs(5);
+/// The first wait after a transient `set_interval` failure; it doubles up to the maximum.
+const SCHEDULE_RETRY_MIN: Duration = Duration::from_secs(5);
+const SCHEDULE_RETRY_MAX: Duration = Duration::from_mins(5);
 
 pub(crate) struct NodeActor<L> {
     node: NodeId,
@@ -68,12 +71,19 @@ pub(crate) struct NodeActor<L> {
     /// latest time it ran out.
     stale_from: Instant,
     logs: Logs,
+    /// When event-triggered sets were last collected, for [`EngineConfig::refresh_min_interval`](crate::EngineConfig::refresh_min_interval).
+    last_refresh: Option<Instant>,
     /// A kick usteer named no client of, until the disconnect that follows names it.
     kick: Option<telemetry::Kick>,
 }
 
 /// The running agent.
 struct Session {
+    /// The hello that started this session: another one is another agent.
+    hello: Hello,
+    /// When the link came up for this session: a coalesced reconnect with the same hello is
+    /// still a new session.
+    since: uniwrt_core::Timestamp,
     caps: AgentCaps,
     focused: bool,
     plan: Plan,
@@ -81,6 +91,13 @@ struct Session {
     scheduled: Option<Plan>,
     /// Polls the plan when the agent does not tick.
     poller: Option<Poller>,
+    /// When the first schedule is sent, delayed by this node's phase.
+    schedule_at: Option<Instant>,
+    /// When a transient `set_interval` failure may be retried, and the wait after it.
+    schedule_retry_at: Option<Instant>,
+    schedule_backoff: Duration,
+    /// The first schedule was sent (so the stagger phase no longer applies).
+    phased: bool,
 }
 
 #[derive(Default)]
@@ -124,6 +141,7 @@ impl<L: NodeLink> NodeActor<L> {
             refresh_at: None,
             stale_from: Instant::now(),
             logs: Logs::default(),
+            last_refresh: None,
             kick: None,
         }
     }
@@ -158,28 +176,60 @@ impl<L: NodeLink> NodeActor<L> {
 
     fn on_link_state(&mut self) {
         self.link_state = self.states.borrow_and_update().clone();
-        let hello = match &self.link_state {
+        let session = match &self.link_state {
             LinkState::Up {
+                since,
                 agent: AgentState::Running(hello),
-                ..
-            } => Some(hello.clone()),
+            } => Some((*since, hello.clone())),
             _ => None,
         };
-        match (hello, self.session.is_some()) {
-            (Some(hello), false) => self.start_session(&hello),
-            (None, true) => self.end_session(),
+        let same = match (&session, &self.session) {
+            (Some((since, hello)), Some(current)) => {
+                *since == current.since && *hello == current.hello
+            }
+            _ => false,
+        };
+        match (session, self.session.is_some(), same) {
+            (Some((since, hello)), false, _) => self.start_session(since, &hello),
+            (Some((since, hello)), true, false) => {
+                self.end_session();
+                self.start_session(since, &hello);
+            }
+            (None, true, _) => self.end_session(),
             _ => {}
         }
     }
 
-    fn start_session(&mut self, hello: &Hello) {
+    /// Discards pushes queued for a session that is no longer current.
+    fn drop_pending_pushes(&mut self) {
+        let closed = if let Some(pushes) = &mut self.pushes {
+            loop {
+                match pushes.try_recv() {
+                    Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                    Err(broadcast::error::TryRecvError::Empty) => break false,
+                    Err(broadcast::error::TryRecvError::Closed) => break true,
+                }
+            }
+        } else {
+            false
+        };
+        if closed {
+            self.pushes = None;
+        }
+    }
+
+    fn start_session(&mut self, since: uniwrt_core::Timestamp, hello: &Hello) {
         self.generation += 1;
         self.jobs.clear();
         self.health.reset();
+        self.drop_pending_pushes();
         let caps = hello.caps.clone();
         let focused = self.interests.borrow().focus > 0;
         let plan = self.ctx.config.intervals.plan(focused, &caps);
         let now = Instant::now();
+        let phase = plan
+            .fastest()
+            .map_or(Duration::ZERO, |fastest| stagger(self.node, fastest));
         let poller = if caps.events {
             let topics: Vec<_> = Topic::ALL
                 .into_iter()
@@ -190,7 +240,7 @@ impl<L: NodeLink> NodeActor<L> {
             }
             None
         } else {
-            Some(Poller::new(&plan, now))
+            Some(Poller::new_phased(&plan, now, phase))
         };
         let sets: Vec<_> = Set::ALL
             .into_iter()
@@ -205,14 +255,21 @@ impl<L: NodeLink> NodeActor<L> {
             "the agent runs"
         );
         self.stale_from = now;
+        self.last_refresh = None;
         self.logs.following = false;
         self.logs.retry_at = None;
         self.session = Some(Session {
+            hello: hello.clone(),
+            since,
             caps,
             focused,
             plan,
             scheduled: None,
             poller,
+            schedule_at: None,
+            schedule_retry_at: None,
+            schedule_backoff: SCHEDULE_RETRY_MIN,
+            phased: false,
         });
     }
 
@@ -221,6 +278,8 @@ impl<L: NodeLink> NodeActor<L> {
         self.jobs.clear();
         self.refresh.clear();
         self.refresh_at = None;
+        self.last_refresh = None;
+        self.drop_pending_pushes();
         self.logs.following = false;
         self.logs.retry_at = None;
     }
@@ -245,6 +304,9 @@ impl<L: NodeLink> NodeActor<L> {
         if focused != session.focused {
             session.focused = focused;
             session.plan = self.ctx.config.intervals.plan(focused, &session.caps);
+            if !session.phased {
+                session.schedule_at = None;
+            }
             if let Some(poller) = &mut session.poller {
                 poller.replan(&session.plan, Instant::now());
             }
@@ -253,19 +315,47 @@ impl<L: NodeLink> NodeActor<L> {
 
     /// Queues what the agent should be told: the current plan, and following the log or not.
     fn reconcile(&mut self) {
-        let Some(session) = &self.session else {
+        let now = Instant::now();
+        let Some(session) = &mut self.session else {
             return;
         };
         if session.poller.is_none()
             && session.scheduled.as_ref() != Some(&session.plan)
             && !self.jobs.pending(Kind::Schedule)
+            && session.schedule_retry_at.is_none_or(|at| at <= now)
         {
-            self.jobs.push(Job::Schedule(session.plan.clone()));
+            let send = if session.phased {
+                true
+            } else {
+                let phase = session
+                    .plan
+                    .fastest()
+                    .map_or(Duration::ZERO, |fastest| stagger(self.node, fastest));
+                let at = if let Some(at) = session.schedule_at {
+                    at
+                } else {
+                    let at = now + phase;
+                    session.schedule_at = Some(at);
+                    at
+                };
+                if at <= now {
+                    session.schedule_at = None;
+                    session.phased = true;
+                    true
+                } else {
+                    false
+                }
+            };
+            if send {
+                session.schedule_retry_at = None;
+                self.jobs.push(Job::Schedule(session.plan.clone()));
+            }
         }
         let wanted = session.caps.events && self.interests.borrow().logs > 0;
         if wanted != self.logs.following
             && self.logs.retry_at.is_none()
             && !self.jobs.pending(Kind::Logs)
+            && (session.poller.is_some() || session.phased)
         {
             let follow = if wanted {
                 self.logs.resume.clone_from(&self.logs.last);
@@ -290,16 +380,41 @@ impl<L: NodeLink> NodeActor<L> {
             return;
         }
         let now = Instant::now();
+        let node = self.node;
         let (op, result) = match done {
             Done::Subscribed(result) => ("subscribe", result),
             Done::Collected(result) => ("collect", result.map(drop)),
             Done::Scheduled { plan, result } => {
                 if let Some(session) = &mut self.session {
-                    if result.is_ok() {
-                        session.scheduled = Some(plan);
-                    } else if session.poller.is_none() {
-                        warn!("the agent does not tick; polling it instead");
-                        session.poller = Some(Poller::new(&session.plan, now));
+                    match &result {
+                        Ok(()) => {
+                            session.scheduled = Some(plan);
+                            session.schedule_at = None;
+                            session.schedule_retry_at = None;
+                            session.schedule_backoff = SCHEDULE_RETRY_MIN;
+                            session.phased = true;
+                        }
+                        Err(err) if ticks_unsupported(err) => {
+                            if session.poller.is_none() {
+                                warn!("the agent does not tick; polling it instead");
+                                let phase = session
+                                    .plan
+                                    .fastest()
+                                    .map_or(Duration::ZERO, |fastest| stagger(node, fastest));
+                                session.poller =
+                                    Some(Poller::new_phased(&session.plan, now, phase));
+                            }
+                            session.schedule_at = None;
+                            session.schedule_retry_at = None;
+                        }
+                        Err(_) => {
+                            if session.poller.is_none() {
+                                let wait = session.schedule_backoff;
+                                session.schedule_retry_at = Some(now + wait);
+                                session.schedule_backoff = (wait * 2).min(SCHEDULE_RETRY_MAX);
+                                warn!(?wait, "set_interval failed; the agent is asked again later");
+                            }
+                        }
                     }
                 }
                 ("set_interval", result)
@@ -330,6 +445,7 @@ impl<L: NodeLink> NodeActor<L> {
         let now = Instant::now();
         if self.refresh_at.is_some_and(|at| at <= now) {
             self.refresh_at = None;
+            self.last_refresh = Some(now);
             let sets = std::mem::take(&mut self.refresh);
             self.jobs.push(Job::Collect(sets.into_iter().collect()));
         }
@@ -356,18 +472,19 @@ impl<L: NodeLink> NodeActor<L> {
                 );
             }
             self.health.stale = true;
-            if session.poller.is_none() {
-                // The agent may have restarted unseen: its pushes ended with it.
-                session.scheduled = None;
-                let topics: Vec<_> = Topic::ALL
-                    .into_iter()
-                    .filter(|&topic| session.caps.has_topic(topic))
-                    .collect();
-                if !topics.is_empty() {
-                    self.jobs.push(Job::Subscribe(topics));
-                }
-                self.logs.following = false;
+            // The agent may have restarted unseen: its pushes ended with it, whether the
+            // engine polls it or the agent ticks. Subscribe again and schedule anew.
+            session.scheduled = None;
+            session.schedule_at = None;
+            session.schedule_retry_at = None;
+            let topics: Vec<_> = Topic::ALL
+                .into_iter()
+                .filter(|&topic| session.caps.has_topic(topic))
+                .collect();
+            if !topics.is_empty() {
+                self.jobs.push(Job::Subscribe(topics));
             }
+            self.logs.following = false;
         }
     }
 
@@ -379,7 +496,18 @@ impl<L: NodeLink> NodeActor<L> {
         let poll = session
             .and_then(|session| session.poller.as_ref())
             .and_then(Poller::next_due);
-        [self.refresh_at, self.logs.retry_at, stale, poll]
+        let schedule = session.and_then(|session| {
+            if session.poller.is_some() {
+                None
+            } else if session.schedule_retry_at.is_some() {
+                session.schedule_retry_at
+            } else if !session.phased {
+                session.schedule_at
+            } else {
+                None
+            }
+        });
+        [self.refresh_at, self.logs.retry_at, stale, poll, schedule]
             .into_iter()
             .flatten()
             .min()
@@ -410,4 +538,14 @@ async fn recv(
         Some(pushes) => pushes.recv().await,
         None => std::future::pending().await,
     }
+}
+
+/// Whether the agent refused ticks because it cannot schedule them (polling is then the way),
+/// rather than a transient failure that may pass.
+fn ticks_unsupported(err: &Error) -> bool {
+    matches!(
+        err,
+        Error::Remote { code, .. }
+            if code == code::UNSUPPORTED || code == code::BAD_REQUEST
+    )
 }

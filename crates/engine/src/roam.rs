@@ -2,7 +2,10 @@
 //! station events of every node and, for clients that joined before anyone watched, from the
 //! nodes' station lists.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use uniwrt_core::{MacAddr, NodeId, Timestamp};
 use uniwrt_model::{
@@ -83,6 +86,10 @@ impl RoamTracker {
     /// they are listed, and clients connected to `node` but no longer listed have left (their
     /// disassociation was missed, such as while the node was down).
     pub(crate) fn seed(&mut self, node: NodeId, now: Timestamp, stations: &[StationFacts]) {
+        let listed: HashSet<(MacAddr, &str)> = stations
+            .iter()
+            .map(|station| (station.mac, station.iface.as_str()))
+            .collect();
         for station in stations {
             if station.authorized && station.peer_link.is_none() {
                 self.clients.entry(station.mac).or_insert_with(|| Seen {
@@ -97,9 +104,7 @@ impl RoamTracker {
         for (mac, seen) in &mut self.clients {
             if seen.at.node == node
                 && seen.left.is_none()
-                && !stations
-                    .iter()
-                    .any(|station| station.mac == *mac && station.iface == seen.at.iface)
+                && !listed.contains(&(*mac, seen.at.iface.as_str()))
             {
                 seen.left = Some(now);
             }

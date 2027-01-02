@@ -20,6 +20,9 @@ pub struct EngineConfig {
     /// How long after a pushed event the set it touches is collected again (a station event:
     /// `stations`); the events in that time share one collect.
     pub refresh_delay: Duration,
+    /// The least time between two event-triggered collects of a node, so a busy access point's
+    /// station events cannot keep it collecting continuously.
+    pub refresh_min_interval: Duration,
     /// How long after leaving an access point a client's join elsewhere is still a roam.
     pub roam_window: Duration,
     /// How long a request to an agent may take.
@@ -40,6 +43,7 @@ impl Default for EngineConfig {
             log_mode: LogMode::Poll,
             log_backfill: 200,
             refresh_delay: Duration::from_millis(500),
+            refresh_min_interval: Duration::from_secs(2),
             roam_window: Duration::from_secs(15),
             request_timeout: Duration::from_secs(30),
             topology_delay: Duration::from_secs(1),

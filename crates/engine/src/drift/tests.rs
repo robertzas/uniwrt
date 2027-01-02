@@ -5,7 +5,10 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -14,7 +17,7 @@ use tokio::sync::broadcast;
 use uniwrt_core::{JobId, ManualClock, NodeId, Timestamp};
 use uniwrt_model::{
     apply::{Applied, AppliedNode},
-    drift::{DriftChange, DriftEnd, DriftState},
+    drift::{Confirmed, DriftChange, DriftEnd, DriftMute, DriftRecord, DriftState},
     job::{Job, JobKind, JobState},
     node::{NewNode, NodeRole},
     site::{
@@ -24,7 +27,7 @@ use uniwrt_model::{
 };
 use uniwrt_node::Error;
 use uniwrt_store::{
-    ApplyRepo as _, DriftRepo as _, MasterKey, NodeRepo as _, RevisionRepo as _, Store, Vault,
+    ApplyRepo as _, DriftRepo, MasterKey, NodeRepo as _, RevisionRepo as _, Store, Vault,
 };
 
 use super::{DriftConfig, DriftWatch, Drifts, task_sha256};
@@ -55,6 +58,10 @@ struct Harness {
 
 impl Harness {
     async fn start() -> Self {
+        Self::start_with_dhcp(DHCP).await
+    }
+
+    async fn start_with_dhcp(dhcp: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let clock = Arc::new(ManualClock::new(NOW));
         let store = Store::open(dir.path().join("test.db"), clock.clone())
@@ -78,7 +85,7 @@ impl Harness {
             .id;
         let files: Files = Arc::new(Mutex::new(BTreeMap::from([
             ("network".to_owned(), NETWORK.to_owned()),
-            ("dhcp".to_owned(), DHCP.to_owned()),
+            ("dhcp".to_owned(), dhcp.to_owned()),
         ])));
         apply(&store, node, &files).await;
         let engine = Engine::new(EngineConfig::default(), clock);
@@ -309,6 +316,32 @@ async fn a_change_is_drift_until_reverted_and_an_acknowledgement_lasts_until_the
 }
 
 #[tokio::test]
+async fn the_blocklist_confdir_migration_is_not_reported_as_drift() {
+    use uniwrt_model::site::blocking::{CONF_DIR_OPTION, LEGACY_CONF_DIRS};
+
+    let legacy = format!("{},*.conf", LEGACY_CONF_DIRS[0]);
+    let before = format!("\nconfig dnsmasq\n\toption confdir '{legacy}'\n");
+    let after = format!("\nconfig dnsmasq\n\toption confdir '{CONF_DIR_OPTION}'\n");
+    let mut h = Harness::start_with_dhcp(&before).await;
+    // The blocklist push migrates dnsmasq's confdir outside an apply.
+    h.write("dhcp", Some(&after));
+    h.script.call_of("read_file").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let confirmed = h.store.confirmed(Some(h.node)).await.unwrap();
+        let dhcp = confirmed.iter().find(|c| c.package == "dhcp").unwrap();
+        if dhcp.text == after {
+            assert_eq!(dhcp.sha256, task_sha256(&after));
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not reconfirmed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(h.drifts.state().drifts, []);
+    h.watch.stop().await;
+}
+
+#[tokio::test]
 async fn a_change_in_form_only_is_confirmed_as_it_reads() {
     let mut h = Harness::start().await;
     let reformatted = NETWORK.replace("'static'", "static");
@@ -401,4 +434,175 @@ async fn a_job_holds_the_node_and_its_apply_confirms_the_package_anew() {
     h.no_read(Duration::from_millis(300)).await;
     drop(h.engine.clone());
     h.watch.stop().await;
+}
+
+#[derive(Clone)]
+struct FlakyDrift {
+    inner: Store,
+    fail_deletes: Arc<AtomicUsize>,
+}
+
+impl DriftRepo for FlakyDrift {
+    async fn confirmed(&self, node: Option<NodeId>) -> uniwrt_store::Result<Vec<Confirmed>> {
+        self.inner.confirmed(node).await
+    }
+
+    async fn reconfirm(
+        &self,
+        node: NodeId,
+        package: String,
+        sha256: String,
+        text: String,
+    ) -> uniwrt_store::Result<()> {
+        self.inner.reconfirm(node, package, sha256, text).await
+    }
+
+    async fn drifts(&self) -> uniwrt_store::Result<Vec<DriftRecord>> {
+        self.inner.drifts().await
+    }
+
+    async fn put_drift(&self, record: DriftRecord) -> uniwrt_store::Result<()> {
+        self.inner.put_drift(record).await
+    }
+
+    async fn delete_drift(&self, node: NodeId, package: String) -> uniwrt_store::Result<bool> {
+        let left = self.fail_deletes.load(Ordering::Relaxed);
+        if left > 0 {
+            self.fail_deletes.store(left - 1, Ordering::Relaxed);
+            return Err(uniwrt_store::Error::VaultLocked);
+        }
+        self.inner.delete_drift(node, package).await
+    }
+
+    async fn drift_mutes(&self) -> uniwrt_store::Result<Vec<DriftMute>> {
+        self.inner.drift_mutes().await
+    }
+
+    async fn set_drift_mute(
+        &self,
+        node: NodeId,
+        package: String,
+        muted: bool,
+        by: Option<String>,
+    ) -> uniwrt_store::Result<bool> {
+        self.inner.set_drift_mute(node, package, muted, by).await
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_failed_drift_delete_is_retried_on_the_next_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(NOW));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    let _vault = Vault::open(&store, &MasterKey::generate().unwrap())
+        .await
+        .unwrap();
+    let node = store
+        .create_node(NewNode {
+            name: "ap".to_owned(),
+            mac: identity().mac,
+            board_name: "x".to_owned(),
+            host: "10.0.0.2".to_owned(),
+            port: 22,
+            role: NodeRole::Ap,
+        })
+        .await
+        .unwrap()
+        .id;
+    let files: Files = Arc::new(Mutex::new(BTreeMap::from([
+        ("network".to_owned(), NETWORK.to_owned()),
+        ("dhcp".to_owned(), DHCP.to_owned()),
+    ])));
+    apply(&store, node, &files).await;
+    let engine = Engine::new(EngineConfig::default(), clock);
+    let mut bus = engine.subscribe();
+    let (jobs, _) = broadcast::channel(8);
+    let fail_deletes = Arc::new(AtomicUsize::new(1));
+    let repo = FlakyDrift {
+        inner: store.clone(),
+        fail_deletes: Arc::clone(&fail_deletes),
+    };
+    let watch = DriftWatch::start(
+        &engine,
+        repo,
+        Some(jobs.subscribe()),
+        DriftConfig {
+            tick_every: Duration::from_millis(500),
+            read_timeout: Duration::from_secs(5),
+        },
+    )
+    .await
+    .unwrap();
+    let (link, script) = testing::link();
+    let served = Arc::clone(&files);
+    script.answer(move |op, args| answer(&served, op, args));
+    engine.add(node, identity(), link, None).await;
+    script.set_state(running(hello(true)));
+    let first = async { while !matches!(bus.recv().await.unwrap(), Event::Facts { .. }) {} };
+    tokio::time::timeout(Duration::from_secs(10), first)
+        .await
+        .expect("the first facts");
+    // Start a drift, then revert it while the delete fails once.
+    files
+        .lock()
+        .unwrap()
+        .insert("network".into(), EDITED.into());
+    script.push_tick(&json!({"sets": {"config": hashes(&files)}, "errors": {}}));
+    let wait = async {
+        while store.drifts().await.unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .expect("the drift was stored");
+    files
+        .lock()
+        .unwrap()
+        .insert("network".into(), NETWORK.into());
+    script.push_tick(&json!({"sets": {"config": hashes(&files)}, "errors": {}}));
+    let ended = async {
+        loop {
+            if let Event::Drift { state, changes } = bus.recv().await.unwrap()
+                && changes.iter().any(|change| {
+                    matches!(
+                        change,
+                        DriftChange::Ended {
+                            how: DriftEnd::Reverted,
+                            ..
+                        }
+                    )
+                })
+            {
+                return state;
+            }
+        }
+    };
+    let state = tokio::time::timeout(Duration::from_secs(5), ended)
+        .await
+        .expect("the drift ended");
+    assert_eq!(state.drifts, []);
+    assert_eq!(
+        fail_deletes.load(Ordering::Relaxed),
+        0,
+        "the first delete failed and was queued"
+    );
+    // The queued delete is retried (the watcher's next publish or tick) and removes the stale
+    // row instead of leaving it forever.
+    let cleared = async {
+        loop {
+            if store.drifts().await.unwrap().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(3), cleared)
+        .await
+        .expect("the retried delete removed the stale drift row");
+    watch.stop().await;
+    engine.shutdown().await;
 }

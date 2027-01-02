@@ -24,7 +24,7 @@ use uniwrt_node::{
     proto::ops::{self, Scanned, code},
 };
 use uniwrt_rf::{Inputs, RadarHit, RfView};
-use uniwrt_store::{EventRepo, RfRepo, SettingsRepo};
+use uniwrt_store::{EventRepo, RfPrune, RfRepo, SettingsRepo};
 
 use super::{
     Command, RfConfig, RfError, Snapshot,
@@ -38,6 +38,8 @@ const RADAR_PATTERN: &str = "dfs-radar";
 const RADAR_READ: usize = 10_000;
 /// How often old scans are deleted.
 const PRUNE_EVERY: Duration = Duration::from_hours(1);
+/// How soon a prune cut short by its time budget continues with the remaining backlog.
+const PRUNE_BACKLOG_EVERY: Duration = Duration::from_mins(1);
 /// A scan refused because another runs on the phy is tried again this soon.
 const RETRY_PHY_BUSY: Duration = Duration::from_mins(2);
 
@@ -68,6 +70,9 @@ pub(super) struct Task<L, R> {
     dirty: bool,
     built: Option<Timestamp>,
     pruned: Option<Timestamp>,
+    /// The last prune round stopped at its time budget with scans still to delete.
+    prune_backlog: bool,
+    warned_clock: bool,
     done: (mpsc::Sender<Done>, Option<mpsc::Receiver<Done>>),
 }
 
@@ -123,6 +128,8 @@ where
             dirty: true,
             built: None,
             pruned: None,
+            prune_backlog: false,
+            warned_clock: false,
         };
         for (node, view) in task.engine.all() {
             if let Some(facts) = view.facts {
@@ -308,24 +315,47 @@ where
 
     async fn tick(&mut self) {
         let now = self.now();
-        if self
-            .pruned
-            .is_none_or(|at| now >= at.saturating_add(PRUNE_EVERY))
-        {
+        let due = prune_due(self.pruned, self.prune_backlog, now);
+        if due && let Some(before) = self.config.clock_guard.prune_before(now, self.config.keep) {
             self.pruned = Some(now);
-            if let Err(err) = self
-                .repo
-                .prune_scans(uniwrt_store::RfPrune {
-                    before: now.saturating_sub(self.config.keep),
-                    max_rows: 0,
-                    max_bytes: 0,
-                })
-                .await
-            {
-                warn!(%err, "cannot delete old scans");
+            self.prune_backlog = false;
+            self.warned_clock = false;
+            let prune = RfPrune {
+                before,
+                max_rows: self.config.max_scans,
+                max_bytes: self.config.max_bytes,
+            };
+            let started = tokio::time::Instant::now();
+            let mut backlog = false;
+            loop {
+                match self.repo.prune_scans(prune).await {
+                    Ok(0) => break,
+                    Ok(deleted) => {
+                        if started.elapsed() >= self.config.prune_budget {
+                            warn!(
+                                deleted,
+                                "the RF scan prune used its time budget; the backlog continues next round"
+                            );
+                            backlog = true;
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        warn!(%err, "cannot delete old scans");
+                        break;
+                    }
+                }
             }
+            self.prune_backlog = backlog;
             let since = now.saturating_sub(self.config.keep);
             self.radar.retain(|hit| hit.at >= since);
+        } else if due {
+            if !self.warned_clock {
+                warn!(%now, "clock is implausible; skipping the RF scan prune");
+                self.warned_clock = true;
+            }
+        } else {
+            self.warned_clock = false;
         }
         if self.running.is_some()
             || self
@@ -486,15 +516,20 @@ where
         let report = uniwrt_rf::report(&inputs, |mac| {
             uniwrt_clients::vendor(mac).map(str::to_owned)
         });
-        let view = RfView {
+        let mut view = RfView {
             report,
             radios: self.radio_views(),
             settings: self.settings,
             version: 0,
         };
-        if **self.view.borrow() == view {
-            return;
-        }
+        let next = {
+            let current = self.view.borrow();
+            if **current == view {
+                return;
+            }
+            current.version.wrapping_add(1).max(1)
+        };
+        view.version = next;
         let view = Arc::new(view);
         self.view.send_replace(Arc::clone(&view));
         self.engine.context().publish(Event::Rf { view });
@@ -521,6 +556,17 @@ where
             })
             .collect()
     }
+}
+
+/// Whether a prune round is due: hourly normally, or a minute after a round that stopped at
+/// its time budget with scans still to delete.
+fn prune_due(pruned: Option<Timestamp>, backlog: bool, now: Timestamp) -> bool {
+    let every = if backlog {
+        PRUNE_BACKLOG_EVERY
+    } else {
+        PRUNE_EVERY
+    };
+    pruned.is_none_or(|at| now >= at.saturating_add(every))
 }
 
 /// The radar hits of the events since `since` (each `dfs-radar` log event, once however often
@@ -552,5 +598,33 @@ async fn radar_history<R: EventRepo>(repo: &R, since: Timestamp) -> Vec<RadarHit
             warn!(%err, "cannot read the radar history");
             Vec::new()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_prune_cut_by_the_time_budget_retries_sooner_than_the_hourly_schedule() {
+        let at = Timestamp::from_unix_secs(1_800_000_000);
+        assert!(prune_due(None, false, at));
+        assert!(!prune_due(
+            Some(at),
+            false,
+            at.saturating_add(Duration::from_mins(30))
+        ));
+        assert!(prune_due(Some(at), false, at.saturating_add(PRUNE_EVERY)));
+        // With a backlog left, a minute suffices instead of waiting an hour.
+        assert!(!prune_due(
+            Some(at),
+            true,
+            at.saturating_add(Duration::from_secs(30))
+        ));
+        assert!(prune_due(
+            Some(at),
+            true,
+            at.saturating_add(PRUNE_BACKLOG_EVERY)
+        ));
     }
 }

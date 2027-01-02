@@ -7,7 +7,14 @@
 //! At start the deriver learns the conditions still raised in the store, the clients known and
 //! each node's latest facts and status, so a restart neither repeats nor misses what changed.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use tokio::{
     sync::{
@@ -16,7 +23,7 @@ use tokio::{
     },
     task::JoinHandle,
 };
-use tracing::warn;
+use tracing::{error, warn};
 use uniwrt_core::Timestamp;
 use uniwrt_events::{DeriveConfig, Deriver, EventWrite, Folder, NewEvent, Seed};
 use uniwrt_model::{
@@ -29,7 +36,7 @@ use uniwrt_node::{NodeLink, proto::ops::Set};
 use uniwrt_store::{EventRepo, EventsPrune};
 use uniwrt_syslog::Patterns;
 
-use crate::{Engine, Event, engine::Context};
+use crate::{ClockGuard, Engine, Event, engine::Context};
 
 #[derive(Debug, Clone)]
 pub struct EventsConfig {
@@ -44,6 +51,8 @@ pub struct EventsConfig {
     pub retention: Duration,
     pub max_events: u64,
     pub prune_every: Duration,
+    /// Pruning is skipped while the controller's clock is outside this window.
+    pub clock_guard: ClockGuard,
     /// The controller's version, recorded as it starts; `None` records no start.
     pub started: Option<String>,
 }
@@ -58,6 +67,7 @@ impl Default for EventsConfig {
             retention: Duration::from_hours(60 * 24),
             max_events: 200_000,
             prune_every: Duration::from_mins(15),
+            clock_guard: ClockGuard::default(),
             started: None,
         }
     }
@@ -67,12 +77,24 @@ impl Default for EventsConfig {
 const QUEUED_BATCHES: usize = 16;
 /// The most prunes in one round; a longer catch-up goes on next round.
 const PRUNES_PER_ROUND: usize = 20;
+/// The most attempts to store one batch before dropping it.
+const WRITE_ATTEMPTS: u32 = 3;
+/// The first delay between store attempts, doubled for each further attempt.
+const WRITE_RETRY_DELAY: Duration = Duration::from_millis(250);
+/// How long the writer waits before restarting after a panic, and its cap.
+const WRITER_RESTART_MIN: Duration = Duration::from_millis(100);
+const WRITER_RESTART_MAX: Duration = Duration::from_secs(5);
+/// A writer that ran this long resets its restart backoff.
+const WRITER_STABLE: Duration = Duration::from_secs(60);
 
 /// Records events until stopped.
 #[derive(Debug)]
 pub struct EventRecorder {
     stop: oneshot::Sender<()>,
     tasks: [JoinHandle<()>; 3],
+    store_failures: Arc<AtomicU64>,
+    dropped_batches: Arc<AtomicU64>,
+    writer_restarts: Arc<AtomicU64>,
 }
 
 impl EventRecorder {
@@ -127,19 +149,51 @@ impl EventRecorder {
         let (batches, queued) = mpsc::channel(QUEUED_BATCHES);
         let (stop, stopped) = oneshot::channel();
         let (stop_upkeep, upkeep_stopped) = oneshot::channel();
+        let store_failures = Arc::new(AtomicU64::new(0));
+        let dropped_batches = Arc::new(AtomicU64::new(0));
+        let writer_restarts = Arc::new(AtomicU64::new(0));
         let writer = tokio::spawn(write(
             Arc::clone(&ctx),
             repo.clone(),
             Folder::new(config.fold_window),
             queued,
+            Arc::clone(&store_failures),
+            Arc::clone(&dropped_batches),
+            Arc::clone(&writer_restarts),
         ));
-        let intake =
-            tokio::spawn(intake.run(bus, jobs, config.clone(), batches, stopped, stop_upkeep));
+        let intake = tokio::spawn(intake.run(
+            bus,
+            jobs,
+            config.clone(),
+            batches,
+            stopped,
+            stop_upkeep,
+            Arc::clone(&dropped_batches),
+        ));
         let upkeep = tokio::spawn(upkeep(ctx, repo, config, upkeep_stopped));
         Self {
             stop,
             tasks: [intake, writer, upkeep],
+            store_failures,
+            dropped_batches,
+            writer_restarts,
         }
+    }
+
+    /// How many event write attempts the store refused so far.
+    pub fn store_failures(&self) -> u64 {
+        self.store_failures.load(Ordering::Relaxed)
+    }
+
+    /// How many event write batches were dropped (retries exhausted, a closed writer channel, or
+    /// a writer panic) so far.
+    pub fn dropped_batches(&self) -> u64 {
+        self.dropped_batches.load(Ordering::Relaxed)
+    }
+
+    /// How many times the event writer restarted after a panic.
+    pub fn writer_restarts(&self) -> u64 {
+        self.writer_restarts.load(Ordering::Relaxed)
     }
 
     /// Stores what was derived, and stops.
@@ -168,6 +222,10 @@ struct Intake {
 }
 
 impl Intake {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the spawned loop's channels and counters"
+    )]
     async fn run(
         mut self,
         mut bus: broadcast::Receiver<Event>,
@@ -176,6 +234,7 @@ impl Intake {
         batches: mpsc::Sender<Vec<NewEvent>>,
         mut stopped: oneshot::Receiver<()>,
         stop_upkeep: oneshot::Sender<()>,
+        dropped: Arc<AtomicU64>,
     ) {
         let mut flush = tokio::time::interval(config.flush_every);
         let mut tick = tokio::time::interval(config.tick_every);
@@ -199,7 +258,7 @@ impl Intake {
                     let now = self.now();
                     self.pending.extend(self.deriver.tick(now));
                 }
-                _ = flush.tick() => self.flush(&batches).await,
+                _ = flush.tick() => self.flush(&batches, &dropped).await,
                 _ = &mut stopped => {
                     while let Ok(event) = bus.try_recv() {
                         self.on_event(&event);
@@ -208,7 +267,7 @@ impl Intake {
                 }
             }
         }
-        self.flush(&batches).await;
+        self.flush(&batches, &dropped).await;
         let _ = stop_upkeep.send(());
     }
 
@@ -264,10 +323,17 @@ impl Intake {
         self.pending.extend(events);
     }
 
-    async fn flush(&mut self, batches: &mpsc::Sender<Vec<NewEvent>>) {
+    async fn flush(&mut self, batches: &mpsc::Sender<Vec<NewEvent>>, dropped: &AtomicU64) {
         if !self.pending.is_empty() {
             let batch = std::mem::take(&mut self.pending);
-            let _ = batches.send(batch).await;
+            if let Err(err) = batches.send(batch).await {
+                let count = dropped.fetch_add(1, Ordering::Relaxed) + 1;
+                error!(
+                    %err,
+                    dropped_batches = count,
+                    "the events writer stopped: a batch of events was dropped"
+                );
+            }
         }
     }
 }
@@ -293,12 +359,59 @@ async fn next_job(jobs: &mut Option<broadcast::Receiver<Arc<Job>>>) -> Option<Ar
     }
 }
 
-/// Folds, stores batches in order and announces what was stored.
+/// Folds, stores batches in order and announces what was stored. A panic restarts the loop
+/// with the same queue and folder, counting the batch in flight as dropped.
 async fn write<S: EventRepo>(
     ctx: Arc<Context>,
     repo: S,
     mut folder: Folder,
     mut queued: mpsc::Receiver<Vec<NewEvent>>,
+    failures: Arc<AtomicU64>,
+    dropped: Arc<AtomicU64>,
+    restarts: Arc<AtomicU64>,
+) {
+    let mut delay = WRITER_RESTART_MIN;
+    loop {
+        let started = tokio::time::Instant::now();
+        let outcome = crate::engine::catch_unwind(write_batches(
+            &ctx,
+            &repo,
+            &mut folder,
+            &mut queued,
+            &failures,
+            &dropped,
+        ))
+        .await;
+        match outcome {
+            Ok(()) => return,
+            Err(panic) => {
+                failures.fetch_add(1, Ordering::Relaxed);
+                dropped.fetch_add(1, Ordering::Relaxed);
+                restarts.fetch_add(1, Ordering::Relaxed);
+                error!(
+                    panic = crate::engine::panic_message(panic.as_ref()),
+                    "the events writer panicked; restarting it in {delay:?}"
+                );
+            }
+        }
+        let ran = started.elapsed();
+        tokio::time::sleep(delay).await;
+        if ran >= WRITER_STABLE {
+            delay = WRITER_RESTART_MIN;
+        } else {
+            delay = (delay * 2).min(WRITER_RESTART_MAX);
+        }
+    }
+}
+
+/// Stores one batch at a time, retrying a refused write a bounded number of times.
+async fn write_batches<S: EventRepo>(
+    ctx: &Context,
+    repo: &S,
+    folder: &mut Folder,
+    queued: &mut mpsc::Receiver<Vec<NewEvent>>,
+    failures: &AtomicU64,
+    dropped: &AtomicU64,
 ) {
     while let Some(batch) = queued.recv().await {
         folder.expire(ctx.clock.now());
@@ -310,23 +423,42 @@ async fn write<S: EventRepo>(
                 EventWrite::Fold { .. } => None,
             })
             .collect();
-        match repo.record_events(writes).await {
-            Ok(records) => {
-                let mut stored: Vec<EventRecord> = Vec::with_capacity(records.len());
-                for (key, record) in keys.into_iter().zip(records) {
-                    let Some(record) = record else { continue };
-                    if let Some(key) = key {
-                        folder.opened(key, record.id, record.last_at);
+        let mut attempt = 1;
+        loop {
+            match repo.record_events(writes.clone()).await {
+                Ok(records) => {
+                    let mut stored: Vec<EventRecord> = Vec::with_capacity(records.len());
+                    for (key, record) in keys.iter().cloned().zip(records) {
+                        let Some(record) = record else { continue };
+                        if let Some(key) = key {
+                            folder.opened(key, record.id, record.last_at);
+                        }
+                        stored.push(record);
                     }
-                    stored.push(record);
+                    if !stored.is_empty() {
+                        ctx.publish(Event::Recorded {
+                            events: stored.into(),
+                        });
+                    }
+                    break;
                 }
-                if !stored.is_empty() {
-                    ctx.publish(Event::Recorded {
-                        events: stored.into(),
-                    });
+                Err(err) => {
+                    let count = failures.fetch_add(1, Ordering::Relaxed) + 1;
+                    if attempt >= WRITE_ATTEMPTS {
+                        let batches = dropped.fetch_add(1, Ordering::Relaxed) + 1;
+                        warn!(
+                            %err,
+                            failures = count,
+                            dropped_batches = batches,
+                            "cannot store events; the batch was dropped after retries"
+                        );
+                        break;
+                    }
+                    warn!(%err, failures = count, attempt, "cannot store events; retrying");
+                    tokio::time::sleep(WRITE_RETRY_DELAY * attempt).await;
+                    attempt += 1;
                 }
             }
-            Err(err) => warn!(%err, "cannot store events"),
         }
     }
 }
@@ -342,7 +474,11 @@ async fn upkeep<S: EventRepo>(
     loop {
         tokio::select! {
             _ = prune.tick() => {
-                let before = ctx.clock.now().saturating_sub(config.retention);
+                let now = ctx.clock.now();
+                let Some(before) = config.clock_guard.prune_before(now, config.retention) else {
+                    warn!(%now, "clock is implausible; skipping the events prune");
+                    continue;
+                };
                 let limits = EventsPrune { before, max_events: config.max_events };
                 for _ in 0..PRUNES_PER_ROUND {
                     match repo.prune_events(limits).await {

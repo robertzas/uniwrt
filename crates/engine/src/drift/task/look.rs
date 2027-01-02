@@ -146,6 +146,9 @@ impl<L: NodeLink, R: DriftRepo + Clone + 'static> Task<L, R> {
             warn!(node = %key.0, package = %key.1, "cannot store the drift: {err}");
             return;
         }
+        // A newer drift supersedes any pending delete of the package from before.
+        self.ended
+            .retain(|(node, package)| !(*node == key.0 && package == &key.1));
         let removed = record.text.is_none();
         self.records.insert(key.clone(), record);
         self.refresh_view(key);
@@ -161,11 +164,13 @@ impl<L: NodeLink, R: DriftRepo + Clone + 'static> Task<L, R> {
 
     /// Ends a drift: forgets it and announces how.
     /// Forgets in the store the drifts that ended: before a drift is stored again, and before
-    /// the state is announced.
+    /// the state is announced. A failed delete stays queued for the next flush.
     pub(super) async fn flush(&mut self) {
-        for (node, package) in std::mem::take(&mut self.ended) {
+        let ended = std::mem::take(&mut self.ended);
+        for (node, package) in ended {
             if let Err(err) = self.repo.delete_drift(node, package.clone()).await {
-                warn!(%node, %package, "cannot forget the drift: {err}");
+                warn!(%node, %package, "cannot forget the drift; will retry: {err}");
+                self.ended.push((node, package));
             }
         }
     }

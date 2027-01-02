@@ -16,14 +16,24 @@
 //! and on demand ([`Blocklist::refresh`]). A compile follows when the applied settings, a copy
 //! or the gateway's memory changed.
 //!
-//! **Push:** while the gateway is online and no job holds it, when the SHA-256 its `services`
-//! set reports differs from the compiled file's (or the conf file is missing): `mkdir -p` the
-//! conf directory and upload the list, then signal dnsmasq (`SIGHUP` through procd: it reads the
-//! servers-file again; a restart when procd finds no dnsmasq running) when the conf file is
-//! there, else upload the conf file and restart dnsmasq once. The same file isn't pushed again within [`BlocklistConfig::repush`] (the set
-//! reports the new one within a minute), and a failed push is tried again after it. The
-//! compiled text is kept only until it is pushed (a later push, after a reboot emptied the
-//! gateway's `/tmp`, compiles it again), so the controller holds no large buffer.
+//! **Push:** while the gateway is online and no job holds it, the `services` set only reports
+//! the new directory's files when the main dnsmasq's `confdir` names it, so a gateway upgraded
+//! with a legacy `/tmp/dnsmasq.uniwrt.d` (or the intermediate `/var/run/uniwrt/dnsmasq.d`)
+//! never looks synced while dnsmasq reads another directory. On a push the controller first
+//! migrates that `confdir` to the new root-owned directory (refusing, without writing anything,
+//! when a transaction is open or `dhcp` has staged changes: the user must apply the revision),
+//! then `mkdir -p` the conf directory and upload the list. It signals dnsmasq (`SIGHUP` through
+//! procd: it reads the servers-file again; a restart when procd finds no dnsmasq running) when
+//! the conf file is there and the directory was already current, else uploads the conf file and
+//! restarts dnsmasq once. The migration leaves a pending-restart marker (`/var/run/
+//! uniwrt-dnsmasq.d/.restarting`) from the commit until that restart succeeds, so `services`
+//! reports no active list if the push fails in between and the retry restarts dnsmasq. The old
+//! directory's two files are removed safely on migration and on removal, never written through
+//! `/tmp`. The same file isn't pushed again within
+//! [`BlocklistConfig::repush`] (the set reports the new one within a minute), and a failed push
+//! is tried again after it. The compiled text is kept only until it is pushed (a later push,
+//! after a reboot emptied the gateway's `/tmp`, compiles it again), so the controller holds no
+//! large buffer.
 //!
 //! [`Blocklist::state`] says where all of it stands ([`BlocklistState`]).
 
@@ -154,5 +164,7 @@ impl Blocklist {
     }
 }
 
+#[cfg(test)]
+mod sim_tests;
 #[cfg(test)]
 mod tests;

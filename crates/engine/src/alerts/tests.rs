@@ -231,3 +231,222 @@ async fn alerts_during_a_job_are_silenced_and_resume_after_a_restart() {
     assert_eq!(cleared[0].id, opened[0].id);
     assert!(cleared[0].state.resolved_at.is_some());
 }
+
+#[derive(Clone)]
+struct FlakyAlerts {
+    store: Store,
+    fail: Arc<std::sync::atomic::AtomicBool>,
+    attempts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl uniwrt_store::AlertRepo for FlakyAlerts {
+    async fn alert_rules(&self) -> uniwrt_store::Result<Vec<uniwrt_model::alerts::AlertRule>> {
+        self.store.alert_rules().await
+    }
+
+    async fn alert_rule(
+        &self,
+        id: uniwrt_core::RuleId,
+    ) -> uniwrt_store::Result<Option<uniwrt_model::alerts::AlertRule>> {
+        self.store.alert_rule(id).await
+    }
+
+    async fn seed_alert_rules(
+        &self,
+        presets: Vec<(String, RuleSpec)>,
+    ) -> uniwrt_store::Result<usize> {
+        self.store.seed_alert_rules(presets).await
+    }
+
+    async fn create_alert_rule(
+        &self,
+        spec: RuleSpec,
+    ) -> uniwrt_store::Result<uniwrt_model::alerts::AlertRule> {
+        self.store.create_alert_rule(spec).await
+    }
+
+    async fn update_alert_rule(
+        &self,
+        id: uniwrt_core::RuleId,
+        spec: RuleSpec,
+    ) -> uniwrt_store::Result<Option<uniwrt_model::alerts::AlertRule>> {
+        self.store.update_alert_rule(id, spec).await
+    }
+
+    async fn delete_alert_rule(&self, id: uniwrt_core::RuleId) -> uniwrt_store::Result<bool> {
+        self.store.delete_alert_rule(id).await
+    }
+
+    async fn record_alerts(
+        &self,
+        writes: Vec<uniwrt_model::alerts::AlertWrite>,
+    ) -> uniwrt_store::Result<Vec<AlertRecord>> {
+        self.attempts
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.fail.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(uniwrt_store::Error::VaultLocked);
+        }
+        self.store.record_alerts(writes).await
+    }
+
+    async fn alerts(
+        &self,
+        filter: AlertFilter,
+        before: Option<(Timestamp, uniwrt_core::AlertId)>,
+        limit: usize,
+    ) -> uniwrt_store::Result<Vec<AlertRecord>> {
+        self.store.alerts(filter, before, limit).await
+    }
+
+    async fn alert(&self, id: uniwrt_core::AlertId) -> uniwrt_store::Result<Option<AlertRecord>> {
+        self.store.alert(id).await
+    }
+
+    async fn alerts_to_resume(&self, since: Timestamp) -> uniwrt_store::Result<Vec<AlertRecord>> {
+        self.store.alerts_to_resume(since).await
+    }
+
+    async fn acknowledge_alert(
+        &self,
+        id: uniwrt_core::AlertId,
+        ack: Acknowledgement,
+    ) -> uniwrt_store::Result<Option<AlertRecord>> {
+        self.store.acknowledge_alert(id, ack).await
+    }
+
+    async fn prune_alerts(&self, before: Timestamp) -> uniwrt_store::Result<usize> {
+        self.store.prune_alerts(before).await
+    }
+
+    async fn maintenance_windows(
+        &self,
+        after: Timestamp,
+    ) -> uniwrt_store::Result<Vec<uniwrt_model::alerts::MaintenanceWindow>> {
+        self.store.maintenance_windows(after).await
+    }
+
+    async fn create_maintenance_window(
+        &self,
+        window: uniwrt_model::alerts::NewWindow,
+        created_by: Option<UserId>,
+    ) -> uniwrt_store::Result<uniwrt_model::alerts::MaintenanceWindow> {
+        self.store
+            .create_maintenance_window(window, created_by)
+            .await
+    }
+
+    async fn delete_maintenance_window(
+        &self,
+        id: uniwrt_core::WindowId,
+    ) -> uniwrt_store::Result<bool> {
+        self.store.delete_maintenance_window(id).await
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn refused_alert_writes_are_retried_when_the_store_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(START));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let repo = FlakyAlerts {
+        store: store.clone(),
+        fail: Arc::clone(&fail),
+        attempts: Arc::clone(&attempts),
+    };
+    let engine = Engine::<crate::testing::SharedLink>::new(EngineConfig::default(), clock.clone());
+    let alerts = AlertEngine::start(
+        &engine,
+        repo,
+        None,
+        AlertsConfig {
+            tick_every: Duration::from_millis(5),
+            ..AlertsConfig::default()
+        },
+    )
+    .await;
+    let offline = |id: i64, raised: bool| {
+        let what = if raised {
+            EventKind::NodeOffline {
+                reasons: Vec::new(),
+            }
+        } else {
+            EventKind::NodeOnline { down_ms: None }
+        };
+        let mut record = EventRecord::new(
+            EventId::new(id),
+            NewEvent::new(clock.now(), what).node(NODE),
+        );
+        record.condition = Some(Condition {
+            key: "node:3/offline".to_owned(),
+            raised,
+        });
+        engine.context().publish(Event::Recorded {
+            events: Arc::from([record]),
+        });
+    };
+    offline(1, true);
+    // Wait for the first refused write, then stay inside its 250 ms backoff while the 5 s
+    // tick runs every 5 ms: the failing store must not be retried before retry_at.
+    let wait_attempt = async {
+        while attempts.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(2), wait_attempt)
+        .await
+        .expect("the first alert write was attempted");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let active = AlertFilter {
+        active: true,
+        ..AlertFilter::default()
+    };
+    assert_eq!(
+        attempts.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "the backoff must not be bypassed by ticks or events"
+    );
+    assert_eq!(
+        store.alerts(active.clone(), None, 10).await.unwrap().len(),
+        0
+    );
+    fail.store(false, std::sync::atomic::Ordering::Relaxed);
+    let wait = async {
+        loop {
+            if !store
+                .alerts(active.clone(), None, 10)
+                .await
+                .unwrap()
+                .is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(3), wait)
+        .await
+        .expect("the refused open alert was stored after recovery");
+    offline(2, false);
+    let wait = async {
+        loop {
+            if store
+                .alerts(active.clone(), None, 10)
+                .await
+                .unwrap()
+                .is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(3), wait)
+        .await
+        .expect("the clear resolved the stored alert");
+    alerts.stop().await;
+}

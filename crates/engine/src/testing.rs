@@ -216,9 +216,15 @@ fn agent(op: &str, args: &Value) -> Result<Value> {
 }
 
 /// A [`FakeLink`] as the engine holds it.
+#[derive(Clone)]
 pub(crate) struct SharedLink(Arc<FakeLink>);
 
 impl SharedLink {
+    /// Whether this and `other` drive the same fake link.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Notes a request outside the agent's ops and asks the script for its answer.
     fn scripted(&self, op: &str, args: &Value) -> Option<Result<Value>> {
         let _ = self.0.calls.send(Call {
