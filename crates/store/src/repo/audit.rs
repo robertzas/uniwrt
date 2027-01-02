@@ -52,6 +52,19 @@ impl AuditRepo for Store {
         })
         .await
     }
+
+    async fn prune_audit(&self, keep: usize) -> Result<usize> {
+        let keep = i64::try_from(keep).unwrap_or(i64::MAX);
+        self.write(move |conn| {
+            Ok(conn
+                .prepare_cached(
+                    "DELETE FROM audit WHERE id NOT IN (
+                         SELECT id FROM audit ORDER BY id DESC LIMIT ?1)",
+                )?
+                .execute([keep])?)
+        })
+        .await
+    }
 }
 
 #[cfg(test)]
@@ -87,5 +100,12 @@ mod tests {
         }
         let log = store.audit_log(2).await.unwrap();
         assert_eq!(log, [entries[3].clone(), entries[2].clone()]);
+        assert_eq!(store.prune_audit(2).await.unwrap(), 2);
+        assert_eq!(
+            store.audit_log(10).await.unwrap(),
+            [entries[3].clone(), entries[2].clone()]
+        );
+        assert_eq!(store.prune_audit(1).await.unwrap(), 1);
+        assert_eq!(store.audit_log(10).await.unwrap(), [entries[3].clone()]);
     }
 }

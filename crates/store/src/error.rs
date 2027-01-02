@@ -26,12 +26,38 @@ pub enum Error {
     NoWal { path: PathBuf, mode: String },
     #[error(
         "the database schema is at version {found}, newer than this uniwrt knows ({supported}); \
-         run a newer uniwrt"
+         run a newer uniwrt{}",
+        snapshot.as_ref().map_or_else(String::new, |path| format!(
+            " (pre-migration snapshots are kept at {})", path.display()
+        ))
     )]
-    TooNew { found: i64, supported: usize },
+    TooNew {
+        found: i64,
+        supported: usize,
+        snapshot: Option<PathBuf>,
+    },
+    #[error(
+        "the database {} failed its integrity check: {detail}; restore the latest controller \
+         backup or a pre-migration snapshot{}",
+        path.display(),
+        snapshot.as_ref().map_or_else(String::new, |dir| format!(
+            " from {}", dir.display()
+        ))
+    )]
+    Corrupt {
+        path: PathBuf,
+        detail: String,
+        snapshot: Option<PathBuf>,
+    },
     #[error("database migration {name} failed")]
     Migration {
         name: &'static str,
+        #[source]
+        source: rusqlite::Error,
+    },
+    #[error("cannot take a pre-migration snapshot at {}", path.display())]
+    Snapshot {
+        path: PathBuf,
         #[source]
         source: rusqlite::Error,
     },
@@ -63,10 +89,16 @@ pub enum Error {
     WrongMasterKey { unreadable: usize, total: usize },
     #[error("secret {name} cannot be opened: it was altered or sealed under another key")]
     Unseal { name: String },
+    #[error("the vault must be opened before reading or storing sealed configuration")]
+    VaultLocked,
+    #[error("cannot open the staged restore's sealed key: {0}")]
+    StagedKey(String),
     #[error("secret {name} is sealed with {alg}, which this uniwrt does not know")]
     UnknownSeal { name: String, alg: String },
     #[error("cannot seal secret {name}")]
     Seal { name: String },
+    #[error("the log histogram would have {buckets} buckets; at most {max} are allowed")]
+    TooManyBuckets { buckets: u128, max: usize },
     #[error("{username} is the last admin")]
     LastAdmin { username: String },
     #[error("revision {base} is no longer the latest: {head} is")]
@@ -96,6 +128,8 @@ pub enum Error {
     /// The write succeeded inside its batch, but the batch did not commit.
     #[error("the write batch did not commit")]
     Commit(#[source] Arc<rusqlite::Error>),
+    #[error("not enough room for {what}: {need} bytes needed")]
+    NoSpace { what: &'static str, need: u64 },
     #[error("the store is closed")]
     Closed,
     /// The operation panicked, or the thread running it died.

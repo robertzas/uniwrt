@@ -8,7 +8,7 @@ use std::fmt::{self, Write as _};
 
 use uniwrt_model::site::SecretRef;
 
-use super::Vault;
+use super::{Sealer, Vault};
 use crate::{Error, Result};
 
 /// A configuration secret sealed under the master key, ready to commit with a revision.
@@ -32,11 +32,11 @@ impl fmt::Debug for SealedSecret {
     }
 }
 
-impl Vault {
-    /// Seals `secret` under a new name.
-    pub fn seal_config_secret(&self, secret: &[u8]) -> Result<SealedSecret> {
+impl SealedSecret {
+    /// Seals `secret` under a new random `config/<id>` name.
+    pub(crate) fn seal(sealer: &Sealer, secret: &[u8]) -> Result<Self> {
         let mut id = [0; 16];
-        self.sealer.random(&mut id)?;
+        sealer.random(&mut id)?;
         let name = id
             .iter()
             .fold(String::from(SecretRef::PREFIX), |mut name, byte| {
@@ -44,10 +44,17 @@ impl Vault {
                 name
             });
         let name = SecretRef::new(name).ok_or(Error::Random)?;
-        Ok(SealedSecret {
-            value: self.sealer.seal(name.name(), secret)?,
+        Ok(Self {
+            value: sealer.seal(name.name(), secret)?,
             name,
         })
+    }
+}
+
+impl Vault {
+    /// Seals `secret` under a new name.
+    pub fn seal_config_secret(&self, secret: &[u8]) -> Result<SealedSecret> {
+        SealedSecret::seal(&self.sealer, secret)
     }
 
     /// Seals `secret` under `name`: a fixture's revision keeps the references its document holds.

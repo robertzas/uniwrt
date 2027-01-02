@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeMap, future::Future};
 
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 use uniwrt_core::{BackupId, NodeId, Timestamp};
 use uniwrt_model::inventory::{BACKUPS_KEPT, Backup, BackupReason};
 
@@ -14,6 +14,10 @@ use crate::{
     codec::enum_text,
     vault::{BACKUP_COLUMNS, backup_from_row},
 };
+
+/// The most bytes a node's non-pinned backups may hold; the oldest are evicted beyond it (and
+/// beyond [`BACKUPS_KEPT`]). Only the newest adoption backup is pinned besides that budget.
+pub(crate) const NODE_BACKUPS_BYTES: u64 = 64 << 20;
 
 /// What [`BackupRepo::keep_backup`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +51,43 @@ pub trait BackupRepo: Send + Sync {
 /// Newest first: by when each was last seen, then by id.
 const NEWEST: &str = "ORDER BY coalesce(seen_at, taken_at) DESC, id DESC";
 
+/// Deletes the node's oldest backups beyond [`BACKUPS_KEPT`] and [`NODE_BACKUPS_BYTES`], keeping
+/// only its newest adoption backup outside both budgets.
+pub(super) fn prune_backups(conn: &Connection, node: NodeId) -> Result<()> {
+    let rows: Vec<(i64, i64, String)> = conn
+        .prepare_cached(&format!(
+            "SELECT id, size, reason FROM node_backups WHERE node_id = ?1 {NEWEST}"
+        ))?
+        .query_map([node.get()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut kept = 0usize;
+    let mut bytes = 0u64;
+    let mut pinned_adoption = false;
+    let mut evict = Vec::new();
+    for (id, size, reason) in rows {
+        if reason == enum_text(BackupReason::Adoption) && !pinned_adoption {
+            pinned_adoption = true;
+            continue;
+        }
+        let size = u64::try_from(size).unwrap_or(u64::MAX);
+        let fits =
+            kept < BACKUPS_KEPT && (kept == 0 || bytes.saturating_add(size) <= NODE_BACKUPS_BYTES);
+        if fits {
+            kept += 1;
+            bytes = bytes.saturating_add(size);
+        } else {
+            evict.push(id);
+        }
+    }
+    for id in evict {
+        conn.prepare_cached("DELETE FROM node_backups WHERE id = ?1")?
+            .execute([id])?;
+    }
+    Ok(())
+}
+
 impl BackupRepo for Store {
     async fn keep_backup(&self, node: NodeId, backup: SealedBackup) -> Result<Kept> {
         // A write runs in its own savepoint: all or nothing.
@@ -71,16 +112,7 @@ impl BackupRepo for Store {
             }
             insert_backup(conn, node, &backup)?;
             let id = BackupId::new(conn.last_insert_rowid());
-            conn.prepare_cached(&format!(
-                "DELETE FROM node_backups WHERE node_id = ?1 AND reason != ?2 AND id NOT IN (
-                     SELECT id FROM node_backups WHERE node_id = ?1 AND reason != ?2
-                     {NEWEST} LIMIT ?3)"
-            ))?
-            .execute(params![
-                node.get(),
-                enum_text(BackupReason::Adoption),
-                i64::try_from(BACKUPS_KEPT).unwrap_or(i64::MAX),
-            ])?;
+            prune_backups(conn, node)?;
             Ok(Kept::New(id))
         })
         .await
@@ -124,7 +156,7 @@ mod tests {
 
     use uniwrt_model::inventory::{BACKUPS_KEPT, BackupReason};
 
-    use super::{BackupRepo as _, Kept};
+    use super::{BackupRepo as _, Kept, NODE_BACKUPS_BYTES};
     use crate::{
         MasterKey, NodeRepo as _, SealedBackup, Vault, repo::nodes::tests::new_node, testing,
     };
@@ -214,5 +246,52 @@ mod tests {
         assert_eq!(all[0].taken_at, at(14), "newest first");
         assert_eq!(all[BACKUPS_KEPT - 1].taken_at, at(5));
         assert_eq!(all[BACKUPS_KEPT].reason, BackupReason::Adoption);
+    }
+
+    #[tokio::test]
+    async fn old_backups_are_evicted_to_stay_within_the_byte_budget() {
+        let (_dir, store, _vault, node) = setup().await;
+        // Two backups each a third of the budget fit together; the third evicts the oldest
+        // non-pinned one.
+        let large = |minutes: u64, reason: BackupReason| SealedBackup {
+            taken_at: at(minutes),
+            reason,
+            size: i64::try_from(NODE_BACKUPS_BYTES / 3 + 1).unwrap(),
+            sha256: format!("{minutes:064x}"),
+            content: Some(format!("{minutes}")),
+            value: Vec::new(),
+        };
+        store
+            .keep_backup(node, large(0, BackupReason::Adoption))
+            .await
+            .unwrap();
+        store
+            .keep_backup(node, large(1, BackupReason::Manual))
+            .await
+            .unwrap();
+        store
+            .keep_backup(node, large(2, BackupReason::Apply))
+            .await
+            .unwrap();
+        store
+            .keep_backup(node, large(3, BackupReason::Scheduled))
+            .await
+            .unwrap();
+        let all = store.backups(node).await.unwrap();
+        let reasons: Vec<_> = all.iter().map(|backup| backup.reason).collect();
+        assert_eq!(
+            reasons,
+            [
+                BackupReason::Scheduled,
+                BackupReason::Apply,
+                BackupReason::Adoption
+            ]
+        );
+        let total: u64 = all
+            .iter()
+            .filter(|backup| !backup.reason.pinned())
+            .map(|backup| backup.size_bytes)
+            .sum();
+        assert!(total <= NODE_BACKUPS_BYTES, "{total}");
     }
 }

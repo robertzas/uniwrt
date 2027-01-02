@@ -315,7 +315,11 @@ where
             self.pruned = Some(now);
             if let Err(err) = self
                 .repo
-                .prune_scans(now.saturating_sub(self.config.keep))
+                .prune_scans(uniwrt_store::RfPrune {
+                    before: now.saturating_sub(self.config.keep),
+                    max_rows: 0,
+                    max_bytes: 0,
+                })
                 .await
             {
                 warn!(%err, "cannot delete old scans");

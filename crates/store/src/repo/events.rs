@@ -96,35 +96,94 @@ impl EventRepo for Store {
 
     async fn prune_events(&self, prune: EventsPrune) -> Result<usize> {
         self.write(move |conn| {
-            let (Some(first), Some(last)) =
-                conn.query_row("SELECT min(id), max(id) FROM events", [], |row| {
-                    Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
+            // The latest raised event of each condition is kept: after a restart it resumes the
+            // alert, and its clear event would otherwise stick forever. Computed from the
+            // covering `events_condition` index rather than scanning every event row.
+            let protected: std::collections::HashSet<i64> = conn
+                .prepare_cached(
+                    "SELECT id FROM events
+                     WHERE cond_raised = 1
+                       AND id IN (SELECT max(id) FROM events
+                                  WHERE cond_key IS NOT NULL GROUP BY cond_key)",
+                )?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let batch = usize::try_from(PRUNE_BATCH).unwrap_or(usize::MAX);
+            let fetch =
+                PRUNE_BATCH.saturating_add(i64::try_from(protected.len()).unwrap_or(i64::MAX));
+            let mut chosen = Vec::with_capacity(batch);
+            // Age is by the event's latest repeat (`last_at`, updated by folding), not an id
+            // prefix: an old event that keeps folding stays fresh while newer old events go.
+            let age_rows = conn
+                .prepare_cached(
+                    "SELECT id FROM events WHERE last_at < ?1
+                     ORDER BY last_at, id LIMIT ?2",
+                )?
+                .query_map(params![prune.before.as_unix_ms(), fetch], |row| {
+                    row.get::<_, i64>(0)
                 })?
-            else {
-                return Ok(0);
-            };
-            // Ids grow in recording order: the first one recent enough, walking up from the
-            // oldest (over the events to delete).
-            let in_time = conn
-                .query_row(
-                    "SELECT id FROM events WHERE last_at >= ?1 ORDER BY id LIMIT 1",
-                    [prune.before.as_unix_ms()],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?
-                .unwrap_or(last + 1);
-            let in_count = last
-                .saturating_sub(i64::try_from(prune.max_events).unwrap_or(i64::MAX))
-                .saturating_add(1);
-            let keep_from = in_time.max(in_count).min(first.saturating_add(PRUNE_BATCH));
-            Ok(if keep_from > first {
-                conn.execute("DELETE FROM events WHERE id < ?1", [keep_from])?
-            } else {
-                0
-            })
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for id in age_rows {
+                if protected.contains(&id) {
+                    continue;
+                }
+                chosen.push(id);
+                if chosen.len() == batch {
+                    break;
+                }
+            }
+            let mut deleted = delete_ids(conn, &chosen)?;
+            // The count cap applies to what actually remains after the age deletions, not an
+            // id prefix derived from max(id) (ids can be sparse, and low ids can stay fresh).
+            if chosen.len() < batch {
+                let total: i64 =
+                    conn.query_row("SELECT count(*) FROM events", [], |row| row.get(0))?;
+                let remaining = u64::try_from(total).unwrap_or(0);
+                let protected_left = u64::try_from(protected.len())
+                    .unwrap_or(u64::MAX)
+                    .min(remaining);
+                let overage = remaining
+                    .saturating_sub(protected_left)
+                    .saturating_sub(prune.max_events);
+                if overage > 0 {
+                    let want = usize::try_from(overage)
+                        .unwrap_or(usize::MAX)
+                        .min(batch - chosen.len());
+                    let fetch = i64::try_from(want)
+                        .unwrap_or(i64::MAX)
+                        .saturating_add(i64::try_from(protected.len()).unwrap_or(i64::MAX));
+                    let count_rows = conn
+                        .prepare_cached("SELECT id FROM events ORDER BY id LIMIT ?1")?
+                        .query_map([fetch], |row| row.get::<_, i64>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    let mut count_chosen = Vec::with_capacity(want);
+                    for id in count_rows {
+                        if protected.contains(&id) {
+                            continue;
+                        }
+                        count_chosen.push(id);
+                        if count_chosen.len() == want {
+                            break;
+                        }
+                    }
+                    deleted += delete_ids(conn, &count_chosen)?;
+                }
+            }
+            Ok(deleted)
         })
         .await
     }
+}
+
+fn delete_ids(conn: &Connection, ids: &[i64]) -> Result<usize> {
+    let mut deleted = 0;
+    for chunk in ids.chunks(500) {
+        let marks = vec!["?"; chunk.len()].join(", ");
+        deleted += conn
+            .prepare_cached(&format!("DELETE FROM events WHERE id IN ({marks})"))?
+            .execute(params_from_iter(chunk.iter()))?;
+    }
+    Ok(deleted)
 }
 
 fn insert(conn: &Connection, event: NewEvent, what: &str) -> Result<EventRecord> {

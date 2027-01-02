@@ -185,6 +185,9 @@ async fn retention_deletes_old_points_and_empty_series() {
             raw: at(3_600),
             minute: at(3_600),
             hour: START,
+            client_raw: at(3_600),
+            client_minute: at(3_600),
+            client_hour: START,
         })
         .await
         .unwrap();
@@ -198,6 +201,9 @@ async fn retention_deletes_old_points_and_empty_series() {
             raw: at(3_600),
             minute: at(3_600),
             hour: at(3_600),
+            client_raw: at(3_600),
+            client_minute: at(3_600),
+            client_hour: at(3_600),
         })
         .await
         .unwrap();
@@ -205,4 +211,363 @@ async fn retention_deletes_old_points_and_empty_series() {
         store.metric_series(None).await.unwrap(),
         [(node, vec![Metric::Cpu])]
     );
+}
+
+fn client(i: u32) -> Entity {
+    Entity::Client(
+        format!("f0:18:98:00:{:02x}:{:02x}", i / 256, i % 256)
+            .parse()
+            .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn batched_upserts_span_chunks_and_keep_the_last_value() {
+    let (_dir, store, _clock) = open().await;
+    let mut samples = Vec::new();
+    for i in 0..450_u32 {
+        samples.push(sample(&client(i), Metric::Signal, 0, f64::from(i)));
+        samples.push(sample(&client(i), Metric::Signal, 15, f64::from(i) + 0.5));
+    }
+    // Within one batch, the later duplicate replaces the earlier window value.
+    samples.push(sample(&client(0), Metric::Signal, 0, 999.0));
+    store.record_metrics(samples).await.unwrap();
+    store.record_metrics(Vec::new()).await.unwrap();
+    assert_eq!(store.metric_series(None).await.unwrap().len(), 450);
+    let first = store
+        .metric_points(&client(0), Metric::Signal, Resolution::Raw, START, at(30))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&first), [999.0, 0.5]);
+    // A later call updates the same window instead of duplicating it.
+    store
+        .record_metrics(vec![sample(&client(10), Metric::Signal, 15, -5.0)])
+        .await
+        .unwrap();
+    let updated = store
+        .metric_points(&client(10), Metric::Signal, Resolution::Raw, START, at(30))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&updated), [10.0, -5.0]);
+}
+
+#[tokio::test]
+async fn pruning_takes_bounded_batches_then_collects_empty_series() {
+    let (_dir, store, _clock) = open().await;
+    let node = Entity::Node(NODE);
+    let batch = super::PRUNE_BATCH;
+    let cutoff = at(160_000);
+    // Roll up the still-empty store so the prune cutoffs are not gated by a missing watermark;
+    // this test is about the bounded batches. Its bounded calls catch up in a few dozen steps.
+    while store.roll_up_metrics(cutoff, START).await.unwrap() {}
+    let samples: Vec<_> = (0..=batch)
+        .map(|i| Sample {
+            entity: node.clone(),
+            metric: Metric::Cpu,
+            at: START.saturating_add(Duration::from_secs(u64::try_from(i).unwrap() * 15)),
+            value: f64::from(u32::try_from(i).unwrap()),
+        })
+        .collect();
+    store.record_metrics(samples).await.unwrap();
+    let prune = |client: Timestamp| MetricsPrune {
+        raw: cutoff,
+        minute: cutoff,
+        hour: cutoff,
+        client_raw: client,
+        client_minute: client,
+        client_hour: client,
+    };
+    assert_eq!(
+        store.prune_metrics(prune(cutoff)).await.unwrap(),
+        usize::try_from(batch).unwrap()
+    );
+    assert_eq!(store.metric_series(None).await.unwrap().len(), 1);
+    assert_eq!(store.prune_metrics(prune(cutoff)).await.unwrap(), 1);
+    assert_eq!(
+        store.metric_series(None).await.unwrap(),
+        Vec::<(Entity, Vec<Metric>)>::new()
+    );
+    assert_eq!(store.prune_metrics(prune(cutoff)).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn pruning_respects_the_shorter_client_tier() {
+    let (_dir, store, _clock) = open().await;
+    let client = client(1);
+    let node = Entity::Node(NODE);
+    // Roll up the still-empty store so the prune cutoffs are not gated by a missing watermark.
+    store.roll_up_metrics(at(3_600), START).await.unwrap();
+    store
+        .record_metrics(vec![
+            sample(&client, Metric::Signal, 0, -60.0),
+            sample(&client, Metric::Signal, 7_200, -55.0),
+            sample(&node, Metric::Cpu, 0, 5.0),
+            sample(&node, Metric::Cpu, 7_200, 6.0),
+            sample(&Entity::Site, Metric::Clients, 0, 3.0),
+        ])
+        .await
+        .unwrap();
+    // The global cutoff removes node and site windows even at 0 s, while the client tier's
+    // cutoff keeps both of the client's windows.
+    let deleted = store
+        .prune_metrics(MetricsPrune {
+            raw: at(3_600),
+            minute: START,
+            hour: START,
+            client_raw: START,
+            client_minute: START,
+            client_hour: START,
+        })
+        .await
+        .unwrap();
+    assert_eq!(deleted, 2);
+    let client_points = |store: crate::Store, client: Entity| async move {
+        store
+            .metric_points(&client, Metric::Signal, Resolution::Raw, START, at(7_200))
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        avgs(&client_points(store.clone(), client.clone()).await),
+        [-60.0]
+    );
+    // The client tier now removes its old window and keeps its newer one; node keeps its 7200.
+    let deleted = store
+        .prune_metrics(MetricsPrune {
+            raw: START,
+            minute: START,
+            hour: START,
+            client_raw: at(3_600),
+            client_minute: START,
+            client_hour: START,
+        })
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    assert_eq!(
+        avgs(&client_points(store.clone(), client.clone()).await),
+        Vec::<f64>::new()
+    );
+    let node_points = store
+        .metric_points(&node, Metric::Cpu, Resolution::Raw, START, at(7_300))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&node_points), [6.0]);
+}
+
+#[tokio::test]
+async fn many_metrics_are_read_in_one_call_in_requested_order() {
+    let (_dir, store, _clock) = open().await;
+    let node = Entity::Node(NODE);
+    store
+        .record_metrics(vec![
+            sample(&node, Metric::Cpu, 0, 1.0),
+            sample(&node, Metric::Cpu, 15, 3.0),
+            sample(&node, Metric::Memory, 0, 40.0),
+        ])
+        .await
+        .unwrap();
+    let many = store
+        .metric_points_many(
+            &node,
+            &[Metric::Memory, Metric::Cpu, Metric::RxBps],
+            Resolution::Raw,
+            START,
+            at(60),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        many.iter().map(|(metric, _)| *metric).collect::<Vec<_>>(),
+        [Metric::Memory, Metric::Cpu, Metric::RxBps]
+    );
+    assert_eq!(avgs(&many[0].1), [40.0]);
+    assert_eq!(avgs(&many[1].1), [1.0, 3.0]);
+    assert_eq!(many[2].1.len(), 0);
+    // Matches the single-metric reads exactly, including finer-resolution tails.
+    let cpu = store
+        .metric_points(&node, Metric::Cpu, Resolution::Raw, START, at(60))
+        .await
+        .unwrap();
+    assert_eq!(many[1].1, cpu);
+}
+
+#[tokio::test]
+async fn a_clock_step_back_rewinds_the_rollup_watermark_and_keeps_late_windows() {
+    let (_dir, store, _clock) = open().await;
+    let node = Entity::Node(NODE);
+    // Two windows and a rollup through 02:00: the first hour's minute and hour are written.
+    store
+        .record_metrics(vec![
+            sample(&node, Metric::Cpu, 0, 10.0),
+            sample(&node, Metric::Cpu, 3_660, 20.0),
+        ])
+        .await
+        .unwrap();
+    store.roll_up_metrics(at(7_200), START).await.unwrap();
+    let before = store
+        .metric_points(&node, Metric::Cpu, Resolution::Minute, at(3_600), at(4_320))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&before), [20.0]);
+
+    // The clock steps back an hour; the watermark must not stay in the future.
+    store.roll_up_metrics(at(3_600), START).await.unwrap();
+    // A window arrives in the rewound hour, after the old watermark had already passed it.
+    store
+        .record_metrics(vec![sample(&node, Metric::Cpu, 3_660, 99.0)])
+        .await
+        .unwrap();
+    store.roll_up_metrics(at(3_720), START).await.unwrap();
+    let after = store
+        .metric_points(&node, Metric::Cpu, Resolution::Minute, at(3_600), at(4_320))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&after), [99.0]);
+}
+
+#[tokio::test]
+async fn an_old_watermark_is_clamped_to_the_retained_window() {
+    let (_dir, store, _clock) = open().await;
+    let node = Entity::Node(NODE);
+    // Watermarks at 02:00, then the controller is down or stuck until long after.
+    store.roll_up_metrics(at(7_200), START).await.unwrap();
+    store.roll_up_metrics(at(7_200), START).await.unwrap();
+    store
+        .record_metrics(vec![
+            sample(&node, Metric::Cpu, 50_000, 10.0),
+            sample(&node, Metric::Cpu, 100_000, 20.0),
+        ])
+        .await
+        .unwrap();
+
+    // Only data since `earliest` is rolled up: the old watermark is clamped up to 99,000 s.
+    assert!(
+        !store
+            .roll_up_metrics(at(101_000), at(99_000))
+            .await
+            .unwrap()
+    );
+    let minutes = store
+        .metric_points(&node, Metric::Cpu, Resolution::Minute, START, at(200_000))
+        .await
+        .unwrap();
+    assert_eq!(
+        minutes,
+        [Point {
+            at: at(99_960),
+            min: 20.0,
+            avg: 20.0,
+            max: 20.0
+        }]
+    );
+    let hours = store
+        .metric_points(&node, Metric::Cpu, Resolution::Hour, START, at(200_000))
+        .await
+        .unwrap();
+    assert_eq!(
+        hours,
+        [Point {
+            at: at(97_200),
+            min: 20.0,
+            avg: 20.0,
+            max: 20.0
+        }]
+    );
+    // Calling again is idempotent and leaves the rolled-up points unchanged.
+    assert!(
+        !store
+            .roll_up_metrics(at(101_000), at(99_000))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .metric_points(&node, Metric::Cpu, Resolution::Minute, START, at(200_000))
+            .await
+            .unwrap(),
+        minutes
+    );
+}
+
+#[tokio::test]
+async fn pruning_waits_for_each_rollup_watermark_for_both_series_classes() {
+    let (_dir, store, _clock) = open().await;
+    let client = client(1);
+    let node = Entity::Node(NODE);
+    store
+        .record_metrics(vec![
+            sample(&client, Metric::Signal, 0, -60.0),
+            sample(&client, Metric::Signal, 3_600, -55.0),
+            sample(&node, Metric::Cpu, 0, 1.0),
+            sample(&node, Metric::Cpu, 3_600, 2.0),
+            sample(&node, Metric::Cpu, 4_000, 3.0),
+        ])
+        .await
+        .unwrap();
+    let prune = |raw: Timestamp, minute: Timestamp, hour: Timestamp| MetricsPrune {
+        raw,
+        minute,
+        hour,
+        client_raw: raw,
+        client_minute: minute,
+        client_hour: hour,
+    };
+    // Without any rollup watermark, nothing at all is pruned.
+    assert_eq!(
+        store
+            .prune_metrics(prune(at(10_000), at(10_000), at(10_000)))
+            .await
+            .unwrap(),
+        0
+    );
+
+    // Roll up through 90 minutes in two bounded calls: the minute watermark reaches 01:30,
+    // but the hour watermark stays at 01:00 because the second hour is not complete yet.
+    while store.roll_up_metrics(at(5_400), START).await.unwrap() {}
+    // Raw is gated to the minute watermark (01:30), minutes to the hour watermark (01:00):
+    // the 01:00 and 01:06 minutes stay for the hour rollup, while the first hour is pruned.
+    assert_eq!(
+        store
+            .prune_metrics(prune(at(10_000), at(10_000), START))
+            .await
+            .unwrap(),
+        7
+    );
+    assert_eq!(
+        store
+            .metric_points(&node, Metric::Cpu, Resolution::Raw, START, at(10_000))
+            .await
+            .unwrap(),
+        []
+    );
+    let node_minutes = store
+        .metric_points(&node, Metric::Cpu, Resolution::Minute, START, at(7_200))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&node_minutes), [2.0, 3.0]);
+    let client_minutes = store
+        .metric_points(
+            &client,
+            Metric::Signal,
+            Resolution::Minute,
+            START,
+            at(7_200),
+        )
+        .await
+        .unwrap();
+    assert_eq!(avgs(&client_minutes), [-55.0]);
+
+    // Completing the rollup folds those minutes into the second hour.
+    assert!(!store.roll_up_metrics(at(7_200), START).await.unwrap());
+    let node_hours = store
+        .metric_points(&node, Metric::Cpu, Resolution::Hour, START, at(7_200))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&node_hours), [1.0, 2.5]);
+    let client_hours = store
+        .metric_points(&client, Metric::Signal, Resolution::Hour, START, at(7_200))
+        .await
+        .unwrap();
+    assert_eq!(avgs(&client_hours), [-60.0, -55.0]);
 }

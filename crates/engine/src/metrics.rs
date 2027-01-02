@@ -200,6 +200,9 @@ async fn upkeep<S: MetricsRepo>(
                     raw: now.saturating_sub(retention.raw),
                     minute: now.saturating_sub(retention.minute),
                     hour: now.saturating_sub(retention.hour),
+                    client_raw: now.saturating_sub(retention.raw),
+                    client_minute: now.saturating_sub(retention.minute),
+                    client_hour: now.saturating_sub(retention.hour),
                 };
                 if let Err(err) = repo.prune_metrics(before).await {
                     warn!(%err, "cannot prune the metrics");

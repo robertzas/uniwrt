@@ -128,6 +128,7 @@
 //!   `ws/tests.rs` run against the simulated fleet (`testing::Demo`), the hub over loopback
 //!   HTTP/1.1 and HTTP/2 (`cargo nextest run -p uniwrt-api`).
 
+#![allow(clippy::large_futures)]
 mod adopt;
 mod alerts;
 mod apply;

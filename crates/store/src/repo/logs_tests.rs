@@ -8,7 +8,7 @@ use uniwrt_model::log::{LogEntry, LogFilter, LogVia, NewLog, Severity};
 
 use super::fts_terms;
 use crate::{
-    Error, LogRepo as _, LogsPrune,
+    Error, LogRepo as _, LogsPrune, SettingsRepo as _,
     testing::{START, open},
 };
 
@@ -391,4 +391,225 @@ fn text_becomes_quoted_fts_phrases() {
     );
     assert_eq!(terms("- * \"\" :::"), (vec![], vec![]));
     assert_eq!(terms(&"w ".repeat(40)).0.len(), 16);
+}
+#[tokio::test]
+async fn the_histogram_uses_its_covering_index_at_scale() {
+    let (_dir, store, _clock) = open().await;
+    let mut logs = Vec::with_capacity(20_000);
+    for i in 0..20_000_u64 {
+        let mut entry = log(
+            Some(GW),
+            i * 2,
+            if i % 50 == 0 {
+                Severity::Warning
+            } else {
+                Severity::Info
+            },
+            if i % 2 == 0 { "dnsmasq" } else { "hostapd" },
+            if i == 12_345 {
+                "hello needle here"
+            } else {
+                "hello ordinary line"
+            },
+        );
+        entry.received = at(i * 2);
+        entry.entry.time = at(i * 2);
+        logs.push(entry);
+    }
+    store.record_logs(logs).await.unwrap();
+    let plan: Vec<String> = store
+        .read(|conn| {
+            let mut statement = conn.prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT (time - 0) / 60000, severity, count(*) FROM logs
+                 WHERE time >= 0 AND time < 1000000 GROUP BY 1, 2",
+            )?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(3))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|detail| detail.contains("COVERING INDEX logs_time_severity")),
+        "{plan:?}"
+    );
+    let histogram = store
+        .log_histogram(
+            LogFilter::default(),
+            at(0),
+            at(40_000),
+            Duration::from_secs(3_600),
+        )
+        .await
+        .unwrap();
+    let total: u32 = histogram
+        .iter()
+        .map(|bucket| bucket.counts.iter().sum::<u32>())
+        .sum();
+    assert_eq!(total, 20_000);
+    assert_eq!(histogram.len(), 12);
+    let found = store.logs(filter_text("needle"), None, 10).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].entry.seq, Some(24_690));
+}
+
+#[tokio::test]
+async fn the_histogram_handles_extreme_ranges_without_overflowing() {
+    let (_dir, store, _clock) = open().await;
+    store
+        .record_logs(vec![log(Some(GW), 1, Severity::Info, "p", "x")])
+        .await
+        .unwrap();
+    let min = Timestamp::from_unix_ms(i64::MIN);
+    let max = Timestamp::from_unix_ms(i64::MAX);
+    // A span of 1 ms buckets would need more buckets than allowed, not an overflow or OOM.
+    let err = store
+        .log_histogram(LogFilter::default(), min, max, Duration::from_secs(1))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::TooManyBuckets { .. }), "{err:?}");
+    // One enormous step covers the whole i64 range in one bucket, computed in i128.
+    let buckets = store
+        .log_histogram(
+            LogFilter::default(),
+            min,
+            max,
+            Duration::from_millis(u64::MAX),
+        )
+        .await
+        .unwrap();
+    assert_eq!(buckets.len(), 1);
+    assert_eq!(buckets[0].counts.iter().sum::<u32>(), 1);
+    assert_eq!(
+        store
+            .log_histogram(LogFilter::default(), at(6), at(0), Duration::from_secs(1))
+            .await
+            .unwrap(),
+        Vec::new()
+    );
+}
+
+#[tokio::test]
+async fn pruning_takes_at_most_one_batch() {
+    let (_dir, store, _clock) = open().await;
+    let batch = usize::try_from(super::PRUNE_BATCH).unwrap();
+    let logs: Vec<_> = (0..batch + 25)
+        .map(|i| {
+            let secs = u64::try_from(i).unwrap();
+            log(Some(GW), secs, Severity::Info, "p", "x")
+        })
+        .collect();
+    store.record_logs(logs).await.unwrap();
+    let prune = LogsPrune {
+        before: at(1_000_000),
+        max_bytes: u64::MAX,
+    };
+    assert_eq!(store.prune_logs(prune).await.unwrap(), batch);
+    assert_eq!(store.prune_logs(prune).await.unwrap(), 25);
+    assert_eq!(store.prune_logs(prune).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_burst_of_huge_old_rows_is_pruned_within_the_byte_budget() {
+    let (_dir, store, _clock) = open().await;
+    let huge = "x".repeat(4_096);
+    let mut logs = Vec::new();
+    for i in 0..50u64 {
+        logs.push(log(Some(GW), i, Severity::Info, "p", &huge));
+    }
+    for i in 50..150u64 {
+        logs.push(log(Some(GW), i, Severity::Info, "p", "small"));
+    }
+    store.record_logs(logs).await.unwrap();
+    let small_size = 2 * (5 + 1) + super::ROW_OVERHEAD;
+    let cap = 100 * small_size;
+    let prune = LogsPrune {
+        before: at(0),
+        max_bytes: cap,
+    };
+    // One call scans the oldest batch and drops enough huge old rows to fit the cap even
+    // though the newest rows are tiny.
+    assert!(store.prune_logs(prune).await.unwrap() > 0);
+    let actual: u64 = store
+        .read(|conn| {
+            let bytes: i64 = conn.query_row(
+                &format!(
+                    "SELECT COALESCE(SUM({}), 0) FROM logs",
+                    super::ROW_BYTES_SQL
+                ),
+                [],
+                |row| row.get(0),
+            )?;
+            Ok(u64::try_from(bytes).unwrap_or(0))
+        })
+        .await
+        .unwrap();
+    assert!(actual <= cap, "retained {actual} bytes > cap {cap}");
+    let left = store.logs(LogFilter::default(), None, 1_000).await.unwrap();
+    assert_eq!(left.len(), 100);
+    assert!(left.iter().all(|record| record.entry.message != huge));
+    assert_eq!(left[0].entry.message, "small", "newest rows survive");
+    // The maintained total matches the actual retained rows.
+    let total = store
+        .setting("logs/bytes")
+        .await
+        .unwrap()
+        .and_then(|value| value.as_u64())
+        .unwrap();
+    assert_eq!(total, actual);
+    assert_eq!(store.prune_logs(prune).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn size_only_pruning_deletes_the_oldest_rows_without_an_age_cutoff() {
+    let (_dir, store, _clock) = open().await;
+    let logs: Vec<_> = (0..100)
+        .map(|i| log(Some(GW), i, Severity::Info, "p", &"x".repeat(100)))
+        .collect();
+    store.record_logs(logs).await.unwrap();
+    // Each entry is 2 × 101 bytes of text plus 96 bytes of overhead; capping at 20 entries'
+    // worth removes the oldest 80 rows.
+    assert_eq!(store.prune_logs_by_size(298 * 20).await.unwrap(), 80);
+    let left = store.logs(LogFilter::default(), None, 1_000).await.unwrap();
+    assert_eq!(left.len(), 20);
+    assert_eq!(left.last().unwrap().entry.seq, Some(80));
+    assert_eq!(store.prune_logs_by_size(298 * 20).await.unwrap(), 0);
+    // A zero byte cap removes the rest.
+    assert_eq!(store.prune_logs_by_size(0).await.unwrap(), 20);
+    assert_eq!(
+        store
+            .logs(LogFilter::default(), None, 10)
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn pruning_bounds_use_scalar_index_lookups_not_a_full_scan() {
+    let (_dir, store, _clock) = open().await;
+    store
+        .record_logs(vec![log(Some(GW), 1, Severity::Info, "p", "x")])
+        .await
+        .unwrap();
+    let plan: Vec<String> = store
+        .read(|conn| {
+            let mut statement = conn.prepare(
+                "EXPLAIN QUERY PLAN SELECT (SELECT min(id) FROM logs), (SELECT max(id) FROM logs)",
+            )?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(3))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap();
+    assert!(
+        plan.iter().all(|detail| !detail.contains("SCAN logs")),
+        "{plan:?}"
+    );
+    assert!(
+        plan.iter().any(|detail| detail.contains("SEARCH logs")),
+        "{plan:?}"
+    );
 }

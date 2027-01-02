@@ -5,7 +5,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use tracing::warn;
 use uniwrt_core::{JobId, NodeId, RevisionId, Timestamp, UserId};
 use uniwrt_model::job::{
-    Job, JobError, JobNodeState, JobResume, JobState, NewJob, Step, StepState,
+    Job, JobError, JobKind, JobNodeState, JobResume, JobState, NewJob, Step, StepState,
 };
 
 use super::JobRepo;
@@ -49,6 +49,20 @@ fn decode<T: DeserializeOwned>(index: usize, text: &str) -> rusqlite::Result<T> 
 
 fn encode(what: &'static str, value: &impl Serialize) -> Result<String> {
     serde_json::to_string(value).map_err(|source| Error::Encode { what, source })
+}
+
+impl Store {
+    /// Whether any job is still running, found with an existence query (not limited to the
+    /// newest page of jobs).
+    pub async fn any_job_running(&self) -> Result<bool> {
+        self.read(|conn| {
+            Ok(conn
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM jobs WHERE state = 'running')")?
+                .query_row([], |row| row.get::<_, i64>(0))?
+                != 0)
+        })
+        .await
+    }
 }
 
 impl JobRepo for Store {
@@ -192,6 +206,25 @@ impl JobRepo for Store {
         })
         .await
     }
+
+    async fn prune_jobs(&self, keep_finished: usize) -> Result<usize> {
+        let keep = i64::try_from(keep_finished).unwrap_or(i64::MAX);
+        self.write(move |conn| {
+            Ok(conn
+                .prepare_cached(
+                    "DELETE FROM jobs WHERE id IN (
+                         SELECT id FROM jobs
+                         WHERE state <> 'running' AND resume IS NULL
+                           AND id NOT IN (SELECT job_id FROM speed_tests)
+                           AND id <= (
+                               SELECT id FROM jobs WHERE state <> 'running'
+                               ORDER BY id DESC LIMIT 1 OFFSET ?1)
+                     )",
+                )?
+                .execute([keep])?)
+        })
+        .await
+    }
 }
 
 /// Fails every running job, and its running step, with `error`.
@@ -211,7 +244,8 @@ fn interrupt(conn: &Connection, now: Timestamp, error: &JobError) -> Result<usiz
                 step.finished_at = Some(now);
             }
         }
-        // An apply's unconfirmed nodes roll back by themselves (D-042, D-069).
+        // An apply's unconfirmed nodes roll back by themselves (D-042, D-069); another job's
+        // pending nodes simply failed with the interrupted job.
         let mut nodes = job.nodes.clone();
         for node in &mut nodes {
             if matches!(
@@ -221,8 +255,20 @@ fn interrupt(conn: &Connection, now: Timestamp, error: &JobError) -> Result<usiz
                     | JobNodeState::Applied
                     | JobNodeState::Verified
             ) {
-                node.state = JobNodeState::RolledBack;
-                node.detail = Some("Not confirmed: it rolls back by itself".to_owned());
+                if job.kind == JobKind::Apply {
+                    let applied =
+                        matches!(node.state, JobNodeState::Applied | JobNodeState::Verified);
+                    node.state = JobNodeState::RolledBack;
+                    node.detail = Some(if applied {
+                        "Not confirmed: it rolls back by itself".to_owned()
+                    } else {
+                        "Not applied: the controller stopped".to_owned()
+                    });
+                } else {
+                    node.state = JobNodeState::Failed;
+                    node.detail =
+                        Some("Interrupted: the controller stopped while the job ran".to_owned());
+                }
             }
         }
         conn.prepare_cached(
@@ -410,5 +456,92 @@ mod tests {
         store.update_job(&kept).await.unwrap();
         assert_eq!(store.resumable_jobs().await.unwrap(), Vec::new());
         assert!(store.set_job_resume(kept.id, Some(resume)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn interrupted_non_apply_jobs_fail_their_pending_nodes_instead_of_rolling_back() {
+        let (_dir, store, _clock) = testing::open().await;
+        let mut backup = store
+            .create_job(NewJob {
+                kind: JobKind::Backup,
+                nodes: vec![job_node(1, JobNodeState::Pending)],
+                ..new_job("ap-1")
+            })
+            .await
+            .unwrap();
+        backup.steps[0].state = StepState::Running;
+        store.update_job(&backup).await.unwrap();
+        let error = JobError {
+            code: JobErrorCode::Interrupted,
+            message: "The controller stopped".to_owned(),
+        };
+        assert_eq!(store.interrupt_jobs(error).await.unwrap(), 1);
+        let job = store.job(backup.id).await.unwrap().unwrap();
+        assert_eq!(job.nodes[0].state, JobNodeState::Failed);
+        assert!(
+            job.nodes[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .starts_with("Interrupted")
+        );
+    }
+
+    #[tokio::test]
+    async fn finished_jobs_beyond_retention_are_pruned_but_running_ones_stay() {
+        let (_dir, store, _clock) = testing::open().await;
+        let mut ids = Vec::new();
+        for i in 0..5 {
+            let mut job = store
+                .create_job(new_job(&format!("10.0.0.{i}:22")))
+                .await
+                .unwrap();
+            if i < 4 {
+                job.state = JobState::Succeeded;
+                job.finished_at = Some(testing::START);
+                store.update_job(&job).await.unwrap();
+            }
+            ids.push(job.id);
+        }
+        // Four finished (ids 1-4) and one running (id 5); keep the newest finished two.
+        assert_eq!(store.prune_jobs(2).await.unwrap(), 2);
+        let left: Vec<_> = store
+            .jobs(10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|j| j.id)
+            .collect();
+        assert_eq!(left, [ids[4], ids[3], ids[2]]);
+        assert_eq!(store.prune_jobs(2).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn any_job_running_finds_a_running_job_beyond_the_newest_twenty() {
+        let (_dir, store, _clock) = testing::open().await;
+        assert!(!store.any_job_running().await.unwrap());
+        let mut old = store.create_job(new_job("10.0.0.1:22")).await.unwrap();
+        for octet in 2..=25 {
+            let mut job = store
+                .create_job(new_job(&format!("10.0.0.{octet}:22")))
+                .await
+                .unwrap();
+            job.state = JobState::Succeeded;
+            job.finished_at = Some(testing::START);
+            store.update_job(&job).await.unwrap();
+        }
+        assert!(
+            !store
+                .jobs(20)
+                .await
+                .unwrap()
+                .iter()
+                .any(|job| job.id == old.id),
+            "the old running job is beyond the newest twenty"
+        );
+        assert!(store.any_job_running().await.unwrap());
+        old.state = JobState::Failed;
+        store.update_job(&old).await.unwrap();
+        assert!(!store.any_job_running().await.unwrap());
     }
 }

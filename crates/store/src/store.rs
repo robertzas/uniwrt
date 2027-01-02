@@ -1,12 +1,19 @@
 //! The store handle: opening with migrations, reads through the pool, writes through the writer.
 
-use std::{fmt, path::PathBuf, sync::Arc};
+use std::{
+    fmt,
+    path::PathBuf,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use rusqlite::Connection;
 use tokio::task;
 use uniwrt_core::{Clock, Timestamp};
 
-use crate::{Error, Result, connection, readers::Readers, writer::Writer};
+use crate::{Error, Result, connection, readers::Readers, vault::Sealer, writer::Writer};
 
 /// Concurrent reads at most: one per core of a Raspberry Pi 4.
 const READERS: usize = 4;
@@ -22,6 +29,12 @@ struct Inner {
     clock: Arc<dyn Clock>,
     writer: Writer,
     readers: Arc<Readers>,
+    /// The vault's sealer, attached by [`Vault::open`](crate::Vault::open); configuration
+    /// snapshots refuse to be stored or opened before it is.
+    sealer: RwLock<Option<Arc<Sealer>>>,
+    /// Whether finishing the legacy plaintext cleanup failed and is still pending the next
+    /// start; a warning in health, not a startup failure.
+    cleanup_pending: AtomicBool,
 }
 
 impl Store {
@@ -34,14 +47,19 @@ impl Store {
                 .map_err(|_| Error::Aborted)??;
         let writer = Writer::spawn(conn).map_err(Error::Writer)?;
         let readers = Arc::new(Readers::new(path.clone(), READERS));
-        Ok(Self {
+        let store = Self {
             inner: Arc::new(Inner {
                 path,
                 clock,
                 writer,
                 readers,
+                sealer: RwLock::new(None),
+                cleanup_pending: AtomicBool::new(false),
             }),
-        })
+        };
+        // A crash between resealing legacy rows and cleaning up leaves this flag set.
+        crate::vault::finish_plaintext_cleanup(&store).await;
+        Ok(store)
     }
 
     /// Commits queued writes, checkpoints and closes the database. Later calls fail with
@@ -69,6 +87,44 @@ impl Store {
         T: Send + 'static,
     {
         self.inner.writer.run(write).await
+    }
+
+    /// Compacts the database between write batches, rebuilding it to remove old plaintext rows.
+    pub(crate) async fn vacuum(&self) -> Result<()> {
+        self.inner.writer.vacuum().await
+    }
+
+    /// The database file's path.
+    pub fn path(&self) -> &std::path::Path {
+        &self.inner.path
+    }
+
+    /// Whether the legacy plaintext cleanup still has work to do and will retry on the next
+    /// start; surfaced as a health warning while the controller keeps serving.
+    pub fn cleanup_pending(&self) -> bool {
+        self.inner.cleanup_pending.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_cleanup_pending(&self, pending: bool) {
+        self.inner.cleanup_pending.store(pending, Ordering::Release);
+    }
+
+    /// The sealer the vault attached, or a clear refusal: configuration snapshots carry
+    /// resolved secrets and are never stored or read in plaintext.
+    pub(crate) fn sealer(&self) -> Result<Arc<Sealer>> {
+        self.inner
+            .sealer
+            .read()
+            .map_err(|_| Error::Aborted)?
+            .clone()
+            .ok_or(Error::VaultLocked)
+    }
+
+    /// Attaches the vault's sealer (its sealer is also set after resealing plaintext rows).
+    pub(crate) fn attach_sealer(&self, sealer: Arc<Sealer>) {
+        if let Ok(mut slot) = self.inner.sealer.write() {
+            *slot = Some(sealer);
+        }
     }
 }
 
