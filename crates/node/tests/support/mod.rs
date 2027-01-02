@@ -44,6 +44,8 @@ struct Shared {
     sessions: Mutex<Vec<server::Handle>>,
     logins: AtomicUsize,
     refuse: AtomicBool,
+    /// Refuse to answer exec requests, as a wedged node would.
+    stall_exec: AtomicBool,
     /// Shells whose channel the client closed.
     hangups: AtomicUsize,
 }
@@ -111,6 +113,11 @@ impl TestServer {
     /// While set, connections are closed before the handshake.
     pub fn refuse(&self, refuse: bool) {
         self.shared.refuse.store(refuse, Ordering::SeqCst);
+    }
+
+    /// While set, exec requests go unanswered (the channel opens, the command never starts).
+    pub fn stall_exec(&self, stall: bool) {
+        self.shared.stall_exec.store(stall, Ordering::SeqCst);
     }
 }
 
@@ -213,6 +220,9 @@ impl server::Handler for Connection {
         _: &[u8],
         session: &mut Session,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        if self.shared.stall_exec.load(Ordering::SeqCst) {
+            return ready(Ok(()));
+        }
         ready(session.channel_success(channel))
     }
 
@@ -301,6 +311,9 @@ async fn sh(channel: Channel<Msg>, command: &str) {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // Its own process group, so a cancellation kills the shell and every grandchild (an
+        // inner `sh -c` under dash, for example) instead of only the outer shell.
+        .process_group(0)
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -325,16 +338,33 @@ async fn sh(channel: Channel<Msg>, command: &str) {
     };
     let run = async {
         let _ = tokio::join!(write.data(stdout), write.extended_data(1, stderr));
-        child.wait().await
     };
     tokio::select! {
-        status = run => {
+        () = run => {
+            let status = child.wait().await;
             let code = status.ok().and_then(|status| status.code()).unwrap_or(255);
             finish(&write, u32::try_from(code).unwrap_or(255)).await;
         }
-        // The client closed the channel: the child is killed as it drops.
-        () = feed => {}
+        // The client closed the channel: kill the shell's whole process group and reap it, so
+        // no grandchild survives and it leaves no zombie.
+        () = feed => {
+            kill_tree(&mut child).await;
+        }
     }
+}
+
+/// Kills a spawned test shell and every process in its process group, then reaps the child.
+async fn kill_tree(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        // The group id is the child's pid because it was spawned with `process_group(0)`.
+        let _ = Command::new("kill")
+            .arg("-KILL")
+            .arg(format!("-{pid}"))
+            .status()
+            .await;
+    }
+    let _ = child.start_kill();
+    let _ = child.wait().await;
 }
 
 /// A shell on a pretend terminal: says its terminal type and size, echoes what it is sent, says

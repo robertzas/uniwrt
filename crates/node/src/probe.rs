@@ -15,13 +15,44 @@ use uniwrt_model::wan_monitor::{
 
 use crate::{Error, ExecOutput, ExecRequest, Result, bundle::DIR};
 
-/// How long a round may take: the pings, then the slowest lookups and fetches one after
-/// another.
-const ROUND_TIMEOUT: Duration = Duration::from_mins(1);
+/// The time a valid round may take, derived from its targets: the pings run at once, then the
+/// lookups and fetches one after another (the slowest phase plus a margin). `probe.uc` caps a
+/// DNS target's "upstreams" expansion at [`MAX_UPSTREAMS`] servers.
+const ROUND_MARGIN: Duration = Duration::from_secs(10);
+const DNS_TIMEOUT_S: u64 = 3;
+const HTTP_TIMEOUT_S: u64 = 5 + 2;
+const MAX_UPSTREAMS: u64 = 4;
+/// A cap for absurd (unvalidated) settings; every valid setting fits well within it.
+const MAX_ROUND_TIMEOUT: Duration = Duration::from_mins(4);
 const TRACEROUTE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_OUTPUT: usize = 256 * 1024;
 /// The furthest a traceroute goes.
 const MAX_HOPS: u8 = 12;
+
+/// The longest a round of `settings` may take: the ping phase (one a second, plus the ping and
+/// watchdog slack) or all DNS lookups and HTTP fetches sequentially, whichever is longer, plus
+/// a margin.
+pub fn round_timeout(settings: &WanMonitorSettings) -> Duration {
+    let ping = Duration::from_secs(u64::from(PINGS) + 8);
+    let mut lookups = 0_u64;
+    let mut fetches = 0_u64;
+    for target in &settings.targets {
+        match &target.probe {
+            Probe::Icmp { .. } => {}
+            Probe::Dns {
+                via: DnsVia::Upstreams,
+                ..
+            } => lookups = lookups.saturating_add(MAX_UPSTREAMS),
+            Probe::Dns { .. } => lookups = lookups.saturating_add(1),
+            Probe::Http { .. } => fetches = fetches.saturating_add(1),
+        }
+    }
+    let seconds = lookups
+        .saturating_mul(DNS_TIMEOUT_S)
+        .saturating_add(fetches.saturating_mul(HTTP_TIMEOUT_S));
+    let sequential = Duration::from_secs(seconds);
+    (ping.max(sequential) + ROUND_MARGIN).min(MAX_ROUND_TIMEOUT)
+}
 
 /// The exec request of one round of `settings`' targets.
 pub fn round(settings: &WanMonitorSettings) -> ExecRequest {
@@ -49,7 +80,7 @@ pub fn round(settings: &WanMonitorSettings) -> ExecRequest {
             spec.to_string(),
         ],
         stdin: None,
-        timeout: ROUND_TIMEOUT,
+        timeout: round_timeout(settings),
         max_output: MAX_OUTPUT,
     }
 }
@@ -113,8 +144,10 @@ mod tests {
     use uniwrt_core::Timestamp;
     use uniwrt_model::wan_monitor::WanMonitorSettings;
 
-    use super::{last_hop, parse_round, round, traceroute};
+    use super::{last_hop, parse_round, round, round_timeout, traceroute};
     use crate::{ExecOutput, ExitStatus};
+    use std::time::Duration;
+    use uniwrt_model::wan_monitor::{Probe, ProbeTarget};
 
     #[test]
     fn a_round_passes_its_spec_as_one_argument() {
@@ -133,6 +166,56 @@ mod tests {
         assert_eq!(spec["dns"][0]["server"], Value::Null);
         assert_eq!(spec["dns"][1]["server"], "upstreams");
         assert_eq!(spec["http"][0]["key"], "web");
+    }
+
+    #[test]
+    fn a_round_s_timeout_covers_every_valid_target_setting() {
+        let default = WanMonitorSettings::default();
+        // The default settings fit well below a minute.
+        assert!(round_timeout(&default) < Duration::from_mins(1));
+        assert!(round_timeout(&default) > Duration::from_secs(30));
+
+        let target = |id: String, probe: Probe| ProbeTarget {
+            id,
+            name: "target".to_owned(),
+            probe,
+        };
+        // Twelve HTTP targets at their 7 s worst case each take longer than the old 60 s cap.
+        let http = WanMonitorSettings {
+            enabled: true,
+            targets: (0..12)
+                .map(|i| {
+                    target(
+                        format!("http-{i}"),
+                        Probe::Http {
+                            url: "http://example.invalid/".to_owned(),
+                        },
+                    )
+                })
+                .collect(),
+        };
+        let timeout = round_timeout(&http);
+        assert!(timeout > Duration::from_secs(90), "{timeout:?}");
+        assert_eq!(round(&http).timeout, timeout);
+
+        // Twelve sequential DNS targets, each expanding to four upstream servers.
+        let dns = WanMonitorSettings {
+            enabled: true,
+            targets: (0..12)
+                .map(|i| {
+                    target(
+                        format!("dns-{i}"),
+                        Probe::Dns {
+                            via: uniwrt_model::wan_monitor::DnsVia::Upstreams,
+                            name: "example.invalid".to_owned(),
+                        },
+                    )
+                })
+                .collect(),
+        };
+        let timeout = round_timeout(&dns);
+        assert!(timeout >= Duration::from_secs(150), "{timeout:?}");
+        assert_eq!(round(&dns).timeout, timeout);
     }
 
     #[test]

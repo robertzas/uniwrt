@@ -262,4 +262,285 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert_eq!(board.release.version, "24.10.4");
         assert_eq!(Board::parse("{}"), Some(Board::default()));
     }
+
+    /// Runs `lend.sh` with a stub PATH and a temporary state directory, with `envs` added.
+    fn run_lend_env(
+        root: &std::path::Path,
+        calls: &std::path::Path,
+        args: &[&str],
+        envs: &[(&str, &str)],
+    ) -> std::process::Output {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bin = root.join("bin");
+        let state = root.join("state");
+        std::fs::create_dir_all(&bin).unwrap();
+        let stub = bin.join("stub");
+        let tmp_stub = bin.join("stub.tmp");
+        std::fs::write(
+            &tmp_stub,
+            r#"#!/bin/sh
+name=${0##*/}
+printf '%s %s\n' "$name" "$*" >>"$CALLS"
+case $name in
+ubus) ;;
+readlink) echo /br-lan ;;
+date) echo 1 ;;
+setsid)
+	[ -z "$STUB_SETSID_FAIL" ] || exit 0
+	exec "$@"
+	;;
+sleep) /bin/sleep 0.05 ;;
+cat) echo 1 ;;
+esac
+exit 0
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&tmp_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Replacing the stub by rename never opens an executable a still-running watcher from a
+        // previous lend is running (which would fail with ETXTBSY).
+        std::fs::rename(&tmp_stub, &stub).unwrap();
+        for name in [
+            "ubus", "ifup", "ifdown", "ip", "logger", "setsid", "sleep", "readlink", "date", "cat",
+        ] {
+            let link = bin.join(name);
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&stub, &link).unwrap();
+        }
+        let script = LEND.replace(
+            "STATE=/var/run/uniwrt-lend",
+            &format!("STATE={}", state.display()),
+        );
+        let path = root.join("lend.sh");
+        let tmp_path = root.join("lend.sh.tmp");
+        std::fs::write(&tmp_path, script).unwrap();
+        std::fs::rename(&tmp_path, &path).unwrap();
+        let mut command = std::process::Command::new("sh");
+        command
+            .arg(&path)
+            .args(args)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("CALLS", calls);
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        command.output().unwrap()
+    }
+
+    fn run_lend(
+        root: &std::path::Path,
+        calls: &std::path::Path,
+        args: &[&str],
+    ) -> std::process::Output {
+        run_lend_env(root, calls, args, &[])
+    }
+
+    fn uptime_s() -> u64 {
+        let text = std::fs::read_to_string("/proc/uptime").unwrap();
+        text.split_whitespace()
+            .next()
+            .unwrap()
+            .split('.')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_lend_uses_a_monotonic_deadline_and_atomic_state_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = root.path().join("calls");
+        let state = root.path().join("state");
+        let before = uptime_s();
+        let out = run_lend(root.path(), &calls, &["lend", "eth9", "lan", "60"]);
+        let after = uptime_s();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "lent");
+        let text = std::fs::read_to_string(state.join("eth9")).unwrap();
+        let fields: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(fields[0], "until");
+        assert_eq!(fields[2], "lan");
+        assert_eq!(fields.len(), 4, "the watcher owns the state: {text:?}");
+        let owner = fields[3].to_owned();
+        assert_ne!(owner, "0");
+        assert!(owner.parse::<u32>().is_ok(), "owner pid: {owner}");
+        let deadline: u64 = fields[1].parse().unwrap();
+        assert!(
+            deadline >= before + 60 && deadline <= after + 60,
+            "deadline {deadline} not from /proc/uptime ({before}..{after})"
+        );
+        assert_eq!(
+            std::fs::read_dir(&state).unwrap().count(),
+            1,
+            "no temp files left"
+        );
+
+        // keep updates the state atomically, keeping its owner.
+        let out = run_lend(root.path(), &calls, &["keep", "eth9"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(state.join("eth9")).unwrap(),
+            format!("kept 0 lan {owner}\n")
+        );
+        assert_eq!(std::fs::read_dir(&state).unwrap().count(), 1);
+
+        // end gives the port back and removes the state.
+        let out = run_lend(root.path(), &calls, &["end", "eth9"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ended");
+        assert!(!state.join("eth9").exists());
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(
+            log.contains("ubus call network.interface.lan remove_device"),
+            "{log}"
+        );
+        assert!(log.contains("ifup uw_adopt"), "{log}");
+    }
+
+    #[test]
+    fn the_watcher_honours_the_monotonic_deadline_not_the_wall_clock() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = root.path().join("calls");
+        let state = root.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        // The date stub returns 1; a wall-clock deadline would not consider this expired.
+        std::fs::write(state.join("eth9"), "until 0 lan\n").unwrap();
+        let out = run_lend(root.path(), &calls, &["watch", "eth9", "lan"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!state.join("eth9").exists(), "the port is given back");
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(
+            log.contains("ubus call network.interface.lan remove_device"),
+            "{log}"
+        );
+        assert!(log.contains("ifup uw_adopt"), "{log}");
+        assert!(!log.lines().any(|line| line.starts_with("date ")), "{log}");
+    }
+
+    #[test]
+    fn a_lend_clears_state_whose_owner_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = root.path().join("calls");
+        let state = root.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let future = uptime_s() + 60;
+        // Alive, but not a watcher for this port: a reused PID or a process of another kind.
+        let alive_pid = std::process::id().to_string();
+        std::fs::write(
+            state.join("eth9"),
+            format!("until {future} lan {alive_pid}\n"),
+        )
+        .unwrap();
+        let out = run_lend(root.path(), &calls, &["lend", "eth9", "lan", "60"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "lent");
+        let text = std::fs::read_to_string(state.join("eth9")).unwrap();
+        let fields: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(fields.len(), 4, "{text:?}");
+        assert_ne!(fields[3], alive_pid);
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(
+            log.contains("ubus call network.interface.lan remove_device {\"name\":\"eth9\"}"),
+            "{log}"
+        );
+        assert!(log.contains("ifup uw_adopt"), "{log}");
+        let out = run_lend(root.path(), &calls, &["end", "eth9"]);
+        assert!(out.status.success());
+
+        // State written before a watcher owned it (no PID) is stale too.
+        std::fs::write(state.join("eth9"), format!("until {future} lan\n")).unwrap();
+        let out = run_lend(root.path(), &calls, &["lend", "eth9", "lan", "60"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "lent");
+        let out = run_lend(root.path(), &calls, &["end", "eth9"]);
+        assert!(out.status.success());
+    }
+
+    #[test]
+    fn a_lend_without_a_watcher_does_not_publish_lent_and_cleans_up() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = root.path().join("calls");
+        let state = root.path().join("state");
+        let out = run_lend_env(
+            root.path(),
+            &calls,
+            &["lend", "eth9", "lan", "60"],
+            &[("STUB_SETSID_FAIL", "1")],
+        );
+        assert!(!out.status.success());
+        assert_ne!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "lent",
+            "a lend without a watcher must not be published"
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("watcher"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !state.join("eth9").exists(),
+            "the failed lend left its state behind"
+        );
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(
+            log.contains("ubus call network.interface.lan remove_device {\"name\":\"eth9\"}"),
+            "{log}"
+        );
+        assert!(log.contains("ifup uw_adopt"), "{log}");
+    }
+
+    #[test]
+    fn keep_refuses_a_lend_whose_watcher_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = root.path().join("calls");
+        let state = root.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let future = uptime_s() + 60;
+        let alive_pid = std::process::id().to_string();
+        std::fs::write(
+            state.join("eth9"),
+            format!("until {future} lan {alive_pid}\n"),
+        )
+        .unwrap();
+        let out = run_lend(root.path(), &calls, &["keep", "eth9"]);
+        assert!(!out.status.success());
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains("kept"),
+            "stale state must not become a permanent lend"
+        );
+        assert!(String::from_utf8_lossy(&out.stderr).contains("not lent"));
+        assert!(!state.join("eth9").exists());
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(
+            log.contains("ubus call network.interface.lan remove_device {\"name\":\"eth9\"}"),
+            "{log}"
+        );
+        assert!(log.contains("ifup uw_adopt"), "{log}");
+    }
 }

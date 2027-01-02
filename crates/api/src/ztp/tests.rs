@@ -302,9 +302,11 @@ async fn a_one_liner_serves_its_script_once_and_its_hello_adopts() {
     assert_eq!(
         made["command"],
         format!(
-            "uclient-fetch -4 --no-check-certificate -qO /var/run/uniwrt.sh \
-             'https://uniwrt.lan:8443/b/{token}' && echo '{sha256}  /var/run/uniwrt.sh' \
-             | sha256sum -cs && sh /var/run/uniwrt.sh"
+            "(umask 077; f=$(mktemp /var/run/uniwrt.XXXXXX) || exit 1; \
+             trap 'rm -f \"$f\"' 0; trap 'exit 1' 1 2 15; \
+             uclient-fetch -4 --no-check-certificate -qO \"$f\" \
+             'https://uniwrt.lan:8443/b/{token}' && echo '{sha256}  '\"$f\" \
+             | sha256sum -cs && sh \"$f\")"
         )
     );
 

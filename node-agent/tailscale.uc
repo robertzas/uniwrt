@@ -25,6 +25,14 @@ import { BAD_REQUEST, NOT_FOUND, FAILED } from "./proto.uc";
 // Swapped by the agent tests for a fake CLI (`paths`).
 let cli = "/usr/sbin/tailscale";
 let key_path = "/var/run/uniwrt/tailscale.key";
+// The auth-key path base is appended with this process's pid and a sequence, so concurrent
+// logins never share (or delete) each other's key file. Stale ones are cleaned at agent
+// startup and shutdown.
+let key_seq = 0;
+let active = {};
+let task_seq = 0;
+// A key file older than this is stale even if a process with its pid still exists (pid reuse).
+const KEY_MAX_AGE_S = 600;
 
 // How long `set`, `down` and `logout` (which tells the coordination server) may take.
 const COMMAND_MS = 30000;
@@ -50,6 +58,40 @@ const ACTIONS = { set: true, up: true, down: true, logout: true, login: true };
 function paths(binary, key) {
 	cli = binary;
 	key_path = key;
+}
+
+// Whether `pid` is a running uniwrt agent (its command line is `ucode .../main.uc`), not just a
+// process that happened to reuse an old pid.
+function live_agent(pid) {
+	if (!match(pid, /^[0-9]+$/))
+		return false;
+	let cmdline = fs.readfile(`/proc/${pid}/cmdline`);
+	if (cmdline == null)
+		return false;
+	let args = split(cmdline, "\0");
+	return length(args) >= 2 && (args[0] == "ucode" || match(args[0], /\/ucode$/)) &&
+		args[1] == "/var/run/uniwrt/agent/main.uc";
+}
+
+// Removes stale auth-key files: the old fixed name, and unique ones whose owning process is
+// gone, is not an agent (pid reuse) or is older than a key op can last.
+function cleanup() {
+	fs.unlink(key_path);
+	let now = time();
+	for (let path in fs.glob(`${key_path}.*`) ?? []) {
+		let suffix = substr(path, length(key_path) + 1);
+		let pid = split(suffix, ".")[0];
+		let st = fs.stat(path);
+		if (st && now - st.mtime <= KEY_MAX_AGE_S && live_agent(pid))
+			continue;
+		fs.unlink(path);
+	}
+}
+
+// The key file of this request; the pid alone may repeat over time, the sequence keeps one
+// process's simultaneous operations apart.
+function key_file() {
+	return `${key_path}.${fs.readlink("/proc/self") ?? "0"}.${++key_seq}`;
 }
 
 // The request checked: returns it, or { err: message }.
@@ -94,11 +136,9 @@ function flags(p) {
 // tailscaled's state and waiting login URL, read through a pipe (the URL never reaches a file);
 // null where it doesn't answer.
 function status() {
-	let p = fs.popen(`${cli} status --json 2>/dev/null`, "r");
-	if (!p)
+	let text = exec.read_pipe([cli, "status", "--json"], 5, 4194304);
+	if (text == null)
 		return null;
-	let text = p.read("all");
-	p.close();
 	let s = null;
 	try {
 		s = json(text);
@@ -130,9 +170,10 @@ function said(out) {
 	return `tailscale exited with ${out.code ?? "a signal"}`;
 }
 
-// Runs the CLI with `args`; returns { ok: answer } or { err: [code, msg] }.
-function run(args, timeout_ms) {
-	let r = exec.run({ argv: [cli, ...args], timeout_ms: timeout_ms, max_output: 65536 });
+// Runs the CLI with `args`; returns { ok: answer } or { err: [code, msg] }. `base` is the
+// parent's file prefix, so it can kill the CLI if the op's task is cancelled.
+function run(args, timeout_ms, base) {
+	let r = exec.run({ argv: [cli, ...args], timeout_ms: timeout_ms, max_output: 65536 }, base);
 	if (r.err)
 		return r;
 	if (r.ok.code !== 0)
@@ -140,15 +181,16 @@ function run(args, timeout_ms) {
 	return answer(null);
 }
 
-function with_key(req) {
-	let f = fs.open(key_path, "w", 0600);
+function with_key(req, base) {
+	let path = req.key_file;
+	let f = fs.open(path, "w", 0600);
 	if (!f)
 		return { err: [FAILED, `cannot write the auth key: ${fs.error()}`] };
 	f.write(req.auth_key);
 	f.close();
-	let r = run(["login", "--auth-key=file:" + key_path, `--timeout=${RUNNING_S}s`, ...flags(req.prefs)],
-		(RUNNING_S + 10) * 1000);
-	fs.unlink(key_path);
+	let r = run(["login", "--auth-key=file:" + path, `--timeout=${RUNNING_S}s`, ...flags(req.prefs)],
+		(RUNNING_S + 10) * 1000, base);
+	fs.unlink(path);
 	return r;
 }
 
@@ -172,18 +214,18 @@ function interactive(req) {
 }
 
 // The action, blocking.
-function work(req) {
+function work(req, base) {
 	switch (req.action) {
 	case "set":
-		return run(["set", ...flags(req.prefs)], COMMAND_MS);
+		return run(["set", ...flags(req.prefs)], COMMAND_MS, base);
 	case "up":
-		return run(["up", "--reset", `--timeout=${RUNNING_S}s`, ...flags(req.prefs)], (RUNNING_S + 10) * 1000);
+		return run(["up", "--reset", `--timeout=${RUNNING_S}s`, ...flags(req.prefs)], (RUNNING_S + 10) * 1000, base);
 	case "down":
-		return run(["down"], COMMAND_MS);
+		return run(["down"], COMMAND_MS, base);
 	case "logout":
-		return run(["logout"], COMMAND_MS);
+		return run(["logout"], COMMAND_MS, base);
 	case "login":
-		return req.auth_key ? with_key(req) : interactive(req);
+		return req.auth_key ? with_key(req, base) : interactive(req);
 	}
 }
 
@@ -193,20 +235,47 @@ function tailscale(args, done, loop) {
 		return done(null, BAD_REQUEST, req.err);
 	if (!fs.access(cli, "x"))
 		return done(null, NOT_FOUND, "tailscale isn't installed");
+	if (req.auth_key)
+		req.key_file = key_file();
 	let finish = (r) => r?.ok ? done(r.ok) :
 		done(null, r?.err?.[0] ?? FAILED, r?.err?.[1] ?? "the tailscale op ended without a result");
 	if (!loop)
-		return finish(work(req));
+		return finish(work(req, null));
+	let base = exec.reserve();
+	let id = ++task_seq;
 	let guard = null;
-	let task = loop.task(() => work(req), (r) => {
+	let entry = { task: null, base: base, key_file: req.key_file };
+	entry.task = loop.task(() => work(req, base), (r) => {
 		guard?.cancel();
+		delete active[id];
+		if (req.key_file)
+			fs.unlink(req.key_file);
 		finish(r);
 	});
+	active[id] = entry;
 	guard = loop.timer(TASK_MS, () => {
-		task.kill();
-		fs.unlink(key_path);
+		entry.task.kill();
+		exec.kill(base);
+		delete active[id];
+		if (req.key_file)
+			fs.unlink(req.key_file);
 		done(null, FAILED, "the tailscale op's task ended without a result");
 	});
 }
 
-export { tailscale, paths };
+// Stops the ops' tasks and removes every key file this agent created, for shutdown.
+function shutdown() {
+	for (let id in keys(active)) {
+		let entry = active[id];
+		entry.task.kill();
+		exec.kill(entry.base);
+		if (entry.key_file)
+			fs.unlink(entry.key_file);
+		delete active[id];
+	}
+	let me = fs.readlink("/proc/self") ?? "0";
+	for (let path in fs.glob(`${key_path}.${me}.*`) ?? [])
+		fs.unlink(path);
+}
+
+export { tailscale, paths, cleanup, shutdown };

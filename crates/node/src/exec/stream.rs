@@ -143,6 +143,12 @@ impl OutputSink {
     pub fn is_closed(&self) -> bool {
         self.sender.is_closed()
     }
+
+    /// Resolves when the consumer end has dropped, so a producer waiting on something other
+    /// than output (a channel's read half, say) can close its source promptly.
+    pub async fn closed(&self) {
+        self.sender.closed().await;
+    }
 }
 
 /// A new stream and its producer's end. `what` names the command in errors; `budget` bounds the

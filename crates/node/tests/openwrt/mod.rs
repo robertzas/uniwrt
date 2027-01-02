@@ -35,13 +35,12 @@ pub async fn adopt_at(address: &str, password: &str) -> (Session, Node) {
     let (host, port) = address.rsplit_once(':').unwrap();
     let target = Target::new(host, port.parse().unwrap());
     let config = SshConfig::default();
-    let host_key = probe(&target, None, &config).await.unwrap();
+    let host_key = connect_retrying(|| probe(&target, None, &config)).await;
     assert_eq!(host_key.algorithm(), "ssh-ed25519");
 
     let password = Credential::Password(Zeroizing::new(password.to_owned()));
-    let session = Session::connect(&target, None, &host_key, &password, &config)
-        .await
-        .unwrap();
+    let session =
+        connect_retrying(|| Session::connect(&target, None, &host_key, &password, &config)).await;
     let key = ControllerKey::generate().unwrap();
     let install = r#"umask 077 && printf '%s\n' "$1" >>/etc/dropbear/authorized_keys"#;
     let line = key.authorized_key().unwrap();
@@ -53,9 +52,8 @@ pub async fn adopt_at(address: &str, password: &str) -> (Session, Node) {
         .unwrap();
 
     let credential = Credential::Key(key.clone());
-    let session = Session::connect(&target, None, &host_key, &credential, &config)
-        .await
-        .unwrap();
+    let session =
+        connect_retrying(|| Session::connect(&target, None, &host_key, &credential, &config)).await;
     (
         session,
         Node {
@@ -64,6 +62,27 @@ pub async fn adopt_at(address: &str, password: &str) -> (Session, Node) {
             key,
         },
     )
+}
+
+/// Retries an SSH connect a few times: a freshly booted container's dropbear can refuse a login
+/// while earlier sessions close (a known lab flake, FOLLOWUPS.md).
+async fn connect_retrying<T, F, Fut>(mut attempt: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = uniwrt_node::Result<T>>,
+{
+    let mut delay = Duration::from_millis(200);
+    for tries in 0..6 {
+        match attempt().await {
+            Ok(value) => return value,
+            Err(_) if tries < 5 => {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(2));
+            }
+            Err(err) => panic!("{err:?}"),
+        }
+    }
+    unreachable!()
 }
 
 /// A link to the adopted node that runs `launch`, once its agent has said hello.
@@ -161,18 +180,22 @@ pub fn require_feeds() -> bool {
 pub async fn install(session: &Session, package: &str) -> bool {
     let apk = run(session, &["sh", "-c", "command -v apk || true"]).await;
     let script = if apk.trim().is_empty() {
-        "mkdir -p /var/lock && opkg update >/dev/null && opkg install \"$1\""
+        "mkdir -p /var/lock; for i in 1 2 3 4 5; do opkg update >/dev/null && opkg install \"$1\" && exit 0; sleep $((i * 5)); done; exit 1"
     } else {
-        "mkdir -p /var/lock && apk update >/dev/null && apk add \"$1\""
+        "mkdir -p /var/lock; for i in 1 2 3 4 5; do apk update >/dev/null && apk add \"$1\" && exit 0; sleep $((i * 5)); done; exit 1"
     };
     let request =
-        ExecRequest::new(["sh", "-c", script, "sh", package]).timeout(Duration::from_secs(240));
+        ExecRequest::new(["sh", "-c", script, "sh", package]).timeout(Duration::from_secs(300));
     match session.exec(&request).await {
         Ok(output) if output.status.success() => true,
         other => {
             let why = other.map_or_else(
                 |err| err.to_string(),
                 |output| String::from_utf8_lossy(&output.stderr).into_owned(),
+            );
+            assert!(
+                !require_feeds(),
+                "{package} couldn't be installed in CI: {why}"
             );
             eprintln!("{package} didn't install, so it wasn't checked: {why}");
             false

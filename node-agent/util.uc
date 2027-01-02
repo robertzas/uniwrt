@@ -61,4 +61,52 @@ function mono_ms() {
 	return t[0] * 1000 + int(t[1] / 1000000);
 }
 
-export { read, readjson, shvars, pick, now_ms, mono_ms };
+// The time budget of one collect round. It is cooperative: the sets that run commands or wait
+// on daemons cap their timeouts to what is left and skip optional work once it is gone (D-036:
+// sets run in the event loop, so a budget bounds how long one tick can hold it up). A set that
+// runs out of budget must fail rather than return partial data: `collect.uc` also rejects any
+// result that finishes after the deadline.
+let budget_end = 0;
+let budget_on = false;
+
+function budget_start(ms) {
+	budget_end = mono_ms() + ms;
+	budget_on = true;
+}
+
+function budget_stop() {
+	budget_end = 0;
+	budget_on = false;
+}
+
+function budget_active() {
+	return budget_on;
+}
+
+function budget_left() {
+	if (!budget_on)
+		return 1 << 30;
+	let left = budget_end - mono_ms();
+	return left > 0 ? left : 0;
+}
+
+// At most `ms` milliseconds, or 0 when the budget is spent.
+function budget_timeout(ms) {
+	let left = budget_left();
+	return left > 0 ? min(ms, left) : 0;
+}
+
+// Whole seconds for a shell watchdog, at most `seconds`, or 0 when less than a full second (or
+// nothing) is left: rounding a sub-second remainder up would overrun the budget. Whole seconds
+// are all BusyBox's sleep takes, and the shell watchdogs count in whole seconds.
+function budget_seconds(seconds) {
+	let ms = budget_timeout(seconds * 1000);
+	return ms >= 1000 ? int(ms / 1000) : 0;
+}
+
+function budget_check() {
+	if (!budget_left())
+		die("the collect budget ran out");
+}
+
+export { read, readjson, shvars, pick, now_ms, mono_ms, budget_start, budget_stop, budget_active, budget_left, budget_timeout, budget_seconds, budget_check };

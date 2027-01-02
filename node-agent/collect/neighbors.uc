@@ -5,7 +5,7 @@
 // binary `brforward`, in base64, with its ports' numbers.
 
 import * as fs from "fs";
-import { read, pick } from "../util.uc";
+import { read, pick, budget_check } from "../util.uc";
 
 // linux/neighbour.h, linux/rtnetlink.h
 const NUD_INCOMPLETE = 0x01;
@@ -20,18 +20,26 @@ const FDB = ["dev", "master", "lladdr", "vlan"];
 
 function dump(rtnl, msg) {
 	let reply = rtnl.request(rtnl.const.RTM_GETNEIGH, rtnl.const.NLM_F_DUMP, msg);
-	if (reply == null && rtnl.error())
-		die(`rtnetlink: ${rtnl.error()}`);
-	return reply ?? [];
+	if (reply != null)
+		return reply;
+	// error() clears the module's error, so read it once before dying with it.
+	let err = rtnl.error();
+	if (err)
+		die(`rtnetlink: ${err}`);
+	return [];
 }
 
 function from_rtnl(rtnl) {
 	let neigh = [], fdb = [];
-	for (let e in dump(rtnl, {}))
+	let entries = dump(rtnl, {});
+	budget_check();
+	for (let e in entries)
 		if ((e.family == AF_INET || e.family == AF_INET6) && e.type == RTN_UNICAST && e.lladdr &&
 		    !(e.state & (NUD_INCOMPLETE | NUD_FAILED | NUD_NOARP)))
 			push(neigh, pick(e, NEIGH));
-	for (let e in dump(rtnl, { family: rtnl.const.AF_BRIDGE }))
+	let bridge_entries = dump(rtnl, { family: rtnl.const.AF_BRIDGE });
+	budget_check();
+	for (let e in bridge_entries)
 		if (e.master && e.lladdr && !(e.state & NUD_PERMANENT))
 			push(fdb, pick(e, FDB));
 	return { neigh: neigh, fdb: fdb };
@@ -40,6 +48,7 @@ function from_rtnl(rtnl) {
 function from_proc() {
 	let bridges = {};
 	for (let name in fs.lsdir("/sys/class/net") ?? []) {
+		budget_check();
 		let dir = `/sys/class/net/${name}`;
 		let data = fs.readfile(`${dir}/brforward`);
 		if (data == null)
@@ -53,12 +62,15 @@ function from_proc() {
 }
 
 function collect() {
+	budget_check();
 	let rtnl = null;
 	try {
 		rtnl = require("rtnl");
 	}
 	catch (e) {
-		return { proc: from_proc() };
+		let proc = from_proc();
+		budget_check();
+		return { proc: proc };
 	}
 	return { rtnl: from_rtnl(rtnl) };
 }
