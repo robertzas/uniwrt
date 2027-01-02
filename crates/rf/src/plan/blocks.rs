@@ -14,7 +14,7 @@ use crate::span::Span;
 pub(crate) const WEATHER_MHZ: std::ops::RangeInclusive<u32> = 5590..=5660;
 
 /// The 2.4 GHz channels that don't overlap: 1/6/11, or 1/5/9/13 where 13 is allowed.
-pub(crate) const G2_SETS: [&[u16]; 2] = [&[1, 6, 11], &[1, 5, 9, 13]];
+pub(crate) const G2_SETS: [&[u16]; 2] = uniwrt_model::wifi::G2_SETS;
 
 /// One block of 20 MHz channels of a width, in frequency order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,48 +33,10 @@ impl Block {
 
 /// The band's standard blocks of `width`; 2.4 GHz has its non-overlapping 20 MHz channels only.
 pub(crate) fn blocks(band: Band, width: ChannelWidth) -> Vec<Block> {
-    let n = usize::from(width.mhz() / 20);
-    let runs: Vec<Vec<u16>> = match band {
-        Band::G2 => {
-            return if n == 1 {
-                let mut all: Vec<u16> = G2_SETS.iter().flat_map(|s| s.iter().copied()).collect();
-                all.sort_unstable();
-                all.dedup();
-                all.into_iter()
-                    .map(|c| Block {
-                        width,
-                        channels: vec![c],
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-        }
-        // Two runs, each bonded from its first channel: 36–144 and 149–177.
-        Band::G5 => vec![
-            (36..=144).step_by(4).collect(),
-            (149..=177).step_by(4).collect(),
-        ],
-        Band::G6 => vec![(1..=233).step_by(4).collect()],
-        Band::G60 => return Vec::new(),
-    };
-    let mut out = Vec::new();
-    for run in &runs {
-        let mut push = |offset: usize| {
-            for chunk in run.get(offset..).unwrap_or_default().chunks_exact(n) {
-                out.push(Block {
-                    width,
-                    channels: chunk.to_vec(),
-                });
-            }
-        };
-        push(0);
-        // 320 MHz on 6 GHz comes in two layouts, the second shifted by 160 MHz.
-        if band == Band::G6 && width == ChannelWidth::Mhz320 {
-            push(n / 2);
-        }
-    }
-    out
+    band.channel_blocks(width)
+        .into_iter()
+        .map(|channels| Block { width, channels })
+        .collect()
 }
 
 /// Whether every channel of `block` is one the radio may start a network on, the policy allows
@@ -149,16 +111,23 @@ mod tests {
         let eighty = firsts(Band::G5, ChannelWidth::Mhz80);
         assert_eq!(
             eighty.iter().map(|f| f.0).collect::<Vec<_>>(),
-            [36, 52, 68, 84, 100, 116, 132, 149, 165]
+            [36, 52, 100, 116, 132, 149, 165]
         );
         let wide = blocks(Band::G5, ChannelWidth::Mhz160);
         assert_eq!(wide[0].channels[0], 36);
         assert_eq!(wide[0].span(Band::G5).low, 5170);
         assert_eq!(wide[0].span(Band::G5).high, 5330);
-        assert_eq!(wide[2].channels[0], 100);
+        assert_eq!(wide[1].channels[0], 100);
         assert_eq!(
-            blocks(Band::G5, ChannelWidth::Mhz80)[7].span(Band::G5).low,
+            blocks(Band::G5, ChannelWidth::Mhz80)[5].span(Band::G5).low,
             5735
+        );
+        // 5 GHz leaves the 68–96 channel gap unplanned and only uses channels validation takes.
+        assert!(
+            blocks(Band::G5, ChannelWidth::Mhz80)
+                .iter()
+                .flat_map(|b| &b.channels)
+                .all(|c| Band::G5.has_channel(*c))
         );
     }
 
@@ -174,5 +143,20 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1, 5, 6, 9, 11, 13]
         );
+        // The planner's blocks stay within the UI's channels and widths; validation accepts
+        // every UI combination (Band::has_block), including 2.4 GHz 40 MHz and 6 GHz trailing
+        // 320 MHz channels.
+        for (band, width) in [
+            (Band::G2, ChannelWidth::Mhz20),
+            (Band::G5, ChannelWidth::Mhz160),
+            (Band::G6, ChannelWidth::Mhz320),
+        ] {
+            assert!(
+                blocks(band, width)
+                    .iter()
+                    .flat_map(|b| &b.channels)
+                    .all(|c| band.has_channel(*c))
+            );
+        }
     }
 }

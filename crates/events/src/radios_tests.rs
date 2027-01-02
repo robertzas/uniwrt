@@ -22,17 +22,22 @@ const fn at(s: i64) -> Timestamp {
 }
 
 fn facts(s: i64, channel: u16, busy: f32) -> NodeFacts {
+    facts_busy(s, channel, Some(busy))
+}
+
+fn facts_busy(s: i64, channel: u16, busy: Option<f32>) -> NodeFacts {
     let mut facts = NodeFacts {
         collected_at: at(s),
         ..NodeFacts::default()
     };
-    facts.radios = vec![
-        serde_json::from_value(json!({
-            "name": "radio1", "band": "5g", "up": true, "disabled": false,
-            "channel": channel, "width": 80, "channel_busy_percent": busy, "ifaces": []
-        }))
-        .unwrap(),
-    ];
+    let mut radio = json!({
+        "name": "radio1", "band": "5g", "up": true, "disabled": false,
+        "channel": channel, "width": 80, "ifaces": []
+    });
+    if let Some(busy) = busy {
+        radio["channel_busy_percent"] = json!(busy);
+    }
+    facts.radios = vec![serde_json::from_value(radio).unwrap()];
     facts
 }
 
@@ -138,4 +143,21 @@ fn a_channel_busy_for_fifteen_minutes_is_congested_until_it_quiets() {
             ..
         }]
     ));
+}
+
+#[test]
+fn a_pending_congestion_clears_when_the_reading_drops_or_disappears() {
+    for quiet in [Some(70.0), None] {
+        let mut d = Deriver::new(DeriveConfig::default(), Seed::default());
+        assert_eq!(feed(&mut d, &facts_busy(0, 36, Some(85.0))).len(), 0);
+        assert_eq!(feed(&mut d, &facts_busy(60, 36, quiet)).len(), 0);
+        for s in (120..=1_000).step_by(60) {
+            assert_eq!(feed(&mut d, &facts_busy(s, 36, quiet)).len(), 0);
+        }
+        assert_eq!(
+            d.tick(at(1_000)).len(),
+            0,
+            "one busy reading followed by {quiet:?} is not sustained congestion"
+        );
+    }
 }

@@ -93,7 +93,7 @@ impl Deriver {
             deriver.conditions.seed(key, at);
         }
         for client in &seed.clients {
-            deriver.clients.insert(client.mac, Seen::of(client));
+            deriver.clients.insert(client.mac, Seen::seeded(client));
         }
         for (node, role, facts) in seed.facts {
             let state = deriver.nodes.entry(node).or_default();

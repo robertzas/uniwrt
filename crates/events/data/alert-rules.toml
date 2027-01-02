@@ -49,6 +49,20 @@ cooldown_s = 3600
 when = { type = "event", kinds = ["flash_low"], count = 1, window_s = 300 }
 
 [[rule]]
+id = "storage-low"
+name = "Controller storage nearly full"
+level = "warning"
+cooldown_s = 3600
+when = { type = "event", kinds = ["storage_low"], count = 1, window_s = 300 }
+
+[[rule]]
+id = "controller-backup"
+name = "Controller backup failed or stale"
+level = "warning"
+cooldown_s = 3600
+when = { type = "event", kinds = ["controller_backup_failed", "controller_backup_stale"], count = 1, window_s = 900 }
+
+[[rule]]
 id = "cpu-high"
 name = "Device CPU busy"
 level = "warning"

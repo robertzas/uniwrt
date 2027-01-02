@@ -336,6 +336,35 @@ fn a_full_pool_and_an_unanswered_ask_are_dhcp_failures() {
 }
 
 #[test]
+fn a_dhcp_offer_answers_and_does_not_become_a_false_no_answer() {
+    let mut case = Case::new(client(Band::G5, 900));
+    case.logs = vec![
+        dhcp_log(1, 990, "DHCPDISCOVER(br-lan) MAC"),
+        dhcp_log(2, 991, "DHCPOFFER(br-lan) 192.168.1.20 MAC"),
+    ];
+    assert!(case.run().issues.is_empty(), "{:?}", case.run().issues);
+    // An offer that took longer than a minute still answers the ask.
+    case.logs = vec![
+        dhcp_log(1, 900, "DHCPDISCOVER(br-lan) MAC"),
+        dhcp_log(2, 910, "DHCPOFFER(br-lan) 192.168.1.20 MAC"),
+    ];
+    assert!(case.run().issues.is_empty(), "{:?}", case.run().issues);
+    // A request after the offer that never gets an answer is still a failure.
+    case.logs = vec![
+        dhcp_log(1, 930, "DHCPDISCOVER(br-lan) MAC"),
+        dhcp_log(2, 931, "DHCPOFFER(br-lan) 192.168.1.20 MAC"),
+        dhcp_log(3, 932, "DHCPREQUEST(br-lan) 192.168.1.20 MAC"),
+    ];
+    assert!(matches!(
+        problems(&case.run())[..],
+        [Problem::DhcpFailures {
+            failures: 1,
+            reason: DhcpFailure::NoAnswer,
+        }]
+    ));
+}
+
+#[test]
 fn a_client_online_without_an_address_is_flagged() {
     let mut case = Case::new(client(Band::G5, 990));
     case.client.ips.clear();

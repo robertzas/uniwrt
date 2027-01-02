@@ -2,7 +2,7 @@
 //! and window.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     time::Duration,
 };
 
@@ -206,7 +206,7 @@ impl Sampler {
         let site = Entity::Site;
         self.gauge(site.clone(), Metric::DownBps, at, down);
         self.gauge(site.clone(), Metric::UpBps, at, up);
-        let up_ends: Vec<&str> = topology
+        let up_ends: HashSet<&str> = topology
             .edges
             .iter()
             .filter(|edge| edge.up)
@@ -216,7 +216,7 @@ impl Sampler {
             .nodes
             .iter()
             .filter(|vertex| vertex.kind == TopoKind::Client)
-            .filter(|vertex| up_ends.contains(&vertex.id.as_str()))
+            .filter(|vertex| up_ends.contains(vertex.id.as_str()))
             .count();
         let online = topology
             .nodes
@@ -254,6 +254,12 @@ impl Sampler {
     /// Forgets a node's counters, once the engine stops watching it.
     pub fn forget(&mut self, node: NodeId) {
         self.counters.retain(|(of, _), _| *of != node);
+    }
+
+    /// Forgets the counters of nodes `keep` does not accept: what a resync after missed
+    /// announcements needs.
+    pub fn retain_nodes(&mut self, mut keep: impl FnMut(NodeId) -> bool) {
+        self.counters.retain(|(node, _), _| keep(*node));
     }
 
     /// The windows that ended (with their grace) by `now`, one sample per series each, oldest

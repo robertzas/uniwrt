@@ -19,6 +19,10 @@ pub(crate) struct Seen {
     node: Option<NodeId>,
     /// Since when it is at its connection.
     since: Option<Timestamp>,
+    /// Whether its arrival was announced (a new client or one joining), or it was already known
+    /// when the deriver started: a client first seen while its node settles is not, so its
+    /// leaving says nothing.
+    announced: bool,
 }
 
 impl Seen {
@@ -28,6 +32,15 @@ impl Seen {
             online: client.online,
             node: connection.and_then(|connection| connection.node),
             since: connection.map(|connection| connection.since),
+            announced: false,
+        }
+    }
+
+    /// A client already known when the deriver starts (from the store).
+    pub(crate) fn seeded(client: &Client) -> Self {
+        Self {
+            announced: true,
+            ..Self::of(client)
         }
     }
 }
@@ -37,17 +50,22 @@ impl Deriver {
     pub fn clients(&mut self, clients: &[Arc<Client>], now: Timestamp) -> Vec<NewEvent> {
         let mut events = Vec::new();
         for client in clients {
-            let seen = Seen::of(client);
-            let before = self.clients.insert(client.mac, seen);
+            let before = self.clients.get(&client.mac).copied();
+            let mut seen = Seen::of(client);
+            seen.announced = before.is_some_and(|before| before.announced);
             let event = match before {
-                None if client.online && self.settled(seen.node, now) => Some(NewEvent::new(
-                    now,
-                    EventKind::NewClient {
-                        vendor: client.vendor.clone(),
-                        hostname: client.hostname.clone(),
-                    },
-                )),
+                None if client.online && self.settled(seen.node, now) => {
+                    seen.announced = true;
+                    Some(NewEvent::new(
+                        now,
+                        EventKind::NewClient {
+                            vendor: client.vendor.clone(),
+                            hostname: client.hostname.clone(),
+                        },
+                    ))
+                }
                 Some(before) if !before.online && client.online && self.settled(seen.node, now) => {
+                    seen.announced = true;
                     let connection = client.connection.as_ref();
                     connection.map(|connection| {
                         NewEvent::new(
@@ -62,7 +80,8 @@ impl Deriver {
                     })
                 }
                 Some(before)
-                    if before.online
+                    if before.announced
+                        && before.online
                         && !client.online
                         && before.node.is_none_or(|node| self.is_online(node)) =>
                 {
@@ -84,6 +103,7 @@ impl Deriver {
                 }
                 events.push(event.client(client.mac));
             }
+            self.clients.insert(client.mac, seen);
         }
         events
     }

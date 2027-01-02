@@ -2,13 +2,16 @@
 //! `client:<mac>` carry it, its signal history's points ([`ClientSample`]), and what one
 //! topology build says about each client ([`observe`]).
 
-use std::{collections::BTreeMap, net::IpAddr};
+use std::{
+    collections::{BTreeMap, HashMap},
+    net::IpAddr,
+};
 
 use serde::{Deserialize, Serialize};
 use uniwrt_core::{MacAddr, NodeId, Timestamp};
 use uniwrt_model::{
     client::{ClientMedium, ClientWifi},
-    facts::{RadioFacts, Rate, StationCapability, StationFacts},
+    facts::{NodeFacts, RadioFacts, Rate, StationCapability, StationFacts},
     status::NodeState,
     wifi::{Band, WifiStandard},
 };
@@ -99,7 +102,8 @@ pub(crate) struct Seen<'a> {
     pub(crate) upstream: &'a str,
     pub(crate) upstream_name: Option<&'a str>,
     pub(crate) node: Option<NodeId>,
-    pub(crate) port: Option<String>,
+    /// The access point's interface or the node's port, borrowed from the topology.
+    pub(crate) port: Option<&'a str>,
     pub(crate) medium: ClientMedium,
     /// Its link is up and the node reporting it is not offline.
     pub(crate) online: bool,
@@ -115,21 +119,40 @@ pub(crate) fn observe<'a>(
     topology: &'a Topology,
     members: &[Member<'a>],
 ) -> BTreeMap<MacAddr, Seen<'a>> {
-    let vertices: BTreeMap<&str, &TopoNode> = topology
+    let vertices: HashMap<&str, &TopoNode> = topology
         .nodes
         .iter()
         .map(|node| (node.id.as_str(), node))
         .collect();
-    let clients: BTreeMap<&str, &TopoNode> = vertices
+    let clients: HashMap<&str, &TopoNode> = vertices
         .iter()
         .filter(|(_, node)| node.kind == TopoKind::Client && node.mac.is_some())
         .map(|(id, node)| (*id, *node))
         .collect();
-    let mut client_ids = BTreeMap::new();
-    for facts in members.iter().filter_map(|member| member.facts) {
+    let mut nodes: HashMap<NodeId, (Option<&NodeFacts>, NodeState)> = HashMap::new();
+    let mut stations: HashMap<(NodeId, MacAddr, &str), &StationFacts> = HashMap::new();
+    let mut radios: HashMap<(NodeId, &str), &RadioFacts> = HashMap::new();
+    let mut client_ids: HashMap<MacAddr, &str> = HashMap::new();
+    for member in members {
+        nodes
+            .entry(member.id)
+            .or_insert((member.facts, member.state));
+        let Some(facts) = member.facts else { continue };
         for lease in &facts.leases {
             if let (Some(mac), Some(id)) = (lease.mac, lease.client_id.as_deref()) {
                 client_ids.entry(mac).or_insert(id);
+            }
+        }
+        for station in &facts.stations {
+            stations
+                .entry((member.id, station.mac, station.iface.as_str()))
+                .or_insert(station);
+        }
+        for radio in &facts.radios {
+            for iface in &radio.ifaces {
+                if let Some(name) = iface.name.as_deref() {
+                    radios.entry((member.id, name)).or_insert(radio);
+                }
             }
         }
     }
@@ -144,28 +167,22 @@ pub(crate) fn observe<'a>(
         };
         let Some(mac) = vertex.mac else { continue };
         let (node, port) = place(upstream, port);
-        let member = node.and_then(|node| members.iter().find(|member| member.id == node));
-        let facts = member.and_then(|member| member.facts);
+        let (facts, state) = node
+            .and_then(|node| nodes.get(&node))
+            .map_or((None, NodeState::Offline), |(facts, state)| {
+                (*facts, *state)
+            });
+        let member_known = node.is_some_and(|node| nodes.contains_key(&node));
         let medium = if edge.medium == Medium::Wifi {
             ClientMedium::Wifi
         } else {
             ClientMedium::Wired
         };
-        let wifi_port = port.as_deref().filter(|_| medium == ClientMedium::Wifi);
-        let station = wifi_port.and_then(|port| {
-            facts?
-                .stations
-                .iter()
-                .find(|station| station.mac == mac && station.iface == port)
-        });
-        let radio = wifi_port.and_then(|port| {
-            facts?.radios.iter().find(|radio| {
-                radio
-                    .ifaces
-                    .iter()
-                    .any(|iface| iface.name.as_deref() == Some(port))
-            })
-        });
+        let wifi_port = port.filter(|_| medium == ClientMedium::Wifi);
+        let station = wifi_port
+            .and_then(|port| node.and_then(|node| stations.get(&(node, mac, port)).copied()));
+        let radio =
+            wifi_port.and_then(|port| node.and_then(|node| radios.get(&(node, port)).copied()));
         seen.insert(
             mac,
             Seen {
@@ -178,7 +195,7 @@ pub(crate) fn observe<'a>(
                 node,
                 port,
                 medium,
-                online: edge.up && member.is_none_or(|member| member.state != NodeState::Offline),
+                online: edge.up && (!member_known || state != NodeState::Offline),
                 at: facts.map_or(topology.at, |facts| facts.collected_at),
                 station,
                 radio,
@@ -191,18 +208,18 @@ pub(crate) fn observe<'a>(
 
 /// The node and port of an upstream vertex: a node's own port, or the port of the node that an
 /// inferred switch hangs from (`switch:<node>:<port>`).
-fn place(upstream: &str, port: Option<&str>) -> (Option<NodeId>, Option<String>) {
+fn place<'a>(upstream: &'a str, port: Option<&'a str>) -> (Option<NodeId>, Option<&'a str>) {
     let node = |id: &str| id.parse().ok().filter(|id| *id > 0).map(NodeId::new);
     if let Some(id) = upstream.strip_prefix("node:") {
-        return (node(id), port.map(str::to_owned));
+        return (node(id), port);
     }
     if let Some((id, port)) = upstream
         .strip_prefix("switch:")
         .and_then(|rest| rest.split_once(':'))
     {
-        return (node(id), Some(port.to_owned()));
+        return (node(id), Some(port));
     }
-    (None, port.map(str::to_owned))
+    (None, port)
 }
 
 #[cfg(test)]
@@ -215,11 +232,11 @@ mod tests {
     fn upstreams_name_their_node_and_port() {
         assert_eq!(
             place("node:3", Some("phy1-ap0")),
-            (Some(NodeId::new(3)), Some("phy1-ap0".to_owned()))
+            (Some(NodeId::new(3)), Some("phy1-ap0"))
         );
         assert_eq!(
             place("switch:2:lan3", None),
-            (Some(NodeId::new(2)), Some("lan3".to_owned()))
+            (Some(NodeId::new(2)), Some("lan3"))
         );
         assert_eq!(place("peer:02:00:00:00:00:33", None), (None, None));
         assert_eq!(place("node:x", None), (None, None));

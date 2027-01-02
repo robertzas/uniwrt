@@ -1,6 +1,8 @@
 //! The book over builds: clients appearing, roaming, leaving and coming back; nodes going
 //! quiet; a restart; aliases and groups; samples and retries; forgetting; Wi-Fi capabilities.
 
+use std::time::Duration;
+
 use uniwrt_core::{MacAddr, NodeId, Timestamp};
 use uniwrt_model::{
     client::{ClientMedium, ClientRecord, ClientSession, ClientWifi, SessionEnd},
@@ -10,7 +12,7 @@ use uniwrt_model::{
 };
 
 use super::{AP, World, phone, private, secs};
-use crate::{Book, BookConfig, ClientKind, Factor};
+use crate::{Book, BookConfig, Changes, ClientKind, Factor};
 
 fn session(node: i64, start: Timestamp, end: Option<(Timestamp, SessionEnd)>) -> ClientSession {
     ClientSession {
@@ -222,6 +224,63 @@ fn randomized_addresses_of_one_device_share_its_alias() {
 }
 
 #[test]
+fn failed_changes_stay_queued_until_acknowledged() {
+    let mut world = World::new();
+    world.lease(phone(), "Annas-iPhone", None);
+    world.associate(1, phone(), secs(-30));
+    let changes = world.build(secs(10));
+    assert_ne!(changes.records.len(), 0);
+    assert!(!world.book.has_pending());
+    // A failed write requeues the record; unsaved includes it until acknowledged.
+    world.book.requeue_records(&changes.records);
+    assert!(world.book.has_pending());
+    let unsaved = world.book.unsaved();
+    assert!(unsaved.records.iter().any(|record| record.mac == phone()));
+    world.book.acknowledge_records(&changes.records);
+    assert!(!world.book.has_pending());
+    let after = world.book.unsaved();
+    assert!(
+        !after.records.iter().any(|record| record.mac == phone()),
+        "{:?}",
+        after.records
+    );
+}
+
+#[test]
+fn requeued_sessions_are_retried_and_acknowledged() {
+    let mut world = World::new();
+    world.associate(1, phone(), secs(0));
+    let _ = world.build(secs(10));
+    let old = session(1, secs(-100), Some((secs(-60), SessionEnd::Left)));
+    let failed = Changes {
+        sessions: vec![old.clone()],
+        ..Changes::default()
+    };
+    world.book.requeue(&failed);
+    assert!(world.book.has_pending());
+    let pending = world.book.unsaved();
+    assert!(
+        pending
+            .sessions
+            .iter()
+            .any(|session| session.mac == old.mac && session.start == old.start),
+        "{:?}",
+        pending.sessions
+    );
+    world.book.acknowledge_sessions(&failed.sessions);
+    assert!(!world.book.has_pending());
+    let after = world.book.unsaved();
+    assert!(
+        !after
+            .sessions
+            .iter()
+            .any(|session| session.mac == old.mac && session.start == old.start),
+        "{:?}",
+        after.sessions
+    );
+}
+
+#[test]
 fn samples_come_every_few_seconds_with_the_retry_rate_in_the_score() {
     let mut world = World::new();
     world.associate(1, phone(), secs(0));
@@ -361,4 +420,123 @@ fn wifi_capabilities_are_learned_over_associations_and_kept() {
     assert_eq!(wifi.standard, Some(WifiStandard::He));
     assert_eq!(wifi.bands, [Band::G2, Band::G5].into());
     assert_eq!(wifi.capabilities.len(), 4);
+}
+
+#[test]
+fn extreme_signal_and_noise_saturate_the_snr_sample() {
+    let mut world = World::new();
+    world.associate(1, phone(), secs(0));
+    let station = &mut world.nodes[0].stations[0];
+    station.signal_dbm = Some(i16::MIN);
+    world.nodes[0].radios[0].noise_dbm = Some(i16::MAX);
+    let changes = world.build(secs(10));
+    let (_, sample) = changes.samples[0];
+    assert_eq!(sample.snr_db, Some(i16::MIN));
+}
+
+#[test]
+fn samples_are_coarsened_under_a_cap_and_retained_until_the_window_passes() {
+    let mut world = World::new();
+    world.book = Book::new(BookConfig {
+        sample_every: Duration::from_secs(1),
+        max_samples: 8,
+        ..BookConfig::default()
+    });
+    world.associate(1, phone(), secs(0));
+    for at in 1..=40 {
+        world.build(secs(at));
+    }
+    let detail = world.book.detail(phone()).unwrap();
+    assert!(
+        detail.samples.len() <= 8,
+        "{} samples",
+        detail.samples.len()
+    );
+    assert!(detail.samples.len() >= 5);
+    assert_eq!(detail.samples.last().unwrap().at, secs(40));
+    assert!(
+        detail
+            .samples
+            .windows(2)
+            .all(|pair| pair[0].at < pair[1].at)
+    );
+    // The most recent half stayed at the full sampling rate.
+    assert!(detail.samples.iter().any(|sample| sample.at == secs(38)));
+    let kept = detail.samples;
+    world.leave(phone());
+    let changes = world.build(secs(41));
+    assert!(changes.clients.iter().all(|client| !client.online));
+    // A transient offline build keeps the history.
+    assert_eq!(world.book.detail(phone()).unwrap().samples, kept);
+    world.build(secs(80));
+    assert_eq!(world.book.detail(phone()).unwrap().samples, kept);
+    // Past the sample window it is dropped.
+    world.build(secs(80 + 3_601));
+    assert_eq!(world.book.detail(phone()).unwrap().samples, []);
+}
+
+#[test]
+fn a_missed_build_keeps_history_until_the_client_returns() {
+    let mut world = World::new();
+    world.associate(1, phone(), secs(0));
+    world.build(secs(5));
+    world.build(secs(10));
+    let before = world.book.detail(phone()).unwrap().samples.clone();
+    assert!(before.len() >= 2);
+    // One build misses the client (a topology gap); the next one shows it again.
+    world.leave(phone());
+    world.build(secs(15));
+    assert_eq!(world.book.detail(phone()).unwrap().samples, before);
+    world.associate(1, phone(), secs(10));
+    let changes = world.build(secs(20));
+    assert!(changes.clients[0].online);
+    let detail = world.book.detail(phone()).unwrap();
+    assert_eq!(&detail.samples[..before.len()], before.as_slice());
+}
+
+#[test]
+fn an_ap_reboot_keeps_samples_and_roams_until_a_long_offline_expires_them() {
+    let mut world = World::new();
+    world.associate(1, phone(), secs(0));
+    world.build(secs(5));
+    world.build(secs(10));
+    world.associate(2, phone(), secs(12));
+    world.build(secs(15));
+    let before = world.book.detail(phone()).unwrap().samples.clone();
+    assert!(before.len() >= 2);
+    // The AP reboots: its link is offline for one build, then the association goes on.
+    world.states[1] = NodeState::Offline;
+    world.build(secs(20));
+    assert!(!world.book.detail(phone()).unwrap().client.online);
+    assert_eq!(world.book.detail(phone()).unwrap().samples, before);
+    world.states[1] = NodeState::Online;
+    let changes = world.build(secs(25));
+    assert!(changes.clients[0].online);
+    assert_eq!(
+        &world.book.detail(phone()).unwrap().samples[..before.len()],
+        before.as_slice()
+    );
+    let roaming = |changes: &crate::Changes| {
+        changes.clients[0]
+            .experience
+            .as_ref()
+            .unwrap()
+            .parts
+            .iter()
+            .find(|part| part.factor == Factor::Roaming)
+            .unwrap()
+            .value
+    };
+    assert!(
+        (roaming(&changes) - 1.0).abs() < f32::EPSILON,
+        "the roam survived"
+    );
+    // A long offline period past the sample window expires history and roams.
+    world.states[1] = NodeState::Offline;
+    world.build(secs(30));
+    world.build(secs(30 + 3_601));
+    assert_eq!(world.book.detail(phone()).unwrap().samples, []);
+    world.states[1] = NodeState::Online;
+    let changes = world.build(secs(30 + 3_602));
+    assert!(roaming(&changes).abs() < f32::EPSILON, "old roams expired");
 }

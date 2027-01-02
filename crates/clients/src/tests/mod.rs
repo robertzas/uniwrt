@@ -200,3 +200,20 @@ fn station(mac: MacAddr) -> StationFacts {
         capabilities: BTreeSet::from([StationCapability::FastTransition]),
     }
 }
+
+#[test]
+fn changes_carry_the_book_s_monotonic_sequence() {
+    let mut w = World::new();
+    w.associate(1, phone(), secs(0));
+    let first = w.build(secs(10));
+    assert!(first.seq >= 1);
+    assert_eq!(first.seq, w.book.generation());
+    let (_, renamed) = w.book.rename(phone(), Some("Phone".to_owned())).unwrap();
+    assert!(renamed.seq > first.seq, "a rename advances the generation");
+    let (_, blocked) = w.book.block(phone(), Some(secs(20))).unwrap();
+    assert!(blocked.seq > renamed.seq, "a block advances the generation");
+    assert_eq!(blocked.seq, w.book.generation());
+    let pruned = w.book.prune(secs(100_000_000));
+    assert_eq!(pruned.seq, 0, "an empty change set has no sequence");
+    assert_eq!(w.book.generation(), blocked.seq);
+}

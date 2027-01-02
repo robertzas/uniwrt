@@ -24,11 +24,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use uniwrt_core::{MacAddr, NodeId};
 use uniwrt_model::{
-    facts::{NodeFacts, RadioFacts, WifiIfaceMode},
+    facts::{NodeFacts, RadioFacts},
     node::NodeMode,
     rf::{DfsPolicy, Scan},
     site::{
-        SiteConfig,
+        SiteConfig, mesh,
         node::{ManagedPackage, NodeConfig},
         wireless::{Channel, TxPower},
     },
@@ -137,7 +137,7 @@ fn plan_radio(
     managed: bool,
     radio: &RadioFacts,
 ) -> Option<PlanRadio> {
-    if radio.band == Band::G60 {
+    if radio.band == Band::G60 || !radio.up {
         return None;
     }
     let tweak = config.and_then(|c| c.radios.iter().find(|r| r.radio == radio.name));
@@ -163,7 +163,11 @@ fn plan_radio(
         .iter()
         .find(|p| Some(&p.name) == radio.phy.as_ref())
         .and_then(|p| p.bands.iter().find(|b| b.band == radio.band));
-    let mesh = carries_mesh(radio);
+    // Render's site policy chooses the mesh radio, not what the node's facts last showed: the
+    // mesh may have moved radios or a stale mesh interface may remain on a disabled one. The RF
+    // planner still skips radios the facts report disabled, since it does not plan them.
+    let mesh_radio = mesh::enabled_radio(site, config, facts).map(|r| r.name.as_str());
+    let mesh = mesh_radio == Some(radio.name.as_str());
     let mut planned = PlanRadio {
         node,
         radio: radio.name.clone(),
@@ -200,10 +204,7 @@ fn plan_radio(
             .lines
             .iter()
             .filter(|line| line.node == node)
-            .filter_map(|line| {
-                let mesh = facts.radios.iter().find(|r| carries_mesh(r));
-                line.client_radio(&facts.radios, mesh.map(|r| r.name.as_str()), None)
-            })
+            .filter_map(|line| line.client_radio(&facts.radios, mesh_radio, config))
             .any(|client| client.name == radio.name);
     if !managed || planned.uplink {
         let current = current?;
@@ -218,10 +219,9 @@ fn plan_radio(
     let policy = site.radio.bands.iter().find(|p| p.band == radio.band);
     // Render keeps a tri-band node's other radio of the mesh's band off the mesh's channel.
     let beside_mesh = !mesh
-        && facts
-            .radios
-            .iter()
-            .any(|r| r.name != radio.name && r.band == radio.band && carries_mesh(r));
+        && mesh_radio
+            .and_then(|name| facts.radios.iter().find(|r| r.name == name))
+            .is_some_and(|mesh| mesh.band == radio.band);
     let band_channel = policy.map(|p| p.channel).filter(|_| !beside_mesh);
     planned.pin = match tweak.and_then(|t| t.channel).or(band_channel) {
         Some(Channel::Fixed(n)) => Some(n),
@@ -233,10 +233,6 @@ fn plan_radio(
         .or(policy.map(|p| p.tx_power))
         .unwrap_or(TxPower::Auto);
     Some(planned)
-}
-
-fn carries_mesh(radio: &RadioFacts) -> bool {
-    radio.ifaces.iter().any(|i| i.mode == WifiIfaceMode::Mesh)
 }
 
 /// The stations on the radio's interfaces that aren't mesh peers.

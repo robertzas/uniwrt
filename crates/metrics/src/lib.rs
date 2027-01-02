@@ -7,8 +7,9 @@
 //!   ([`Sampler::topology`]: WAN traffic, clients and nodes online, mesh links' signal, TQ,
 //!   quality and capacity) and the clients' samples ([`Sampler::clients`]). It averages what
 //!   arrives in aligned [`WINDOW`]s and hands closed windows out with [`Sampler::drain`].
-//!   [`Retention`] says how long each [`Resolution`] is kept and [`Retention::resolution`] which
-//!   one answers a query; [`downsample`] reduces a series to a chart's width with LTTB, keeping
+//!   [`Retention`] says how long each [`Resolution`] is kept (client series keep a shorter
+//!   tier) and [`Retention::resolution`] / [`Retention::resolution_for`] which one answers a
+//!   query; [`downsample`] reduces a series to a chart's width with LTTB, keeping
 //!   each kept point's envelope and breaking the line where the data stops.
 //! - **Invariants:** pure and deterministic: no IO and no clock (times come from the facts, the
 //!   builds and the samples). A counter that went backwards (a reboot, a wrap) gives no rate

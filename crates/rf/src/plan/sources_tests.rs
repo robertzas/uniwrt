@@ -18,7 +18,7 @@ use uniwrt_model::{
 
 use super::{Gathered, Sources, gather};
 use crate::{
-    build::tests::{built, facts, iface, radio, scan},
+    build::tests::{built, channel, facts, iface, radio, scan},
     plan::{Reason, nightly::movable, plan},
 };
 
@@ -27,6 +27,7 @@ const TWO: NodeId = NodeId::new(2);
 
 fn site(managed: &[NodeId]) -> SiteConfig {
     let mut site = SiteConfig::defaults(None);
+    site.mesh.enabled = true;
     site.nodes = managed
         .iter()
         .map(|node| {
@@ -63,6 +64,21 @@ fn run(site: &SiteConfig, nodes: &[(NodeFacts, NodeMode)]) -> Gathered {
 
 fn managed() -> Vec<(NodeFacts, NodeMode)> {
     vec![(facts(1), NodeMode::Managed), (facts(2), NodeMode::Managed)]
+}
+
+/// `n`'s facts with a second 5 GHz radio `radio2` on its own phy reaching `high`.
+fn dual_5ghz(n: u8, high: u16) -> NodeFacts {
+    let mut facts = facts(n);
+    let mut second = radio(n, Band::G5, None);
+    second.name = "radio2".to_owned();
+    second.phy = Some("phy2".to_owned());
+    second.ifaces = vec![iface(WifiIfaceMode::Ap, "phy2-ap0", "02:01:00:00:00:19")];
+    facts.radios.push(second);
+    let mut phy = facts.phys[0].clone();
+    phy.name = "phy2".to_owned();
+    phy.bands[0].channels = vec![channel(36, None), channel(high, None)];
+    facts.phys.push(phy);
+    facts
 }
 
 #[test]
@@ -107,9 +123,9 @@ fn a_managed_radio_is_pinned_by_its_override_then_its_band() {
 #[test]
 fn a_radio_the_controller_may_not_change_is_pinned_to_what_it_runs() {
     // Node 1 observed; node 2 managed, but the site doesn't manage its Wi-Fi.
-    let site = site(&[]);
+    let unmanaged = site(&[]);
     let nodes = vec![(facts(1), NodeMode::Observe), (facts(2), NodeMode::Managed)];
-    let gathered = run(&site, &nodes);
+    let gathered = run(&unmanaged, &nodes);
     for radio in &gathered.radios {
         assert!(radio.observed);
         assert_eq!(radio.pin, Some(36));
@@ -121,7 +137,16 @@ fn a_radio_the_controller_may_not_change_is_pinned_to_what_it_runs() {
     // Down, it neither transmits nor can be changed: left out.
     let mut down = facts(1);
     down.radios[0].up = false;
-    let gathered = run(&site, &[(down, NodeMode::Observe)]);
+    let gathered = run(&unmanaged, &[(down, NodeMode::Observe)]);
+    assert_eq!(gathered.radios, Vec::new());
+
+    // The same holds for a managed radio: it can't be planned while down.
+    let mut three = facts(1);
+    for radio in &mut three.radios {
+        radio.up = false;
+    }
+    let managed_site = site(&[ONE]);
+    let gathered = run(&managed_site, &[(three, NodeMode::Managed)]);
     assert_eq!(gathered.radios, Vec::new());
 }
 
@@ -317,4 +342,48 @@ fn a_line_s_wifi_client_keeps_the_channel_its_upstream_sets() {
     assert!(!client.changed);
     // The nightly optimizer and a saved plan leave it out.
     assert!(!movable(client));
+}
+
+#[test]
+fn the_mesh_radio_follows_the_site_policy_not_stale_mesh_facts() {
+    // radio1 still reports a mesh interface, but radio2 reaches a higher channel and is the
+    // radio render chooses for the mesh.
+    let mut site = site(&[ONE]);
+    site.mesh.enabled = true;
+    let tri = dual_5ghz(1, 149);
+    let gathered = run(&site, &[(tri, NodeMode::Managed)]);
+    let mesh: Vec<_> = gathered
+        .radios
+        .iter()
+        .filter(|r| r.mesh)
+        .map(|r| r.radio.as_str())
+        .collect();
+    assert_eq!(mesh, ["radio2"], "{:?}", gathered.radios);
+
+    // A disabled first 5 GHz radio (facts or override) with a stale mesh interface is skipped.
+    let mut disabled = dual_5ghz(1, 56);
+    disabled.radios[0].disabled = true;
+    let gathered = run(&site, &[(disabled, NodeMode::Managed)]);
+    let radios: Vec<_> = gathered
+        .radios
+        .iter()
+        .map(|r| (r.radio.as_str(), r.mesh))
+        .collect();
+    assert_eq!(radios, [("radio2", true)]);
+
+    let tri = dual_5ghz(1, 56);
+    site.nodes[0].radios.push(RadioOverride {
+        radio: "radio1".to_owned(),
+        disabled: true,
+        channel: None,
+        width: None,
+        tx_power: None,
+    });
+    let gathered = run(&site, &[(tri, NodeMode::Managed)]);
+    let radios: Vec<_> = gathered
+        .radios
+        .iter()
+        .map(|r| (r.radio.as_str(), r.mesh))
+        .collect();
+    assert_eq!(radios, [("radio2", true)]);
 }
