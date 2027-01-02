@@ -15,7 +15,7 @@
 
 use axum::{
     Json,
-    extract::{Path, Query, State, rejection::JsonRejection, rejection::QueryRejection},
+    extract::{State, rejection::JsonRejection},
     http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,8 @@ use uniwrt_store::{NodeRepo as _, RevisionRepo as _, RfRepo as _};
 use crate::{
     Api, ApiError, ApiResult, Client, CurrentUser,
     alerts::{admin, audit},
+    extract::{ApiPath, ApiQuery},
+    pagination,
 };
 
 const DEFAULT_LIMIT: usize = 50;
@@ -113,15 +115,9 @@ pub(crate) struct ScansQuery {
 pub(crate) async fn scans(
     State(api): State<Api>,
     _: CurrentUser,
-    query: Result<Query<ScansQuery>, QueryRejection>,
+    ApiQuery(query): ApiQuery<ScansQuery>,
 ) -> ApiResult<Json<Vec<ScanSummary>>> {
-    let Query(query) = query.map_err(|err| ApiError::BadRequest(err.body_text()))?;
-    let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ApiError::BadRequest(format!(
-            "`limit` is from 1 to {MAX_LIMIT}"
-        )));
-    }
+    let limit = pagination::limit(query.limit, DEFAULT_LIMIT, MAX_LIMIT)?;
     let scans = api
         .store()
         .scans(query.node, query.radio, query.before, limit)
@@ -132,7 +128,7 @@ pub(crate) async fn scans(
 pub(crate) async fn one(
     State(api): State<Api>,
     _: CurrentUser,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
 ) -> ApiResult<Json<Scan>> {
     let id = ScanId::new(id);
     api.store()

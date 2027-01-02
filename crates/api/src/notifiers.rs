@@ -13,7 +13,7 @@
 
 use axum::{
     Json,
-    extract::{Path, State, rejection::JsonRejection},
+    extract::{State, rejection::JsonRejection},
     http::StatusCode,
 };
 use serde::{Deserialize, Deserializer, Serialize};
@@ -29,6 +29,7 @@ use uniwrt_store::{NotifierRepo as _, SettingsRepo as _, Vault, VaultRepo as _};
 use crate::{
     Api, ApiError, ApiResult, Client, CurrentUser,
     alerts::{admin, audit},
+    extract::ApiPath,
 };
 
 /// The most notifiers a controller keeps.
@@ -83,8 +84,8 @@ pub struct NotifierList {
     pub placeholders: Vec<Placeholder>,
 }
 
-/// A notifier as users set it.
-#[derive(Debug, Clone, Deserialize, TS)]
+/// A notifier as users set it. Not `Debug`: it may carry secrets.
+#[derive(Clone, Deserialize, TS)]
 #[ts(export)]
 pub struct NotifierInput {
     #[serde(flatten)]
@@ -93,9 +94,10 @@ pub struct NotifierInput {
     pub secrets: SecretsInput,
 }
 
-/// Secrets to change: one left out is kept, `null` removes it, a value replaces it.
+/// Secrets to change: one left out is kept, `null` removes it, a value replaces it. Not `Debug`:
+/// it carries secret values.
 #[allow(clippy::option_option)] // absent, null or a value: TypeScript's `?: string | null`
-#[derive(Debug, Clone, Default, Deserialize, TS)]
+#[derive(Clone, Default, Deserialize, TS)]
 #[ts(export)]
 pub struct SecretsInput {
     #[serde(default, deserialize_with = "patch")]
@@ -113,7 +115,8 @@ pub struct SecretsInput {
     pub headers: Option<Vec<HeaderInput>>,
 }
 
-#[derive(Debug, Clone, Deserialize, TS)]
+/// A custom header; its value may be a secret. Not `Debug`.
+#[derive(Clone, Deserialize, TS)]
 #[ts(export)]
 pub struct HeaderInput {
     pub name: String,
@@ -127,8 +130,9 @@ fn patch<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<Str
     Option::<String>::deserialize(deserializer).map(Some)
 }
 
-/// A test of a notifier as given; with `id`, a stored one's secrets fill in those left out.
-#[derive(Debug, Clone, Deserialize, TS)]
+/// A test of a notifier as given; with `id`, a stored one's secrets fill in those left out. Not
+/// `Debug`: it may carry secrets.
+#[derive(Clone, Deserialize, TS)]
 #[ts(export)]
 pub struct NotifierTest {
     #[serde(default)]
@@ -176,7 +180,12 @@ pub(crate) async fn create(
     }
     let (config, secrets) = prepare(input, &Secrets::default())?;
     let notifier = api.store().create_notifier(config).await?;
-    put_secrets(vault, notifier.id, &secrets).await?;
+    if let Err(err) = put_secrets(vault, notifier.id, &secrets).await {
+        if let Err(rollback) = api.store().delete_notifier(notifier.id).await {
+            tracing::warn!(%rollback, id = %notifier.id, "cannot roll back a notifier after its secrets failed");
+        }
+        return Err(err);
+    }
     reload(notify).await;
     let detail = format!(
         "created {} notifier {} {:?}",
@@ -184,7 +193,16 @@ pub(crate) async fn create(
         notifier.id,
         notifier.config.name
     );
-    audit(&api, &user, &client, AuditAction::Notifier, detail).await?;
+    if let Err(err) = audit(&api, &user, &client, AuditAction::Notifier, detail).await {
+        if let Err(rollback) = api.store().delete_notifier(notifier.id).await {
+            tracing::warn!(%rollback, id = %notifier.id, "cannot roll back an unaudited notifier");
+        }
+        if let Err(rollback) = vault.delete_secret(&Secrets::vault_name(notifier.id)).await {
+            tracing::warn!(%rollback, id = %notifier.id, "cannot roll back a notifier's secrets");
+        }
+        reload(notify).await;
+        return Err(err);
+    }
     let secrets = SecretsView::from(&secrets);
     Ok((
         StatusCode::CREATED,
@@ -196,26 +214,37 @@ pub(crate) async fn update(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
     body: Result<Json<NotifierInput>, JsonRejection>,
 ) -> ApiResult<Json<NotifierView>> {
     admin(&user, "set up notifications")?;
     let Json(input) = body?;
     let (notify, vault) = api.notify()?;
     let id = NotifierId::new(id);
-    if api.store().notifier(id).await?.is_none() {
-        return Err(not_found(id));
-    }
-    let (config, secrets) = prepare(input, &stored_secrets(vault, id).await?)?;
+    let existing = api
+        .store()
+        .notifier(id)
+        .await?
+        .ok_or_else(|| not_found(id))?;
+    let old_secrets = stored_secrets(vault, id).await?;
+    let (config, secrets) = prepare(input, &old_secrets)?;
     let notifier = api
         .store()
         .update_notifier(id, config)
         .await?
         .ok_or_else(|| not_found(id))?;
-    put_secrets(vault, id, &secrets).await?;
+    if let Err(err) = put_secrets(vault, id, &secrets).await {
+        rollback_notifier(&api, vault, id, &existing.config, &old_secrets).await;
+        reload(notify).await;
+        return Err(err);
+    }
     reload(notify).await;
     let detail = format!("edited notifier {id} {:?}", notifier.config.name);
-    audit(&api, &user, &client, AuditAction::Notifier, detail).await?;
+    if let Err(err) = audit(&api, &user, &client, AuditAction::Notifier, detail).await {
+        rollback_notifier(&api, vault, id, &existing.config, &old_secrets).await;
+        reload(notify).await;
+        return Err(err);
+    }
     let secrets = SecretsView::from(&secrets);
     Ok(Json(NotifierView { notifier, secrets }))
 }
@@ -224,16 +253,35 @@ pub(crate) async fn delete(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
 ) -> ApiResult<StatusCode> {
     admin(&user, "set up notifications")?;
     let (notify, vault) = api.notify()?;
     let id = NotifierId::new(id);
-    if !api.store().delete_notifier(id).await? {
+    if api.store().notifier(id).await?.is_none() {
         return Err(not_found(id));
     }
+    let old_secrets = stored_secrets(vault, id).await?;
+    // Delete the secret and the row first, and audit only once both succeeded: a failed
+    // deletion must not leave a false "deleted notifier" audit row behind.
     vault.delete_secret(&Secrets::vault_name(id)).await?;
+    match api.store().delete_notifier(id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            if let Err(rollback) = put_secrets(vault, id, &old_secrets).await {
+                tracing::warn!(%rollback, %id, "cannot restore a notifier's secrets");
+            }
+            return Err(not_found(id));
+        }
+        Err(err) => {
+            if let Err(rollback) = put_secrets(vault, id, &old_secrets).await {
+                tracing::warn!(%rollback, %id, "cannot restore a notifier's secrets");
+            }
+            return Err(err.into());
+        }
+    }
     reload(notify).await;
+    // The deletion stands; an audit failure is reported but cannot produce a false row.
     audit(
         &api,
         &user,
@@ -248,6 +296,7 @@ pub(crate) async fn delete(
 pub(crate) async fn test(
     State(api): State<Api>,
     user: CurrentUser,
+    client: Client,
     body: Result<Json<NotifierTest>, JsonRejection>,
 ) -> ApiResult<StatusCode> {
     admin(&user, "test notifiers")?;
@@ -268,6 +317,12 @@ pub(crate) async fn test(
         .test(&config.spec, &secrets, link_url.as_deref())
         .await
         .map_err(|err| ApiError::BadGateway(format!("The test failed: {err}")))?;
+    let detail = format!(
+        "tested the {} notifier {:?}",
+        config.spec.kind(),
+        config.name
+    );
+    audit(&api, &user, &client, AuditAction::Notifier, detail).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -287,6 +342,7 @@ pub(crate) async fn put_settings(
     if let Some(url) = &settings.link_url {
         check_url(url).map_err(|why| ApiError::BadRequest(format!("The address {why}")))?;
     }
+    let previous = api.store().setting(NotificationSettings::KEY).await?;
     let value =
         serde_json::to_value(&settings).map_err(|err| ApiError::Internal(err.to_string()))?;
     api.store()
@@ -294,7 +350,22 @@ pub(crate) async fn put_settings(
         .await?;
     reload(notify).await;
     let detail = format!("notification links to {:?}", settings.link_url);
-    audit(&api, &user, &client, AuditAction::Notifier, detail).await?;
+    if let Err(err) = audit(&api, &user, &client, AuditAction::Notifier, detail).await {
+        let restore = match previous {
+            Some(value) => value,
+            None => serde_json::to_value(NotificationSettings::default())
+                .map_err(|err| ApiError::Internal(err.to_string()))?,
+        };
+        if let Err(rollback) = api
+            .store()
+            .put_setting(NotificationSettings::KEY, restore)
+            .await
+        {
+            tracing::warn!(%rollback, "cannot roll back the notification settings");
+        }
+        reload(notify).await;
+        return Err(err);
+    }
     Ok(Json(settings))
 }
 
@@ -328,6 +399,22 @@ async fn put_secrets(vault: &Vault, id: NotifierId, secrets: &Secrets) -> ApiRes
         vault.put_secret(&name, secrets.to_json()).await?;
     }
     Ok(())
+}
+
+/// Restores a notifier's configuration and secrets after a later step of an edit failed.
+async fn rollback_notifier(
+    api: &Api,
+    vault: &Vault,
+    id: NotifierId,
+    previous: &NotifierConfig,
+    secrets: &Secrets,
+) {
+    if let Err(err) = api.store().update_notifier(id, previous.clone()).await {
+        tracing::warn!(%err, %id, "cannot roll back a notifier's configuration");
+    }
+    if let Err(err) = put_secrets(vault, id, secrets).await {
+        tracing::warn!(%err, %id, "cannot roll back a notifier's secrets");
+    }
 }
 
 async fn reload(notify: &uniwrt_engine::Notify) {

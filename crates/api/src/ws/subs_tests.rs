@@ -3,6 +3,8 @@
 
 #[path = "subs_clients_tests.rs"]
 mod clients;
+#[path = "subs_dashboard_tests.rs"]
+mod dashboard;
 
 use std::{
     collections::BTreeMap,
@@ -76,6 +78,15 @@ impl Fleet for FakeFleet {
 
     fn clients(&self) -> Vec<Arc<Client>> {
         self.book().clients()
+    }
+
+    fn clients_generation(&self) -> u64 {
+        self.book().generation()
+    }
+
+    fn clients_snapshot(&self) -> (u64, Vec<Arc<Client>>) {
+        let book = self.book();
+        (book.generation(), book.clients())
     }
 
     fn client(&self, mac: MacAddr) -> Option<Detail> {
@@ -181,6 +192,15 @@ impl Harness {
     async fn set(&mut self, topics: &[&str]) -> Vec<Value> {
         let topics = topics.iter().map(ToString::to_string).collect();
         values(&self.subs.set(&self.api, topics).await)
+    }
+
+    async fn set_after(&mut self, topics: &[&str], buffered: Vec<Event>) -> Vec<Value> {
+        let topics = topics.iter().map(ToString::to_string).collect();
+        values(&self.subs.set_after(&self.api, topics, buffered).await)
+    }
+
+    async fn resync_after(&mut self, buffered: Vec<Event>) -> Vec<Value> {
+        values(&self.subs.resync_after(&self.api, buffered).await)
     }
 
     async fn apply(&mut self, event: Event) {
@@ -330,6 +350,28 @@ async fn a_node_topic_merges_status_and_changed_parts_until_the_flush() {
 }
 
 #[tokio::test]
+async fn a_config_only_facts_change_sends_the_config_patch() {
+    let mut h = harness().await;
+    let node = h.adopt(2).await;
+    let topic = format!("node:{node}");
+    h.set(&[&topic]).await;
+    let mut facts = (**h.fleet.node(node).unwrap().facts.as_ref().unwrap()).clone();
+    facts.config.insert("network".to_owned(), "abcd".to_owned());
+    let facts = Arc::new(facts);
+    h.fleet.views().get_mut(&node).unwrap().facts = Some(Arc::clone(&facts));
+    h.apply(Event::Facts {
+        node,
+        facts,
+        changed: vec![Set::Config],
+    })
+    .await;
+    let delta = h.flush();
+    assert_eq!(delta.len(), 1);
+    assert_eq!(keys(&delta[0]["facts"]), ["collected_at", "config"]);
+    assert_eq!(delta[0]["facts"]["config"]["network"], "abcd");
+}
+
+#[tokio::test]
 async fn events_and_roams_queue_in_order_up_to_a_cap() {
     let mut h = harness().await;
     let node = h.adopt(2).await;
@@ -453,6 +495,14 @@ async fn events_start_from_storage_then_follow_what_is_recorded_or_folded() {
     let events = snapshot[0]["events"].as_array().unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["what"]["kind"], "wan_down");
+
+    // A pre-buffered copy of an event already in the snapshot changes nothing.
+    let stale = earlier[0].clone().unwrap();
+    h.apply(Event::Recorded {
+        events: vec![stale].into(),
+    })
+    .await;
+    assert_eq!(h.flush(), Vec::<Value>::new());
 
     // A fold of the snapshot's event sends it again as it is now; others pass the filter.
     let first = earlier[0].clone().unwrap();
@@ -650,5 +700,62 @@ async fn the_topology_topic_sends_what_changed_against_what_the_client_has() {
         topology: topology(3_000, false),
     })
     .await;
+    assert_eq!(h.flush(), Vec::<Value>::new());
+    // A stale build from before the snapshot cannot roll the client back.
+    h.apply(Event::Topology {
+        topology: topology(1_500, true),
+    })
+    .await;
+    assert_eq!(h.flush(), Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn events_buffered_before_set_do_not_replay_over_new_snapshots() {
+    let mut h = harness().await;
+    let node = h.adopt(2).await;
+    h.set(&["fleet"]).await;
+    // The state moves on; the bus still has the old status and topology buffered.
+    h.fleet.set(node, view(NodeState::Offline, 5));
+    *h.fleet.topology.lock().unwrap() = topology(2_000, true);
+    let buffered = vec![
+        Event::Status {
+            node,
+            status: status(NodeState::Online, 0),
+        },
+        Event::Topology {
+            topology: topology(1_000, true),
+        },
+    ];
+    // The existing fleet topic gets the buffered status; the new topology topic snapshots the
+    // newer topology and does not replay the buffered older one.
+    let out = h.set_after(&["fleet", "topology"], buffered).await;
+    let snapshot = out
+        .iter()
+        .find(|message| message["type"] == "topology_snapshot")
+        .unwrap();
+    assert_eq!(snapshot["topology"]["at"], 2_000);
+    let deltas = h.flush();
+    assert_eq!(deltas.len(), 1, "{deltas:?}");
+    assert_eq!(deltas[0]["type"], "fleet_delta");
+    assert_eq!(deltas[0]["nodes"][0]["status"]["state"], "offline");
+}
+
+#[tokio::test]
+async fn resync_ignores_events_buffered_before_its_snapshots() {
+    let mut h = harness().await;
+    let node = h.adopt(2).await;
+    *h.fleet.topology.lock().unwrap() = topology(1_000, true);
+    h.set(&["topology", &format!("node:{node}")]).await;
+    *h.fleet.topology.lock().unwrap() = topology(4_000, true);
+    let out = h
+        .resync_after(vec![Event::Topology {
+            topology: topology(3_000, true),
+        }])
+        .await;
+    let snapshot = out
+        .iter()
+        .find(|message| message["type"] == "topology_snapshot")
+        .unwrap();
+    assert_eq!(snapshot["topology"]["at"], 4_000);
     assert_eq!(h.flush(), Vec::<Value>::new());
 }

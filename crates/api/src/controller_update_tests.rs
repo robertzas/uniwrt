@@ -1,9 +1,19 @@
 //! The controller's own update through the router (D-123), against the fake releases on
 //! loopback and a scripted [`SelfUpdate`]: the offer, installs, refusals and the setting.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
-use axum::http::{Method, StatusCode};
+use axum::{
+    Json, Router,
+    http::{Method, StatusCode},
+    routing::get,
+};
 use serde_json::{Value, json};
 use uniwrt_core::SystemClock;
 use uniwrt_engine::{Engine, EngineConfig};
@@ -243,4 +253,67 @@ async fn without_an_updater_the_routes_are_unavailable() {
     let h = harness(None, true).await;
     let (status, _) = h.send(Method::GET, "/v1/controller/update", None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn a_slow_github_failure_is_remembered_across_status_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(SystemClock);
+    let store = Store::open(dir.path().join("uniwrt.db"), clock.clone())
+        .await
+        .unwrap();
+    let fleet = Engine::<SimLink>::new(EngineConfig::default(), clock.clone());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/repos/robertzas/uniwrt/releases",
+        get({
+            let hits = Arc::clone(&hits);
+            move || {
+                let hits = Arc::clone(&hits);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"message": "boom"})),
+                    )
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let updater: Arc<dyn SelfUpdate> = Arc::new(Scripted::default());
+    let handles = Handles {
+        github: Some(GitHub::new(&format!("http://{addr}"), "uniwrt/test").unwrap()),
+        self_update: Some(updater),
+        ..Handles::default()
+    };
+    let api = api_full(store.clone(), Arc::new(fleet), clock, None, handles).await;
+    api.create_admin("admin", PASSWORD).await.unwrap();
+    let cookie = login(&api).await;
+    let status = || request(Method::GET, "/v1/controller/update", None, Some(&cookie));
+
+    let started = Instant::now();
+    let res = router_send(&api, status()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let first = started.elapsed();
+    let first_body = body(res).await;
+    assert!(
+        first_body["note"].as_str().unwrap().contains("GitHub"),
+        "{first_body}"
+    );
+    assert!(first >= Duration::from_millis(180), "{first:?}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // The next page view reads the remembered failure without waiting on GitHub.
+    let started = Instant::now();
+    let res = router_send(&api, status()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(started.elapsed() < Duration::from_millis(100));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(body(res).await["note"].as_str().unwrap().contains("GitHub"));
 }

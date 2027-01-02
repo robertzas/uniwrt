@@ -42,15 +42,29 @@ async fn until(demo: &Demo, what: &str, test: impl Fn(&Value) -> bool) -> Value 
         .unwrap_or_else(|_| panic!("{what} within 10 s"))
 }
 
-async fn fetch(demo: &Demo, path: &str) -> StatusCode {
-    let request = Request::get(format!("/feeds/{path}"))
+async fn fetch_as(demo: &Demo, path: &str, ip: &str) -> StatusCode {
+    let mut request = Request::get(format!("/feeds/{path}"))
         .body(Body::empty())
         .unwrap();
+    request.extensions_mut().insert(crate::Client {
+        ip: ip.parse().unwrap(),
+        secure: true,
+        host: Some("uniwrt.lan:8443".to_owned()),
+    });
     crate::feed_files(demo.api.clone())
         .oneshot(request)
         .await
         .unwrap()
         .status()
+}
+
+async fn node_ip(demo: &Demo) -> String {
+    demo.store.nodes().await.unwrap()[0].host.clone()
+}
+
+async fn fetch(demo: &Demo, path: &str) -> StatusCode {
+    let ip = node_ip(demo).await;
+    fetch_as(demo, path, &ip).await
 }
 
 #[tokio::test]
@@ -120,5 +134,11 @@ async fn the_mirror_plans_the_nodes_feeds_and_follows_its_settings() {
     assert_eq!(
         fetch(&demo, &format!("{path}/{index}")).await,
         StatusCode::NOT_FOUND
+    );
+
+    // Only adopted nodes' addresses and loopback are served; anyone else is refused.
+    assert_eq!(
+        fetch_as(&demo, &format!("{path}/{index}"), "203.0.113.7").await,
+        StatusCode::FORBIDDEN
     );
 }

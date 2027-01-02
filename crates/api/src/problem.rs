@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use axum::{
     Json,
+    body::to_bytes,
     extract::{OriginalUri, rejection::JsonRejection},
     http::{HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
@@ -82,8 +83,16 @@ pub enum ApiError {
     NotFound(String),
     /// The request conflicts with the current state (409).
     Conflict(String),
+    /// The request body is larger than allowed (413).
+    PayloadTooLarge(String),
+    /// Not enough free disk space for the request (507).
+    InsufficientStorage(String),
     /// A document has errors (422): the detail sums them up, `issues` lists them by field.
     Invalid(String, Vec<Issue>),
+    /// A request body is not the media type the route accepts (415).
+    UnsupportedMediaType(String),
+    /// A request body is understood but cannot be processed (422).
+    UnprocessableEntity(String),
     /// A node the request needs could not be reached or failed (502); the detail says why.
     BadGateway(String),
     /// A part of the controller the request needs is not running (503).
@@ -108,9 +117,15 @@ impl IntoResponse for ApiError {
             Self::Forbidden(detail) => response(StatusCode::FORBIDDEN, detail),
             Self::NotFound(detail) => response(StatusCode::NOT_FOUND, detail),
             Self::Conflict(detail) => response(StatusCode::CONFLICT, detail),
+            Self::PayloadTooLarge(detail) => response(StatusCode::PAYLOAD_TOO_LARGE, detail),
+            Self::InsufficientStorage(detail) => response(StatusCode::INSUFFICIENT_STORAGE, detail),
             Self::Invalid(detail, issues) => {
                 problem(StatusCode::UNPROCESSABLE_ENTITY, detail, Some(issues))
             }
+            Self::UnsupportedMediaType(detail) => {
+                response(StatusCode::UNSUPPORTED_MEDIA_TYPE, detail)
+            }
+            Self::UnprocessableEntity(detail) => response(StatusCode::UNPROCESSABLE_ENTITY, detail),
             Self::BadGateway(detail) => response(StatusCode::BAD_GATEWAY, detail),
             Self::Unavailable(detail) => response(StatusCode::SERVICE_UNAVAILABLE, detail),
             Self::TooManyRequests(wait) => {
@@ -144,7 +159,11 @@ impl std::fmt::Display for ApiError {
             | Self::Forbidden(detail)
             | Self::NotFound(detail)
             | Self::Conflict(detail)
+            | Self::PayloadTooLarge(detail)
+            | Self::InsufficientStorage(detail)
             | Self::Invalid(detail, _)
+            | Self::UnsupportedMediaType(detail)
+            | Self::UnprocessableEntity(detail)
             | Self::BadGateway(detail)
             | Self::Unavailable(detail)
             | Self::Internal(detail) => f.write_str(detail),
@@ -169,6 +188,11 @@ impl From<uniwrt_store::Error> for ApiError {
                 "The document refers to secret {name}, which the revision it was edited from \
                  does not have"
             )),
+            uniwrt_store::Error::NoSpace { .. } => Self::InsufficientStorage(
+                "The controller's storage filled before the operation finished. Free some room \
+                 there and try again"
+                    .to_owned(),
+            ),
             err => Self::Internal(format!("{:#}", error_chain(&err))),
         }
     }
@@ -176,7 +200,7 @@ impl From<uniwrt_store::Error> for ApiError {
 
 impl From<JsonRejection> for ApiError {
     fn from(rejection: JsonRejection) -> Self {
-        Self::BadRequest(rejection.body_text())
+        crate::extract::json_rejection(&rejection)
     }
 }
 
@@ -193,3 +217,92 @@ pub(crate) fn error_chain(err: &dyn std::error::Error) -> String {
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
+
+/// The API's safety net for extractor rejections that bypass the shared wrappers (such as
+/// `Bytes`, body-limit layers or a bare `Path`/`Query`/`Json`): any 4xx/5xx response that is not
+/// already `application/problem+json` is turned into one with the same status and headers that
+/// matter (for example `Allow`, `Retry-After`, `Set-Cookie`). Successful and non-error responses
+/// are untouched.
+pub(crate) async fn ensure_problem(incoming: Response) -> Response {
+    let status = incoming.status();
+    if !(status.is_client_error() || status.is_server_error()) {
+        return incoming;
+    }
+    let is_problem = incoming
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.split(';').next().is_some_and(|media| {
+                media
+                    .trim()
+                    .eq_ignore_ascii_case("application/problem+json")
+            })
+        });
+    if is_problem {
+        return incoming;
+    }
+    let headers = incoming.headers().clone();
+    let detail = to_bytes(incoming.into_body(), 64 * 1024)
+        .await
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok())
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| {
+            status
+                .canonical_reason()
+                .unwrap_or("Request failed")
+                .to_owned()
+        });
+    let mut out = response(status, detail);
+    let out_headers = out.headers_mut();
+    for (name, value) in &headers {
+        if matches!(
+            *name,
+            header::CONTENT_TYPE
+                | header::CONTENT_LENGTH
+                | header::CONTENT_ENCODING
+                | header::TRANSFER_ENCODING
+                | header::CACHE_CONTROL
+        ) {
+            continue;
+        }
+        out_headers.append(name.clone(), value.clone());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        body::Body,
+        http::{StatusCode, header},
+        response::Response,
+    };
+
+    use super::ensure_problem;
+
+    #[tokio::test]
+    async fn a_plain_extractor_rejection_becomes_problem_json_with_its_status_and_headers() {
+        let response = Response::builder()
+            .status(StatusCode::PAYLOAD_TOO_LARGE)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::RETRY_AFTER, "5")
+            .body(Body::from("length limit exceeded"))
+            .unwrap();
+        let out = ensure_problem(response).await;
+        assert_eq!(out.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            out.headers()[header::CONTENT_TYPE],
+            "application/problem+json"
+        );
+        assert_eq!(out.headers()[header::RETRY_AFTER], "5");
+        let bytes = axum::body::to_bytes(out.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(problem["status"], 413);
+        assert_eq!(problem["detail"], "length limit exceeded");
+    }
+}

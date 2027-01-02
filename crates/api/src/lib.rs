@@ -12,7 +12,8 @@
 //!   (setup state and the session's user), `POST v1/auth/setup`, `POST v1/auth/login`, `POST
 //!   v1/ztp/hello` (a ZTP device's call home, rate-limited; see `ztp`); with a
 //!   session: `POST v1/auth/logout`, `GET v1/auth/me`, `GET v1/nodes` ([`NodeSummary`]s),
-//!   `GET v1/nodes/{id}` ([`NodeDetail`]), `PUT v1/nodes/{id}/management` (admins: management
+//!   `GET v1/nodes/{id}` ([`NodeDetail`]), `GET v1/nodes/{id}/facts?sets=<names>`
+//!   ([`NodeFactsSlice`]), `PUT v1/nodes/{id}/management` (admins: management
 //!   on or off, a job), `POST v1/nodes/{id}/decommission` and `DELETE v1/nodes/{id}` (admins:
 //!   the node leaves the site, a job; see `decommission`, D-131), `POST v1/nodes/{id}/replace`
 //!   , `…/reset` and `…/host-key` (admins: a new device into the node's record, `firstboot`
@@ -20,7 +21,7 @@
 //!   `replace`), `PUT v1/nodes/{id}/role` (admins: the node's role, D-100), `POST v1/nodes/{id}/wpad` (admins: the full wpad on a managed node, a
 //!   job, D-089), node backups (`GET v1/nodes/{id}/backups`, admins: `POST` it (a job), `GET
 //!   …/backups/{backup}/archive`, `POST …/backups/{backup}/restore` (a job); see `backups`, D-126), the apply (admins: `GET v1/apply/plan` ([`ApplyPlan`](uniwrt_model::apply::ApplyPlan)), `POST v1/apply`
-//!   ([`ApplyBody`], a job), `GET v1/apply/applied`; see `apply`), the import (admins: `POST
+//!   ([`ApplyBody`], a job); see `apply`), the import (admins: `POST
 //!   v1/import/preview` ([`ImportPreview`](uniwrt_model::import::ImportPreview)), `POST
 //!   v1/import/accept` ([`ImportAccept`]); see `import`), drift (`GET v1/drift`
 //!   ([`DriftState`](uniwrt_model::drift::DriftState)), admins: `POST
@@ -104,8 +105,9 @@
 //!   ([`TailscaleLogin`]) and `POST …/logout`; D-140), and `v1/ws`
 //!   (the hub: GET, or CONNECT over HTTP/2; topics `fleet`, `node:<id>`,
 //!   `logs[?node=<id>|host=<name>&min=<severity>]`, `events[?node=<id>&min=<level>]`, `alerts`,
-//!   `jobs`, `topology`, `clients`, `client:<mac>`, `rf`, see `ws`). Handlers that need a user
-//!   take [`CurrentUser`].
+//!   `jobs`, `topology`, `clients`, `client-summaries`, `client:<mac>`, `dashboard`, `rf`, see
+//!   `ws`). Handlers that
+//!   need a user take [`CurrentUser`].
 //! - **Auth** (features/security.md; D-040): setup creates the admin only within 10 minutes of a
 //!   start without users. Passwords are Argon2id (19 MiB, 2 passes) on the blocking pool, two at
 //!   a time; unknown users cost the same as wrong passwords. Logins are throttled per client and
@@ -128,7 +130,6 @@
 //!   `ws/tests.rs` run against the simulated fleet (`testing::Demo`), the hub over loopback
 //!   HTTP/1.1 and HTTP/2 (`cargo nextest run -p uniwrt-api`).
 
-#![allow(clippy::large_futures)]
 mod adopt;
 mod alerts;
 mod apply;
@@ -153,6 +154,7 @@ mod dns_stats;
 mod doctor;
 mod drift;
 mod events;
+mod extract;
 mod feeds;
 mod finish;
 mod firmware;
@@ -180,10 +182,12 @@ mod jobs;
 mod logs;
 mod management;
 mod metrics;
+mod node_facts;
 mod node_role;
 mod nodes;
 mod notifiers;
 mod packages;
+mod pagination;
 pub mod problem;
 mod reboot;
 mod replace;
@@ -212,7 +216,9 @@ mod ws;
 mod ztp;
 
 use axum::{
-    Router, middleware,
+    Router,
+    extract::DefaultBodyLimit,
+    middleware,
     routing::{delete, get, post, put},
 };
 
@@ -248,7 +254,9 @@ pub use firmware::{PlanBody, UpgradeBody};
 pub use firmware_install::UpgradeInstallBody;
 pub use firmware_rollouts::{CanaryBody, RolloutBody, RolloutNodeBody};
 pub use firmware_sources::{SourcesBody, TokenChange};
-pub use health::BuildInfo;
+pub use health::{
+    BuildInfo, HealthCheck, HealthSnapshot, HealthState, StorageHealth, StorageStatus,
+};
 pub use import::{DriftTarget, ImportAccept, ImportRequest};
 pub use ipam::ReservationSuggestion;
 pub use logs::{
@@ -256,6 +264,7 @@ pub use logs::{
 };
 pub use management::ManagementBody;
 pub use metrics::{MetricSeries, MetricsResponse, SeriesInfo};
+pub use node_facts::NodeFactsSlice;
 pub use node_role::RoleBody;
 pub use nodes::{NodeDetail, NodeSummary};
 pub use notifiers::{
@@ -281,12 +290,20 @@ pub use vpn::{
 };
 pub use wan::WanTestBody;
 pub use wan_monitor::WanMonitorView;
-pub use ws::{ClientMessage, FactsPatch, ServerMessage, TimedEvent, TimedRoam};
+pub use ws::{
+    ClientMessage, ClientSummary, ClientSummaryConnection, DashboardClient,
+    DashboardClientConnection, DashboardClientName, DashboardClients, DashboardExperience,
+    DashboardNodeScore, DashboardScoreSpread, DashboardSummary, FactsPatch, ServerMessage,
+    TimedEvent, TimedRoam,
+};
 pub use ztp::{
     HelloAnswer, ZtpAdoptBody, ZtpApprovalBody,
     image::ImageBuildBody,
     one_liner::{ZtpOneLinerBody, bootstrap},
 };
+
+/// The largest body an auth request takes: a username and password, with JSON overhead.
+const AUTH_BODY_LIMIT: usize = 8 * 1024;
 
 /// The API's routes, to nest under `/api`.
 pub fn router(api: Api) -> Router {
@@ -295,12 +312,63 @@ pub fn router(api: Api) -> Router {
         .route("/v1/tls", get(tls::info))
         .route("/v1/tls/ca.crt", get(tls::ca))
         .route("/v1/auth", get(auth::state))
-        .route("/v1/auth/setup", post(auth::setup))
-        .route("/v1/auth/login", post(auth::login))
+        .route(
+            "/v1/auth/setup",
+            post(auth::setup).layer(DefaultBodyLimit::max(AUTH_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/auth/login",
+            post(auth::login).layer(DefaultBodyLimit::max(AUTH_BODY_LIMIT)),
+        )
         .route("/v1/auth/logout", post(auth::logout))
         .route("/v1/auth/me", get(auth::me))
-        .route("/v1/auth/password", post(auth::account::change_password))
+        .route(
+            "/v1/auth/password",
+            post(auth::account::change_password).layer(DefaultBodyLimit::max(AUTH_BODY_LIMIT)),
+        )
         .merge(users::routes())
+        .merge(observability_routes())
+        .merge(node_routes())
+        .merge(config_routes())
+        .merge(adoption_routes())
+        .merge(ztp::routes())
+        .merge(feeds::routes())
+        .merge(firmware::routes())
+        .merge(reboot::routes())
+        .merge(diag::routes())
+        .merge(terminal::routes())
+        .merge(packages::routes())
+        .merge(client_actions::routes())
+        .merge(controller_update::routes())
+        .merge(controller_backups::routes())
+        .merge(floors::routes())
+        .merge(backups::routes())
+        .merge(dns_routes())
+        .route("/v1/backhaul/failures", get(backhaul::list))
+        .route(
+            "/v1/backhaul/failures/{node}/{port}/{peer}/{peer_port}",
+            delete(backhaul::forget),
+        )
+        .merge(topology_routes())
+        // Over HTTP/2, browsers open WebSockets with an extended CONNECT (RFC 8441).
+        .route("/v1/ws", get(ws::upgrade).connect(ws::upgrade))
+        // Only on matched routes: an unknown path or method still gets its 404 or 405.
+        .route_layer(middleware::from_fn_with_state(
+            api.clone(),
+            auth::roles::check,
+        ))
+        .fallback(problem::not_found)
+        .method_not_allowed_fallback(problem::method_not_allowed)
+        .layer(middleware::from_fn(security::csrf))
+        .layer(middleware::map_response(security::no_store))
+        .layer(middleware::from_fn_with_state(api.clone(), finish::writes))
+        .layer(middleware::map_response(problem::ensure_problem))
+        .with_state(api)
+}
+
+/// Jobs, clients, events, alerts, notifiers, logs, metrics and RF insight.
+fn observability_routes() -> Router<Api> {
+    Router::new()
         .route("/v1/jobs", get(jobs::list))
         .route("/v1/jobs/{id}", get(jobs::get))
         .route("/v1/clients", get(clients::list))
@@ -351,41 +419,6 @@ pub fn router(api: Api) -> Router {
         .route("/v1/rf/scans/{id}", get(rf::one))
         .route("/v1/rf/settings", put(rf::put_settings))
         .route("/v1/rf/plan", get(rf::plan))
-        .merge(node_routes())
-        .merge(config_routes())
-        .merge(adoption_routes())
-        .merge(ztp::routes())
-        .merge(feeds::routes())
-        .merge(firmware::routes())
-        .merge(reboot::routes())
-        .merge(diag::routes())
-        .merge(terminal::routes())
-        .merge(packages::routes())
-        .merge(client_actions::routes())
-        .merge(controller_update::routes())
-        .merge(controller_backups::routes())
-        .merge(floors::routes())
-        .merge(backups::routes())
-        .merge(dns_routes())
-        .route("/v1/backhaul/failures", get(backhaul::list))
-        .route(
-            "/v1/backhaul/failures/{node}/{port}/{peer}/{peer_port}",
-            delete(backhaul::forget),
-        )
-        .merge(topology_routes())
-        // Over HTTP/2, browsers open WebSockets with an extended CONNECT (RFC 8441).
-        .route("/v1/ws", get(ws::upgrade).connect(ws::upgrade))
-        // Only on matched routes: an unknown path or method still gets its 404 or 405.
-        .route_layer(middleware::from_fn_with_state(
-            api.clone(),
-            auth::roles::check,
-        ))
-        .fallback(problem::not_found)
-        .method_not_allowed_fallback(problem::method_not_allowed)
-        .layer(middleware::from_fn(security::csrf))
-        .layer(middleware::map_response(security::no_store))
-        .layer(middleware::from_fn(finish::writes))
-        .with_state(api)
 }
 
 /// The topology, its replay and its pinned layout.
@@ -420,6 +453,7 @@ fn node_routes() -> Router<Api> {
             "/v1/nodes/{id}",
             get(nodes::get).delete(decommission::delete),
         )
+        .route("/v1/nodes/{id}/facts", get(nodes::facts))
         .route("/v1/nodes/{id}/decommission", post(decommission::post))
         .route("/v1/nodes/{id}/replace", post(replace::replace))
         .route("/v1/nodes/{id}/reset", post(replace::reset))
@@ -483,7 +517,6 @@ fn config_routes() -> Router<Api> {
         .route("/v1/revisions/{id}/restore", post(site::revisions::restore))
         .route("/v1/apply", post(apply::start))
         .route("/v1/apply/plan", get(apply::plan))
-        .route("/v1/apply/applied", get(apply::applied))
         .route("/v1/import/preview", post(import::preview))
         .route("/v1/drift", get(drift::get))
         .route(

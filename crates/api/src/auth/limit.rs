@@ -24,7 +24,18 @@ const CLIENT_FAILURES: usize = 10;
 const USER_FREE_FAILURES: u32 = 5;
 const USER_FIRST_WAIT: Duration = Duration::from_mins(1);
 const USER_MAX_WAIT: Duration = Duration::from_mins(15);
+/// A username failure streak older than this starts afresh: its waits have long ended.
+const USER_STREAK_WINDOW: Duration = USER_MAX_WAIT;
 pub(crate) const MAX_TRACKED: usize = 10_000;
+/// The longest username key the limiter keeps: callers bound usernames too, and this keeps even
+/// a misfiled direct call from growing memory.
+const MAX_KEY_CHARS: usize = 64;
+
+/// The limiter's bounded key for a username. Stored usernames are at most 64 ASCII bytes; other
+/// callers get a bounded key rather than an unbounded allocation.
+fn key(username: &str) -> String {
+    username.chars().take(MAX_KEY_CHARS).collect()
+}
 
 #[derive(Default)]
 pub(crate) struct LoginLimiter {
@@ -68,7 +79,8 @@ impl LoginLimiter {
                 .then(|| failures.front().map(|oldest| *oldest + CLIENT_WINDOW))
                 .flatten()
         });
-        let user = state.users.get(username).and_then(Streak::until);
+        let key = key(username);
+        let user = state.users.get(&key).and_then(Streak::until);
         let until = client.max(user)?;
         (until > now).then(|| until - now)
     }
@@ -84,20 +96,34 @@ impl LoginLimiter {
         if failures.len() > CLIENT_FAILURES {
             failures.pop_front();
         }
-        if state.users.len() >= MAX_TRACKED && !state.users.contains_key(username) {
+        let key = key(username);
+        if state.users.len() >= MAX_TRACKED && !state.users.contains_key(&key) {
             evict(&mut state.users, |streak| Some(streak.last));
         }
-        let streak = state.users.entry(username.to_owned()).or_insert(Streak {
-            failures: 0,
-            last: now,
-        });
-        streak.failures = streak.failures.saturating_add(1);
-        streak.last = now;
+        match state.users.get_mut(&key) {
+            Some(streak) if now.saturating_duration_since(streak.last) < USER_STREAK_WINDOW => {
+                streak.failures = streak.failures.saturating_add(1);
+                streak.last = now;
+            }
+            Some(streak) => {
+                streak.failures = 1;
+                streak.last = now;
+            }
+            None => {
+                state.users.insert(
+                    key,
+                    Streak {
+                        failures: 1,
+                        last: now,
+                    },
+                );
+            }
+        }
     }
 
     /// A successful login ends the username's streak; the client's failures still count.
     pub(crate) fn succeeded(&self, username: &str) {
-        self.lock().users.remove(username);
+        self.lock().users.remove(&key(username));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -167,6 +193,35 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_username_streak_resets_after_a_long_gap() {
+        let limiter = LoginLimiter::default();
+        let mut n = 0;
+        let mut fail = |limiter: &LoginLimiter| {
+            n += 1;
+            limiter.failed(ip(&format!("10.0.0.{n}")), "admin");
+        };
+        for _ in 0..5 {
+            fail(&limiter);
+        }
+        assert_eq!(
+            limiter.wait(ip("10.0.1.1"), "admin"),
+            Some(Duration::from_mins(1))
+        );
+        tokio::time::advance(super::USER_STREAK_WINDOW).await;
+        assert_eq!(limiter.wait(ip("10.0.1.1"), "admin"), None);
+        // After the window the next failure starts at one again, not at six.
+        fail(&limiter);
+        assert_eq!(limiter.wait(ip("10.0.1.1"), "admin"), None);
+        for _ in 0..4 {
+            fail(&limiter);
+        }
+        assert_eq!(
+            limiter.wait(ip("10.0.1.1"), "admin"),
+            Some(Duration::from_mins(1))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_client_waits_after_ten_failures_in_fifteen_minutes() {
         let limiter = LoginLimiter::default();
         for i in 0..10 {
@@ -199,6 +254,17 @@ mod tests {
         }
         assert!(limiter.wait(ip("2001:db8:1:2:ffff::1"), "x").is_some());
         assert_eq!(limiter.wait(ip("2001:db8:1:3::1"), "x"), None);
+    }
+
+    #[test]
+    fn long_usernames_get_bounded_limiter_keys() {
+        let long = "a".repeat(100_000);
+        let limiter = LoginLimiter::default();
+        limiter.failed(ip("192.168.1.20"), &long);
+        let state = limiter.lock();
+        let key = state.users.keys().next().unwrap();
+        assert!(key.chars().count() <= super::MAX_KEY_CHARS);
+        assert!(key.len() <= 4 * super::MAX_KEY_CHARS);
     }
 
     #[tokio::test(start_paused = true)]

@@ -1,16 +1,31 @@
 //! Firmware upgrades through the router, on the simulated fleet against the fake ASU: the
 //! catalog per node, ASU off, and the plan's gates before anything is read from a node.
 
-use std::time::Duration;
-
-use axum::{body::Body, http::Method, http::StatusCode};
-use serde_json::{Value, json};
-use uniwrt_firmware::{
-    Asu,
-    testing::{FakeAsu, sysupgrade_image},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
-use crate::testing::{Demo, json as body, post, request};
+use axum::{
+    Json, Router, body::Body, extract::State, http::Method, http::StatusCode, routing::get,
+};
+use serde_json::{Value, json};
+use uniwrt_core::SystemClock;
+use uniwrt_engine::{Engine, EngineConfig};
+use uniwrt_firmware::{
+    Asu, GitHub,
+    testing::{FakeAsu, sysupgrade_image},
+};
+use uniwrt_model::firmware::{FirmwareSources, NodeSource};
+use uniwrt_sim::SimLink;
+use uniwrt_store::{SettingsRepo as _, Store};
+
+use crate::testing::{
+    Demo, Handles, PASSWORD, api_full, json as body, login, post, request, router_send,
+};
 
 async fn catalog(demo: &Demo) -> Value {
     let res = demo.send(demo.get("/v1/firmware")).await;
@@ -206,4 +221,162 @@ async fn an_uploaded_image_is_offered_to_the_nodes_it_fits_and_planned_without_r
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     assert_eq!(demo.send(plan(id)).await.status(), StatusCode::NOT_FOUND);
     assert_eq!(catalog(&demo).await["uploads"], json!([]));
+}
+
+#[tokio::test]
+async fn an_upload_over_the_size_limit_is_a_413() {
+    let demo = Demo::start_full(false, None).await;
+    let uri = "/v1/firmware/uploads?name=huge.bin";
+    let (mut parts, _) = request(Method::POST, uri, None, Some(&demo.cookie)).into_parts();
+    parts.headers.insert(
+        axum::http::header::CONTENT_LENGTH,
+        axum::http::header::HeaderValue::from_str(
+            &(uniwrt_firmware::MAX_UPLOAD_BYTES + 1).to_string(),
+        )
+        .unwrap(),
+    );
+    let res = demo
+        .send(axum::extract::Request::from_parts(parts, Body::empty()))
+        .await;
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        body(res).await["detail"],
+        "The image is larger than 256 MiB"
+    );
+}
+
+#[tokio::test]
+async fn an_upload_without_free_space_is_a_507() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(SystemClock);
+    let store = Store::open(dir.path().join("uniwrt.db"), clock.clone())
+        .await
+        .unwrap();
+    let fleet = Engine::<SimLink>::new(EngineConfig::default(), clock.clone());
+    let uploads = uniwrt_firmware::Uploads::open(dir.path().join("firmware"))
+        .await
+        .unwrap()
+        .with_free_bytes(Arc::new(|_| Some(0)));
+    let handles = Handles {
+        uploads: Some(uploads),
+        ..Handles::default()
+    };
+    let api = api_full(store, Arc::new(fleet), clock, None, handles).await;
+    api.create_admin("admin", PASSWORD).await.unwrap();
+    let cookie = login(&api).await;
+    let uri = "/v1/firmware/uploads?name=small.bin";
+    let (parts, _) = request(Method::POST, uri, None, Some(&cookie)).into_parts();
+    let res = router_send(
+        &api,
+        axum::extract::Request::from_parts(parts, Body::from(vec![0u8; 64])),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::INSUFFICIENT_STORAGE);
+    assert!(
+        body(res).await["detail"]
+            .as_str()
+            .unwrap()
+            .contains("MiB free")
+    );
+}
+
+/// Serves GitHub's releases path, recording hits, sleeping `delay` and answering `status`.
+async fn slow_github(status: u16, delay: Duration) -> (String, Arc<AtomicUsize>) {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/repos/{owner}/{repo}/releases",
+            get(
+                |State((hits, status, delay)): State<(Arc<AtomicUsize>, u16, Duration)>| async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(delay).await;
+                    (
+                        StatusCode::from_u16(status).unwrap(),
+                        Json(json!({"message": "boom"})),
+                    )
+                },
+            ),
+        )
+        .with_state((Arc::clone(&hits), status, delay));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), hits)
+}
+
+async fn set_node_repos(demo: &Demo, repos: &[String]) {
+    let mut nodes = std::collections::BTreeMap::new();
+    for (id, repo) in demo.ids.iter().zip(repos) {
+        nodes.insert(*id, NodeSource::Github { repo: repo.clone() });
+    }
+    let sources = FirmwareSources {
+        repo: None,
+        prereleases: false,
+        nodes,
+    };
+    demo.store
+        .put_setting(FirmwareSources::KEY, serde_json::to_value(sources).unwrap())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_catalog_reads_distinct_github_repos_concurrently() {
+    let (base, hits) = slow_github(200, Duration::from_millis(250)).await;
+    let github = GitHub::new(&base, "uniwrt/test").unwrap();
+    let demo = Demo::start_firmware(false, None, Some(github)).await;
+    settled(&demo).await;
+    let repos: Vec<String> = (0..demo.ids.len())
+        .map(|i| format!("owner/repo{i}"))
+        .collect();
+    set_node_repos(&demo, &repos).await;
+
+    let started = Instant::now();
+    let catalog = catalog(&demo).await;
+    let elapsed = started.elapsed();
+    assert_eq!(hits.load(Ordering::SeqCst), demo.ids.len());
+    // Serial reads would take len × 250 ms; concurrent ones one delay.
+    assert!(
+        elapsed < Duration::from_millis(250 * 2),
+        "the catalog fetched serially: {elapsed:?}"
+    );
+    for (node, repo) in catalog["nodes"].as_array().unwrap().iter().zip(&repos) {
+        assert_eq!(node["repo"], repo.as_str(), "{node}");
+    }
+}
+
+#[tokio::test]
+async fn a_hung_github_answer_is_cut_off_by_the_catalog_deadline() {
+    // The server accepts the connection and never answers: the catalog deadline must still
+    // release the viewer request promptly.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut accepted = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            accepted.push(stream);
+        }
+    });
+    let github = GitHub::new(&format!("http://{addr}"), "uniwrt/test").unwrap();
+    let demo =
+        Demo::start_firmware_deadline(false, None, Some(github), Duration::from_millis(400)).await;
+    settled(&demo).await;
+    let repos = vec!["owner/hung".to_owned(); demo.ids.len()];
+    set_node_repos(&demo, &repos).await;
+
+    let started = Instant::now();
+    let catalog = tokio::time::timeout(Duration::from_secs(2), catalog(&demo))
+        .await
+        .expect("the catalog returns within its deadline");
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
+    let nodes = catalog["nodes"].as_array().unwrap();
+    assert!(
+        nodes.iter().all(|node| node["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("Timed out"))),
+        "{catalog}"
+    );
 }

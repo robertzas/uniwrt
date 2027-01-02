@@ -26,7 +26,7 @@ mod tests;
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, State, rejection::JsonRejection},
     http::{StatusCode, header},
     response::IntoResponse,
     routing::{get, put},
@@ -44,7 +44,7 @@ use uniwrt_model::{
 use uniwrt_rf::coverage::Coverage;
 use uniwrt_store::{AuditRepo as _, Error, FloorRepo as _, NewFloorImage};
 
-use crate::{Api, ApiError, ApiResult, Client, CurrentUser};
+use crate::{Api, ApiError, ApiResult, Client, CurrentUser, extract::ApiPath};
 
 pub(crate) fn routes() -> Router<Api> {
     Router::new()
@@ -152,7 +152,7 @@ async fn update(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
     body: Result<Json<FloorFields>, JsonRejection>,
 ) -> ApiResult<Json<Floor>> {
     admin(&user)?;
@@ -178,7 +178,7 @@ async fn delete(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
 ) -> ApiResult<StatusCode> {
     admin(&user)?;
     let id = FloorId::new(id);
@@ -194,7 +194,7 @@ async fn delete(
 async fn image(
     State(api): State<Api>,
     _: CurrentUser,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
 ) -> ApiResult<impl IntoResponse> {
     let (image, data) = api
         .store()
@@ -219,7 +219,7 @@ async fn upload(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
     body: Bytes,
 ) -> ApiResult<Json<Floor>> {
     admin(&user)?;
@@ -255,7 +255,7 @@ async fn upload(
 async fn place(
     State(api): State<Api>,
     user: CurrentUser,
-    Path((id, node)): Path<(i64, i64)>,
+    ApiPath((id, node)): ApiPath<(i64, i64)>,
     body: Result<Json<PlaceRequest>, JsonRejection>,
 ) -> ApiResult<Json<Floor>> {
     admin(&user)?;
@@ -285,7 +285,7 @@ async fn place(
 async fn unplace(
     State(api): State<Api>,
     user: CurrentUser,
-    Path((id, node)): Path<(i64, i64)>,
+    ApiPath((id, node)): ApiPath<(i64, i64)>,
 ) -> ApiResult<StatusCode> {
     admin(&user)?;
     let node = NodeId::new(node);
@@ -303,7 +303,7 @@ async fn unplace(
 async fn walls(
     State(api): State<Api>,
     user: CurrentUser,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
     body: Result<Json<Vec<Wall>>, JsonRejection>,
 ) -> ApiResult<Json<Floor>> {
     admin(&user)?;

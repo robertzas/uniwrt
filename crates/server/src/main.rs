@@ -15,6 +15,7 @@
 //! - **Tests:** unit tests sit next to each module. Router tests drive `http::router` with
 //!   `tower::ServiceExt::oneshot`; serve and healthcheck tests use loopback sockets.
 
+#![allow(clippy::large_futures)]
 mod adoption_port;
 mod auto_update;
 mod autotune;

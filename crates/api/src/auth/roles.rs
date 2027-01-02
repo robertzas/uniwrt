@@ -59,6 +59,7 @@ pub(crate) const VIEWER_WRITES: &[(&str, &str)] = &[
 /// Reads only admins may make: secrets and what holds them (archives, bundles, captures,
 /// scripts with tokens), a node's shell, and what a viewer couldn't act on anyway.
 pub(crate) const ADMIN_READS: &[&str] = &[
+    "/v1/adopt/local",
     "/v1/apply/plan",
     "/v1/bootstrap/gateway",
     "/v1/controller/backups/{name}",
@@ -84,7 +85,7 @@ pub(crate) const REFUSAL: &str = "Only admins can do this";
 /// Who may call `method` on `path`, a route's pattern under `/api`.
 pub(crate) fn access(method: &Method, path: &str) -> Access {
     let method = method.as_str();
-    if PUBLIC.contains(&(method, path)) {
+    if public(method, path) {
         return Access::Public;
     }
     if path == RESTORE || path.starts_with("/v1/controller/restore/") {
@@ -96,6 +97,13 @@ pub(crate) fn access(method: &Method, path: &str) -> Access {
     } else {
         Access::Admin
     }
+}
+
+/// The method a route's access is judged by: a HEAD reads a GET route, and only the public
+/// routes are matched by it (an admin read stays protected under either method).
+fn public(method: &str, path: &str) -> bool {
+    let method = if method == "HEAD" { "GET" } else { method };
+    PUBLIC.contains(&(method, path))
 }
 
 /// The layer: refuses requests their session's role doesn't allow, before the handler runs.

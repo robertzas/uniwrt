@@ -10,17 +10,18 @@
 
 use std::{collections::HashMap, net::IpAddr, time::Duration};
 
-use axum::{
-    Json,
-    extract::{Query, State, rejection::QueryRejection},
-};
+use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uniwrt_core::{MacAddr, Timestamp};
 use uniwrt_model::dns_queries::{DnsHourTotal, DnsQuery, DomainCount, Outcome};
 use uniwrt_store::{DnsClient, DnsQueryFilter, DnsQueryRepo as _};
 
-use crate::{Api, ApiError, ApiResult, CurrentUser};
+use crate::{
+    Api, ApiError, ApiResult, CurrentUser,
+    extract::ApiQuery,
+    pagination::{self, fetch_limit, page},
+};
 
 /// The span of the statistics' totals.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, TS)]
@@ -108,13 +109,18 @@ const DOMAINS_SPAN: Duration = Duration::from_hours(24);
 const TOP: usize = 20;
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1_000;
+/// The longest `domain` filter: one DNS name.
+const MAX_DOMAIN: usize = 253;
+/// The longest `client` text: a MAC or an address.
+const MAX_CLIENT: usize = 64;
+/// The longest `before` cursor.
+const MAX_CURSOR: usize = 64;
 
 pub(crate) async fn stats(
     State(api): State<Api>,
     _: CurrentUser,
-    query: Result<Query<StatsQuery>, QueryRejection>,
+    ApiQuery(StatsQuery { range }): ApiQuery<StatsQuery>,
 ) -> ApiResult<Json<DnsStats>> {
-    let Query(StatsQuery { range }) = query.map_err(|err| ApiError::BadRequest(err.body_text()))?;
     let now = api.now();
     let since = now.saturating_sub(range.span());
     let domains_since = now.saturating_sub(DOMAINS_SPAN);
@@ -155,33 +161,50 @@ pub(crate) async fn stats(
 pub(crate) async fn queries(
     State(api): State<Api>,
     _: CurrentUser,
-    query: Result<Query<QueriesQuery>, QueryRejection>,
+    ApiQuery(query): ApiQuery<QueriesQuery>,
 ) -> ApiResult<Json<DnsQueryPage>> {
-    let Query(query) = query.map_err(|err| ApiError::BadRequest(err.body_text()))?;
-    let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ApiError::BadRequest(format!(
-            "`limit` is from 1 to {MAX_LIMIT}"
-        )));
-    }
+    let limit = pagination::limit(query.limit, DEFAULT_LIMIT, MAX_LIMIT)?;
+    let domain = match query
+        .domain
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        Some(text) => {
+            if text.len() > MAX_DOMAIN {
+                return Err(ApiError::BadRequest(format!(
+                    "`domain` is at most {MAX_DOMAIN} bytes"
+                )));
+            }
+            Some(text.to_ascii_lowercase())
+        }
+        None => None,
+    };
     let filter = DnsQueryFilter {
         since: None,
         client: query.client.as_deref().map(client).transpose()?,
         outcome: query.outcome,
-        domain: query.domain.map(|text| text.trim().to_ascii_lowercase()),
+        domain,
     };
     let before = query.before.as_deref().map(cursor).transpose()?;
-    let rows = api.store().dns_queries(filter, before, limit).await?;
-    let next = (rows.len() == limit)
-        .then(|| rows.last())
-        .flatten()
-        .map(|(id, last)| format!("{}:{id}", last.at.as_unix_ms()));
+    let rows = api
+        .store()
+        .dns_queries(filter, before, fetch_limit(limit))
+        .await?;
+    let (rows, next) = page(rows, limit, |(id, last)| {
+        format!("{}:{id}", last.at.as_unix_ms())
+    });
     let queries = rows.into_iter().map(|(_, query)| query).collect();
     Ok(Json(DnsQueryPage { queries, next }))
 }
 
 /// A MAC, or an address.
 fn client(text: &str) -> ApiResult<DnsClient> {
+    if text.len() > MAX_CLIENT {
+        return Err(ApiError::BadRequest(format!(
+            "{text:?} is neither a MAC nor an address"
+        )));
+    }
     text.parse::<MacAddr>()
         .map(DnsClient::Mac)
         .or_else(|_| text.parse::<IpAddr>().map(DnsClient::Address))
@@ -190,6 +213,11 @@ fn client(text: &str) -> ApiResult<DnsClient> {
 
 /// `<time>:<id>`, as a page's `next` gives it.
 fn cursor(text: &str) -> ApiResult<(Timestamp, i64)> {
+    if text.len() > MAX_CURSOR {
+        return Err(ApiError::BadRequest(format!(
+            "{text:?} is not a page cursor"
+        )));
+    }
     text.split_once(':')
         .and_then(|(time, id)| {
             Some((

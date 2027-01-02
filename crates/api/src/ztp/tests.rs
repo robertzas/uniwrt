@@ -415,10 +415,25 @@ async fn a_device_on_the_adoption_port_adopts_through_its_gateway_as_an_ap_or_a_
             .await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{role}");
     }
+    let too_long = "p".repeat(crate::auth::password::MAX_PASSWORD_BYTES + 1);
     let res = demo
         .send(post(
             adopt,
-            &json!({ "role": "bridge", "password": "its own" }),
+            &json!({ "role": "bridge", "password": too_long }),
+            cookie,
+        ))
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(res).await["detail"],
+        "A password is at most 1024 bytes long"
+    );
+    // The longest password other paths take is accepted here too.
+    let max = "p".repeat(crate::auth::password::MAX_PASSWORD_BYTES);
+    let res = demo
+        .send(post(
+            adopt,
+            &json!({ "role": "bridge", "password": max }),
             cookie,
         ))
         .await;

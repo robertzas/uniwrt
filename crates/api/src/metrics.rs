@@ -13,7 +13,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uniwrt_core::Timestamp;
-use uniwrt_metrics::{Retention, downsample};
+use uniwrt_metrics::downsample;
 use uniwrt_model::metric::{Entity, Metric, Resolution, Unit};
 use uniwrt_store::MetricsRepo as _;
 
@@ -84,7 +84,7 @@ pub(crate) async fn get(
     let entity = parse_entity(&query.entity)?;
     let metrics = parse_metrics(&query.metrics)?;
     let now = api.now();
-    let retention = Retention::default();
+    let retention = api.metrics_retention();
     let to = query.to.map_or(now, Timestamp::from_unix_ms);
     let from = query
         .from
@@ -108,13 +108,13 @@ pub(crate) async fn get(
             WIDTHS.end()
         )));
     }
-    let resolution = retention.resolution(from, to, now);
-    let mut series = Vec::with_capacity(metrics.len());
-    for metric in metrics {
-        let points = api
-            .store()
-            .metric_points(&entity, metric, resolution, from, to)
-            .await?;
+    let resolution = retention.resolution_for(&entity, from, to, now);
+    let read = api
+        .store()
+        .metric_points_many(&entity, &metrics, resolution, from, to)
+        .await?;
+    let mut series = Vec::with_capacity(read.len());
+    for (metric, points) in read {
         let drawn = downsample(&points, resolution, width);
         let flat = drawn.min == drawn.avg && drawn.max == drawn.avg;
         series.push(MetricSeries {
@@ -184,6 +184,7 @@ mod tests {
 
     use axum::http::StatusCode;
     use uniwrt_core::{Clock as _, SystemClock, Timestamp};
+    use uniwrt_metrics::Retention;
     use uniwrt_model::metric::{Entity, Metric, Sample};
     use uniwrt_store::MetricsRepo as _;
 
@@ -266,5 +267,37 @@ mod tests {
             )
             .await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn configured_retention_sets_query_tiers_and_max_span() {
+        let retention = Retention {
+            raw: Duration::from_hours(1),
+            minute: Duration::from_hours(48),
+            hour: Duration::from_hours(72),
+        };
+        let demo = Demo::start_with_retention(false, retention).await;
+        let node = Entity::Node(demo.ids[0]);
+        let now = SystemClock.now();
+        // Ten minutes ending over an hour ago: raw no longer holds it, minutes do.
+        let to = now.saturating_sub(Duration::from_mins(70));
+        let from = now.saturating_sub(Duration::from_mins(80));
+        let uri = format!(
+            "/v1/metrics?entity={node}&metrics=cpu&from={}&to={}",
+            from.as_unix_ms(),
+            to.as_unix_ms()
+        );
+        let res = demo.send(demo.get(&uri)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json(res).await["resolution"], "minute");
+        // A span beyond the configured hour retention is refused.
+        let from = now.saturating_sub(Duration::from_hours(73));
+        let uri = format!(
+            "/v1/metrics?entity={node}&metrics=cpu&from={}&to={}",
+            from.as_unix_ms(),
+            now.as_unix_ms()
+        );
+        let res = demo.send(demo.get(&uri)).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     }
 }

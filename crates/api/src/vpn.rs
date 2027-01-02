@@ -22,10 +22,7 @@ pub(crate) mod tailscale;
 pub use stats::{VpnPeerStatus, VpnStatus};
 pub use tailscale::{TailscaleLogin, TailscaleStatus};
 
-use axum::{
-    Json,
-    extract::{Path, State},
-};
+use axum::{Json, extract::State};
 use serde::Serialize;
 use ts_rs::TS;
 use uniwrt_model::{
@@ -39,11 +36,12 @@ use zeroize::Zeroizing;
 use crate::{
     Api, ApiError, ApiResult, Client, CurrentUser,
     alerts::{admin, audit},
+    extract::ApiPath,
     site::no_site,
 };
 
-/// A peer's configuration file.
-#[derive(Debug, Clone, Serialize, TS)]
+/// A peer's configuration file. Not `Debug`: it holds the peer's keys.
+#[derive(Clone, Serialize, TS)]
 #[ts(export, rename = "VpnPeerConfig")]
 pub struct PeerConfig {
     /// What to save it as: the peer's id, which `wg-quick` takes as the interface's name.
@@ -58,7 +56,7 @@ pub(crate) async fn config(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(id): Path<String>,
+    ApiPath(id): ApiPath<String>,
 ) -> ApiResult<Json<PeerConfig>> {
     admin(&user, "view a VPN peer's configuration")?;
     let head = api.store().head_revision().await?.ok_or_else(no_site)?;

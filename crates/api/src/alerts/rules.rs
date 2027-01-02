@@ -12,7 +12,7 @@
 
 use axum::{
     Json,
-    extract::{Path, State, rejection::JsonRejection},
+    extract::{State, rejection::JsonRejection},
     http::StatusCode,
 };
 use serde::Serialize;
@@ -26,7 +26,7 @@ use uniwrt_model::{
 use uniwrt_store::AlertRepo as _;
 
 use super::{admin, audit, reload};
-use crate::{Api, ApiError, ApiResult, Client, CurrentUser};
+use crate::{Api, ApiError, ApiResult, Client, CurrentUser, extract::ApiPath};
 
 /// The most rules a controller keeps: each is evaluated against every window and event.
 const MAX_RULES: usize = 200;
@@ -103,7 +103,7 @@ pub(crate) async fn update(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
     body: Result<Json<RuleSpec>, JsonRejection>,
 ) -> ApiResult<Json<RuleView>> {
     admin(&user, "change alert rules")?;
@@ -133,7 +133,7 @@ pub(crate) async fn delete(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
 ) -> ApiResult<StatusCode> {
     admin(&user, "change alert rules")?;
     let id = RuleId::new(id);
@@ -160,7 +160,7 @@ pub(crate) async fn reset(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
 ) -> ApiResult<Json<RuleView>> {
     admin(&user, "change alert rules")?;
     let id = RuleId::new(id);

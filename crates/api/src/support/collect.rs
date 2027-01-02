@@ -2,8 +2,8 @@
 //! `about.json` (versions, when), `site.json` (the latest revision as a site export, without
 //! secrets: they stay in the vault), `nodes.json` (the inventory with each node's status),
 //! `events.json` and `logs.txt` (the last 24 h stored, at most [`EVENTS_MAX`] and
-//! [`LOGS_MAX`]), `wan-monitor.json` and `log.txt` (the controller's own log tail) where
-//! they run. From each node, under `nodes/<id>-<name>/`: `facts.json` (the latest facts) and,
+//! [`LOGS_MAX`]), `wan-monitor.json`, `storage.json` (readiness checks and storage stats) and
+//! `log.txt` (the controller's own log tail) where they run. From each node, under `nodes/<id>-<name>/`: `facts.json` (the latest facts) and,
 //! while it is online, `uci.json` (its live UCI, masked as the explorer masks it) and
 //! `snapshot/` (`uniwrt_node::support`: board, addresses, routes, Wi-Fi status, `dmesg`,
 //! `logread`…, JSON masked). What couldn't be read is listed in `problems.txt`. The nodes are
@@ -110,6 +110,13 @@ pub(super) async fn files(api: &Api, now: Timestamp) -> ApiResult<Files> {
     if let Ok(view) = crate::wan_monitor::view(api) {
         files.push(("controller/wan-monitor.json".to_owned(), pretty(&view)));
     }
+    let health = api.health_state().snapshot();
+    let storage = json!({
+        "ready": health.ready,
+        "checks": health.checks,
+        "storage": health.storage,
+    });
+    files.push(("controller/storage.json".to_owned(), pretty(&storage)));
     if let Some(tail) = api.log_tail() {
         files.push(("controller/log.txt".to_owned(), tail.text().into_bytes()));
     }
@@ -131,7 +138,7 @@ fn readme(now: Timestamp, version: &str) -> String {
 
 controller/  what the controller stores: its versions, the site (secrets stay in its vault),
              the nodes and their status, the last 24 h of events and logs, the WAN monitor,
-             and its own latest log lines.
+             storage and readiness (storage.json), and its own latest log lines.
 nodes/       per node: its latest facts and, if it was online, its UCI configuration and a
              snapshot (board, addresses, routes, Wi-Fi, dmesg, logread). Options whose names
              say they hold a secret are masked (********).

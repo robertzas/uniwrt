@@ -73,6 +73,9 @@ async fn alerts_are_listed_and_acknowledged() {
     assert_eq!(page["alerts"][0]["subject"], "node:1");
     let all = json(demo.send(demo.get("/v1/alerts?limit=1")).await).await;
     assert_eq!(all["next"], format!("2000:{}", stored[1].id));
+    let exact = json(demo.send(demo.get("/v1/alerts?limit=2")).await).await;
+    assert_eq!(exact["alerts"].as_array().unwrap().len(), 2);
+    assert_eq!(exact["next"], Value::Null);
     let bad = demo.send(demo.get("/v1/alerts?min=loud")).await;
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
     let uri = format!("/v1/alerts/{}/acknowledge", stored[1].id);

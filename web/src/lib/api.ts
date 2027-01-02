@@ -382,6 +382,24 @@ export function alertParams(filter: AlertFilter): URLSearchParams {
   return params;
 }
 
+/** A part of a node's facts `GET /api/v1/nodes/{id}/facts?sets=` can name (`crates/api/src/nodes.rs`). */
+export type NodeFactsSet =
+  | "board"
+  | "system"
+  | "capabilities"
+  | "interfaces"
+  | "devices"
+  | "phys"
+  | "radios"
+  | "stations"
+  | "leases"
+  | "port_mappings"
+  | "neighbors"
+  | "fdb"
+  | "batman"
+  | "config"
+  | "services";
+
 /** The local CA's certificate, as a plain link downloads it (public: needed before a login). */
 export const CA_URL = "/api/v1/tls/ca.crt";
 

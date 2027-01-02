@@ -218,6 +218,7 @@ fn writes_default_to_admins_and_the_threat_model_s_reads_are_theirs() {
         (Method::POST, "/v1/vpn/wireguard/peers/{id}/config"),
         (Method::POST, "/v1/a/route/added/tomorrow"),
         (Method::PATCH, "/v1/clients/{mac}"),
+        (Method::GET, "/v1/adopt/local"),
         (Method::GET, "/v1/nodes/{id}/terminal"),
         (Method::CONNECT, "/v1/nodes/{id}/terminal"),
         (Method::GET, "/v1/nodes/{id}/diag/capture"),
@@ -228,6 +229,13 @@ fn writes_default_to_admins_and_the_threat_model_s_reads_are_theirs() {
     assert_eq!(access(&Method::GET, "/v1/nodes"), Access::Viewer);
     assert_eq!(access(&Method::CONNECT, "/v1/ws"), Access::Viewer);
     assert_eq!(access(&Method::POST, "/v1/auth/login"), Access::Public);
+    for path in ["/v1/health", "/v1/tls", "/v1/tls/ca.crt", "/v1/auth"] {
+        assert_eq!(access(&Method::HEAD, path), Access::Public, "HEAD {path}");
+    }
+    // HEAD does not open the admin-only reads.
+    for path in ["/v1/users", "/v1/adopt/local", "/v1/support/bundle"] {
+        assert_eq!(access(&Method::HEAD, path), Access::Admin, "HEAD {path}");
+    }
     assert_eq!(
         access(&Method::POST, "/v1/controller/restore/apply"),
         Access::AdminOrSetup
@@ -271,6 +279,209 @@ async fn only_the_public_routes_answer_without_a_session() {
             .is_none_or(|(status, _)| *status != StatusCode::UNAUTHORIZED)
         {
             wrong.push(format!("{method} {path}: {answer:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Sends a request with an arbitrary URI and body, as the UI would, with the viewer's session;
+/// `None` when a handler is still busy after five seconds.
+async fn call(
+    harness: &Harness,
+    method: &str,
+    uri: &str,
+    body: &str,
+    session: bool,
+) -> Option<(StatusCode, String, Vec<u8>)> {
+    let mut request = Request::builder()
+        .method(Method::from_bytes(method.as_bytes()).unwrap())
+        .uri(uri)
+        .header("x-uniwrt-csrf", "1")
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::CONTENT_TYPE, "application/json");
+    if session {
+        request = request.header(header::COOKIE, format!("{COOKIE}={TOKEN}"));
+    }
+    let request = with_client(request.body(Body::from(body.to_owned())).unwrap());
+    let response = tokio::time::timeout(
+        Duration::from_secs(5),
+        harness.router.clone().oneshot(request),
+    )
+    .await
+    .ok()?
+    .unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let bytes = body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap_or_default()
+        .to_vec();
+    Some((status, content_type, bytes))
+}
+
+#[tokio::test]
+async fn head_on_public_routes_needs_no_session_but_admin_reads_do() {
+    let harness = harness().await;
+    for path in ["/v1/health", "/v1/tls", "/v1/tls/ca.crt", "/v1/auth"] {
+        let (status, _, _) = call(&harness, "HEAD", path, "", false)
+            .await
+            .unwrap_or_else(|| panic!("HEAD {path} did not answer"));
+        assert_eq!(status, StatusCode::OK, "HEAD {path}");
+    }
+    for path in ["/v1/users", "/v1/adopt/local", "/v1/logs"] {
+        let (status, _, _) = call(&harness, "HEAD", path, "", false)
+            .await
+            .unwrap_or_else(|| panic!("HEAD {path} did not answer"));
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "HEAD {path}");
+    }
+    let (status, _, _) = call(&harness, "HEAD", "/v1/users", "", true).await.unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN, "a viewer's HEAD on users");
+}
+
+#[tokio::test]
+async fn viewer_reads_stay_safe() {
+    let harness = harness().await;
+    // Viewer-safe reads answer 200 without admin rights.
+    for uri in [
+        "/v1/logs",
+        "/v1/events",
+        "/v1/alerts",
+        "/v1/clients",
+        "/v1/site",
+        "/v1/jobs",
+    ] {
+        let (status, content_type, _) = call(&harness, "GET", uri, "", true).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert!(
+            content_type.starts_with("application/json"),
+            "{uri}: {content_type}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_inputs_are_problem_json() {
+    let harness = harness().await;
+    // Malformed path, query and body failures carry RFC 9457 problem+json.
+    let cases = [
+        (
+            "GET",
+            "/v1/revisions/notanumber",
+            "",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v1/logs/notanumber/context",
+            "",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v1/logs?limit=abc",
+            "",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v1/topology/at/notanumber",
+            "",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v1/jobs/notanumber",
+            "",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v1/nodes/notanumber",
+            "",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v1/services/dns/queries?limit=x",
+            "",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v1/auth/login",
+            "{\"username\":",
+            false,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v1/auth/login",
+            "{}",
+            false,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "POST",
+            "/v1/ztp/hello",
+            "{}",
+            false,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "POST",
+            "/v1/auth/login",
+            &format!(
+                "{{\"username\":\"admin\",\"password\":\"{}\"}}",
+                "p".repeat(10_000)
+            ),
+            false,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+    ];
+    for (method, uri, body, session, expected) in cases {
+        let (status, content_type, bytes) =
+            call(&harness, method, uri, body, session).await.unwrap();
+        assert_eq!(status, expected, "{method} {uri}");
+        assert_eq!(content_type, "application/problem+json", "{method} {uri}");
+        let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(problem["status"], expected.as_u16(), "{method} {uri}");
+        assert!(problem["title"].is_string(), "{method} {uri}");
+        assert!(problem["detail"].is_string(), "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn every_refusal_and_error_response_is_problem_json() {
+    let harness = harness().await;
+    let mut wrong = Vec::new();
+    // Logging out would end the sweep's session; keep it for the rest.
+    for (method, path) in api_routes()
+        .into_iter()
+        .filter(|(_, path)| path != "/v1/auth/logout")
+    {
+        let Some((status, content_type, _)) =
+            call(&harness, &method, &uri(&path), "{}", true).await
+        else {
+            continue;
+        };
+        if (status.is_client_error() || status.is_server_error())
+            && content_type != "application/problem+json"
+        {
+            wrong.push(format!(
+                "{method} {path}: {status} with content-type {content_type:?}"
+            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

@@ -143,7 +143,7 @@ mod tests {
         let cookie = Some(demo.cookie.as_str());
         let uri = format!("/v1/nodes/{}/role", demo.ids[1]);
         let res = send(&uri, json!({"role": "router"}), cookie).await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let res = send("/v1/nodes/x/role", json!({"role": "ap"}), cookie).await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         let res = send("/v1/nodes/999/role", json!({"role": "ap"}), cookie).await;

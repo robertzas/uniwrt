@@ -18,4 +18,4 @@ import type { Timestamp } from "./Timestamp";
 /**
  * The parts of a node's facts that changed: replace each one present.
  */
-export type FactsPatch = { collected_at: Timestamp, board?: BoardFacts, system?: SystemFacts, capabilities?: Capabilities, interfaces?: Array<InterfaceFacts>, devices?: Array<DeviceFacts>, phys?: Array<PhyFacts>, radios?: Array<RadioFacts>, stations?: Array<StationFacts>, leases?: Array<LeaseFacts>, port_mappings?: Array<PortMapping>, neighbors?: Array<NeighborFacts>, fdb?: Array<FdbEntry>, batman?: Array<BatmanFacts>, services?: ServiceFacts, };
+export type FactsPatch = { collected_at: Timestamp, board?: BoardFacts, system?: SystemFacts, capabilities?: Capabilities, interfaces?: Array<InterfaceFacts>, devices?: Array<DeviceFacts>, phys?: Array<PhyFacts>, radios?: Array<RadioFacts>, stations?: Array<StationFacts>, leases?: Array<LeaseFacts>, port_mappings?: Array<PortMapping>, neighbors?: Array<NeighborFacts>, fdb?: Array<FdbEntry>, batman?: Array<BatmanFacts>, config?: { [key in string]: string }, services?: ServiceFacts, };

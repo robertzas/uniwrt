@@ -2,7 +2,8 @@
 //! node's host key for the user to confirm, and `POST /api/v1/adopt` starts adopting the node
 //! with that key, answering 202 with the job, which `GET /api/v1/jobs/{id}` and the WS hub's
 //! `jobs` topic follow. `POST /api/v1/adopt/batch` adopts several with one password
-//! ([`batch`]). Adopting needs an admin ([`adopter`], D-146); probing is open to every role.
+//! ([`batch`]). Every adoption route is for admins: the roles layer refuses viewers the probe and
+//! batch routes, and the handlers check [`adopter`] (D-146).
 
 use axum::{
     Json,
@@ -22,13 +23,14 @@ use uniwrt_node::{HostKey, Target};
 use uniwrt_store::AuditRepo as _;
 use zeroize::Zeroizing;
 
-use crate::{Api, ApiError, ApiResult, Client, CurrentUser, jobs::jobs_error};
+use crate::{
+    Api, ApiError, ApiResult, Client, CurrentUser, auth::password::MAX_PASSWORD_BYTES,
+    jobs::jobs_error,
+};
 
 /// The longest host name (RFC 1035) or address.
 const MAX_HOST: usize = 253;
 const MAX_NAME_CHARS: usize = 64;
-/// As for controller users' passwords.
-const MAX_PASSWORD_BYTES: usize = 1024;
 
 /// The port when a request leaves it out.
 pub(crate) const SSH_PORT: u16 = 22;

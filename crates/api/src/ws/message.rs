@@ -1,16 +1,20 @@
 //! What travels over `/api/v1/ws`: the client's [`ClientMessage`] and the server's
 //! [`ServerMessage`]s, tagged by `type` and naming the topic as the client spelled it.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
-use uniwrt_clients::{Client, ClientSample};
+use uniwrt_clients::{Client, ClientKind, ClientSample};
 use uniwrt_core::{MacAddr, NodeId, Timestamp};
 use uniwrt_model::{
     alerts::AlertRecord,
     apply::AppliedRevision,
-    client::ClientSession,
+    client::{ClientMedium, ClientSession},
     diag::{DiagEnd, DiagLine, DiagRun},
     drift::DriftState,
     event::{NodeEvent, Roam},
@@ -27,7 +31,7 @@ use uniwrt_model::{
 };
 use uniwrt_node::proto::ops::Set;
 use uniwrt_rf::RfView;
-use uniwrt_topo::{Topology, TopologyDelta};
+use uniwrt_topo::{Topology, TopologyDelta, Traffic};
 
 use crate::{
     ClientDetail,
@@ -142,6 +146,18 @@ pub enum ServerMessage {
         clients: Vec<Arc<Client>>,
         removed: Vec<MacAddr>,
     },
+    /// Lightweight summaries of every client, when `client-summaries` is subscribed and
+    /// after a resync.
+    ClientSummariesSnapshot {
+        topic: String,
+        clients: Vec<ClientSummary>,
+    },
+    /// Summaries of clients whose projected fields changed, and clients forgotten.
+    ClientSummariesDelta {
+        topic: String,
+        clients: Vec<ClientSummary>,
+        removed: Vec<MacAddr>,
+    },
     /// One client, when `client:<mac>` is subscribed and after a resync.
     ClientSnapshot {
         topic: String,
@@ -158,6 +174,24 @@ pub enum ServerMessage {
         sessions: Vec<ClientSession>,
         /// The client was forgotten.
         removed: bool,
+    },
+    /// The clients the dashboard's cards add up to, when `dashboard` is subscribed and after a
+    /// resync, with the named clients it labels events and alerts with.
+    DashboardSnapshot {
+        topic: String,
+        summary: DashboardSummary,
+        names: Vec<DashboardClientName>,
+    },
+    /// The summary when it changed, and every named client when a name changed (added, renamed
+    /// or removed).
+    DashboardDelta {
+        topic: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        summary: Option<DashboardSummary>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        names: Option<Vec<DashboardClientName>>,
     },
     /// RF insight's view: when `rf` is subscribed, after a resync, and whenever it changes.
     Rf {
@@ -195,6 +229,104 @@ pub enum ServerMessage {
         topic: Option<String>,
         message: String,
     },
+}
+
+/// The dashboard's client cards, computed server-side over every client so the page does not
+/// subscribe to the full `clients` topic.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardSummary {
+    pub clients: DashboardClients,
+    /// The five online clients moving the most traffic now, busiest first.
+    pub top_clients: Vec<DashboardClient>,
+    pub experience: DashboardExperience,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardClients {
+    pub online: u32,
+    /// Online over Wi-Fi (and how many of those have a weak signal).
+    pub wifi: u32,
+    pub weak: u32,
+    pub wired: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardExperience {
+    /// The mean experience score of the online Wi-Fi clients that have one, rounded; `null`
+    /// without any.
+    pub score: Option<u8>,
+    pub spread: DashboardScoreSpread,
+    /// The access point with the lowest mean experience among its scored online clients.
+    pub worst_node: Option<DashboardNodeScore>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardScoreSpread {
+    pub ok: u32,
+    pub warn: u32,
+    pub crit: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardNodeScore {
+    pub node: NodeId,
+    pub score: u8,
+    pub count: u32,
+}
+
+/// One of the busiest clients, with only what its dashboard row shows.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardClient {
+    pub mac: MacAddr,
+    pub alias: Option<String>,
+    pub hostname: Option<String>,
+    pub kind: ClientKind,
+    pub connection: Option<DashboardClientConnection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardClientConnection {
+    pub node: Option<NodeId>,
+    pub upstream_name: Option<String>,
+    pub traffic: Option<Traffic>,
+}
+
+/// A client's name for the events and alerts that mention its MAC address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct DashboardClientName {
+    pub mac: MacAddr,
+    pub name: String,
+}
+
+/// The lightweight projection of a client that pages like the client list and topology read
+/// without subscribing to every full client view.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct ClientSummary {
+    pub mac: MacAddr,
+    pub alias: Option<String>,
+    pub hostname: Option<String>,
+    pub ips: Vec<IpAddr>,
+    pub online: bool,
+    pub connection: Option<ClientSummaryConnection>,
+}
+
+/// Where a summarized client is connected (or was last connected).
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct ClientSummaryConnection {
+    pub node: Option<NodeId>,
+    pub medium: ClientMedium,
+    pub upstream_name: Option<String>,
+    pub ssid: Option<String>,
 }
 
 /// The parts of a node's facts that changed: replace each one present.
@@ -242,6 +374,9 @@ pub struct FactsPatch {
     pub batman: Option<Vec<BatmanFacts>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub config: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub services: Option<ServiceFacts>,
 }
 
@@ -264,6 +399,7 @@ impl FactsPatch {
             neighbors: has(Set::Neighbors).then(|| facts.neighbors.clone()),
             fdb: has(Set::Neighbors).then(|| facts.fdb.clone()),
             batman: has(Set::Batman).then(|| facts.batman.clone()),
+            config: has(Set::Config).then(|| facts.config.clone()),
             services: has(Set::Services).then(|| facts.services.clone()),
         }
     }

@@ -25,8 +25,9 @@ use uniwrt_topo::Topology;
 use super::{
     message::{FactsPatch, ServerMessage, TimedEvent, TimedRoam},
     subs_alerts::AlertsPending,
-    subs_clients::{ClientPending, ClientsPending},
+    subs_clients::{ClientPending, ClientSummariesPending, ClientsPending},
     subs_config,
+    subs_dashboard::DashboardPending,
     subs_diag::DiagPending,
     subs_events::EventsPending,
     topic::{BadTopic, Topic},
@@ -92,17 +93,36 @@ enum Pending {
         latest: Option<Arc<Topology>>,
     },
     Clients(ClientsPending),
+    ClientSummaries(ClientSummariesPending),
     Client(Box<ClientPending>),
+    Dashboard(DashboardPending),
     Events(EventsPending),
     Alerts(AlertsPending),
     /// The newest view announced since the last flush.
-    Rf(Option<Arc<RfView>>),
+    Rf {
+        sent: Arc<RfView>,
+        latest: Option<Arc<RfView>>,
+    },
     /// Read fresh on each change ([`Subscriptions::config`]).
     Config,
     Diag(Box<DiagPending>),
 }
 
 impl Subscriptions {
+    /// Notes events buffered by the connection's bus before a snapshot is read, applying them to
+    /// the topics already held; topics about to subscribe then snapshot the state that already
+    /// includes them, so they never replay a pre-snapshot delta over a newer snapshot.
+    pub(crate) async fn set_after(
+        &mut self,
+        api: &Api,
+        names: Vec<String>,
+        buffered: impl IntoIterator<Item = Event>,
+    ) -> Vec<ServerMessage> {
+        let mut out = self.apply_events(api, buffered).await;
+        out.extend(self.set(api, names).await);
+        out
+    }
+
     /// Makes `names` the subscribed topics; returns the new topics' snapshots and the errors.
     pub(crate) async fn set(&mut self, api: &Api, names: Vec<String>) -> Vec<ServerMessage> {
         let names: BTreeSet<String> = names.into_iter().collect();
@@ -132,12 +152,42 @@ impl Subscriptions {
         out
     }
 
+    /// Snapshots every topic again, as after missing events, after applying any events buffered
+    /// before the resync to the old topics (their snapshots replace them).
+    #[cfg(test)]
+    pub(crate) async fn resync_after(
+        &mut self,
+        api: &Api,
+        buffered: impl IntoIterator<Item = Event>,
+    ) -> Vec<ServerMessage> {
+        let mut out = self.apply_events(api, buffered).await;
+        out.extend(self.resync(api).await);
+        out
+    }
+
     /// Snapshots every topic again, as after missing events. A topic that fails (its node
     /// went) is dropped with an error.
     pub(crate) async fn resync(&mut self, api: &Api) -> Vec<ServerMessage> {
         let mut out = Vec::new();
         for name in self.topics.keys().cloned().collect::<Vec<_>>() {
             self.renew(api, name, &mut out).await;
+        }
+        out
+    }
+
+    /// Applies bus events that were buffered before a snapshot, including drift's fresh config.
+    pub(crate) async fn apply_events(
+        &mut self,
+        api: &Api,
+        buffered: impl IntoIterator<Item = Event>,
+    ) -> Vec<ServerMessage> {
+        let mut out = Vec::new();
+        for event in buffered {
+            if matches!(event, Event::Drift { .. }) {
+                out.extend(self.config(api).await);
+            } else {
+                self.apply(api, &event).await;
+            }
         }
         out
     }
@@ -187,17 +237,25 @@ impl Subscriptions {
         let mut renew = Vec::new();
         for (name, sub) in &mut self.topics {
             match &mut sub.pending {
-                Pending::Fleet { records, dirty, .. } => {
+                Pending::Fleet {
+                    records,
+                    sent,
+                    dirty,
+                    removed,
+                } => {
                     for &node in nodes {
-                        if !records.contains_key(&node) {
-                            continue;
-                        }
                         match api.store().node(node).await {
                             Ok(Some(record)) => {
                                 records.insert(node, record);
                                 dirty.insert(node);
                             }
-                            Ok(None) => {}
+                            Ok(None) => {
+                                records.remove(&node);
+                                dirty.remove(&node);
+                                if sent.remove(&node).is_some() {
+                                    removed.insert(node);
+                                }
+                            }
                             Err(err) => {
                                 warn!(%err, node_id = %node, "cannot read a node for the fleet topic");
                             }
@@ -331,16 +389,28 @@ async fn fleet(api: &Api, topic: String) -> Result<(Sub, ServerMessage), BadTopi
     Ok((sub(pending, None), snapshot))
 }
 
-/// Whether `job` ended a job on nodes, which may have changed their records or what they hold.
+/// Whether `job` ended a lifecycle job that may have changed node records, a node's topic, or
+/// what the site's nodes hold (`config`). Other finished jobs (speed tests, firmware upgrades,
+/// backups, package changes) don't change those records, so their end needs no resync here.
 pub(crate) fn job_ended(job: &Job) -> bool {
     job.finished_at.is_some()
         && matches!(
             job.kind,
-            JobKind::Manage | JobKind::Unmanage | JobKind::Apply
+            JobKind::Adopt
+                | JobKind::Manage
+                | JobKind::Unmanage
+                | JobKind::Apply
+                | JobKind::Restore
+                | JobKind::Decommission
+                | JobKind::Forget
+                | JobKind::Replace
+                | JobKind::Reset
+                | JobKind::Retrust
         )
 }
 
 /// Subscribes to the topic named `name`: its state and snapshot.
+#[allow(clippy::too_many_lines)]
 async fn subscribe(api: &Api, name: &str) -> Result<(Sub, ServerMessage), BadTopic> {
     let topic = name.to_owned();
     Ok(match Topic::parse(name)? {
@@ -395,9 +465,17 @@ async fn subscribe(api: &Api, name: &str) -> Result<(Sub, ServerMessage), BadTop
             let (pending, snapshot) = ClientsPending::subscribe(api, topic);
             (sub(Pending::Clients(pending), None), snapshot)
         }
+        Topic::ClientSummaries => {
+            let (pending, snapshot) = ClientSummariesPending::subscribe(api, topic);
+            (sub(Pending::ClientSummaries(pending), None), snapshot)
+        }
         Topic::Client(mac) => {
             let (pending, snapshot) = ClientPending::subscribe(api, topic, mac).await?;
             (sub(Pending::Client(Box::new(pending)), None), snapshot)
+        }
+        Topic::Dashboard => {
+            let (pending, snapshot) = DashboardPending::subscribe(api, topic);
+            (sub(Pending::Dashboard(pending), None), snapshot)
         }
         Topic::Events { node, min } => {
             let (pending, snapshot) = EventsPending::subscribe(api, topic, node, min).await?;
@@ -412,8 +490,9 @@ async fn subscribe(api: &Api, name: &str) -> Result<(Sub, ServerMessage), BadTop
                 .rf()
                 .map_err(|_| BadTopic("RF insight is not running".to_owned()))?;
             let view = rf.view();
+            let sent = Arc::clone(&view);
             (
-                sub(Pending::Rf(None), None),
+                sub(Pending::Rf { sent, latest: None }, None),
                 ServerMessage::Rf { topic, view },
             )
         }
@@ -522,18 +601,32 @@ impl Pending {
                     *dropped += excess as u64;
                 }
             }
-            Self::Topology { latest, .. } => {
+            Self::Topology { sent, latest } => {
                 if let Event::Topology { topology } = event {
-                    *latest = Some(Arc::clone(topology));
+                    // Never let an older build roll the client back over a newer snapshot/delta.
+                    let newest = latest.as_deref().unwrap_or(sent.as_ref());
+                    if topology.at >= newest.at {
+                        *latest = Some(Arc::clone(topology));
+                    }
                 }
             }
             Self::Clients(pending) => pending.apply(event),
+            Self::ClientSummaries(pending) => pending.apply(event),
             Self::Client(pending) => pending.apply(api, event),
+            Self::Dashboard(pending) => pending.apply(event),
             Self::Events(pending) => pending.apply(event),
             Self::Alerts(pending) => pending.apply(event),
-            Self::Rf(latest) => {
+            Self::Rf { sent, latest } => {
                 if let Event::Rf { view } = event {
-                    *latest = Some(Arc::clone(view));
+                    // When RF insight is running, its watch holds the newest view: reject an
+                    // event that is already older than the live view (a pre-snapshot race).
+                    if let Ok(rf) = api.rf() {
+                        let current = rf.view();
+                        if view.as_ref() != current.as_ref() {
+                            return;
+                        }
+                    }
+                    apply_rf(sent, latest, view);
                 }
             }
             Self::Jobs { .. } | Self::Config | Self::Diag(_) => {}
@@ -541,7 +634,6 @@ impl Pending {
     }
 
     fn flush(&mut self, api: &Api, topic: &str) -> Option<ServerMessage> {
-        let topic = topic.to_owned();
         match self {
             Self::Fleet {
                 records,
@@ -561,8 +653,8 @@ impl Pending {
                     }
                 }
                 let removed: Vec<_> = std::mem::take(removed).into_iter().collect();
-                (!nodes.is_empty() || !removed.is_empty()).then_some(ServerMessage::FleetDelta {
-                    topic,
+                (!nodes.is_empty() || !removed.is_empty()).then(|| ServerMessage::FleetDelta {
+                    topic: topic.to_owned(),
                     nodes,
                     removed,
                 })
@@ -590,7 +682,7 @@ impl Pending {
                     .filter(|_| !sets.is_empty())
                     .map(|facts| Box::new(FactsPatch::new(facts, &sets)));
                 Some(ServerMessage::NodeDelta {
-                    topic,
+                    topic: topic.to_owned(),
                     status,
                     facts,
                     events: std::mem::take(events).into(),
@@ -601,12 +693,12 @@ impl Pending {
             Self::Logs {
                 entries, dropped, ..
             } => (!entries.is_empty() || *dropped > 0).then(|| ServerMessage::LogDelta {
-                topic,
+                topic: topic.to_owned(),
                 entries: std::mem::take(entries).into(),
                 dropped: std::mem::take(dropped),
             }),
             Self::Jobs { changed } => (!changed.is_empty()).then(|| ServerMessage::JobsDelta {
-                topic,
+                topic: topic.to_owned(),
                 jobs: std::mem::take(changed)
                     .into_values()
                     .map(|job| (*job).clone())
@@ -616,16 +708,52 @@ impl Pending {
                 let latest = latest.take()?;
                 let delta = sent.diff(&latest);
                 *sent = latest;
-                (!delta.is_empty()).then_some(ServerMessage::TopologyDelta { topic, delta })
+                (!delta.is_empty()).then(|| ServerMessage::TopologyDelta {
+                    topic: topic.to_owned(),
+                    delta,
+                })
             }
             Self::Clients(pending) => pending.flush(topic),
+            Self::ClientSummaries(pending) => pending.flush(topic),
             Self::Client(pending) => pending.flush(topic),
+            Self::Dashboard(pending) => pending.flush(api, topic),
             Self::Events(pending) => pending.flush(topic),
             Self::Alerts(pending) => pending.flush(topic),
-            Self::Rf(latest) => latest.take().map(|view| ServerMessage::Rf { topic, view }),
+            Self::Rf { sent, latest } => latest.take().map(|view| {
+                *sent = Arc::clone(&view);
+                ServerMessage::Rf {
+                    topic: topic.to_owned(),
+                    view,
+                }
+            }),
             Self::Config => None,
-            Self::Diag(pending) => pending.flush(topic),
+            Self::Diag(pending) => {
+                let run = api.diag().get(pending.id());
+                pending.flush(topic, run.as_ref())
+            }
         }
+    }
+}
+
+/// Applies an RF event to a topic's pending state, ignoring views no newer than what the client
+/// already has or has queued, so a pre-snapshot event can never roll the client back.
+fn apply_rf(sent: &Arc<RfView>, latest: &mut Option<Arc<RfView>>, view: &Arc<RfView>) {
+    if sent.version != 0 || view.version != 0 {
+        if view.version <= sent.version {
+            return;
+        }
+        if let Some(latest) = latest.as_ref()
+            && view.version <= latest.version
+        {
+            return;
+        }
+    }
+    if **view == **sent {
+        // The client already has this content; cancelling any pending change that returned to
+        // it avoids replaying a stale duplicate.
+        *latest = None;
+    } else {
+        *latest = Some(Arc::clone(view));
     }
 }
 
@@ -676,4 +804,57 @@ pub(super) fn push_capped<T>(queue: &mut VecDeque<T>, item: T) {
         queue.pop_front();
     }
     queue.push_back(item);
+}
+
+#[cfg(test)]
+impl Subscriptions {
+    /// The removal tombstones kept by the `clients` and `client-summaries` topics.
+    pub(crate) fn client_tombstone_counts(&self) -> (usize, usize) {
+        let count = |name: &str| match self.topics.get(name).map(|sub| &sub.pending) {
+            Some(Pending::Clients(pending)) => pending.tombstones_len(),
+            Some(Pending::ClientSummaries(pending)) => pending.tombstones_len(),
+            _ => 0,
+        };
+        (count("clients"), count("client-summaries"))
+    }
+}
+
+#[cfg(test)]
+mod rf_apply_tests {
+    use std::sync::Arc;
+
+    use uniwrt_rf::RfView;
+
+    use super::apply_rf;
+
+    fn view(version: u64, scanning: bool) -> Arc<RfView> {
+        Arc::new(RfView {
+            version,
+            settings: uniwrt_model::rf::RfSettings {
+                scanning,
+                ..uniwrt_model::rf::RfSettings::default()
+            },
+            ..RfView::default()
+        })
+    }
+
+    #[test]
+    fn rf_events_never_roll_back_a_snapshot_or_a_newer_pending_view() {
+        let sent = view(5, true);
+        let mut latest = None;
+        // A pre-snapshot event is ignored even though its content differs from the snapshot.
+        apply_rf(&sent, &mut latest, &view(4, false));
+        assert!(latest.is_none());
+        // The same version as the snapshot is already applied.
+        apply_rf(&sent, &mut latest, &view(5, false));
+        assert!(latest.is_none());
+        // A newer event queues, and an older pending event cannot replace it.
+        apply_rf(&sent, &mut latest, &view(7, false));
+        apply_rf(&sent, &mut latest, &view(6, true));
+        assert_eq!(latest.as_ref().unwrap().version, 7);
+        // A view returning to the snapshot content cancels the duplicate.
+        let mut latest = Some(view(7, false));
+        apply_rf(&sent, &mut latest, &view(8, true));
+        assert!(latest.is_none());
+    }
 }
