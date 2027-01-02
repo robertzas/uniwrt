@@ -1,6 +1,6 @@
-import { render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { LogRecord } from "../../api/gen/LogRecord";
 import { LogList } from "./LogList";
 
@@ -26,6 +26,7 @@ function record(id: number): LogRecord {
 function withHeight(run: () => Promise<void> | void) {
   const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   const offset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
     get: () => 600,
@@ -34,6 +35,10 @@ function withHeight(run: () => Promise<void> | void) {
     configurable: true,
     get: () => 31,
   });
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get: () => 10_000,
+  });
   return Promise.resolve()
     .then(run)
     .finally(() => {
@@ -41,6 +46,8 @@ function withHeight(run: () => Promise<void> | void) {
       else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
       if (offset) Object.defineProperty(HTMLElement.prototype, "offsetHeight", offset);
       else Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+      if (scroll) Object.defineProperty(HTMLElement.prototype, "scrollHeight", scroll);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
     });
 }
 
@@ -70,6 +77,39 @@ describe("the virtualized log list", () => {
       await waitFor(() => expect(screen.getAllByTestId(/^row-/).length).toBeGreaterThan(0));
       expect(screen.getAllByTestId(/^row-/).length).toBeLessThan(total);
       expect(screen.getByText("Footer")).toBeVisible();
+    });
+  });
+
+  it("scrolls the virtualized list by keyboard with a named region and hint", async () => {
+    const total = 300;
+    const records = Array.from({ length: total }, (_, i) => record(total - i));
+    const onFollow = vi.fn();
+    await withHeight(async () => {
+      render(() => (
+        <LogList
+          records={records}
+          row={row}
+          onFollow={onFollow}
+          onEnd={() => {}}
+          footer={<div>Footer</div>}
+          empty={<div>Empty</div>}
+        />
+      ));
+      const region = await screen.findByRole("region", { name: "Log entries" });
+      expect(region).toHaveAttribute("tabindex", "0");
+      const hintId = region.getAttribute("aria-describedby");
+      expect(hintId).toBeTruthy();
+      expect(document.getElementById(hintId ?? "")).toHaveTextContent(
+        /Scroll the log entries with the arrow keys/,
+      );
+      region.focus();
+      fireEvent.keyDown(region, { key: "ArrowDown" });
+      expect(region.scrollTop).toBe(31);
+      expect(onFollow).toHaveBeenLastCalledWith(false);
+      fireEvent.keyDown(region, { key: "End" });
+      expect(region.scrollTop).toBe(9400);
+      fireEvent.keyDown(region, { key: "Home" });
+      expect(region.scrollTop).toBe(0);
     });
   });
 

@@ -68,17 +68,25 @@ export function FloorEditor(props: {
 
   const image = () => props.floor.image;
   const names = createMemo(() => new Map(props.nodes.map((n) => [n.id, n])));
-  const markers = createMemo<Marker[]>(() =>
-    props.floor.nodes.map((placement) => {
+  const markers = createMemo<Marker[]>(() => {
+    const plan = image();
+    return props.floor.nodes.map((placement) => {
       const node = names().get(placement.node);
+      const at = moving().get(placement.node) ?? placement.at;
       return {
         node: placement.node,
         name: node?.name ?? strings.metrics.node(String(placement.node)),
         state: node?.status.state,
-        at: moving().get(placement.node) ?? placement.at,
+        at,
+        position: plan
+          ? t.devices.position(
+              Math.round((at.x / Math.max(1, plan.width_px)) * 100),
+              Math.round((at.y / Math.max(1, plan.height_px)) * 100),
+            )
+          : undefined,
       };
-    }),
-  );
+    });
+  });
   const clamp = (point: PlanPoint): PlanPoint => {
     const plan = image();
     if (!plan) return point;

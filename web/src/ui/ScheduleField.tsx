@@ -59,48 +59,54 @@ export function ScheduleField(props: {
         <ul class="flex flex-col gap-2">
           <For each={props.spans}>
             {(span, index) => (
-              <li class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-control border border-edge p-2.5">
-                <Weekdays
-                  days={span.days}
-                  onChange={(days) => set(index(), { days })}
-                  disabled={props.disabled}
-                />
-                <div class="flex items-center gap-2 text-fg-muted text-xs">
-                  <input
-                    type="time"
-                    aria-label={t.from}
-                    aria-invalid={props.error ? "true" : undefined}
-                    aria-describedby={props.error ? errorId : undefined}
-                    value={span.from}
+              <li>
+                <fieldset class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-control border border-edge p-2.5">
+                  <legend class="sr-only">{t.span(index() + 1)}</legend>
+                  <Weekdays
+                    days={span.days}
+                    onChange={(days) => set(index(), { days })}
                     disabled={props.disabled}
-                    onInput={(event) => set(index(), { from: event.currentTarget.value })}
-                    class={[INPUT, "h-8 w-28"]}
+                    span={index() + 1}
                   />
-                  –
-                  <input
-                    type="time"
-                    aria-label={t.to}
-                    aria-invalid={props.error ? "true" : undefined}
-                    aria-describedby={props.error ? errorId : undefined}
-                    value={span.to}
-                    disabled={props.disabled}
-                    onInput={(event) => set(index(), { to: event.currentTarget.value })}
-                    class={[INPUT, "h-8 w-28"]}
-                  />
-                  <Show when={wraps(span)}>
-                    {(text) => <span class="whitespace-nowrap">{text()}</span>}
+                  <div class="flex items-center gap-2 text-fg-muted text-xs">
+                    <input
+                      type="time"
+                      aria-label={t.fromSpan(index() + 1)}
+                      aria-invalid={props.error ? "true" : undefined}
+                      aria-describedby={props.error ? errorId : undefined}
+                      value={span.from}
+                      disabled={props.disabled}
+                      onInput={(event) => set(index(), { from: event.currentTarget.value })}
+                      class={[INPUT, "h-8 w-28"]}
+                    />
+                    –
+                    <input
+                      type="time"
+                      aria-label={t.toSpan(index() + 1)}
+                      aria-invalid={props.error ? "true" : undefined}
+                      aria-describedby={props.error ? errorId : undefined}
+                      value={span.to}
+                      disabled={props.disabled}
+                      onInput={(event) => set(index(), { to: event.currentTarget.value })}
+                      class={[INPUT, "h-8 w-28"]}
+                    />
+                    <Show when={wraps(span)}>
+                      {(text) => <span class="whitespace-nowrap">{text()}</span>}
+                    </Show>
+                  </div>
+                  <span class="flex-1" />
+                  <Show when={!props.disabled}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={X}
+                      aria-label={t.removeSpanAt(index() + 1)}
+                      onClick={() =>
+                        props.onChange({ spans: props.spans.filter((s) => s !== span) })
+                      }
+                    />
                   </Show>
-                </div>
-                <span class="flex-1" />
-                <Show when={!props.disabled}>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon={X}
-                    aria-label={t.removeSpan}
-                    onClick={() => props.onChange({ spans: props.spans.filter((s) => s !== span) })}
-                  />
-                </Show>
+                </fieldset>
               </li>
             )}
           </For>

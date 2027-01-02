@@ -131,6 +131,18 @@ describe("Settings › Site › Schedules", () => {
     expect(saved.config.schedules).toEqual({ reboot: null, leds_off: null });
   });
 
+  it("keeps a site draft when leaving and returning to the Site tab", async () => {
+    const user = userEvent.setup();
+    await renderSchedules();
+    const name = await screen.findByRole("textbox", { name: "Name" });
+    await user.clear(name);
+    await user.type(name, "Cabin");
+    await user.click(screen.getByRole("tab", { name: "Support" }));
+    expect(screen.queryByRole("textbox", { name: "Name" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Site" }));
+    expect(await screen.findByRole("textbox", { name: "Name" })).toHaveValue("Cabin");
+  });
+
   it("shows viewers the schedules without letting them change them", async () => {
     config.schedules = { reboot: { days: ["sun"], at: 240 }, leds_off: null };
     const card = await renderSchedules("viewer");

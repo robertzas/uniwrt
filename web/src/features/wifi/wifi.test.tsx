@@ -387,16 +387,18 @@ describe("Wi-Fi", () => {
     expect(within(schedule).getByText(/Europe\/Berlin time/)).toBeInTheDocument();
     await user.click(within(schedule).getByLabelText("Only on at certain times"));
     // A new time is every day from 07:00 to 22:00: the weekend goes, and it runs overnight.
-    await user.click(within(schedule).getByRole("button", { name: "Saturday" }));
-    await user.click(within(schedule).getByRole("button", { name: "Sunday" }));
-    expect(within(schedule).getByRole("button", { name: "Sunday" })).toHaveAttribute(
+    await user.click(within(schedule).getByRole("button", { name: "Saturday, time 1" }));
+    await user.click(within(schedule).getByRole("button", { name: "Sunday, time 1" }));
+    expect(within(schedule).getByRole("button", { name: "Sunday, time 1" })).toHaveAttribute(
       "aria-pressed",
       "false",
     );
-    fireEvent.input(within(schedule).getByLabelText("From"), { target: { value: "18:00" } });
+    fireEvent.input(within(schedule).getByLabelText("From, time 1"), {
+      target: { value: "18:00" },
+    });
     // A person's edits land in separate ticks: Solid flushes the first before the second.
     await new Promise((settled) => setTimeout(settled));
-    fireEvent.input(within(schedule).getByLabelText("To"), { target: { value: "01:30" } });
+    fireEvent.input(within(schedule).getByLabelText("To, time 1"), { target: { value: "01:30" } });
     expect(await within(schedule).findByText("until the next day")).toBeInTheDocument();
     await user.click(within(editor).getByRole("button", { name: "Save" }));
     expect(await within(editor).findByText(/Saved as revision 3/)).toBeInTheDocument();

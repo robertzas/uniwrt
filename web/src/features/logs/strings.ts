@@ -12,6 +12,7 @@ export const logs = {
   stale: "Live logs could not be refreshed; showing what was loaded.",
   retry: "Try again",
   list: "Log entries",
+  scrollHint: "Scroll the log entries with the arrow keys, Page Up, Page Down, Home or End.",
   search: "Search the logs",
   searchPlaceholder: 'Search: words, "a phrase", pre*, -not',
   searchHelp:

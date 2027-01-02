@@ -107,6 +107,10 @@ describe("the topology page", () => {
 
     await user.click(within(client).getByRole("button", { name: "Close details" }));
     expect(screen.queryByRole("region", { name: "Details" })).not.toBeInTheDocument();
+    // Focus returns to the list button that opened the details.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Devices and clients on the map" })).toHaveFocus(),
+    );
   });
 
   it("tells each link's health, what a node depends on and what goes with it", async () => {

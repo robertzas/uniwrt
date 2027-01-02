@@ -6,12 +6,23 @@ import {
   type VirtualItem,
   Virtualizer,
 } from "@tanstack/virtual-core";
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Show,
+  untrack,
+} from "solid-js";
 import type { EventRecord } from "../../api/gen/EventRecord";
 import * as strings from "../../lib/strings";
+import { scrollListByKey } from "../../ui/virtualScroll";
 
 /** Above this many events the list renders only the rows in view (ui.md: 200). */
 export const VIRTUALIZE_ABOVE = 200;
+/** Estimated height of one row, for keyboard scrolling. */
+const ROW_ESTIMATE = 52;
 
 export interface EventDay {
   day: string;
@@ -63,16 +74,16 @@ export function EventList(props: {
         ),
       ),
   );
-  const [scroller, setScroller] = createSignal<HTMLDivElement>();
+  const [scroller, setScroller] = createSignal<HTMLElement>();
   const [virtualItems, setVirtualItems] = createSignal<VirtualItem[]>([]);
   const [total, setTotal] = createSignal(0);
-  let scrollElement: HTMLDivElement | undefined;
+  let scrollElement: HTMLElement | undefined;
   let keys: readonly string[] = untrack(() => itemKeys());
-  const sync = (instance: Virtualizer<HTMLDivElement, Element>) => {
+  const sync = (instance: Virtualizer<HTMLElement, Element>) => {
     setVirtualItems(instance.getVirtualItems());
     setTotal(instance.getTotalSize());
   };
-  const virtualizer = new Virtualizer<HTMLDivElement, Element>({
+  const virtualizer = new Virtualizer<HTMLElement, Element>({
     count: keys.length,
     getScrollElement: () => scrollElement ?? null,
     estimateSize: () => 52,
@@ -107,54 +118,70 @@ export function EventList(props: {
   );
   const before = () => virtualItems()[0]?.start ?? 0;
   const after = () => total() - (virtualItems().at(-1)?.end ?? 0);
+  const hintId = createUniqueId();
   return (
-    <div
-      ref={setScroller}
-      class="max-h-[70vh] overflow-auto overscroll-contain [overflow-anchor:none]"
-    >
-      <ul
+    <>
+      <section
+        ref={setScroller}
         aria-label={strings.events.list}
-        style={{ "padding-top": `${before()}px`, "padding-bottom": `${after()}px` }}
+        aria-describedby={hintId}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a virtualized list must be scrollable by keyboard (WCAG 2.1.1).
+        tabindex={0}
+        onKeyDown={(event) => scrollListByKey(event, ROW_ESTIMATE)}
+        class="max-h-[70vh] overflow-auto overscroll-contain [overflow-anchor:none] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
       >
-        <For each={virtualItems()} keyed={(item) => item.key}>
-          {(item) => {
-            const key = untrack(() => String(item().key));
-            if (key.startsWith("day:")) {
-              const label = createMemo(() => dayLabels().get(key));
-              return (
-                <Show when={label()}>
-                  {(text) => (
-                    <li
-                      data-index={item().index}
-                      ref={(el) => virtualizer.measureElement(el)}
-                      class="list-none border-edge/60 border-b bg-surface/95 px-4 py-1.5 font-medium text-fg-subtle text-xs uppercase tracking-wide"
-                    >
-                      <h2>{text()}</h2>
-                    </li>
-                  )}
-                </Show>
+        <ul
+          aria-label={strings.events.list}
+          style={{ "padding-top": `${before()}px`, "padding-bottom": `${after()}px` }}
+        >
+          <For each={virtualItems()} keyed={(item) => item.key}>
+            {(item) => {
+              const key = untrack(() => String(item().key));
+              if (key.startsWith("day:")) {
+                const label = createMemo(() => dayLabels().get(key));
+                return (
+                  <Show when={label()}>
+                    {(text) => (
+                      <li
+                        data-index={item().index}
+                        aria-setsize={itemKeys().length}
+                        aria-posinset={item().index + 1}
+                        ref={(el) => virtualizer.measureElement(el)}
+                        class="list-none border-edge/60 border-b bg-surface/95 px-4 py-1.5 font-medium text-fg-subtle text-xs uppercase tracking-wide"
+                      >
+                        <h2>{text()}</h2>
+                      </li>
+                    )}
+                  </Show>
+                );
+              }
+              const event = createMemo(() => events().get(key));
+              const live = liveEvent(event);
+              const [row, setRow] = createSignal<HTMLLIElement>();
+              const measure = (el: HTMLLIElement | undefined) => setRow(el);
+              let measuredIndex: number | undefined;
+              createEffect(
+                () => [row(), item().index, itemKeys().length] as const,
+                ([element, index, size]) => {
+                  if (!element) return;
+                  element.setAttribute("aria-setsize", String(size));
+                  element.setAttribute("aria-posinset", String(index + 1));
+                  if (measuredIndex === index) return;
+                  measuredIndex = index;
+                  element.dataset.index = String(index);
+                  virtualizer.measureElement(element);
+                },
               );
-            }
-            const event = createMemo(() => events().get(key));
-            const live = liveEvent(event);
-            const [row, setRow] = createSignal<HTMLLIElement>();
-            const measure = (el: HTMLLIElement | undefined) => setRow(el);
-            let measuredIndex: number | undefined;
-            createEffect(
-              () => [row(), item().index] as const,
-              ([element, index]) => {
-                if (!element || measuredIndex === index) return;
-                measuredIndex = index;
-                element.dataset.index = String(index);
-                virtualizer.measureElement(element);
-              },
-            );
-            // Show's callback parameter keeps the row untracked: the stable `live` view
-            // refreshes its reactive contents in place instead of replacing the row.
-            return <Show when={event()}>{(_found) => <>{props.row(live, measure)}</>}</Show>;
-          }}
-        </For>
-      </ul>
-    </div>
+              // Show's callback parameter keeps the row untracked: the stable `live` view
+              // refreshes its reactive contents in place instead of replacing the row.
+              return <Show when={event()}>{(_found) => <>{props.row(live, measure)}</>}</Show>;
+            }}
+          </For>
+        </ul>
+      </section>
+      <p id={hintId} class="sr-only">
+        {strings.events.scrollHint}
+      </p>
+    </>
   );
 }

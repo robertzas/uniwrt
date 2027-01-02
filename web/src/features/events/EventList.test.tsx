@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { EventRecord } from "../../api/gen/EventRecord";
@@ -22,6 +22,7 @@ function event(id: number): EventRecord {
 function withHeight(run: () => Promise<void> | void) {
   const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   const offset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
     get: () => 600,
@@ -30,6 +31,10 @@ function withHeight(run: () => Promise<void> | void) {
     configurable: true,
     get: () => 52,
   });
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get: () => 10_000,
+  });
   return Promise.resolve()
     .then(run)
     .finally(() => {
@@ -37,6 +42,8 @@ function withHeight(run: () => Promise<void> | void) {
       else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
       if (offset) Object.defineProperty(HTMLElement.prototype, "offsetHeight", offset);
       else Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+      if (scroll) Object.defineProperty(HTMLElement.prototype, "scrollHeight", scroll);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
     });
 }
 
@@ -71,6 +78,37 @@ describe("the virtualized event list", () => {
       expect(warn.mock.calls.some((call) => String(call[0]).includes("data-index"))).toBe(false);
     });
     warn.mockRestore();
+  });
+
+  it("gives virtualized event rows their position and a keyboard-scrollable region", async () => {
+    const total = VIRTUALIZE_ABOVE + 100;
+    const events = Array.from({ length: total }, (_, i) => event(total - i));
+    await withHeight(async () => {
+      render(() => (
+        <EventList
+          days={[{ day: "2026-12-27", label: "Today", events }]}
+          row={(item, ref) => (
+            <li ref={ref} data-testid="event-row">
+              {item.id}
+            </li>
+          )}
+        />
+      ));
+      const region = await screen.findByRole("region", { name: "Events" });
+      expect(region).toHaveAttribute("tabindex", "0");
+      const hint = document.getElementById(region.getAttribute("aria-describedby") ?? "");
+      expect(hint).toHaveTextContent(/Scroll the events with the arrow keys/);
+      region.focus();
+      fireEvent.keyDown(region, { key: "ArrowDown" });
+      expect(region.scrollTop).toBe(52);
+      fireEvent.keyDown(region, { key: "Home" });
+      expect(region.scrollTop).toBe(0);
+
+      const row = (await screen.findAllByTestId("event-row"))[0] as HTMLElement;
+      // Item 0 is the day heading, so the first event is item 2 of the list.
+      expect(row).toHaveAttribute("aria-setsize", String(total + 1));
+      expect(row).toHaveAttribute("aria-posinset", "2");
+    });
   });
 
   it("keeps a row's DOM and focus when a live event arrives above it", async () => {

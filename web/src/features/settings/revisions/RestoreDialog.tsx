@@ -1,5 +1,5 @@
 import { useNavigate } from "@solidjs/router";
-import { createSignal, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { api, errorText } from "../../../lib/api";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
@@ -22,9 +22,26 @@ export function RestoreDialog(props: {
   const [sending, setSending] = createSignal(false);
   const [error, setError] = createSignal<string>();
   const [restored, setRestored] = createSignal<number>();
+  // Answers from an earlier open (or an unmounted dialog) never touch the current state.
+  let attempt = 0;
+  onCleanup(() => {
+    attempt += 1;
+  });
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (!open) return;
+      attempt += 1;
+      setSending(false);
+      setError(undefined);
+      setRestored(undefined);
+    },
+  );
 
   const close = (open: boolean) => {
+    if (!open && sending()) return;
     if (!open) {
+      attempt += 1;
       setError(undefined);
       setRestored(undefined);
     }
@@ -32,27 +49,34 @@ export function RestoreDialog(props: {
   };
 
   const restore = async () => {
+    const current = ++attempt;
     setSending(true);
     setError(undefined);
     try {
       const view = await api.revisions.restore(props.id, { base: props.base });
-      setRestored(view.revision.id);
+      if (current === attempt) setRestored(view.revision.id);
     } catch (err) {
-      setError(`${t.failed}: ${errorText(err) ?? ""}`);
+      if (current === attempt) setError(`${t.failed}: ${errorText(err) ?? ""}`);
     } finally {
-      setSending(false);
+      if (current === attempt) setSending(false);
     }
   };
 
   return (
-    <Dialog open={props.open} onOpenChange={close} title={t.title(props.id)} description={t.body}>
+    <Dialog
+      open={props.open}
+      onOpenChange={close}
+      confirmClose={() => !sending()}
+      title={t.title(props.id)}
+      description={t.body}
+    >
       <div class="flex flex-col gap-3 px-5 pt-2 pb-5">
         <RequestError text={error()} />
         <Show
           when={restored()}
           fallback={
             <DialogFooter>
-              <Button variant="ghost" onClick={() => close(false)}>
+              <Button variant="ghost" disabled={sending()} onClick={() => close(false)}>
                 {t.cancel}
               </Button>
               <Button variant="primary" disabled={sending()} onClick={restore}>

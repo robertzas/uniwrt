@@ -1330,7 +1330,7 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `lib/strings/device/`: index.ts, page.ts, software.ts, tools.ts
 - `lib/strings/networks/`: dns.ts, index.ts, lan.ts
 - `lib/strings/settings/`: index.ts, notifications.ts, revisions.ts, site.ts
-- `ui/`: ActionNote.tsx, Badge.tsx, Button.tsx, Card.tsx, Checkbox.tsx, Dialog.tsx, EmptyState.tsx, FormField.tsx, Icon.tsx, ImageBuild.tsx, JobNodes.tsx, JobOutcome.tsx, JobSteps.tsx, Kbd.tsx, PackageDiff.tsx, QrCode.tsx, QueryError.tsx, RadioCards.tsx, SavedRevision.tsx, ScheduleField.tsx, Segmented.tsx, SheetHandle.tsx, Sparkline.tsx, Stat.tsx, Table.tsx, Tabs.tsx, TextField.tsx, Toast.tsx, Tooltip.tsx, Weekdays.tsx, WeeklyTimeField.tsx, Wordmark.tsx, focus.ts, staging.ts, tokens.css, tokens.ts, uciDiff.ts
+- `ui/`: ActionNote.tsx, Badge.tsx, Button.tsx, Card.tsx, Checkbox.tsx, Dialog.tsx, EmptyState.tsx, FormField.tsx, Icon.tsx, ImageBuild.tsx, JobNodes.tsx, JobOutcome.tsx, JobSteps.tsx, Kbd.tsx, PackageDiff.tsx, QrCode.tsx, QueryError.tsx, RadioCards.tsx, SavedRevision.tsx, ScheduleField.tsx, Segmented.tsx, SheetHandle.tsx, Sparkline.tsx, Stat.tsx, Table.tsx, Tabs.tsx, TextField.tsx, Toast.tsx, Tooltip.tsx, Weekdays.tsx, WeeklyTimeField.tsx, Wordmark.tsx, focus.ts, staging.ts, tokens.css, tokens.ts, uciDiff.ts, virtualScroll.ts
 - `viz/`: theme.ts
 - `viz/floorplan/`: Heatmap.tsx, PlanCanvas.tsx
 - `viz/timeseries/`: ChartToolbar.tsx, MetricChart.tsx, RangePicker.tsx, TimeChart.tsx, data.ts, feed.ts, ranges.ts, units.ts

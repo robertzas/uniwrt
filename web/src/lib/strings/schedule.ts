@@ -27,6 +27,11 @@ export const schedule = {
   wholeDay: "the whole day",
   addSpan: "Add a time",
   removeSpan: "Remove this time",
+  span: (index: number) => `Time ${index}`,
+  fromSpan: (index: number) => `From, time ${index}`,
+  toSpan: (index: number) => `To, time ${index}`,
+  removeSpanAt: (index: number) => `Remove time ${index}`,
+  dayAt: (day: string, index: number) => `${day}, time ${index}`,
   errors: {
     noSpans: "Add a time, or turn the schedule off.",
     noDays: "Each time needs one day at least.",

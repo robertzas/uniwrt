@@ -6,12 +6,24 @@ import {
   type VirtualItem,
   Virtualizer,
 } from "@tanstack/virtual-core";
-import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import type { LogRecord } from "../../api/gen/LogRecord";
+import { scrollListByKey } from "../../ui/virtualScroll";
 import * as strings from "./strings";
 
 /** Above this many entries only those in view are rendered (ui.md: 200). */
 const VIRTUALIZE_ABOVE = 200;
+/** Estimated height of one row, for keyboard scrolling. */
+const ROW_ESTIMATE = 31;
 /** Within this many pixels of the top, the reader follows new entries. */
 const TOP = 8;
 
@@ -34,7 +46,7 @@ export interface LogListProps {
  * newest; the end of the list asks for older entries.
  */
 export function LogList(props: LogListProps) {
-  const [scroller, setScroller] = createSignal<HTMLDivElement>();
+  const [scroller, setScroller] = createSignal<HTMLElement>();
   const [sentinel, setSentinel] = createSignal<HTMLDivElement>();
   const virtual = () => props.records.length > VIRTUALIZE_ABOVE;
 
@@ -61,19 +73,37 @@ export function LogList(props: LogListProps) {
     },
   );
 
+  const hintId = createUniqueId();
   return (
-    <div
-      ref={setScroller}
-      onScroll={(event) => props.onFollow(event.currentTarget.scrollTop <= TOP)}
-      class="relative h-[max(24rem,calc(100dvh-24rem))] overflow-auto overscroll-contain [overflow-anchor:none]"
-    >
-      <Show when={props.records.length > 0} fallback={props.empty}>
-        <Show when={virtual()} fallback={<PlainRows {...props} />}>
-          <VirtualRows {...props} scroller={scroller} />
+    <>
+      <section
+        ref={setScroller}
+        aria-label={virtual() ? strings.logs.list : undefined}
+        aria-describedby={virtual() ? hintId : undefined}
+        tabindex={virtual() ? 0 : undefined}
+        onKeyDown={(event) => {
+          if (virtual()) scrollListByKey(event, ROW_ESTIMATE);
+        }}
+        onScroll={(event) => props.onFollow(event.currentTarget.scrollTop <= TOP)}
+        class={[
+          "relative h-[max(24rem,calc(100dvh-24rem))] overflow-auto overscroll-contain [overflow-anchor:none]",
+          virtual() &&
+            "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent",
+        ]}
+      >
+        <Show when={props.records.length > 0} fallback={props.empty}>
+          <Show when={virtual()} fallback={<PlainRows {...props} />}>
+            <VirtualRows {...props} scroller={scroller} />
+          </Show>
+          <div ref={setSentinel}>{props.footer}</div>
         </Show>
-        <div ref={setSentinel}>{props.footer}</div>
+      </section>
+      <Show when={virtual()}>
+        <p id={hintId} class="sr-only">
+          {strings.logs.scrollHint}
+        </p>
       </Show>
-    </div>
+    </>
   );
 }
 
@@ -87,18 +117,18 @@ function PlainRows(props: LogListProps) {
   );
 }
 
-function VirtualRows(props: LogListProps & { scroller: () => HTMLDivElement | undefined }) {
+function VirtualRows(props: LogListProps & { scroller: () => HTMLElement | undefined }) {
   const [items, setItems] = createSignal<VirtualItem[]>([]);
   const [total, setTotal] = createSignal(0);
   /** The record each keyed virtual item shows, looked up by id rather than its shifting index. */
   const byId = createMemo(() => new Map(props.records.map((record) => [record.id, record])));
-  let scrollElement: HTMLDivElement | undefined;
+  let scrollElement: HTMLElement | undefined;
   let keys: readonly number[] = untrack(() => props.records.map((record) => record.id));
-  const sync = (instance: Virtualizer<HTMLDivElement, HTMLLIElement>) => {
+  const sync = (instance: Virtualizer<HTMLElement, HTMLLIElement>) => {
     setItems(instance.getVirtualItems());
     setTotal(instance.getTotalSize());
   };
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLLIElement>({
+  const virtualizer = new Virtualizer<HTMLElement, HTMLLIElement>({
     count: keys.length,
     getScrollElement: () => scrollElement ?? null,
     estimateSize: () => 31,

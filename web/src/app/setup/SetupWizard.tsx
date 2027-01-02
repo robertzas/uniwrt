@@ -624,7 +624,7 @@ function Steps(props: { site: SiteView; presets: readonly Preset[]; onDone: () =
                   class={[
                     "grid size-6 place-items-center rounded-full border text-xs tabular-nums",
                     i() < index()
-                      ? "border-accent bg-accent/15 text-accent"
+                      ? "border-accent bg-accent/15 text-fg"
                       : s === step()
                         ? "border-accent text-fg"
                         : CONTROL_BORDER,
