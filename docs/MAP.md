@@ -1349,7 +1349,7 @@ Shell scripts, init script, configuration and keep list of the gateway package, 
 - `packaging/openwrt/keys/uniwrt.usign.pub`: (no header comment)
 - `packaging/openwrt/scripts/postinst`: OpenWrt's default: enables and starts the service. opkg runs it as postinst; apk as post-install, and as post-upgrade with PKG_UPGRADE=1 (scripts/package.sh).
 - `packaging/openwrt/scripts/preinst`: Refuses a router the controller can't run on (D-164): another CPU, under 256 MB of RAM, or, on a first install, under about 100 MB free. opkg runs it as preinst, apk as pre-install and pre-upgrade (scripts/package.sh), so upgrades check too. opkg stops at a refusal; apk-tools 3 reports a failed hook and installs the files anyway, so the check aborts the apk process before it replaces anything.
-- `packaging/openwrt/scripts/prerm`: OpenWrt's default: stops the service and disables it (an upgrade only stops it).
+- `packaging/openwrt/scripts/prerm`: OpenWrt's default: stops the service and disables it on removal; the data directory stays. opkg runs the installed version's prerm with "upgrade" before the new package's preinst, and apk runs it as pre-deinstall.
 
 ## Scripts
 
@@ -1388,7 +1388,7 @@ Shell scripts, init script, configuration and keep list of the gateway package, 
 - `scripts/osv-scanner.sh`: Installs the pinned osv-scanner release (checked against its SHA-256) into <dir>/osv-scanner, unless it is there already.
 - `scripts/oui.py`: (no header comment)
 - `scripts/package.sh`: Builds the controller's OpenWrt packages (D-164; BUILD.md, OpenWrt packages).
-- `scripts/package.test.sh`: Tests scripts/package.sh's version mapping and the packages' install check (packaging/openwrt/scripts/preinst) and postinst restart policy on a fake router, without Docker. scripts/test-package.sh installs the packages on OpenWrt.
+- `scripts/package.test.sh`: Tests scripts/package.sh's version mapping and the packages' install check (packaging/openwrt/scripts/preinst), postinst restart policy and prerm on a fake router, without Docker. scripts/test-package.sh installs the packages on OpenWrt.
 - `scripts/perf-bench.sh`: The criterion timing gate (D-149, performance budgets 2.0).
 - `scripts/perf.sh`: The performance budgets (D-149).
 - `scripts/perf.test.sh`: Tests for scripts/perf.sh (D-149): each check passes under its budget and fails over it.

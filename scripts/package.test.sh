@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests scripts/package.sh's version mapping and the packages' install check
-# (packaging/openwrt/scripts/preinst) and postinst restart policy on a fake router, without Docker.
+# (packaging/openwrt/scripts/preinst), postinst restart policy and prerm on a fake router,
+# without Docker.
 # scripts/test-package.sh installs the packages on OpenWrt.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -148,6 +149,26 @@ if grep -q "apk del" "$tmp/posterr"; then
   expect "a refused upgrade's message doesn't remove the package" absent present
 fi
 expect "a refused upgrade's init calls" "" "$(tr '\n' ' ' <"$pkgroot/init.log" | sed 's/ $//')"
+
+# prerm: an upgrade leaves the service running for the new postinst (and a refused upgrade),
+# while a removal runs OpenWrt's default_prerm.
+preroot=$tmp/preroot
+mkdir -p "$preroot/lib"
+cat >"$preroot/lib/functions.sh" <<'EOF'
+default_prerm() { echo default_prerm >>"$root/calls"; }
+EOF
+run_prerm() {
+  : >"$preroot/calls"
+  local status=0
+  IPKG_INSTROOT=$preroot sh packaging/openwrt/scripts/prerm "$@" 2>"$tmp/prermerr" || status=$?
+  echo "$status"
+}
+status_got=$(run_prerm upgrade 2.0)
+expect "an upgrade's prerm" 0 "$status_got"
+[[ ! -s $preroot/calls ]] || expect "an upgrade's prerm" "" "$(cat "$preroot/calls")"
+status_got=$(run_prerm remove)
+expect "a removal's prerm" 0 "$status_got"
+grep -qx default_prerm "$preroot/calls" || expect "a removal's default_prerm" present missing
 
 # The staged scripts and the apk hooks: the install check runs on install and upgrade, and the
 # post-upgrade script is the postinst with PKG_UPGRADE=1.
