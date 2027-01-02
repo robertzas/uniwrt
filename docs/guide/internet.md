@@ -32,7 +32,7 @@ The button in the card's header opens the **Internet connection** wizard. It rea
 
 1. On the **Connection** card, select **Set up** (or **Change**).
 2. In the **ISP** step, pick your **Country**. The list starts with the site's country. Choose **Generic only** to see only the generic presets.
-3. Type in **Search ISPs** to filter the list. Your country's ISPs come first, then the **Generic** presets, which fit most lines (DHCP, DHCP on a VLAN, PPPoE, PPPoE on a VLAN, static, 6rd and DS-Lite).
+3. Type in **Search ISPs** to filter the list. Your country's ISPs come first, then the **Generic** presets, which fit most lines (DHCP, DHCP on a VLAN, PPPoE, PPPoE on a VLAN, static, 6rd and DS-Lite). If your country has no local preset yet, the Generic presets are always listed below (choose **Generic only** to hide local ones), and **Custom settings** covers the rest.
 4. Select a preset. An ISP's preset carries a badge: **Verified** (confirmed by the ISP's documentation or on a uniwrt installation), **Community** (confirmed by users' reports) or **Unverified**.
 5. In the **Settings** step, read the preset's notes and its **Sources**. Fill in only the fields it asks for, such as the PPPoE **Username** and **Password**, or a static **Address and prefix**.
 6. Select **Test the connection** (see below), or **Save without testing**.
@@ -148,7 +148,7 @@ Every 30 seconds the gateway pings, looks up and fetches a few targets. The card
 - **Checked at** gives the time of the latest round, with the ISP's first hop (or **No default route**).
 - During an outage, a line says where the fault is: the gateway's WAN, the line (the ONT, the modem or the cable), the ISP's network, somewhere past the gateway, or DNS alone.
 - **Latest round** lists each target with its **Latency**, **Fastest – slowest** and **Loss**. **No answer** means it lost every probe.
-- Select a row to chart that target's latency and loss. Pick a range above the chart (**Last 24 hours** by default).
+- Select a row to chart that target's latency and loss. Pick a range above the chart (**24h** by default).
 - **Outages** lists the outages of the last 30 days, newest first, with where each lay and how long it lasted.
 
 The default targets are the ISP's first hop (**ISP gateway**), **Cloudflare** (1.1.1.1), **Google** (8.8.8.8), **Quad9** (9.9.9.9), lookups through the **Gateway resolver** and the **ISP DNS**, and a **Web** check.
@@ -162,7 +162,7 @@ The default targets are the ISP's first hop (**ISP gateway**), **Cloudflare** (1
    - **DNS**: a **Name to look up**, and whom to **Ask**: **The gateway's resolver**, **Each DNS server the WAN learned**, or **A server** (with its **Server address**).
    - **HTTP**: a **URL**, `http://` or `https://`. Any answer counts.
 4. Select **Add a target** for another one (up to 12), or the remove (bin) button next to a target to drop it.
-5. Select **Save**. The targets take effect at once (no apply needed), and a round runs right away.
+5. Select **Save**. The targets take effect at once (not a revision; no apply needed), and a round runs right away.
 
 The internet counts as down when every ping past the first hop and every web check fails. Alert rules can watch a target by its series, `probe:<id>`, shown under its name. See [Insights](insights.md).
 

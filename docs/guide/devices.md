@@ -205,7 +205,7 @@ To turn management on:
 The card says which revision the device holds. To stop, press **Turn management off**, then **Turn off**: uniwrt removes its tools and stops applying changes, and the device's configuration stays as it is.
 
 > [!WARNING]
-> For a device you configured yourself, import its configuration before you choose packages (Settings › Import). A managed package is owned whole: an apply replaces what the site doesn't hold.
+> For a device you configured yourself, import its configuration before you choose packages (Settings › Revisions → Import from the devices). A managed package is owned whole: an apply replaces what the site doesn't hold.
 
 ### Wi-Fi daemon, Firmware and Installed packages
 
@@ -242,8 +242,10 @@ Sets how the device follows the site's restart and LED schedules (set in Setting
 
 ### Backups
 
-Configuration backups kept on the controller, sealed: at adoption, weekly, before every apply or upgrade, and on request. Press **Back up now**, **Download** a backup, or **Restore** one. A restore is a transaction that rolls back unless the device is as healthy afterwards.
+Configuration backups kept on the controller, sealed: at adoption, weekly, before every apply or upgrade, and on request. They are `sysupgrade -b` archives of the device's configuration. Press **Back up now**, **Download** a backup, or **Restore** one. A restore is a transaction that rolls back unless the device is as healthy afterwards. Backing up and restoring aren't revisions of the site.
 
+- **What a restore changes:** only the `/etc/config` packages in the backup that differ from the device's go back, as one transaction that backs up the current configuration first. The archive's other files (passwords, host keys and scripts) are not restored: download the archive and run `sysupgrade -r` on the device for those.
+- **After a restore:** the device differs from the site's configuration until the next apply, which writes the site's back (the difference shows as drift).
 - Only admins back up, download and restore. Restoring needs management on.
 
 ### Replace or remove
@@ -279,7 +281,7 @@ On a managed device, **Drift** lists packages someone changed on the device afte
 
 The **Tools** tab runs diagnostics on the device itself, with live output:
 
-- **Run a test**: **Ping**, **Traceroute**, **DNS lookup**, **HTTP check**, **Throughput test (iperf3)** and **Cable test**. **Recent runs** keeps them for 15 minutes.
+- **Run a test**: **Ping**, **Traceroute**, **DNS**, **HTTP**, **Throughput** (iperf3) and **Cable**; their longer names show as tooltips and are read by screen readers. **Recent runs** keeps them for 15 minutes.
 - **Packet capture**: captures with tcpdump into a `.pcap` file for Wireshark.
 - **Optional tools**: installs tcpdump, iperf3 or ethtool when a test needs them (managed devices only).
 - **Tables**: the device's **Neighbors**, **Routes** and **Connections**.

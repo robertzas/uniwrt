@@ -26,7 +26,7 @@ When you turn management on for a device, uniwrt installs a small transaction to
 
 ### Revisions and review before apply
 
-Every change you save in the app becomes a new revision of the site. Saving changes nothing on your devices.
+Every change you save to the site's configuration becomes a new revision of the site, with a toast saying **Saved as revision N**. Saving changes nothing on your devices. A few settings are not part of the site and take effect at once instead: notifiers, floor plans, the WAN monitor's targets, backups and account changes.
 
 When the latest revision differs from what your managed devices hold, the top bar shows **Review changes** with the number of devices to update. The review page reads each device fresh and shows, in words and line by line, what applying will change. Nothing reaches a device until you press **Apply** there. You can also **Discard changes** to go back to what the devices hold. See [Review and apply](changes.md#review-changes).
 
@@ -60,7 +60,7 @@ uniwrt then opens the first-run wizard, **Set up your internet router**.
 
 The first-run wizard turns an OpenWrt router into your gateway: internet, networks, Wi-Fi, security, services, system and your access points, reviewed before anything changes. It has nine steps: **Router**, **Internet**, **Networks**, **Wi-Fi**, **Security**, **Services**, **System**, **Devices** and **Review**. The same wizard sets up any new gateway, not only at first run: one you adopt later from **Devices**, or one in observe mode.
 
-Each step's **Continue** saves your choices as a revision of the site, but nothing applies them: the router changes only when you press **Apply** at the review. So leaving the wizard is safe at any step. Press **Skip for now** to leave. When you come back, the wizard opens where you left it, with what you saved. Until an apply has reached the gateway, uniwrt offers the way back:
+Each step's **Continue** saves your choices as a revision of the site, but nothing applies them: the router changes only when you press **Apply** at the review. Moving forward to another step (with **Continue** or a step link) saves the current step first, so the review always shows and applies what is saved; going back keeps unsaved edits in the wizard (including the card steps' drafts) until you leave it. So leaving the wizard is safe at any step. Press **Skip for now** to leave. When you come back, the wizard opens where you left it, with what you saved. Until an apply has reached the gateway, uniwrt offers the way back:
 
 - On the dashboard: **Set up your internet router** while no device is adopted, then **Your gateway isn't set up yet** with **Set up the gateway**.
 - On the gateway's page, and in the adopt dialog once a gateway is adopted: **Set up the gateway**.
@@ -71,7 +71,7 @@ Each step's **Continue** saves your choices as a revision of the site, but nothi
 
 ### Router
 
-The wizard looks for an OpenWrt router at this controller's default gateway and at 192.168.1.1, OpenWrt's default address. It shows the router it finds with its model, release, address and SSH host key. A badge says **Factory defaults** or **Already configured**.
+The wizard looks for an OpenWrt router at this controller's default gateway and at 192.168.1.1, OpenWrt's default address. If uniwrt itself runs on the OpenWrt gateway, the wizard offers that router first as **Runs this controller**: there is no password to type and no host key to compare (see [Install on your OpenWrt gateway](install.md#run-it-on-your-openwrt-gateway)). Otherwise it shows the router it finds with its model, release, address and SSH host key. A badge says **Factory defaults** or **Already configured**.
 
 To use a factory-default router:
 
@@ -82,7 +82,7 @@ uniwrt adopts it as the gateway, installs its SSH key, and gives root a long ran
 
 To use a router that is already configured:
 
-1. Enter its **Root password**. uniwrt uses it once, to install its own key, and doesn't store it.
+1. Enter its **Root password**. uniwrt uses it once, to install its own key, and doesn't store it (tick **Keep the password in the vault** if you want admins to be able to look it up later).
 2. Under **What should happen to its configuration?**, choose:
    - **Start fresh**: continue with the wizard. After a review, its network, Wi-Fi, DHCP, firewall and system settings are replaced by what you choose here.
    - **Keep its configuration**: adopt it read-only and import its settings as the site's. Nothing changes on the router. This leaves the wizard; see [Adopt an existing network](#adopt-an-existing-network).
