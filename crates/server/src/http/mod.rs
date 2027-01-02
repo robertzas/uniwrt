@@ -176,6 +176,10 @@ mod tests {
                 "version": build_info::VERSION,
                 "commit": build_info::COMMIT,
                 "built_at": build_info::BUILT_AT,
+                "ready": true,
+                "degraded": false,
+                "checks": [{ "name": "store", "ok": true }],
+                "storage": null,
             })
         );
     }
