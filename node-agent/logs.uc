@@ -80,12 +80,12 @@ function flush(f) {
 	f.lines = [];
 }
 
-// logread sends the last count + 1 entries and then follows, in one request to logd, so nothing
-// falls between the backfill and the stream. Its first line shows that it follows and is
-// dropped: it is the entry before the backfill (or, when logd holds fewer entries, the oldest).
+// logread sends the last count entries and then follows, in one request to logd, so nothing
+// falls between the backfill and the stream. Its first line (or READY_MS, when logd holds fewer
+// entries) shows that it follows and answers the request; it is a real entry and kept.
 function stream(loop, count, ready) {
 	let f = { mode: "stream", pid: null, lines: [], flush: null, ready: ready };
-	let cmd = sprintf(STREAM, count + 1);
+	let cmd = sprintf(STREAM, count);
 	f.task = loop.task((pipe) => {
 		let p = fs.popen(cmd, "r");
 		if (!p)
@@ -109,7 +109,7 @@ function stream(loop, count, ready) {
 			return;
 		}
 		if (f.ready)
-			return f.ready();
+			f.ready();
 		push(f.lines, line);
 		if (length(f.lines) >= MAX_BATCH)
 			flush(f);

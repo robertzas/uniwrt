@@ -77,6 +77,10 @@ impl Root {
                 "/var/run/config.check/",
                 &format!("{}/var/run/config.check/", root.display()),
             )
+            .replace(
+                "/etc/rc.common",
+                &format!("{}/etc/rc.common", root.display()),
+            )
             .replace("/etc/init.d", &format!("{}/etc/init.d", root.display()))
             .replace(
                 "/lib/upgrade/keep.d",
@@ -234,7 +238,8 @@ fn a_bounce_that_cannot_write_its_journal_does_not_touch_the_ports() {
     );
     assert_eq!(root.read("etc/uniwrt/journal/j2/bounce"), "1\nuwa\n");
     for _ in 0..50 {
-        if root.log().contains("ip link set uwa down") {
+        let log = root.log();
+        if log.contains("ip link set uwa down") && log.contains("ip link set uwa up") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -275,6 +280,98 @@ fn an_oversized_put_leaves_no_partial_package() {
     assert_eq!(
         root.read("var/run/uniwrt/txn/t1/config/system"),
         "config system\n"
+    );
+}
+
+#[test]
+fn the_footprint_keep_list_is_separate_from_the_packages() {
+    let root = Root::new();
+    root.write("etc/rc.common", "# stub\n");
+    root.write("lib/upgrade/keep.d/uniwrt", "/usr/bin/uniwrt\n");
+    let footprint = root.path("footprint");
+    fs::create_dir_all(&footprint).unwrap();
+    fs::write(footprint.join("txn"), "#!/bin/sh\n").unwrap();
+    fs::write(footprint.join("uniwrt-guard"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(footprint.join("uniwrt-hotplug"), "# hook\n").unwrap();
+    fs::write(footprint.join("VERSION"), "v1\n").unwrap();
+    fs::set_permissions(
+        footprint.join("uniwrt-guard"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let installed = root.run(&["install", footprint.to_str().unwrap()]);
+    assert!(
+        installed.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&installed.stdout),
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert_eq!(root.read("lib/upgrade/keep.d/uniwrt"), "/usr/bin/uniwrt\n");
+    let keep = root.read("lib/upgrade/keep.d/uniwrt-txn");
+    assert!(keep.contains("/etc/uniwrt/"), "{keep}");
+    assert!(keep.contains("/etc/init.d/uniwrt-guard"), "{keep}");
+    assert!(keep.contains("/etc/hotplug.d/iface/90-uniwrt"), "{keep}");
+    assert!(keep.contains("/lib/upgrade/keep.d/uniwrt-txn"), "{keep}");
+
+    let removed = root.run(&["uninstall"]);
+    assert!(
+        removed.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&removed.stdout),
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert_eq!(root.read("lib/upgrade/keep.d/uniwrt"), "/usr/bin/uniwrt\n");
+    assert!(!root.path("lib/upgrade/keep.d/uniwrt-txn").exists());
+    assert!(!root.path("etc/uniwrt").exists());
+}
+
+#[test]
+fn a_confirmed_journal_left_behind_does_not_block_a_new_operation() {
+    let root = Root::new();
+    root.write("etc/uniwrt/journal/j8/state", "confirmed\n");
+    root.write("etc/uniwrt/journal/j8/config/system", "snapshot\n");
+    root.write("etc/uniwrt/journal/current", "j8\n");
+    let staged = root.run(&["stage", "j9"]);
+    assert!(
+        staged.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&staged.stdout),
+        String::from_utf8_lossy(&staged.stderr)
+    );
+    assert!(!root.path("etc/uniwrt/journal/current").exists());
+    assert!(!root.path("etc/uniwrt/journal/j8").exists());
+    assert!(
+        root.read("etc/uniwrt/journal/last")
+            .contains("\"id\":\"j8\",\"outcome\":\"confirmed\"")
+    );
+
+    let root = Root::new();
+    root.write("etc/rc.common", "# stub\n");
+    let footprint = root.path("footprint");
+    fs::create_dir_all(&footprint).unwrap();
+    fs::write(footprint.join("txn"), "#!/bin/sh\n").unwrap();
+    fs::write(footprint.join("uniwrt-guard"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(footprint.join("uniwrt-hotplug"), "# hook\n").unwrap();
+    fs::write(footprint.join("VERSION"), "v1\n").unwrap();
+    fs::set_permissions(
+        footprint.join("uniwrt-guard"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    root.write("etc/uniwrt/journal/j8/state", "confirmed\n");
+    root.write("etc/uniwrt/journal/current", "j8\n");
+    let installed = root.run(&["install", footprint.to_str().unwrap()]);
+    assert!(
+        installed.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&installed.stdout),
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert!(!root.path("etc/uniwrt/journal/current").exists());
+    assert!(!root.path("etc/uniwrt/journal/j8").exists());
+    assert!(
+        root.read("etc/uniwrt/journal/last")
+            .contains("\"id\":\"j8\",\"outcome\":\"confirmed\"")
     );
 }
 

@@ -25,8 +25,12 @@ function collect() {
 	for (let i in list) {
 		budget_check();
 		try {
-			stations[i.ifname] = map(request("NL80211_CMD_GET_STATION", "NLM_F_DUMP", { dev: i.ifname }),
-				(s) => ({ mac: s.mac, info: pick(s.sta_info, STA_INFO) }));
+			let list = filter(request("NL80211_CMD_GET_STATION", "NLM_F_DUMP", { dev: i.ifname }),
+				(s) => s != null && s.mac != null);
+			stations[i.ifname] = map(list, (s) => {
+				let info = pick(s.sta_info, STA_INFO);
+				return info == null ? { mac: s.mac } : { mac: s.mac, info: info };
+			});
 		}
 		catch (e) {
 			// An interface that went down meanwhile has no stations.

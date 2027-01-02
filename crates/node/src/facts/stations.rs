@@ -23,7 +23,7 @@ pub(super) struct Raw {
 struct Station {
     mac: String,
     #[serde(default)]
-    info: Info,
+    info: Option<Info>,
 }
 
 #[derive(Default, Deserialize)]
@@ -138,7 +138,8 @@ pub(super) fn parse(raw: Raw) -> Vec<StationFacts> {
 
 fn facts(iface: &str, station: &Station, client: Option<&Client>) -> Option<StationFacts> {
     let mac: MacAddr = station.mac.parse().ok()?;
-    let info = &station.info;
+    let empty = Info::default();
+    let info = station.info.as_ref().unwrap_or(&empty);
     let flags = match info.sta_flags[..] {
         [mask, set] => mask & set,
         _ => 0,
@@ -286,7 +287,7 @@ mod tests {
     use serde_json::json;
     use uniwrt_model::wifi::{ChannelWidth, WifiStandard};
 
-    use super::{Bitrate, rate};
+    use super::{Bitrate, Raw, parse as parse_raw, rate};
 
     fn parse(
         raw: serde_json::Value,
@@ -365,5 +366,22 @@ mod tests {
             (1_000, WifiStandard::Legacy, None, None, None, None)
         );
         assert!(rate(&Bitrate::default()).is_none());
+    }
+
+    #[test]
+    fn a_station_with_null_info_still_parses() {
+        let raw: Raw = serde_json::from_value(json!({
+            "stations": {
+                "phy0-ap0": [
+                    {"mac": "02:00:00:00:00:01", "info": null},
+                    {"mac": "02:00:00:00:00:02"}
+                ]
+            }
+        }))
+        .unwrap();
+        let stations = parse_raw(raw);
+        assert_eq!(stations.len(), 2);
+        assert_eq!(stations[0].signal_dbm, None);
+        assert_eq!(stations[1].signal_dbm, None);
     }
 }

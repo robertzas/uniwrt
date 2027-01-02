@@ -1243,7 +1243,7 @@ jobs:
       - name: The feed's signatures and packages
         run: |
           scripts/feed.sh verify verify/feed
-          scripts/verify-feed-install.sh verify/feed "$VERSION"
+          scripts/verify-feed-install.sh verify/feed --version "$VERSION"
 
   # The user guide on GitHub Pages (D-151): the screenshots of the release binary's demo mode
   # taken by the `shots` job (web/shots), and the guide rendered with them

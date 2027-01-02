@@ -30,7 +30,8 @@ RUN=/var/run/uniwrt
 STAGE=$RUN/txn
 LOCK=$RUN/txn.lock
 GUARD=/etc/init.d/uniwrt-guard
-KEEP=/lib/upgrade/keep.d/uniwrt
+# The footprint's own keep list, apart from the package's /lib/upgrade/keep.d/uniwrt.
+KEEP=/lib/upgrade/keep.d/uniwrt-txn
 HOTPLUG=/etc/hotplug.d/iface/90-uniwrt
 MIN_S=30
 MAX_S=3600
@@ -219,6 +220,15 @@ finish_confirmed() {
 	return 1
 }
 
+# Finishes an open transaction that is already confirmed (terminal), left by a power cut or a
+# full flash, so its outcome and cleanup never block the next operation. The lock is held.
+finish_confirmed_open() {
+	cid=$(open_id)
+	[ -n "$cid" ] && [ "$(state_of "$cid")" = confirmed ] || return 0
+	finish_confirmed "$cid" ||
+		fail failed "cannot finish the confirmed transaction $cid (is the flash full?)"
+}
+
 reload_all() {
 	reload_config 9>&-
 	sleep $TRIGGER_S
@@ -345,6 +355,7 @@ cmd_stage() {
 	id=$1
 	shift
 	lock
+	finish_confirmed_open
 	open=$(open_id)
 	[ -z "$open" ] || fail busy "transaction $open is open"
 	rm -rf "$STAGE"
@@ -429,6 +440,7 @@ cmd_apply() {
 		valid "$radio" || fail bad_request "bad radio name: $radio"
 	done
 	lock
+	finish_confirmed_open
 	open=$(open_id)
 	[ -z "$open" ] || fail busy "transaction $open is open"
 	[ -f "$dir/checked" ] || fail bad_request "transaction $id is not staged and checked"
@@ -687,6 +699,7 @@ cmd_install() {
 	[ -n "${1:-}" ] && [ -f "$1/txn" ] && [ -f "$1/uniwrt-guard" ] && [ -f "$1/uniwrt-hotplug" ] ||
 		fail bad_request "no footprint in ${1:-}"
 	lock
+	finish_confirmed_open
 	open=$(open_id)
 	[ -z "$open" ] || fail busy "transaction $open is open"
 	mkdir -p "$JOURNAL" "${KEEP%/*}" "${HOTPLUG%/*}" || fail failed "cannot create $DIR"
@@ -696,7 +709,7 @@ cmd_install() {
 		cp "$1/uniwrt-hotplug" "$HOTPLUG.new" && chmod 644 "$HOTPLUG.new") ||
 		fail failed "cannot copy the footprint"
 	if ! { mv "$DIR/txn.new" "$DIR/txn" && mv "$GUARD.new" "$GUARD" && mv "$HOTPLUG.new" "$HOTPLUG" &&
-		(umask 022 && printf '%s\n' "$DIR/" "$GUARD" "$HOTPLUG" >"$KEEP") &&
+		(umask 022 && printf '%s\n' "$DIR/" "$GUARD" "$HOTPLUG" "$KEEP" >"$KEEP") &&
 		cp "$1/VERSION" "$DIR/VERSION"; }; then
 		fail failed "cannot install the footprint"
 	fi
@@ -707,6 +720,7 @@ cmd_install() {
 
 cmd_uninstall() {
 	lock
+	finish_confirmed_open
 	open=$(open_id)
 	[ -z "$open" ] || fail busy "transaction $open is open"
 	if [ -x "$GUARD" ]; then

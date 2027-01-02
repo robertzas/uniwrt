@@ -13,6 +13,16 @@ identity() {
 	printf '%s' "$mac" | tr 'A-F' 'a-f'
 }
 
+# The state a JSON hello answer carries, or failure for anything else: malformed or non-JSON
+# answers (a captive portal, a proxy page) are ignored, not searched for words (F-03).
+answer_state() {
+	state=$(printf '%s' "$1" | jsonfilter -q -e '@.state' 2>/dev/null) || return 1
+	case $state in
+	pending | adopting | adopted) printf '%s' "$state" ;;
+	*) return 1 ;;
+	esac
+}
+
 hello() {
 	key=$(dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key 2>/dev/null |
 		sed -n 's/^\(ssh-ed25519 [A-Za-z0-9+\/=]*\).*/\1/p')
@@ -47,8 +57,10 @@ hello() {
 		if answer=$(uclient-fetch "$family" -q -T 15 --no-check-certificate -O - \
 			--header='X-Uniwrt-Csrf: 1' --header='Content-Type: application/json' \
 			--post-data="$body" "$url/api/v1/ztp/hello" 2>/dev/null); then
-			printf '%s' "$answer"
-			return 0
+			if state=$(answer_state "$answer"); then
+				printf '%s' "$state"
+				return 0
+			fi
 		fi
 	done
 	return 1
@@ -56,12 +68,13 @@ hello() {
 
 wait=5
 while :; do
-	if answer=$(hello); then
-		case "$answer" in
-		*'"adopted"'*)
+	if state=$(hello); then
+		case $state in
+		adopted)
+			# Disable rather than delete: the answer is unauthenticated, so the files stay
+			# for an operator to re-enable the call home after a forged one.
 			logger -t uniwrt-hello "adopted: calling home no more"
 			/etc/init.d/uniwrt-hello disable
-			rm -f /etc/init.d/uniwrt-hello /etc/uniwrt/ztp.conf "$0"
 			exit 0
 			;;
 		esac

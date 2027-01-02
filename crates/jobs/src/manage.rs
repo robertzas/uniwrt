@@ -153,7 +153,11 @@ pub(crate) async fn install(remote: &dyn Remote, progress: &mut Progress) -> Res
     progress.start(StepName::InstallTool).await;
     let footprint = Footprint::get();
     let before = status(remote).await?;
-    if let Some(open) = before.as_ref().and_then(|status| status.open.as_ref()) {
+    if let Some(open) = before
+        .as_ref()
+        .and_then(|status| status.open.as_ref())
+        .filter(|open| open.state != txn::OpenState::Confirmed)
+    {
         return Err(open_transaction(open));
     }
     if before
@@ -201,7 +205,11 @@ pub(crate) async fn remove(remote: &dyn Remote, progress: &mut Progress) -> Resu
             .await;
         return Ok(());
     };
-    if let Some(open) = &before.open {
+    if let Some(open) = before
+        .open
+        .as_ref()
+        .filter(|open| open.state != txn::OpenState::Confirmed)
+    {
         return Err(open_transaction(open));
     }
     let command = txn::uninstall();

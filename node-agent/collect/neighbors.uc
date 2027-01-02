@@ -54,8 +54,11 @@ function from_proc() {
 		if (data == null)
 			continue;
 		let ports = {};
-		for (let port in fs.lsdir(`${dir}/brif`) ?? [])
-			ports[port] = read(`${dir}/brif/${port}/port_no`);
+		for (let port in fs.lsdir(`${dir}/brif`) ?? []) {
+			let number = read(`${dir}/brif/${port}/port_no`);
+			if (number != null && length(number))
+				ports[port] = number;
+		}
 		bridges[name] = { brforward: b64enc(data), ports: ports };
 	}
 	return { arp: fs.readfile("/proc/net/arp", 1048576), bridges: bridges };

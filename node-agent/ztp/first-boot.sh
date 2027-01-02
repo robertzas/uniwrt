@@ -65,7 +65,8 @@ password=''
 # The uci changes below run under umask 077: capture the modes of the existing /etc/config
 # files and restore them after the commit, so secrets stay private and services keep the
 # configuration files they can read; only files this script creates get 0644. BusyBox has no
-# `stat`, so modes come from `ls -l` and are applied back symbolically.
+# `stat`, so modes come from `ls -l` as four octal digits (including setuid, setgid and sticky)
+# and are applied back numerically.
 config_modes=''
 config_mode() {
 	line=$(ls -lL "$1" 2>/dev/null) || return 1
@@ -74,11 +75,32 @@ config_mode() {
 	?*) ;;
 	*) return 1 ;;
 	esac
-	perm=${perm#?}
-	u=$(printf '%s' "$perm" | cut -c1-3 | tr -d '-')
-	g=$(printf '%s' "$perm" | cut -c4-6 | tr -d '-')
-	o=$(printf '%s' "$perm" | cut -c7-9 | tr -d '-')
-	printf 'u=%s,g=%s,o=%s' "$u" "$g" "$o"
+	perm=$(printf '%s' "${perm#?}" | cut -c1-9)
+	[ ${#perm} -eq 9 ] || return 1
+	owner=0 group=0 other=0 special=0
+	i=1
+	while [ "$i" -le 9 ]; do
+		c=$(printf '%s' "$perm" | cut -c"$i")
+		case $i:$c in
+		1:r) owner=$((owner + 4)) ;;
+		2:w) owner=$((owner + 2)) ;;
+		3:x) owner=$((owner + 1)) ;;
+		3:s) owner=$((owner + 1)); special=$((special + 4)) ;;
+		3:S) special=$((special + 4)) ;;
+		4:r) group=$((group + 4)) ;;
+		5:w) group=$((group + 2)) ;;
+		6:x) group=$((group + 1)) ;;
+		6:s) group=$((group + 1)); special=$((special + 2)) ;;
+		6:S) special=$((special + 2)) ;;
+		7:r) other=$((other + 4)) ;;
+		8:w) other=$((other + 2)) ;;
+		9:x) other=$((other + 1)) ;;
+		9:t) other=$((other + 1)); special=$((special + 1)) ;;
+		9:T) special=$((special + 1)) ;;
+		esac
+		i=$((i + 1))
+	done
+	printf '%s%s%s%s' "$special" "$owner" "$group" "$other"
 }
 
 save_config_modes() {

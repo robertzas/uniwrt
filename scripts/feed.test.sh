@@ -121,12 +121,19 @@ err=$( (scripts/verify-feed-install.sh "$tmp/wrongkeys") 2>&1 || true)
 expect "verify-feed-install's key check" \
   "verify-feed-install.sh: $tmp/wrongkeys/keys/uniwrt.pem isn't the published key" "$err"
 
-# FEED_KEYS explicitly names another key directory (what the package tests use).
+# FEED_KEYS explicitly names another key directory (what the package tests use); a release is
+# never guessed from a version prefix, and a future release is still a release.
 mkdir -p "$tmp/customkeys"
 cp "$tmp/wrongkeys/keys/"* "$tmp/customkeys/"
 err=$( (FEED_KEYS=$tmp/customkeys scripts/verify-feed-install.sh "$tmp/wrongkeys" 24.99.99) 2>&1 || true)
 [[ $err == *"no pinned OpenWrt image for 24.99.99"* ]] ||
   expect "verify-feed-install's FEED_KEYS override" "no pinned image error" "$err"
+err=$( (FEED_KEYS=$tmp/customkeys scripts/verify-feed-install.sh "$tmp/wrongkeys" --version 24.10.0 24.99.99) 2>&1 || true)
+[[ $err == *"no pinned OpenWrt image for 24.99.99"* ]] ||
+  expect "verify-feed-install's --version with a 24.* version" "no pinned image error" "$err"
+err=$( (FEED_KEYS=$tmp/customkeys scripts/verify-feed-install.sh "$tmp/wrongkeys" 26.04.0) 2>&1 || true)
+[[ $err == *"no pinned OpenWrt image for 26.04.0"* ]] ||
+  expect "verify-feed-install's future release" "no pinned image error" "$err"
 
 if ((fails)); then exit 1; fi
 echo "feed.test.sh: ok"

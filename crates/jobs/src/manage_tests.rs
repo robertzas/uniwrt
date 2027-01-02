@@ -119,6 +119,30 @@ async fn an_open_transaction_keeps_the_tool_where_it_is() {
 }
 
 #[tokio::test]
+async fn a_confirmed_transaction_is_terminal_and_does_not_block_management() {
+    let (setup, id) = adopted().await;
+    assert_eq!(switch(&setup, id, true).await.state, JobState::Succeeded);
+    *setup.node.open_txn.lock().unwrap() = Some("j9".to_owned());
+    *setup.node.open_state.lock().unwrap() = Some(uniwrt_node::txn::OpenState::Confirmed);
+    let remote = crate::testing::FakeRemote(Arc::clone(&setup.node));
+    assert_eq!(crate::apply::survey::idle_tool(&remote).await, Ok(true));
+
+    // Management off removes the tool (the script finishes the confirmed journal).
+    let off = switch(&setup, id, false).await;
+    assert_eq!(off.state, JobState::Succeeded, "{off:#?}");
+    assert_eq!(mode(&setup, id).await, NodeMode::Observe);
+    // And back on.
+    let on = switch(&setup, id, true).await;
+    assert_eq!(on.state, JobState::Succeeded, "{on:#?}");
+
+    // A transaction that is still applied blocks it.
+    *setup.node.open_txn.lock().unwrap() = Some("j9".to_owned());
+    *setup.node.open_state.lock().unwrap() = Some(uniwrt_node::txn::OpenState::Applied);
+    let blocked = switch(&setup, id, false).await;
+    assert_eq!(blocked.state, JobState::Failed);
+}
+
+#[tokio::test]
 async fn one_job_at_a_time_per_node_and_only_for_known_nodes() {
     let (setup, id) = adopted().await;
     assert!(matches!(

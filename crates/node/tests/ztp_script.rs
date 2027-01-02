@@ -274,6 +274,9 @@ fn config_modes_preserve_existing_files_without_stat_and_make_new_ones_readable(
     file("dropbear", 0o600);
     file("firewall", 0o644);
     file("wireless", 0o640);
+    file("suid", 0o4755);
+    file("setgid", 0o2755);
+    file("sticky", 0o1777);
     // A BusyBox-like PATH: the tools the mode helpers need, and no `stat`.
     let bin = root.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
@@ -317,7 +320,7 @@ fn config_modes_preserve_existing_files_without_stat_and_make_new_ones_readable(
             .unwrap()
             .permissions()
             .mode()
-            & 0o777
+            & 0o7777
     };
     for private in ["network", "dhcp", "dropbear"] {
         assert_eq!(
@@ -332,6 +335,21 @@ fn config_modes_preserve_existing_files_without_stat_and_make_new_ones_readable(
         "an existing readable file is restored"
     );
     assert_eq!(mode("wireless"), 0o640, "an existing mode is kept exactly");
+    assert_eq!(
+        mode("suid"),
+        0o4755,
+        "the setuid bit and execute bit survive"
+    );
+    assert_eq!(
+        mode("setgid"),
+        0o2755,
+        "the setgid bit and execute bit survive"
+    );
+    assert_eq!(
+        mode("sticky"),
+        0o1777,
+        "the sticky bit and execute bit survive"
+    );
     assert_eq!(mode("created"), 0o644, "a new config file is readable");
 }
 
@@ -504,6 +522,124 @@ fn the_controller_key_is_added_after_a_missing_newline_and_dropbear_is_secured()
     assert!(
         chowns.contains(&format!("0:0 {}", keys.display())),
         "{chowns}"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn the_hello_needs_a_valid_json_state_and_tries_the_next_address() {
+    let hello = include_str!("../../../node-agent/ztp/uniwrt-hello");
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let stub = |name: &str, body: &str| {
+        let path = bin.join(name);
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    stub(
+        "jshn.sh",
+        "json_load() { return 0; }\njson_get_var() { eval \"$1=test\"; }\n\
+         json_select() { return 0; }\njson_init() { return 0; }\n\
+         json_add_string() { return 0; }\njson_dump() { printf '{}'; }\n",
+    );
+    stub(
+        "dropbearkey",
+        "#!/bin/sh\necho 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestTestTestTestTestTestTestTestTestTestTest uniwrt'\n",
+    );
+    stub(
+        "ubus",
+        "#!/bin/sh\necho '{\"board_name\":\"test\",\"model\":\"test\",\"hostname\":\"test\",\"release\":{\"version\":\"24.10.8\"}}'\n",
+    );
+    stub(
+        "jsonfilter",
+        "#!/bin/sh\n\
+         if [ \"$1\" = -q ] && [ \"$2\" = -i ]; then echo 02:00:00:00:00:01; exit 0; fi\n\
+         input=$(cat)\n\
+         case $input in\n\
+         '{'*'}') case $input in\n\
+         \t*'\"state\":\"adopted\"'*) echo adopted ;;\n\
+         \t*'\"state\":\"pending\"'*) echo pending ;;\n\
+         \t*'\"state\":\"adopting\"'*) echo adopting ;;\n\
+         \t*) exit 1 ;;\n\
+         esac ;;\n\
+         *) exit 1 ;;\n\
+         esac\n",
+    );
+    stub(
+        "uclient-fetch",
+        "#!/bin/sh\nfor last; do :; done\nprintf '%s\\n' \"$last\" >>\"$FETCH_LOG\"\n\
+         case $last in\n\
+         *first.test*) cat \"$FIRST_FILE\" ;;\n\
+         *second.test*) cat \"$SECOND_FILE\" ;;\n\
+         *) exit 1 ;;\n\
+         esac\n",
+    );
+    stub("logger", "#!/bin/sh\nexit 0\n");
+    let disable = root.path().join("uniwrt-hello-init");
+    fs::write(&disable, "#!/bin/sh\necho \"$*\" >>\"$DISABLE_LOG\"\n").unwrap();
+    fs::set_permissions(&disable, fs::Permissions::from_mode(0o755)).unwrap();
+    let ztp = root.path().join("ztp.conf");
+    fs::write(
+        &ztp,
+        "URLS='https://first.test:443 https://second.test:443'\nROLE='ap'\nTOKEN=''\n",
+    )
+    .unwrap();
+    let text = hello
+        .replace(". /etc/uniwrt/ztp.conf", &format!(". {}", ztp.display()))
+        .replace(
+            ". /usr/share/libubox/jshn.sh",
+            &format!(". {}", bin.join("jshn.sh").display()),
+        )
+        .replace("/etc/init.d/uniwrt-hello", disable.to_str().unwrap())
+        .replace("sleep \"$wait\"", "exit 0");
+    let script = root.path().join("uniwrt-hello");
+    fs::write(&script, text).unwrap();
+
+    let run = |first: &str, second: &str| {
+        let first_file = root.path().join("first");
+        let second_file = root.path().join("second");
+        fs::write(&first_file, first).unwrap();
+        fs::write(&second_file, second).unwrap();
+        let fetches = root.path().join("fetches");
+        let disabled = root.path().join("disabled");
+        let _ = fs::remove_file(&fetches);
+        let _ = fs::remove_file(&disabled);
+        let output = Command::new("sh")
+            .arg(&script)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("FIRST_FILE", &first_file)
+            .env("SECOND_FILE", &second_file)
+            .env("FETCH_LOG", &fetches)
+            .env("DISABLE_LOG", &disabled)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (
+            fs::read_to_string(&fetches).unwrap_or_default(),
+            fs::read_to_string(&disabled).unwrap_or_default(),
+        )
+    };
+
+    // A non-JSON page mentioning "adopted" is not an adoption.
+    let (fetches, disabled) = run("<html>you are \"adopted\"</html>", "");
+    assert!(fetches.contains("first.test"), "{fetches}");
+    assert!(!disabled.contains("disable"), "{disabled}");
+    assert!(ztp.exists());
+
+    // A malformed first address is skipped and the second valid answer is used.
+    let (fetches, disabled) = run("<html>\"adopted\"</html>", "{\"state\":\"adopted\"}");
+    assert!(fetches.contains("first.test"), "{fetches}");
+    assert!(fetches.contains("second.test"), "{fetches}");
+    assert!(disabled.contains("disable"), "{disabled}");
+    assert!(
+        ztp.exists(),
+        "the unauthenticated answer doesn't delete its configuration"
     );
 }
 

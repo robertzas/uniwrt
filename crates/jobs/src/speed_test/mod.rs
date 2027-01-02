@@ -28,7 +28,7 @@ pub(crate) const UPLOAD_URL: &str = "https://speed.cloudflare.com/__up";
 pub(crate) const STREAMS: u32 = 4;
 /// The seconds a load phase lasts, warm-up included.
 pub(crate) const LOAD_S: u32 = 12;
-/// The pings of the idle phase, five a second.
+/// The pings of the idle phase, one a second (BusyBox ping's `-i` takes whole seconds).
 pub(crate) const IDLE_PINGS: u32 = 10;
 
 /// A speed test to run.

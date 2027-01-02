@@ -124,7 +124,7 @@ Rules:
 |---|---|
 | Observe | One `authorized_keys` entry (comment `uniwrt-controller`). Remote syslog is manual only: uniwrt never edits logd's remote settings. |
 | Decommissioned | Nothing of uniwrt: the wipe removes the key, `/etc/uniwrt`, the guard and the ZTP hello, and leaves the mesh (or runs `firstboot`; D-131). |
-| Managed | Adds `/etc/uniwrt/` (the transaction tool `txn` and its `VERSION`; `journal/` with the open transaction's snapshot and the last outcome, ≤ 100 KB), `/etc/init.d/uniwrt-guard` (START=13: rolls back an unconfirmed transaction at boot; runs the open one's dead-man timer and reload as procd instances), `/etc/hotplug.d/iface/90-uniwrt` (the interface hook: restarts `mdns-repeater` when one of its devices comes up, D-136), `/lib/upgrade/keep.d/uniwrt` (keeps them across sysupgrade), and the managed UCI packages (D-069). |
+| Managed | Adds `/etc/uniwrt/` (the transaction tool `txn` and its `VERSION`; `journal/` with the open transaction's snapshot and the last outcome, ≤ 100 KB), `/etc/init.d/uniwrt-guard` (START=13: rolls back an unconfirmed transaction at boot; runs the open one's dead-man timer and reload as procd instances), `/etc/hotplug.d/iface/90-uniwrt` (the interface hook: restarts `mdns-repeater` when one of its devices comes up, D-136), `/lib/upgrade/keep.d/uniwrt-txn` (keeps them across sysupgrade, beside the package's own keep list), and the managed UCI packages (D-069). |
 
 Everything else is ephemeral, under `/var/run` (RAM): `/var/run/uniwrt` is root's and private, and `/var/run/uniwrt-dnsmasq.d` is root-owned and traversable (0755, files 0644) for dnsmasq's dropped privileges (D-133); `/var/run` is `/tmp/run`, root's, where no other user can make a file first, unlike `/tmp` itself (D-150).
 

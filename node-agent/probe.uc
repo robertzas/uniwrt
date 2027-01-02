@@ -318,7 +318,8 @@ function upstreams() {
 					break;
 			}
 		}
-		return servers;
+		if (length(servers))
+			return servers;
 	}
 	return [];
 }

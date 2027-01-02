@@ -53,9 +53,9 @@ struct Proc {
 #[derive(Deserialize)]
 struct Bridge {
     brforward: String,
-    /// Each port's `port_no`, such as `0x1`.
+    /// Each port's `port_no`, such as `0x1`, skipping a port that vanished while collecting.
     #[serde(default)]
-    ports: BTreeMap<String, String>,
+    ports: BTreeMap<String, Option<String>>,
 }
 
 /// The `ATF_COM` flag of an ARP entry: complete.
@@ -141,6 +141,7 @@ fn brforward(name: &str, bridge: &Bridge) -> Vec<FdbEntry> {
         .ports
         .iter()
         .filter_map(|(port, number)| {
+            let number = number.as_deref()?;
             let number = u16::from_str_radix(number.trim_start_matches("0x"), 16).ok()?;
             Some((number, port.as_str()))
         })
@@ -197,7 +198,10 @@ mod tests {
         .concat();
         let bridge = Bridge {
             brforward: data_encoding::BASE64.encode(&data),
-            ports: BTreeMap::from([("lan1".into(), "0x1".into()), ("lan2".into(), "0x2".into())]),
+            ports: BTreeMap::from([
+                ("lan1".into(), Some("0x1".into())),
+                ("lan2".into(), Some("0x2".into())),
+            ]),
         };
         let fdb = brforward("br-lan", &bridge);
         assert_eq!(fdb.len(), 1);
@@ -205,5 +209,27 @@ mod tests {
             (fdb[0].mac.to_string().as_str(), fdb[0].port.as_str()),
             ("3c:22:fb:12:34:56", "lan2")
         );
+    }
+
+    #[test]
+    fn a_null_port_number_is_skipped() {
+        let entry = |mac: [u8; 6], port: u8, local: u8| {
+            let mut bytes = mac.to_vec();
+            bytes.extend([port, local, 0, 0, 0, 0, 0, 0, 0, 0]);
+            bytes
+        };
+        let data = [
+            entry([0x3c, 0x22, 0xfb, 0x12, 0x34, 0x56], 1, 0),
+            entry([0x94, 0x83, 0xc4, 0, 0, 1], 2, 0),
+        ]
+        .concat();
+        let bridge: Bridge = serde_json::from_value(serde_json::json!({
+            "brforward": data_encoding::BASE64.encode(&data),
+            "ports": {"lan1": "0x1", "lan2": null},
+        }))
+        .unwrap();
+        let fdb = brforward("br-lan", &bridge);
+        assert_eq!(fdb.len(), 1);
+        assert_eq!(fdb[0].port, "lan1");
     }
 }

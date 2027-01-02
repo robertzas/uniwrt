@@ -64,6 +64,8 @@ pub(crate) struct FakeNode {
     pub(crate) footprint: Mutex<Option<String>>,
     /// The id of the transaction open on the node, if any.
     pub(crate) open_txn: Mutex<Option<String>>,
+    /// That transaction's state (applied when `None`).
+    pub(crate) open_state: Mutex<Option<txn::OpenState>>,
     /// A test's own answers, asked first: `None` leaves a command to the node's.
     pub(crate) script: Mutex<Option<Script>>,
     /// What the agent collects, when not the capture.
@@ -93,6 +95,7 @@ impl FakeNode {
             gate: Mutex::default(),
             footprint: Mutex::default(),
             open_txn: Mutex::default(),
+            open_state: Mutex::default(),
             script: Mutex::default(),
             collected: Mutex::default(),
             behind: Mutex::default(),
@@ -165,9 +168,13 @@ impl FakeNode {
             ["sysupgrade", "-b", "-"] => ok(TARBALL),
             ["sh", "-c", script] if *script == script_of(&txn::status().request) => {
                 let footprint = self.footprint.lock().unwrap();
+                let state = match *self.open_state.lock().unwrap() {
+                    Some(txn::OpenState::Confirmed) => "confirmed",
+                    _ => "applied",
+                };
                 let open = self.open_txn.lock().unwrap().as_ref().map_or_else(
                     || "null".to_owned(),
-                    |id| format!(r#"{{"id":"{id}","state":"applied","remaining_s":90}}"#),
+                    |id| format!(r#"{{"id":"{id}","state":"{state}","remaining_s":90}}"#),
                 );
                 ok(match &*footprint {
                     Some(version) => {
@@ -178,11 +185,22 @@ impl FakeNode {
                 .as_bytes())
             }
             ["sh", "-c", script] if *script == script_of(&Footprint::get().install().request) => {
+                if matches!(
+                    *self.open_state.lock().unwrap(),
+                    Some(txn::OpenState::Confirmed)
+                ) {
+                    *self.open_txn.lock().unwrap() = None;
+                    *self.open_state.lock().unwrap() = None;
+                }
                 *self.footprint.lock().unwrap() = Some(Footprint::get().version().to_owned());
                 ok(br#"{"ok":{}}"#)
             }
             ["sh", "-c", script] if *script == script_of(&txn::uninstall().request) => {
-                if self.open_txn.lock().unwrap().is_some() {
+                let confirmed = matches!(
+                    *self.open_state.lock().unwrap(),
+                    Some(txn::OpenState::Confirmed)
+                );
+                if self.open_txn.lock().unwrap().is_some() && !confirmed {
                     return ExecOutput {
                         status: ExitStatus::Code(1),
                         stdout: br#"{"err":{"code":"busy","msg":"transaction j1 is open"}}"#
@@ -190,6 +208,8 @@ impl FakeNode {
                         stderr: Vec::new(),
                     };
                 }
+                *self.open_txn.lock().unwrap() = None;
+                *self.open_state.lock().unwrap() = None;
                 *self.footprint.lock().unwrap() = None;
                 ok(br#"{"ok":{}}"#)
             }

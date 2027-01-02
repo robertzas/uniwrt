@@ -3,7 +3,7 @@
 //! (dnsmasq giving leases and `uniwrt.lan`, uhttpd over TLS answering the hello) and a device
 //! booted with the script in `/etc/uci-defaults`, a second network giving it a WAN port. The
 //! device must take a lease on its LAN bridge (its WAN port in it), serve no DHCP, trust the
-//! controller's key, lock root's password, call home past an address that fails, and remove
+//! controller's key, lock root's password, call home past an address that fails, and disable
 //! its service once adopted. The one-liner (Path D, D-103) runs the same script on a live
 //! device with a token: a hash that doesn't match runs nothing; one that does leaves the device
 //! the same, its hello carrying the token.
@@ -234,7 +234,7 @@ fn safe_to_plug_in(device: &str, line: &str, net: u8, wan: &str) {
         "no DHCP served"
     );
 
-    // The directory is root's alone (the adopted service removes ztp.conf itself).
+    // The directory is root's alone (the adopted service leaves ztp.conf there).
     assert_eq!(
         exec(device, "ls -ld /etc/uniwrt | cut -c1-10").as_deref(),
         Some("drwx------")
@@ -316,15 +316,19 @@ fn a_first_boot_calls_home_safely_and_stops_once_adopted() {
 
     safe_to_plug_in(&device, &line, 77, "eth1");
 
-    // `adopted`: the service removes itself and calls no more.
-    wait_for("the service gone", Duration::from_secs(30), || {
-        exec(
-            &device,
-            "test -e /etc/init.d/uniwrt-hello || test -e /usr/sbin/uniwrt-hello",
-        )
-        .is_none()
+    // `adopted`: the service disables itself and calls no more, keeping its files.
+    wait_for("the service disabled", Duration::from_secs(30), || {
+        exec(&device, "! /etc/init.d/uniwrt-hello enabled").is_some()
     });
     assert_eq!(exec(&device, "ls /etc/rc.d | grep uniwrt-hello"), None);
+    assert!(
+        exec(
+            &device,
+            "test -e /etc/init.d/uniwrt-hello && test -e /usr/sbin/uniwrt-hello \
+             && test -e /etc/uniwrt/ztp.conf"
+        )
+        .is_some()
+    );
     thread::sleep(Duration::from_secs(3));
     assert_eq!(
         exec(&controller, "ls /tmp/hellos | grep -c json").as_deref(),
@@ -458,11 +462,7 @@ fn a_one_liner_sets_up_a_live_device_and_its_hello_carries_the_token() {
     assert_eq!(hello.role, Some(NodeRole::Ap));
     safe_to_plug_in(&device, &line, NET, &wan);
 
-    wait_for("the service gone", Duration::from_secs(30), || {
-        exec(
-            &device,
-            "test -e /etc/init.d/uniwrt-hello || test -e /usr/sbin/uniwrt-hello",
-        )
-        .is_none()
+    wait_for("the service disabled", Duration::from_secs(30), || {
+        exec(&device, "! /etc/init.d/uniwrt-hello enabled").is_some()
     });
 }

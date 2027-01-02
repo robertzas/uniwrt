@@ -74,8 +74,20 @@ async fn site(setup: &Setup, leases: &str) -> (NodeId, Lends) {
     let gw = gateway(setup, Some("eth2"), UP).await;
     let lends = Lends::default();
     let seen = Arc::clone(&lends);
+    let reconciled_flag = Arc::new(Mutex::new(false));
+    let reconciled = Arc::clone(&reconciled_flag);
     *setup.node.script.lock().unwrap() = Some(Box::new(move |argv| match argv {
-        ["ubus", "call", "network.interface.uw_adopt", "status"] => Some(Ok(ok(UP))),
+        ["ubus", "call", "network.interface.uw_adopt", "status"] => {
+            if *reconciled.lock().unwrap() {
+                Some(Ok(ok(UP)))
+            } else {
+                Some(Ok(ok(r#"{"up":false,"ipv4-address":[]}"#)))
+            }
+        }
+        ["sh", "-c", _, "sh", "reconcile"] => {
+            *reconciled.lock().unwrap() = true;
+            Some(Ok(ok("reconciled\n")))
+        }
         ["sh", "-c", _, "sh", verb, rest @ ..] => {
             seen.lock()
                 .unwrap()

@@ -139,10 +139,11 @@ async fn the_footprint_installs_by_version_and_uninstalls() {
     assert_eq!(installed.version, Footprint::get().version());
     assert_eq!(installed.open, None);
     assert!(shell_ok(&session, "/etc/init.d/uniwrt-guard enabled").await);
-    let keep = run(&session, &["cat", "/lib/upgrade/keep.d/uniwrt"]).await;
+    let keep = run(&session, &["cat", "/lib/upgrade/keep.d/uniwrt-txn"]).await;
     assert_eq!(
         keep,
-        "/etc/uniwrt/\n/etc/init.d/uniwrt-guard\n/etc/hotplug.d/iface/90-uniwrt\n"
+        "/etc/uniwrt/\n/etc/init.d/uniwrt-guard\n/etc/hotplug.d/iface/90-uniwrt\n\
+         /lib/upgrade/keep.d/uniwrt-txn\n"
     );
     assert!(shell_ok(&session, "[ -f /etc/hotplug.d/iface/90-uniwrt ]").await);
     // Installing again is harmless.
@@ -150,7 +151,14 @@ async fn the_footprint_installs_by_version_and_uninstalls() {
 
     exec(&session, &txn::uninstall()).await.unwrap();
     assert_eq!(exec(&session, &txn::status()).await.unwrap(), None);
-    assert!(!shell_ok(&session, "[ -e /etc/uniwrt ] || [ -e /etc/init.d/uniwrt-guard ] || [ -e /lib/upgrade/keep.d/uniwrt ] || [ -e /etc/hotplug.d/iface/90-uniwrt ]").await);
+    assert!(
+        !shell_ok(
+            &session,
+            "[ -e /etc/uniwrt ] || [ -e /etc/init.d/uniwrt-guard ] || \
+             [ -e /lib/upgrade/keep.d/uniwrt-txn ] || [ -e /etc/hotplug.d/iface/90-uniwrt ]"
+        )
+        .await
+    );
 }
 
 #[tokio::test]

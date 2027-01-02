@@ -82,6 +82,11 @@ pub fn end_lend(port: &str) -> ExecRequest {
     lend_command(&["end", port])
 }
 
+/// Gives back any lend whose watcher died, before the controller checks the segment.
+pub fn reconcile() -> ExecRequest {
+    lend_command(&["reconcile"])
+}
+
 /// netifd's status of the segment's interface (`uw_adopt`) on the gateway.
 pub fn segment_status() -> ExecRequest {
     ExecRequest::new(["ubus", "call", "network.interface.uw_adopt", "status"])
@@ -189,6 +194,7 @@ mod tests {
         assert_eq!(request.stdin.as_deref(), Some(LEND.as_bytes()));
         assert_eq!(&keep("lan4").argv[4..], ["keep", "lan4"]);
         assert_eq!(&end_lend("lan4").argv[4..], ["end", "lan4"]);
+        assert_eq!(&reconcile().argv[4..], ["reconcile"]);
         assert_eq!(Lent::parse("lent\n"), Some(Lent::Lent));
         assert_eq!(Lent::parse("busy"), Some(Lent::Busy));
         assert_eq!(Lent::parse("kept\n"), Some(Lent::Kept));
@@ -282,8 +288,18 @@ IP address       HW type     Flags       HW address            Mask     Device
 name=${0##*/}
 printf '%s %s\n' "$name" "$*" >>"$CALLS"
 case $name in
-ubus) ;;
-readlink) echo /br-lan ;;
+ubus)
+	case "$*" in
+	*" add_device "*) rm -f "$STUB_BACK" ;;
+	esac
+	;;
+ifup)
+	[ -z "${STUB_IFUP_FAIL:-}" ] || exit 1
+	touch "$STUB_BACK"
+	;;
+readlink)
+	if [ -e "$STUB_BACK" ]; then echo /br-adopt; else echo /br-lan; fi
+	;;
 date) echo 1 ;;
 setsid)
 	[ -z "$STUB_SETSID_FAIL" ] || exit 0
@@ -291,6 +307,7 @@ setsid)
 	;;
 sleep) /bin/sleep 0.05 ;;
 cat) echo 1 ;;
+flock) exit 0 ;;
 esac
 exit 0
 "#,
@@ -302,6 +319,7 @@ exit 0
         std::fs::rename(&tmp_stub, &stub).unwrap();
         for name in [
             "ubus", "ifup", "ifdown", "ip", "logger", "setsid", "sleep", "readlink", "date", "cat",
+            "flock",
         ] {
             let link = bin.join(name);
             let _ = std::fs::remove_file(&link);
@@ -320,7 +338,8 @@ exit 0
             .arg(&path)
             .args(args)
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-            .env("CALLS", calls);
+            .env("CALLS", calls)
+            .env("STUB_BACK", root.join("back"));
         for (key, value) in envs {
             command.env(key, value);
         }
@@ -421,7 +440,9 @@ exit 0
         let out = run_lend(root.path(), &calls, &["watch", "eth9", "lan"]);
         assert!(
             out.status.success(),
-            "{}",
+            "{:?} {}{}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(!state.join("eth9").exists(), "the port is given back");
@@ -507,6 +528,78 @@ exit 0
             !state.join("eth9").exists(),
             "the failed lend left its state behind"
         );
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(
+            log.contains("ubus call network.interface.lan remove_device {\"name\":\"eth9\"}"),
+            "{log}"
+        );
+        assert!(log.contains("ifup uw_adopt"), "{log}");
+    }
+
+    #[test]
+    fn a_failed_give_back_keeps_the_state_for_a_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = root.path().join("calls");
+        let state = root.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("eth9"), "until 0 lan 1\n").unwrap();
+        let out = run_lend_env(
+            root.path(),
+            &calls,
+            &["end", "eth9"],
+            &[("STUB_IFUP_FAIL", "1")],
+        );
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("cannot give back"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            state.join("eth9").exists(),
+            "the failed give back must keep its state for a retry"
+        );
+        let out = run_lend(root.path(), &calls, &["end", "eth9"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!state.join("eth9").exists());
+    }
+
+    #[test]
+    fn reconcile_recovers_a_lend_whose_watcher_was_killed() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = root.path().join("calls");
+        let state = root.path().join("state");
+        let out = run_lend(root.path(), &calls, &["lend", "eth9", "lan", "60"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let owner: i32 = std::fs::read_to_string(state.join("eth9"))
+            .unwrap()
+            .split_whitespace()
+            .nth(3)
+            .unwrap()
+            .parse()
+            .unwrap();
+        // SIGKILL leaves no trap behind: the port stays in the LAN bridge and the state stays.
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &owner.to_string()])
+            .status();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(state.join("eth9").exists());
+        let out = run_lend(root.path(), &calls, &["reconcile"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "reconciled");
+        assert!(!state.join("eth9").exists(), "reconcile gave the port back");
         let log = std::fs::read_to_string(&calls).unwrap();
         assert!(
             log.contains("ubus call network.interface.lan remove_device {\"name\":\"eth9\"}"),

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests scripts/package.sh's version mapping and the packages' install check
-# (packaging/openwrt/scripts/preinst) and postinst restart policy on a fake router, without Docker.
+# (packaging/openwrt/scripts/preinst), postinst restart policy and prerm on a fake router,
+# without Docker.
 # scripts/test-package.sh installs the packages on OpenWrt.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -76,6 +77,15 @@ rm "$tmp/root/var/run/uniwrt/force"
 status_got=$(IPKG_INSTROOT=/build router aarch64 mips 0 0 '')
 outcome "an image build" 0
 
+# apk-tools 3 ignores a failed hook's status: the refusal must stop the apk process (the
+# hook's parent) itself before it can unpack the files.
+status_got=0
+UNIWRT_TEST_PROC=$tmp/proc UNIWRT_TEST_ROOT=$tmp/root UNIWRT_TEST_MACHINE=x86_64 \
+  UNIWRT_TEST_FREE_KB=$room sh -c 'APK_PACKAGE=uniwrt APK_SCRIPT=pre-install sh "$1"; :' \
+  sh "$tmp/preinst" 2>/dev/null || status_got=$?
+expect "an apk refusal terminates its parent" 143 "$status_got"
+rm -f "$tmp/root/var/run/uniwrt/refused"
+
 # postinst: a service that was running before the package's postinst is restarted after
 # default_postinst; a fresh install is only started (not immediately restarted); a refusal
 # marker leaves it off and is removed.
@@ -127,6 +137,38 @@ expect "a refused postinst" 1 "$status_got"
 expect "a refused postinst's init calls" "" "$(tr '\n' ' ' <"$pkgroot/init.log" | sed 's/ $//')"
 grep -q "failed the install check" "$tmp/posterr" ||
   expect "a refused postinst's message" "failed the install check" "$(cat "$tmp/posterr")"
+touch "$pkgroot/var/run/uniwrt/refused"
+: >"$pkgroot/init.log"
+status_got=0
+IPKG_INSTROOT='' UNIWRT_TEST_ROOT=$pkgroot PKG_UPGRADE=1 sh packaging/openwrt/scripts/postinst \
+  2>"$tmp/posterr" || status_got=$?
+expect "a refused upgrade's postinst" 1 "$status_got"
+grep -q "upgrade was refused" "$tmp/posterr" ||
+  expect "a refused upgrade's message" "upgrade was refused" "$(cat "$tmp/posterr")"
+if grep -q "apk del" "$tmp/posterr"; then
+  expect "a refused upgrade's message doesn't remove the package" absent present
+fi
+expect "a refused upgrade's init calls" "" "$(tr '\n' ' ' <"$pkgroot/init.log" | sed 's/ $//')"
+
+# prerm: an upgrade leaves the service running for the new postinst (and a refused upgrade),
+# while a removal runs OpenWrt's default_prerm.
+preroot=$tmp/preroot
+mkdir -p "$preroot/lib"
+cat >"$preroot/lib/functions.sh" <<'EOF'
+default_prerm() { echo default_prerm >>"$root/calls"; }
+EOF
+run_prerm() {
+  : >"$preroot/calls"
+  local status=0
+  IPKG_INSTROOT=$preroot sh packaging/openwrt/scripts/prerm "$@" 2>"$tmp/prermerr" || status=$?
+  echo "$status"
+}
+status_got=$(run_prerm upgrade 2.0)
+expect "an upgrade's prerm" 0 "$status_got"
+[[ ! -s $preroot/calls ]] || expect "an upgrade's prerm" "" "$(cat "$preroot/calls")"
+status_got=$(run_prerm remove)
+expect "a removal's prerm" 0 "$status_got"
+grep -qx default_prerm "$preroot/calls" || expect "a removal's default_prerm" present missing
 
 # The staged scripts and the apk hooks: the install check runs on install and upgrade, and the
 # post-upgrade script is the postinst with PKG_UPGRADE=1.

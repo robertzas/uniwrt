@@ -1,6 +1,9 @@
 #!/bin/sh
-# OpenWrt's default: stops the service and disables it (an upgrade only stops it). The data
-# directory stays. opkg runs it as prerm, apk as pre-deinstall.
+# OpenWrt's default: stops the service and disables it on removal; the data directory stays.
+# opkg runs the installed version's prerm with "upgrade" before the new package's preinst, and
+# apk runs it as pre-deinstall. Leave the service alone on an upgrade: the new postinst restarts
+# it after a successful one, and a refused upgrade keeps the installed controller running.
+if [ "${1:-}" = upgrade ] || [ "${PKG_UPGRADE:-}" = 1 ]; then exit 0; fi
 [ -s "${IPKG_INSTROOT}/lib/functions.sh" ] || exit 0
 # shellcheck source=/dev/null # OpenWrt's
 . "${IPKG_INSTROOT}/lib/functions.sh"
