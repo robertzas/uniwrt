@@ -202,6 +202,31 @@ impl HttpSource {
         }
         Err(Error::Invalid(format!("{url} redirects too often")))
     }
+
+    const ATTEMPTS: u32 = 4;
+
+    fn transient(err: &Error) -> bool {
+        match err {
+            Error::Unreachable { .. } => true,
+            Error::Status { status, .. } => *status == 429 || (500..=599).contains(status),
+            Error::TooLarge { .. } | Error::Invalid(_) | Error::Storage(_) => false,
+        }
+    }
+
+    async fn fetch_once(
+        &self,
+        url: &str,
+        validators: &Validators,
+        dest: &Path,
+        max: u64,
+    ) -> Result<Fetched, Error> {
+        tokio::time::timeout(TIMEOUT, self.get(url, validators, dest, max))
+            .await
+            .map_err(|_| Error::Unreachable {
+                url: url.to_owned(),
+                why: format!("not downloaded within {} min", TIMEOUT.as_secs() / 60),
+            })?
+    }
 }
 
 impl Source for HttpSource {
@@ -213,12 +238,22 @@ impl Source for HttpSource {
         max: u64,
     ) -> BoxFuture<'a, Result<Fetched, Error>> {
         Box::pin(async move {
-            tokio::time::timeout(TIMEOUT, self.get(url, validators, dest, max))
-                .await
-                .map_err(|_| Error::Unreachable {
-                    url: url.to_owned(),
-                    why: format!("not downloaded within {} min", TIMEOUT.as_secs() / 60),
-                })?
+            let mut last = None;
+            for attempt in 1..=Self::ATTEMPTS {
+                if attempt > 1 {
+                    let _ = tokio::fs::remove_file(dest).await;
+                }
+                match self.fetch_once(url, validators, dest, max).await {
+                    Ok(fetched) => return Ok(fetched),
+                    Err(err) if Self::transient(&err) && attempt < Self::ATTEMPTS => {
+                        let delay = Duration::from_millis(u64::from(500 * attempt));
+                        tokio::time::sleep(delay).await;
+                        last = Some(err);
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            Err(last.unwrap_or_else(|| Error::Invalid(format!("{url}: no attempt made"))))
         })
     }
 }

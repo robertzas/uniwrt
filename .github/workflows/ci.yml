@@ -1,13 +1,13 @@
-# CI/CD (docs/dev/BUILD.md): every push and pull request builds and tests; a push to main also
-# publishes the image and the GitHub release. Actions are pinned by commit SHA (Dependabot).
+# CI/CD (docs/dev/BUILD.md): every pull request and push to main builds and tests; a push to
+# main also publishes the image and the GitHub release. Actions are pinned by commit SHA (Dependabot).
 # Rust caches are saved from main only, and branches restore main's: the account's cache storage
 # and download volume are limited.
 name: CI
 
 on:
   push:
-    # Dependabot's branches get CI through their pull requests.
-    branches: ["**", "!dependabot/**"]
+    # Feature branches are tested through their pull requests (one run per commit, not two).
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:

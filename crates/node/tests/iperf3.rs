@@ -20,7 +20,7 @@ use uniwrt_node::{
 
 mod openwrt;
 
-use openwrt::{adopt, drain, install, run};
+use openwrt::{adopt, drain, install, require_feeds, run};
 
 #[tokio::test]
 #[ignore = "needs dropbear in an OpenWrt container: just test-dropbear"]
@@ -121,7 +121,16 @@ async fn the_real_client_runs_each_mode_against_the_native_server() {
         .collect();
     let script = format!(
         "mkdir -p /var/lock
-if command -v apk >/dev/null; then apk update && apk add iperf3; else opkg update && opkg install iperf3; fi >/dev/null 2>&1 || exit 2
+ok=
+for i in 1 2 3 4 5; do
+  if command -v apk >/dev/null; then
+    apk update >/dev/null 2>&1 && apk add iperf3 >/dev/null 2>&1 && ok=1 && break
+  else
+    opkg update >/dev/null 2>&1 && opkg install iperf3 >/dev/null 2>&1 && ok=1 && break
+  fi
+  sleep $((i * 5))
+done
+[ -n \"$ok\" ] || exit 2
 {}",
         tests.join("\n")
     );
@@ -146,6 +155,11 @@ if command -v apk >/dev/null; then apk update && apk add iperf3; else opkg updat
     .unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     if output.status.code() == Some(2) {
+        assert!(
+            !require_feeds(),
+            "iperf3 couldn't be installed in CI: {text}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         eprintln!("iperf3 didn't install, so the native server wasn't checked against it");
         return;
     }
