@@ -281,12 +281,83 @@ async fn a_restore_is_staged_from_an_upload_once_its_passphrase_opens_it() {
     assert!(!staged.dir.join(MASTER_KEY).exists());
     assert!(sealed.is_file());
 
-    staging.discard().await;
+    staging.discard().await.unwrap();
     assert_eq!(staging.state().await, RestoreState::None);
 }
 
 #[tokio::test]
-async fn staging_sweeps_upload_part_ready_part_and_migration_snapshots_on_state() {
+async fn staging_refuses_to_replace_a_partly_applied_restore_until_discarded() {
+    let (dir, store, _) = testing::open().await;
+    let (key, _vault) = vault_with_a_secret(&store).await;
+    let backups = ControllerBackups::new(dir.path().join("backups"), None).with_work_factor(4);
+    let taken = backups.take(&store, &key, PASS, "1").await.unwrap();
+    let file = backups.file(&taken.backup.name).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let staging = Staging::new(data.path());
+    let first = staging.stage(file.clone(), PASS).await.unwrap();
+    let first_id = staging
+        .restore_id()
+        .expect("a staged restore has an identity");
+    let root = data.path().join("restore");
+    // An interrupted apply leaves its state marker and replaced database behind.
+    std::fs::write(
+        root.join("apply.json"),
+        r#"{"replace_key":true,"phase":"restored"}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("replaced")).unwrap();
+    std::fs::write(root.join("replaced/uniwrt.db"), "old").unwrap();
+
+    let refused = staging.stage(file.clone(), PASS).await;
+    assert!(matches!(refused, Err(Error::ApplyPending)), "{refused:?}");
+    assert!(root.join("apply.json").is_file());
+    assert_eq!(staging.manifest(), Some(first));
+    assert_eq!(staging.restore_id(), Some(first_id.clone()));
+    assert!(root.join("replaced/uniwrt.db").is_file());
+
+    staging.discard().await.unwrap();
+    assert!(!root.join("apply.json").exists());
+    assert!(!root.join("replaced").exists());
+    assert!(!root.join("ready").exists());
+    let second = staging.stage(file, PASS).await.unwrap();
+    assert_eq!(staging.manifest(), Some(second));
+    assert_ne!(staging.restore_id(), Some(first_id));
+}
+
+#[tokio::test]
+async fn staging_refuses_a_database_with_unexpected_schema_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("old.db");
+    let latest = crate::migrate::latest();
+    let mut conn = rusqlite::Connection::open(&db).unwrap();
+    crate::migrate::run_to(&mut conn, latest).unwrap();
+    conn.execute_batch("CREATE TRIGGER evil AFTER INSERT ON logs BEGIN SELECT 1; END;")
+        .unwrap();
+    drop(conn);
+    let key = MasterKey::generate().unwrap();
+    let manifest = BackupManifest {
+        format: BackupManifest::FORMAT,
+        version: "1".into(),
+        schema: i64::try_from(latest).unwrap(),
+        taken_at: testing::START,
+        unpacked_bytes: None,
+    };
+    let backup = dir.path().join("backup");
+    let key_text = key.to_text();
+    write_backup(&backup, &db, &manifest, key_text.as_str(), PASS, 4).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let staging = Staging::new(data.path());
+    let refused = staging.stage(backup, PASS).await;
+    assert!(
+        matches!(&refused, Err(Error::NotBackup(why)) if why.contains("schema")),
+        "{refused:?}"
+    );
+    assert_eq!(staging.state().await, RestoreState::None);
+    assert!(!data.path().join("restore/ready").exists());
+}
+
+#[tokio::test]
+async fn read_only_state_does_not_sweep_staging_leftovers() {
     let data = tempfile::tempdir().unwrap();
     let root = data.path().join("restore");
     std::fs::create_dir_all(root.join("ready/migration-snapshots")).unwrap();
@@ -296,7 +367,16 @@ async fn staging_sweeps_upload_part_ready_part_and_migration_snapshots_on_state(
     std::fs::write(root.join("ready.part/partial.db"), "secret").unwrap();
     std::fs::write(root.join("apply.json.tmp"), "{}").unwrap();
     let staging = Staging::new(data.path());
-    let _ = staging.state().await;
+    // A status read is read-only: another process may be staging into ready.part right now.
+    assert_eq!(staging.state().await, RestoreState::None);
+    assert!(root.join("upload.age.part").exists());
+    assert!(root.join("ready.part/partial.db").exists());
+    assert!(root.join("ready/migration-snapshots/old.db").exists());
+    assert!(root.join("apply.json.tmp").exists());
+    assert!(!root.join(".lock").exists());
+
+    // Startup and mutating operations sweep them under the staging lock.
+    staging.sweep_leftovers().unwrap();
     assert!(!root.join("upload.age.part").exists());
     assert!(!root.join("ready.part").exists());
     assert!(!root.join("ready/migration-snapshots").exists());
@@ -312,21 +392,51 @@ async fn sweeping_leaves_an_active_upload_part_alone_and_discard_removes_it() {
     let staging = Staging::new(data.path());
     std::fs::write(staging.upload_part_path(), "partial upload").unwrap();
     let uploading = staging.uploading();
-    let _ = staging.state().await;
+    staging.sweep_leftovers().unwrap();
     assert!(
         staging.upload_part_path().is_file(),
         "an active upload is untouched"
     );
     drop(uploading);
-    let _ = staging.state().await;
+    assert!(staging.upload_part_path().is_file());
+    staging.sweep_leftovers().unwrap();
     assert!(
         !staging.upload_part_path().exists(),
         "an interrupted upload is swept"
     );
 
     std::fs::write(staging.upload_part_path(), "partial upload").unwrap();
-    staging.discard().await;
+    staging.discard().await.unwrap();
     assert!(!staging.upload_part_path().exists());
+}
+
+#[tokio::test]
+async fn staging_and_discard_respect_the_cross_process_lock() {
+    let (dir, store, _) = testing::open().await;
+    let (key, _vault) = vault_with_a_secret(&store).await;
+    let backups = ControllerBackups::new(dir.path().join("backups"), None).with_work_factor(4);
+    let taken = backups.take(&store, &key, PASS, "1").await.unwrap();
+    let file = backups.file(&taken.backup.name).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let staging = Staging::new(data.path());
+    let root = data.path().join("restore");
+    std::fs::create_dir_all(&root).unwrap();
+    // Another process (a CLI restore) holds the staging lock.
+    let lock_path = root.join(".lock");
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    rustix::fs::flock(&lock_file, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    assert_eq!(staging.state().await, RestoreState::None);
+    let refused = staging.stage(file.clone(), PASS).await;
+    assert!(matches!(refused, Err(Error::StagingBusy)), "{refused:?}");
+    assert!(matches!(staging.discard().await, Err(Error::StagingBusy)));
+    drop(lock_file);
+    staging.stage(file, PASS).await.unwrap();
 }
 
 #[tokio::test]
@@ -355,7 +465,8 @@ async fn a_backup_of_a_newer_schema_or_a_mismatched_key_is_refused() {
         Err(Error::TooNew { found: 999, .. })
     ));
 
-    let other = write("other", 1, &MasterKey::generate().unwrap());
+    let latest = i64::try_from(crate::migrate::latest()).unwrap();
+    let other = write("other", latest, &MasterKey::generate().unwrap());
     let staging = Staging::new(out.path());
     assert!(matches!(
         staging.stage(other, PASS).await,

@@ -30,6 +30,12 @@ const MAX_SMALL: u64 = 64 * 1024;
 /// The staged backup's master key is sealed under the host key in this file; no plaintext key
 /// sits beside the staged database.
 const SEALED_KEY: &str = "master.key.sealed";
+/// Identifies one staging of a restore, so an interrupted apply never resumes against a
+/// different staged backup.
+const RESTORE_ID: &str = "restore.id";
+/// Cross-process lock file serialising staging changes (the CLI stages while the controller
+/// serves); never removed.
+const LOCK: &str = ".lock";
 const SEALED_KEY_AAD: &str = "controller_backup/staged_key/v1";
 const HOST_KEY_ENV: &str = "UNIWRT_MASTER_KEY";
 /// The most the database may unpack to per byte of the backup read so far, plus
@@ -420,10 +426,33 @@ impl Staging {
         read_manifest(&self.ready_dir())
     }
 
+    /// The identity of the restore staged now, written when it was staged.
+    pub fn restore_id(&self) -> Option<String> {
+        let text = fs::read_to_string(self.ready_dir().join(RESTORE_ID)).ok()?;
+        let id = text.trim();
+        (!id.is_empty()).then(|| id.to_owned())
+    }
+
+    fn ensure_no_apply_pending(&self) -> Result<()> {
+        let path = self.root.join("apply.json");
+        match fs::symlink_metadata(&path) {
+            Ok(_) => Err(Error::ApplyPending),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(Error::Io {
+                what: path.display().to_string(),
+                source,
+            }),
+        }
+    }
+
     /// Removes leftovers of interrupted uploads, staging or restore migrations: the partial
     /// upload (unless one is streaming now), `ready.part`, `apply.json.tmp` and any migration
-    /// snapshots inside the staged restore (which could hold legacy plaintext).
+    /// snapshots inside the staged restore (which could hold legacy plaintext). Takes the
+    /// cross-process lock, skipping the sweep when another process is staging now.
     pub fn sweep_leftovers(&self) -> Result<()> {
+        let Some(_lock) = try_lock_file(&self.root)? else {
+            return Ok(());
+        };
         if !self.uploading.load(Ordering::SeqCst) {
             let part = self.upload_part_path();
             remove_path(&part).map_err(io_err(&part))?;
@@ -437,12 +466,12 @@ impl Staging {
         sync_dir_if_exists(&self.root).map_err(io_err(&self.root))
     }
 
-    /// What is staged.
+    /// What is staged. Read-only: it never sweeps or changes staging files, so a running
+    /// controller's status reads cannot race a CLI restore staging in another process.
     pub async fn state(&self) -> RestoreState {
         let _one = self.lock.lock().await;
         let staging = self.clone();
         task::spawn_blocking(move || {
-            let _ = staging.sweep_leftovers();
             if let Some(manifest) = read_manifest(&staging.ready_dir()) {
                 return RestoreState::Ready { manifest };
             }
@@ -475,7 +504,19 @@ impl Staging {
         self.stage_locked(file, passphrase).await
     }
 
+    async fn lock_staging(&self) -> Result<FileLock> {
+        let lock = task::spawn_blocking({
+            let root = self.root.clone();
+            move || try_lock_file(&root)
+        })
+        .await
+        .map_err(|_| Error::Aborted)??;
+        lock.ok_or(Error::StagingBusy)
+    }
+
     async fn stage_locked(&self, file: PathBuf, passphrase: &[u8]) -> Result<BackupManifest> {
+        let _lock = self.lock_staging().await?;
+        self.ensure_no_apply_pending()?;
         let part = self.root.join("ready.part");
         let ready = self.ready_dir();
         let passphrase = Zeroizing::new(passphrase.to_vec());
@@ -504,8 +545,16 @@ impl Staging {
             let _ = remove_path(&part);
         })?;
         let checked = async {
+            let database = part.join(DATABASE);
+            let schema = manifest.schema;
+            let staged_db = database.clone();
+            task::spawn_blocking(move || {
+                crate::connection::validate_restore_database(&staged_db, schema)
+            })
+            .await
+            .map_err(|_| Error::Aborted)??;
             // Migrates the copy to this uniwrt's schema; refuses a key that doesn't open it.
-            let store = Store::open(part.join(DATABASE), Arc::new(SystemClock)).await?;
+            let store = Store::open(database, Arc::new(SystemClock)).await?;
             let opened = async {
                 let vault = Vault::open(&store, &key).await?;
                 vault.verify_sealed().await
@@ -520,6 +569,7 @@ impl Staging {
             let _ = remove_path(&part.join("migration-snapshots"));
             let created = seal_staged_key(&self.host_key, &part, &key)?;
             let result = (|| -> Result<()> {
+                write_restore_id(&part)?;
                 let json = serde_json::to_vec(&manifest).map_err(|source| Error::Encode {
                     what: "backup manifest",
                     source,
@@ -564,20 +614,25 @@ impl Staging {
         finished.map(|()| manifest)
     }
 
-    /// Forgets the upload and the restore.
-    pub async fn discard(&self) {
+    /// Forgets the upload and the restore, including an interrupted apply's state and replaced
+    /// files. Fails with [`Error::StagingBusy`] while another process stages a restore.
+    pub async fn discard(&self) -> Result<()> {
         let _one = self.lock.lock().await;
         let root = self.root.clone();
-        let _ = task::spawn_blocking(move || {
+        task::spawn_blocking(move || -> Result<()> {
+            let _lock = try_lock_file(&root)?.ok_or(Error::StagingBusy)?;
             let _ = remove_path(&root.join("upload.age"));
             let _ = remove_path(&root.join("upload.age.part"));
             let _ = remove_path(&root.join("ready.part"));
             let _ = remove_path(&root.join("ready"));
+            let _ = remove_path(&root.join("replaced"));
             let _ = remove_path(&root.join("apply.json"));
             let _ = remove_path(&root.join("apply.json.tmp"));
             let _ = sync_dir_if_exists(&root);
+            Ok(())
         })
-        .await;
+        .await
+        .map_err(|_| Error::Aborted)?
     }
 
     /// The restore ready, for the start that applies it (blocking; before the store opens).
@@ -603,6 +658,40 @@ impl Staging {
     /// [`Self::previous_dir`] once the restored one is in place.
     pub fn replaced_dir(&self) -> PathBuf {
         self.root.join("replaced")
+    }
+}
+
+/// An exclusive cross-process lock on the staging root; released when dropped.
+struct FileLock {
+    _file: File,
+}
+
+/// Takes the staging root's cross-process lock without waiting, returning `None` when another
+/// process holds it.
+fn try_lock_file(root: &Path) -> Result<Option<FileLock>> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(root)
+        .map_err(io_err(root))?;
+    let path = root.join(LOCK);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)
+        .map_err(io_err(&path))?;
+    match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(FileLock { _file: file })),
+        Err(err) if err == rustix::io::Errno::WOULDBLOCK || err == rustix::io::Errno::AGAIN => {
+            Ok(None)
+        }
+        Err(err) => Err(Error::Io {
+            what: path.display().to_string(),
+            source: io::Error::from_raw_os_error(err.raw_os_error()),
+        }),
     }
 }
 
@@ -695,6 +784,27 @@ fn seal_staged_key(source: &HostKeySource, dir: &Path, key: &MasterKey) -> Resul
         let _ = fs::remove_file(created);
     }
     result.map(|()| created)
+}
+
+/// Writes a random identity for this staging into `dir`, mode 0600 and synced.
+fn write_restore_id(dir: &Path) -> Result<()> {
+    use ring::rand::{SecureRandom as _, SystemRandom};
+    let mut bytes = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| Error::Random)?;
+    let id = data_encoding::HEXLOWER.encode(&bytes);
+    let path = dir.join(RESTORE_ID);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(io_err(&path))?;
+    file.write_all(id.as_bytes()).map_err(io_err(&path))?;
+    file.write_all(b"\n").map_err(io_err(&path))?;
+    file.sync_all().map_err(io_err(&path))?;
+    Ok(())
 }
 
 /// Opens the staged restore's key, migrating a legacy plaintext `master.key` (from an older

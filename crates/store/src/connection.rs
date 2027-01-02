@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, config::DbConfig};
 
 use crate::{Error, Result, migrate};
 
@@ -36,6 +36,7 @@ pub(crate) fn open_writer(path: &Path) -> Result<Connection> {
     let temp_dir = prepare_temp_dir(path)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let mut conn = Connection::open_with_flags(path, flags).map_err(open_error)?;
+    harden(&conn, path)?;
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
     conn.busy_timeout(BUSY_TIMEOUT).map_err(open_error)?;
     set_temp_dir(&conn, path, &temp_dir)?;
@@ -57,6 +58,104 @@ pub(crate) fn open_writer(path: &Path) -> Result<Connection> {
     conn.execute_batch("PRAGMA optimize = 0x10002")
         .map_err(open_error)?;
     Ok(conn)
+}
+
+/// Enables SQLite's defensive mode and disables trusted schema support on a connection, so an
+/// untrusted database (such as an uploaded restore) cannot use schema objects to invoke SQL
+/// functions or rewrite its schema; extension loading is not compiled in. Set before the schema
+/// is read.
+fn harden(conn: &Connection, path: &Path) -> Result<()> {
+    let open_error = |source| Error::Open {
+        path: path.to_owned(),
+        source,
+    };
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .map_err(open_error)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
+        .map_err(open_error)?;
+    conn.pragma_update(None, "trusted_schema", false)
+        .map_err(open_error)?;
+    Ok(())
+}
+
+/// Checks a staged restore's database before opening it through the store: its schema version
+/// must match its manifest, and its schema objects must match a fresh database migrated from the
+/// embedded migrations, so attacker-added triggers, views, virtual tables or altered objects are
+/// refused cleanly.
+pub(crate) fn validate_restore_database(path: &Path, schema: i64) -> Result<()> {
+    let schema = usize::try_from(schema)
+        .ok()
+        .filter(|&schema| schema <= migrate::latest())
+        .ok_or_else(|| {
+            Error::NotBackup("its database schema is not one this uniwrt knows".to_owned())
+        })?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let open_error = |source| Error::Open {
+        path: path.to_owned(),
+        source,
+    };
+    let conn = Connection::open_with_flags(path, flags).map_err(open_error)?;
+    harden(&conn, path)?;
+    let found: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(open_error)?;
+    if found != i64::try_from(schema).unwrap_or(-1) {
+        return Err(Error::NotBackup(format!(
+            "its database schema is version {found}, but its manifest says {schema}"
+        )));
+    }
+    let actual = schema_objects(&conn, path)?;
+    let mut reference = Connection::open_in_memory().map_err(open_error)?;
+    migrate::run_to(&mut reference, schema)?;
+    let expected = schema_objects(&reference, path)?;
+    if actual != expected {
+        return Err(Error::NotBackup(
+            "its database schema has objects or definitions this uniwrt did not create".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// The database's schema objects, as `(type, name, table, sql)`; SQLite's own FTS shadow tables
+/// keep only their identity since their generated SQL can differ between SQLite versions.
+fn schema_objects(conn: &Connection, path: &Path) -> Result<Vec<(String, String, String, String)>> {
+    let sql_error = |source| Error::Open {
+        path: path.to_owned(),
+        source,
+    };
+    let mut statement = conn
+        .prepare(
+            "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master ORDER BY type, name",
+        )
+        .map_err(sql_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(sql_error)?;
+    let mut objects = Vec::new();
+    for row in rows {
+        let row = row.map_err(sql_error)?;
+        if !row.1.starts_with("sqlite_stat") {
+            objects.push(row);
+        }
+    }
+    let virtual_tables: Vec<String> = objects
+        .iter()
+        .filter(|(_, _, _, sql)| sql.trim_start().starts_with("CREATE VIRTUAL TABLE"))
+        .map(|(_, name, _, _)| format!("{name}_"))
+        .collect();
+    for (_, name, _, sql) in &mut objects {
+        if virtual_tables.iter().any(|prefix| name.starts_with(prefix)) {
+            sql.clear();
+        }
+    }
+    Ok(objects)
 }
 
 /// `PRAGMA quick_check` (or `integrity_check` when `UNIWRT_DB_CHECK=full`) on startup, so a
@@ -129,6 +228,7 @@ pub(crate) fn open_reader(path: &Path) -> Result<Connection> {
     };
     let temp_dir = prepare_temp_dir(path)?;
     let conn = Connection::open_with_flags(path, flags).map_err(open_error)?;
+    harden(&conn, path)?;
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
     conn.busy_timeout(BUSY_TIMEOUT).map_err(open_error)?;
     set_temp_dir(&conn, path, &temp_dir)?;
@@ -238,6 +338,33 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, 30);
+    }
+
+    #[test]
+    fn connections_enable_defensive_sqlite_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("uniwrt.db");
+        let writer = open_writer(&path).unwrap();
+        let trusted: i64 = writer
+            .query_row("PRAGMA trusted_schema", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(trusted, 0);
+        assert!(
+            writer
+                .db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE)
+                .unwrap()
+        );
+        drop(writer);
+        let reader = open_reader(&path).unwrap();
+        let trusted: i64 = reader
+            .query_row("PRAGMA trusted_schema", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(trusted, 0);
+        assert!(
+            reader
+                .db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE)
+                .unwrap()
+        );
     }
 
     #[test]

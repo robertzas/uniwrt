@@ -1,14 +1,16 @@
 //! Migrating stored site revisions whose raw options were written while their names were not
 //! yet classified as secrets ([`is_secret_option`]): those plaintext values are sealed into the
 //! vault as `config/<id>` secrets, the revisions' documents are pointed at the new references,
-//! and any plaintext copies in their stored diffs are replaced in the same transaction.
+//! secret-named `matching` identifiers (which may never identify a section) are removed, and
+//! plaintext copies in their stored diffs' raw-option values and matching entries are replaced
+//! or dropped in the same transaction.
 
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 use tracing::warn;
-use uniwrt_model::site::node::is_secret_option;
+use uniwrt_model::site::{diff::Change, node::is_secret_option};
 
 use super::{ALG, Sealer, config::SealedSecret};
 use crate::{Error, Result};
@@ -26,7 +28,6 @@ pub(crate) fn reseal_revision_raw_secrets(
 ) -> Result<usize> {
     let mut minted: BTreeMap<Slot, String> = BTreeMap::new();
     let mut exact: BTreeMap<(String, String), String> = BTreeMap::new();
-    let mut fallback: BTreeMap<String, String> = BTreeMap::new();
     let mut total = 0;
     let mut last = 0i64;
     loop {
@@ -67,16 +68,11 @@ pub(crate) fn reseal_revision_raw_secrets(
             .execute(params![id, updated])?;
         total += migrated;
         for (option, plain, name) in replacements {
-            exact
-                .entry((option, plain.clone()))
-                .or_insert_with(|| name.clone());
-            if !plain.is_empty() {
-                fallback.entry(plain).or_insert(name);
-            }
+            exact.entry((option, plain)).or_insert_with(|| name.clone());
         }
     }
-    if !exact.is_empty() || !fallback.is_empty() {
-        sanitize_diffs(conn, &exact, &fallback)?;
+    if total > 0 {
+        sanitize_diffs(conn, &exact)?;
     }
     Ok(total)
 }
@@ -108,38 +104,44 @@ fn migrate_config(
                 .get("name")
                 .and_then(Value::as_str)
                 .map_or_else(|| format!("#{index}"), str::to_owned);
-            let Some(options) = raw.get_mut("options").and_then(Value::as_object_mut) else {
-                continue;
-            };
-            for (option, option_value) in options.iter_mut() {
-                if !is_secret_option(option) || is_secret_reference(option_value) {
-                    continue;
+            if let Some(options) = raw.get_mut("options").and_then(Value::as_object_mut) {
+                for (option, option_value) in options.iter_mut() {
+                    if !is_secret_option(option) || is_secret_reference(option_value) {
+                        continue;
+                    }
+                    let Some(plain) = plain_value(option_value) else {
+                        continue;
+                    };
+                    let slot = (
+                        node_key.clone(),
+                        section_key.clone(),
+                        option.clone(),
+                        plain.clone(),
+                    );
+                    let name = if let Some(name) = minted.get(&slot) {
+                        name.clone()
+                    } else {
+                        let secret = SealedSecret::seal(sealer, plain.as_bytes())?;
+                        let name = secret.reference().name().to_owned();
+                        conn.prepare_cached(
+                            "INSERT INTO vault (name, alg, value, created_at, updated_at)
+                             VALUES (?1, ?2, ?3, ?4, ?4)",
+                        )?
+                        .execute(params![name, ALG, secret.value, now])?;
+                        minted.insert(slot, name.clone());
+                        name
+                    };
+                    replacements.push((option.clone(), plain, name.clone()));
+                    *option_value = json!({ "secret": name });
+                    migrated += 1;
                 }
-                let Some(plain) = plain_value(option_value) else {
-                    continue;
-                };
-                let slot = (
-                    node_key.clone(),
-                    section_key.clone(),
-                    option.clone(),
-                    plain.clone(),
-                );
-                let name = if let Some(name) = minted.get(&slot) {
-                    name.clone()
-                } else {
-                    let secret = SealedSecret::seal(sealer, plain.as_bytes())?;
-                    let name = secret.reference().name().to_owned();
-                    conn.prepare_cached(
-                        "INSERT INTO vault (name, alg, value, created_at, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, ?4)",
-                    )?
-                    .execute(params![name, ALG, secret.value, now])?;
-                    minted.insert(slot, name.clone());
-                    name
-                };
-                replacements.push((option.clone(), plain, name.clone()));
-                *option_value = json!({ "secret": name });
-                migrated += 1;
+            }
+            // A secret never identifies a section: drop matching entries whose name or value
+            // is a secret, so the document validates and no plaintext stays in `matching`.
+            if let Some(matching) = raw.get_mut("matching").and_then(Value::as_object_mut) {
+                let before = matching.len();
+                matching.retain(|option, value| !is_secret_matching_entry(option, value));
+                migrated += before - matching.len();
             }
         }
     }
@@ -150,6 +152,10 @@ fn is_secret_reference(value: &Value) -> bool {
     value
         .as_object()
         .is_some_and(|object| object.contains_key("secret"))
+}
+
+fn is_secret_matching_entry(option: &str, value: &Value) -> bool {
+    is_secret_option(option) || is_secret_reference(value)
 }
 
 /// The plaintext of a legacy secret-named raw option: a string value, or a string list (which
@@ -173,12 +179,9 @@ fn plain_value(value: &Value) -> Option<String> {
 }
 
 /// Rewrites stored revision diffs so no plaintext migrated above remains in their `before` or
-/// `after` values: the option's new secret reference replaces it.
-fn sanitize_diffs(
-    conn: &Connection,
-    exact: &BTreeMap<(String, String), String>,
-    fallback: &BTreeMap<String, String>,
-) -> Result<()> {
+/// `after` values: only values at a raw section option's path are replaced with its secret
+/// reference, so paths, operations and unrelated values are never touched.
+fn sanitize_diffs(conn: &Connection, exact: &BTreeMap<(String, String), String>) -> Result<()> {
     let mut last = 0i64;
     loop {
         let row = conn
@@ -191,15 +194,20 @@ fn sanitize_diffs(
             break;
         };
         last = id;
-        let Ok(mut diff) = serde_json::from_str::<Value>(&text) else {
+        let Ok(parsed) = serde_json::from_str::<Vec<Change>>(&text) else {
             continue;
         };
         let mut changed = false;
-        sanitize_value(&mut diff, None, exact, fallback, &mut changed);
+        let mut kept = Vec::with_capacity(parsed.len());
+        for mut change in parsed {
+            if sanitize_change(&mut change, exact, &mut changed) {
+                kept.push(change);
+            }
+        }
         if !changed {
             continue;
         }
-        let updated = serde_json::to_string(&diff).map_err(|source| Error::Encode {
+        let updated = serde_json::to_string(&kept).map_err(|source| Error::Encode {
             what: "revision diff",
             source,
         })?;
@@ -209,49 +217,60 @@ fn sanitize_diffs(
     Ok(())
 }
 
-fn sanitize_value(
-    value: &mut Value,
-    option: Option<&str>,
+fn sanitize_change(
+    change: &mut Change,
     exact: &BTreeMap<(String, String), String>,
-    fallback: &BTreeMap<String, String>,
+    changed: &mut bool,
+) -> bool {
+    let path = &change.path;
+    if path.first().map(String::as_str) != Some("nodes") {
+        return true;
+    }
+    match path.as_slice() {
+        [_] => {
+            sanitize_nodes_value(&mut change.before, exact, changed);
+            sanitize_nodes_value(&mut change.after, exact, changed);
+        }
+        [_, _] => {
+            sanitize_node_value(&mut change.before, exact, changed);
+            sanitize_node_value(&mut change.after, exact, changed);
+        }
+        [_, _, raw, rest @ ..] if raw == "raw" => {
+            if let [_, field, option] = rest
+                && field == "matching"
+                && (is_secret_option(option)
+                    || change.before.as_ref().is_some_and(is_secret_reference)
+                    || change.after.as_ref().is_some_and(is_secret_reference))
+            {
+                *changed = true;
+                return false;
+            }
+            sanitize_raw_path(rest, &mut change.before, exact, changed);
+            sanitize_raw_path(rest, &mut change.after, exact, changed);
+        }
+        _ => {}
+    }
+    true
+}
+
+/// Sanitizes the value at a path below `nodes/<node>/raw`: the whole raw list, one raw section,
+/// its options map or one option's value.
+fn sanitize_raw_path(
+    rest: &[String],
+    value: &mut Option<Value>,
+    exact: &BTreeMap<(String, String), String>,
     changed: &mut bool,
 ) {
-    match value {
-        Value::Object(map) => {
-            for (key, child) in map.iter_mut() {
-                let plain = child_plain(child);
-                if let Some(name) = exact.get(&(key.clone(), plain))
-                    && matches!(child, Value::String(_) | Value::Array(_))
-                {
-                    *child = json!({ "secret": name });
-                    *changed = true;
-                    continue;
-                }
-                sanitize_value(child, Some(key), exact, fallback, changed);
-            }
-        }
-        Value::Array(items) => {
-            let joined = items
-                .iter()
-                .map(Value::as_str)
-                .collect::<Option<Vec<_>>>()
-                .map(|parts| parts.join(" "));
-            if let Some(joined) = joined
-                && let Some(name) = fallback.get(&joined)
-            {
-                *value = json!({ "secret": name });
-                *changed = true;
-                return;
-            }
-            for item in items {
-                sanitize_value(item, option, exact, fallback, changed);
-            }
-        }
-        Value::String(text) => {
-            let found = option
-                .and_then(|option| exact.get(&(option.to_owned(), text.clone())))
-                .or_else(|| fallback.get(text));
-            if let Some(name) = found {
+    let Some(value) = value else {
+        return;
+    };
+    match rest {
+        [] => sanitize_raw_array_value(value, exact, changed),
+        [_] => sanitize_raw_section_value(value, exact, changed),
+        [_, options] if options == "options" => sanitize_options_map(value, exact, changed),
+        [_, matching] if matching == "matching" => sanitize_matching_map(value, changed),
+        [_, options, option] if options == "options" => {
+            if let Some(name) = exact_secret(option, value, exact) {
                 *value = json!({ "secret": name });
                 *changed = true;
             }
@@ -260,14 +279,100 @@ fn sanitize_value(
     }
 }
 
-fn child_plain(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Array(items) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(" "),
-        _ => String::new(),
+fn sanitize_nodes_value(
+    value: &mut Option<Value>,
+    exact: &BTreeMap<(String, String), String>,
+    changed: &mut bool,
+) {
+    let Some(Value::Array(nodes)) = value.as_mut() else {
+        return;
+    };
+    for node in nodes {
+        sanitize_raw_array_in_node(node, exact, changed);
     }
+}
+
+fn sanitize_node_value(
+    value: &mut Option<Value>,
+    exact: &BTreeMap<(String, String), String>,
+    changed: &mut bool,
+) {
+    if let Some(node) = value.as_mut() {
+        sanitize_raw_array_in_node(node, exact, changed);
+    }
+}
+
+fn sanitize_raw_array_in_node(
+    node: &mut Value,
+    exact: &BTreeMap<(String, String), String>,
+    changed: &mut bool,
+) {
+    if let Some(raw) = node.get_mut("raw") {
+        sanitize_raw_array_value(raw, exact, changed);
+    }
+}
+
+fn sanitize_raw_array_value(
+    value: &mut Value,
+    exact: &BTreeMap<(String, String), String>,
+    changed: &mut bool,
+) {
+    let Value::Array(items) = value else {
+        return;
+    };
+    for item in items {
+        sanitize_raw_section_value(item, exact, changed);
+    }
+}
+
+fn sanitize_raw_section_value(
+    value: &mut Value,
+    exact: &BTreeMap<(String, String), String>,
+    changed: &mut bool,
+) {
+    if let Some(options) = value.get_mut("options") {
+        sanitize_options_map(options, exact, changed);
+    }
+    if let Some(matching) = value.get_mut("matching") {
+        sanitize_matching_map(matching, changed);
+    }
+}
+
+fn sanitize_matching_map(value: &mut Value, changed: &mut bool) {
+    let Some(matching) = value.as_object_mut() else {
+        return;
+    };
+    let before = matching.len();
+    matching.retain(|option, value| !is_secret_matching_entry(option, value));
+    if matching.len() != before {
+        *changed = true;
+    }
+}
+
+fn sanitize_options_map(
+    value: &mut Value,
+    exact: &BTreeMap<(String, String), String>,
+    changed: &mut bool,
+) {
+    let Some(options) = value.as_object_mut() else {
+        return;
+    };
+    for (option, option_value) in options.iter_mut() {
+        if let Some(name) = exact_secret(option, option_value, exact) {
+            *option_value = json!({ "secret": name });
+            *changed = true;
+        }
+    }
+}
+
+fn exact_secret(
+    option: &str,
+    value: &Value,
+    exact: &BTreeMap<(String, String), String>,
+) -> Option<String> {
+    if is_secret_reference(value) {
+        return None;
+    }
+    let plain = plain_value(value)?;
+    exact.get(&(option.to_owned(), plain)).cloned()
 }
