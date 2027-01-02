@@ -77,19 +77,23 @@ pub(crate) fn render(plan: &mut Plan<'_>, held: bool) -> Option<Package> {
             .with("upd_privateip", "0"),
     ];
     for ddns in entries {
-        let secret = ddns.secret.as_ref().and_then(|secret| {
-            let value = plan.secrets.get(secret).map(str::to_owned);
-            if value.is_none() {
-                plan.errors.push(Issue::new(
-                    format!("services/ddns/{}", ddns.id),
-                    format!(
-                        "The vault holds no secret for the DDNS name {}",
-                        ddns.hostname
-                    ),
-                ));
-            }
-            value
-        });
+        let secret = if ddns.enabled {
+            ddns.secret.as_ref().and_then(|secret| {
+                let value = plan.secrets.get(secret).map(str::to_owned);
+                if value.is_none() {
+                    plan.errors.push(Issue::new(
+                        format!("services/ddns/{}", ddns.id),
+                        format!(
+                            "The vault holds no secret for the DDNS name {}",
+                            ddns.hostname
+                        ),
+                    ));
+                }
+                value
+            })
+        } else {
+            None
+        };
         sections.push(service(ddns, secret));
     }
     let mut package = Package::new("ddns");

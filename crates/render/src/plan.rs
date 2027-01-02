@@ -2,7 +2,7 @@
 //! on the bridge, the bridge's ports, the WAN's device, the mesh radio and the wired backhaul,
 //! and the issues found.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::{
     Issue, Secrets, Target,
@@ -319,12 +319,17 @@ fn wan(
         (!s.wan_ports.is_empty() && port.starts_with(&format!("{}.", cpu.device))).then_some(cpu)
     });
     if let Some(cpu) = switched {
-        let taken: BTreeSet<u16> = nets.iter().map(|n| n.vid).collect();
+        let taken: BTreeSet<u16> = nets
+            .iter()
+            .map(|n| n.vid)
+            .chain(crate::lines::vids(site))
+            .chain(std::iter::once(site.mesh.wired_vlan))
+            .collect();
         let vid = isp_vlan.or_else(|| (2..4095).find(|vid| !taken.contains(vid)))?;
         if taken.contains(&vid) {
             errors.push(Issue::new(
                 "wan/vlan",
-                format!("The WAN's VLAN {vid} is also a network's VLAN on the gateway's switch"),
+                format!("The WAN's VLAN {vid} is also used on the gateway's switch"),
             ));
         }
         return Some(Wan {
@@ -377,12 +382,15 @@ fn uplink(
 /// The networks, in document order, with their VLAN on the bridge: the untagged one takes the
 /// lowest VLAN ID no network is tagged with.
 pub(crate) fn nets(site: &SiteConfig) -> Vec<Net<'_>> {
-    let tagged: BTreeSet<u16> = site
+    let mut tagged: BTreeSet<u16> = site
         .networks
         .iter()
         .filter_map(|n| n.vlan)
         .chain(site.wan.lines.iter().map(|line| line.vlan))
+        .chain(std::iter::once(site.mesh.wired_vlan))
         .collect();
+    // A WAN VLAN of its own isn't a network's, but leave one untagged ID out of its way too.
+    tagged.extend(site.wan.vlan);
     let untagged_vid = (1..4095).find(|vid| !tagged.contains(vid)).unwrap_or(1);
     site.networks
         .iter()
@@ -468,23 +476,14 @@ pub(crate) const fn mesh_default_channel(band: Band) -> u16 {
     }
 }
 
-/// The node's radios on the mesh's band that aren't turned off: the mesh takes one of them.
+/// The node's radios on the mesh's band that a node override doesn't turn off: the mesh takes
+/// one of them (a radio the facts report disabled is turned on when the mesh starts on it).
 pub(crate) fn mesh_radios<'a>(
     site: &SiteConfig,
     config: &NodeConfig,
     facts: &'a NodeFacts,
 ) -> Vec<&'a RadioFacts> {
-    let band = site.mesh.band.unwrap_or(Band::G5);
-    let disabled: BTreeMap<&str, bool> = config
-        .radios
-        .iter()
-        .map(|r| (r.radio.as_str(), r.disabled))
-        .collect();
-    facts
-        .radios
-        .iter()
-        .filter(|r| r.band == band && !disabled.get(r.name.as_str()).copied().unwrap_or(false))
-        .collect()
+    uniwrt_model::site::mesh::radios(site, Some(config), facts)
 }
 
 fn mesh<'a>(
@@ -518,21 +517,8 @@ fn mesh<'a>(
         ));
         return None;
     }
-    // The high band's radio of a tri-band node: the one that reaches the highest channel.
-    let top = |radio: &RadioFacts| {
-        facts
-            .phys
-            .iter()
-            .find(|phy| Some(&phy.name) == radio.phy.as_ref())
-            .and_then(|phy| phy.bands.iter().find(|b| b.band == band))
-            .and_then(|b| b.channels.iter().map(|c| c.number).max())
-            .unwrap_or(0)
-    };
-    let Some(radio) = candidates
-        .iter()
-        .copied()
-        .max_by_key(|r| (top(r), std::cmp::Reverse(&r.name)))
-    else {
+    // The radio reaching the highest channel, as the model helper shared with the RF planner.
+    let Some(radio) = uniwrt_model::site::mesh::radio(site, Some(config), facts) else {
         warnings.push(Issue::new(
             "mesh",
             format!(
@@ -591,5 +577,34 @@ pub(crate) const fn band_name(band: Band) -> &'static str {
         Band::G5 => "5 GHz",
         Band::G6 => "6 GHz",
         Band::G60 => "60 GHz",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_untagged_internal_vid_avoids_the_wired_backhaul_vlan() {
+        let mut site = SiteConfig::defaults(None);
+        site.mesh.wired_vlan = 1;
+        assert_eq!(nets(&site)[0].vid, 2, "VLAN 1 is the wired backhaul's");
+        site.mesh.wired_vlan = 2;
+        assert_eq!(nets(&site)[0].vid, 1);
+        site.networks.push(Network {
+            id: "iot".to_owned(),
+            name: "IoT".to_owned(),
+            purpose: uniwrt_model::site::network::Purpose::Iot,
+            vlan: Some(1),
+            ipv4: None,
+            ipv6: uniwrt_model::site::network::Ipv6Mode::Off,
+            ipv6_clients: uniwrt_model::site::network::Ipv6Clients::default(),
+            isolation: false,
+            mdns: false,
+            igmp_snooping: false,
+        });
+        site.mesh.wired_vlan = 3;
+        let nets = nets(&site);
+        assert_eq!(nets[0].vid, 2, "network VLAN and wired VLAN are skipped");
     }
 }

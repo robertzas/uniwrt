@@ -13,8 +13,9 @@ use crate::{Issue, Secrets};
 
 /// The options that identify an anonymous section of `kind` in `package`, as render writes
 /// them: a merge, and brownfield import pairing a node's sections with rendered ones, find a
-/// section by them. Empty for a type a package holds once (`dnsmasq`, `defaults`, `system`):
-/// its first section. `None` for a type without an identity.
+/// section by them. Empty for a type a package holds once (`dnsmasq`, `defaults`, `system`,
+/// `timeserver`, `usteer`, `mdns_repeater`): its first section. `None` for a type without an
+/// identity.
 pub fn key(package: &str, kind: &str) -> Option<&'static [&'static str]> {
     Some(match (package, kind) {
         ("network", "device" | "switch")
@@ -22,7 +23,12 @@ pub fn key(package: &str, kind: &str) -> Option<&'static [&'static str]> {
         | ("firewall", "zone" | "rule" | "redirect") => &["name"],
         ("network", "bridge-vlan") => &["device", "vlan"],
         ("network", "switch_vlan") => &["device", "vid"],
-        ("dhcp", "dnsmasq") | ("firewall", "defaults") | ("system", "system") => &[],
+        ("dhcp", "dnsmasq")
+        | ("firewall", "defaults")
+        | ("system", "system" | "timeserver")
+        | ("usteer", "usteer")
+        | ("mdns_repeater", "mdns_repeater") => &[],
+        ("dropbear", "dropbear") => &["Port"],
         ("dhcp", "host") => &["mac"],
         ("dhcp", "cname") => &["cname"],
         ("dhcp", "boot") => &["networkid"],
@@ -52,6 +58,15 @@ pub fn find<'v>(
             .position(|s| s.name.as_deref() == Some(name));
     }
     let key = key(&package.name, kind)?;
+    if package.name == "dropbear" && kind == "dropbear" {
+        // Anonymous dropbear servers are told apart by their port, else in file order.
+        let port = option("Port");
+        return package.sections.iter().position(|s| {
+            s.kind == kind
+                && s.name.is_none()
+                && port.is_none_or(|port| s.option("Port") == Some(port))
+        });
+    }
     if key.is_empty() {
         // A type held once is its first section, which render may name (the main dnsmasq
         // while a DNS filter bypass is on, D-133).

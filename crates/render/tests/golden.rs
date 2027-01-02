@@ -77,6 +77,27 @@ fn ap_triband_dedicates_the_high_band_to_the_mesh() {
 }
 
 #[test]
+fn the_mesh_starts_on_radios_the_node_reports_disabled() {
+    let mut facts = gateway_facts();
+    for radio in &mut facts.radios {
+        radio.disabled = true;
+    }
+    let rendered = ok(run(&home_site(), AP, NodeRole::Ap, &facts));
+    let wireless = &rendered.packages[&ManagedPackage::Wireless];
+    let mesh = wireless
+        .section("uw_mesh")
+        .expect("the mesh interface is rendered on a reported-off radio");
+    let name = mesh.option("device").unwrap();
+    assert_ne!(
+        wireless.section(name).unwrap().option("disabled"),
+        Some("1"),
+        "render turns the mesh's radio on"
+    );
+    let network = &rendered.packages[&ManagedPackage::Network];
+    assert!(network.section("uw_mesh").is_some());
+}
+
+#[test]
 fn gateway_swconfig_pppoe() {
     let result = run(&pppoe_site(), GATEWAY, NodeRole::Gateway, &swconfig_facts());
     assert_snapshot!("gateway_swconfig_pppoe", show(&result));

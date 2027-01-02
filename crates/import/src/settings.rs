@@ -9,8 +9,8 @@ pub(crate) fn import(site: &mut SiteConfig, gateway: &Source<'_>) {
     let packages = gateway.packages;
     if let Some(system) = read::first(packages, "system", "system") {
         let named = system.option("zonename").filter(|z| tz::posix(z).is_some());
-        let utc = matches!(system.option("timezone"), Some("UTC0" | "GMT0")).then_some("UTC");
-        if let Some(zone) = named.or(utc) {
+        let from_posix = system.option("timezone").and_then(tz::iana);
+        if let Some(zone) = named.or(from_posix) {
             zone.clone_into(&mut site.site.timezone);
         }
     }

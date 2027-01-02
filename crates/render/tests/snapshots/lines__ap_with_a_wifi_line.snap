@@ -1,5 +1,6 @@
 ---
 source: crates/render/tests/lines.rs
+assertion_line: 86
 expression: show(&result)
 ---
 services: dnsmasq off, firewall on, odhcpd off
@@ -249,6 +250,7 @@ config wifi-iface 'uw_up'
 	option ssid 'Neighbour'
 	option bssid '02:00:00:00:aa:01'
 	option encryption 'sae-mixed'
+	option ieee80211w '1'
 	option key 'things-only-2024'
 
 
