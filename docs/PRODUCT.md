@@ -22,7 +22,7 @@ uniwrt makes a home full of OpenWrt routers feel like one premium, self-driving 
 
 ## Users and scale
 
-The primary user is a technically minded home owner or prosumer running 1 gateway and N APs. The reference deployment is a gateway plus 3 mesh APs. uniwrt is designed for 1–50 nodes, up to 1,000 clients and one site; multi-site support is in the backlog.
+The primary user is a technically minded home owner or prosumer running 1 gateway and N APs. The reference deployment is a gateway plus 3 mesh APs. uniwrt is designed for 1–50 nodes, up to 1,000 clients and one site; multi-site is not planned (dropped from the backlog in D-157).
 
 ## Product principles
 
@@ -39,13 +39,13 @@ The primary user is a technically minded home owner or prosumer running 1 gatewa
 
 | Area | Capabilities | Milestones | Spec |
 |---|---|---|---|
-| Adoption | adopt existing nodes (observe) · ZTP images · adoption port · one-liner · gateway first-run · pending-adoption inbox · roles (gateway/AP/bridge) | M1.7, M4.3, M5.4 | features/adoption.md |
-| Internet | ISP presets · DHCP/PPPoE/static/VLAN/6rd/DHCPv6-PD · live connectivity test · SQM · failover · backup lines at access points | M4.1, M11 | features/wan.md |
-| Networks | 10.0.0.0/16 IPAM · VLAN networks (LAN/IoT/Guest) · DHCP and reservations · local DNS · IPv6 · firewall matrix · port forwards · UPnP · WireGuard · DNS filtering · DDNS · mDNS · WoL | M4.2, M8.1–M8.2 | features/network.md |
-| Wi-Fi | SSIDs and security · 802.11r/k/v · steering · RF insight · auto channel/width/power · floor-plan heatmap | M2.6, M5.1–M5.2, M6 | features/wifi.md |
-| Mesh | batman-adv over 802.11s and wired links · VLANs over the mesh · mesh health and single-point-of-failure detection | M2, M5.3 | features/mesh.md |
-| Observability | live topology with replay · clients and experience score · metrics · logs · events and alerts · dashboard | M1.4, M2 | features/observability.md |
+| Adoption | adopt existing nodes (observe) · ZTP images · adoption port · one-liner · gateway first-run · gateway self-adoption over loopback · pending-adoption inbox · roles (gateway/AP/bridge) | M1.7, M4.3, M5.4, M10.3c | features/adoption.md |
+| Internet | ISP presets (US, DE, NL, GB, CA, AU + generic) · DHCP/PPPoE/static/VLAN/6rd/DHCPv6-PD · live connectivity test · SQM · failover · backup lines at access points (M11 partial: model, render, import and apply landed; status/API/demo, UI and labs open) | M4.1, M11 | features/wan.md |
+| Networks | 10.0.0.0/16 IPAM · VLAN networks (LAN/IoT/Guest) · DHCP and reservations · local DNS · IPv6 · firewall matrix · port forwards · UPnP · WireGuard · Tailscale · DNS filtering · DNS query statistics · DDNS · mDNS · WoL · scheduled restarts and LED schedules | M4.2, M8.1–M8.2 | features/network.md |
+| Wi-Fi | SSIDs and security · 802.11r/k/v · steering · RF insight · auto channel/width/power · floor-plan heatmap · WLAN schedules | M2.6, M5.1–M5.2, M6, M8.1 | features/wifi.md |
+| Mesh | batman-adv over 802.11s and wired links · VLANs over the mesh · mesh health and single-point-of-failure detection | M2, M5.3, M5.5 | features/mesh.md |
+| Observability | live topology with replay · clients and experience score · metrics · logs · events and alerts · health and storage monitoring · configurable retention · dashboard | M1.4, M2 | features/observability.md |
 | Troubleshooting | diagnostics toolkit · packet capture · web terminal · connection doctor · WAN quality monitor · support bundle | M8.3 | features/observability.md |
-| Lifecycle | revisions · review and apply · drift detection · brownfield import · rolling upgrades via ASU · backups · replace/RMA | M3, M7 | features/lifecycle.md |
-| Platform | auth and TLS · secrets vault · demo mode · scratch multi-arch image · a release per commit | M0, M1 | features/security.md, dev/BUILD.md |
+| Lifecycle | revisions · review and apply · drift detection · brownfield import · rolling upgrades via ASU · firmware sources (ASU, official, GitHub, upload) · backups (nodes and controller) · replace/RMA · OpenWrt gateway package and signed feed · package manager · offline package mirror · controller self-upgrade and automatic install | M3, M7, M8.1b3, M9.0c, M10.3 | features/lifecycle.md |
+| Platform | auth and TLS · users and roles · secrets vault · demo mode · scratch multi-arch image · OpenWrt gateway package (apk/ipk) and signed feed · a release per commit | M0, M1, M9.5, M10.3 | features/security.md, dev/BUILD.md |
 | UI | design system · ⌘K command palette · staged changes · signature visualizations | M0.3, M1.8, all | features/ui.md |

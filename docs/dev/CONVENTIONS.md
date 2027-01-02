@@ -4,7 +4,7 @@ These apply to humans and agents alike. Read only the section you need.
 
 ## Architecture rules
 
-- Layering and allowed dependencies are defined in [ARCHITECTURE.md](../ARCHITECTURE.md#crates-and-layering). Pure (L0) crates use no tokio, do no IO, and never read the wall clock; inject a `Clock` instead. `just arch-check` enforces both from that table; the one exempt line (the system clock) carries `// arch-check: allow (<reason>)`.
+- Layering and allowed dependencies are defined in [ARCHITECTURE.md](../ARCHITECTURE.md#crates-and-layering). Pure (L0) crates use no tokio, do no IO, and never read the wall clock; inject a `Clock` instead. `just arch-check` enforces both from that table; exempt lines carry `// arch-check: allow (<reason>)` (the system clock, and the ISP build script's compile-time reads).
 - One crate, one responsibility, with a minimal public API.
 - Every `lib.rs` starts with a `//!` **contract** covering purpose, public API summary, invariants, dependencies and how to test. Its first line is the one-line summary that `docs/MAP.md` picks up.
 - Rust is the source of truth for cross-language types. DTOs derive `TS`, and `just gen` writes them to `web/src/api/gen/`. Never hand-edit generated files. `core` and `model` types derive it behind their `ts` feature (`#[cfg_attr(feature = "ts", derive(ts_rs::TS))]`); ts-rs's serde warnings are off, so a type with custom serde (`try_from`, a hand-written `Serialize`, a foreign field type) needs `ts(type = "…")` or `ts(as = "…")` (D-041).
@@ -13,7 +13,7 @@ These apply to humans and agents alike. Read only the section you need.
 ## Rust
 
 - Edition 2024 on the stable toolchain pinned in `rust-toolchain.toml`. `#![forbid(unsafe_code)]` unless an exception is justified in the crate contract.
-- Errors: `thiserror` in libraries (typed, with context fields) and `anyhow` only in the binary. No `unwrap()` outside tests; `expect()` only with a stated invariant.
+- Errors: `thiserror` in libraries (typed, with context fields) and `anyhow` only in the binary. No `unwrap()` outside tests (linted by `clippy::unwrap_used`); `expect()` only with a stated invariant (not yet lint-enforced; `docs/FOLLOWUPS.md`, Rust `expect()` lint).
 - Async: tokio. Never block in async code; SQLite runs on its own thread or actor. Loops must be cancellation-safe. `tracing` spans carry `node_id` and `job_id`.
 - Lints: clippy with `-D warnings`, using workspace-level lint configuration.
 - Keep files to about 400 lines or fewer and organize modules by concept. No `utils.rs` grab-bags.
@@ -41,7 +41,7 @@ These apply to humans and agents alike. Read only the section you need.
 
 ## Feature recipe (the cheap, repeatable path)
 
-`just new-feature <area> [--path /page] [--telemetry]` scaffolds steps 2, 5 and 6 (and 4 with `--telemetry`): a placeholder type, route, DTO, page and their tests, wired in and compiling, with `TODO(new-feature)` markers where the real work goes. It writes nothing if any target exists already, and lists the steps it leaves. `just test-new-feature` (CI) runs it in a throwaway worktree, so the templates keep up with the code.
+`just new-feature <area> [--path /page] [--telemetry]` scaffolds steps 2, 5 and 6 (and 4 with `--telemetry`): a placeholder type, route, DTO, page and their tests, wired in and compiling, with `TODO(new-feature)` markers where the real work goes. It writes nothing if any target exists already, and lists the steps it leaves. `just test-new-feature` (CI and `just check`) runs it in a throwaway worktree, so the templates keep up with the code.
 
 1. **Spec:** add or extend the section in `docs/features/<area>.md`. Record any decision in DECISIONS.md.
 2. **Model:** types in `crates/model/src/<area>.rs` (desired state and/or facts), plus validation, plus a migration if the schema changes.
