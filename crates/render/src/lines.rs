@@ -135,7 +135,7 @@ pub(crate) fn plan<'a>(
         radio: None,
     };
     match &line.uplink {
-        Uplink::Wifi { .. } => match line.client_radio(&facts.radios, mesh) {
+        Uplink::Wifi { .. } => match line.client_radio(&facts.radios, mesh, None) {
             Some(radio) => planned.radio = Some(radio),
             None => fail(
                 "The node has no radio of the line's band that the mesh doesn't use: the \

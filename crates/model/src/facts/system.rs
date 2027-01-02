@@ -44,7 +44,7 @@ pub struct Release {
 }
 
 /// Resource usage at collection time.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SystemFacts {
     pub uptime_s: u64,
@@ -64,6 +64,26 @@ pub struct SystemFacts {
     /// The LEDs, as the LEDs schedule sees them (D-138); unknown from agents before it.
     #[serde(default)]
     pub leds: Option<LedFacts>,
+    /// When this set itself was collected, on the controller's clock. Kept apart from
+    /// [`NodeFacts::collected_at`](super::NodeFacts::collected_at), which every partial collect
+    /// refreshes; `None` for facts saved before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub collected_at: Option<Timestamp>,
+}
+
+impl PartialEq for SystemFacts {
+    fn eq(&self, other: &Self) -> bool {
+        self.uptime_s == other.uptime_s
+            && self.node_time == other.node_time
+            && self.load == other.load
+            && self.cpu_percent == other.cpu_percent
+            && self.memory == other.memory
+            && self.root == other.root
+            && self.tmp == other.tmp
+            && self.temperature_c == other.temperature_c
+            && self.leds == other.leds
+    }
 }
 
 /// A node's LEDs (`/sys/class/leds`), as the agent's `leds` op leaves them.

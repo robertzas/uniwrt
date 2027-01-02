@@ -78,10 +78,10 @@ impl Timestamp {
         if date.next().is_some()
             || time.next().is_some()
             || !(1..=12).contains(&month)
-            || !(1..=31).contains(&day)
+            || !(1..=days_in_month(year, month)).contains(&day)
             || hour > 23
             || minute > 59
-            || second > 60
+            || second > 59
             || fraction.len() > 9
             || !fraction.bytes().all(|b| b.is_ascii_digit())
         {
@@ -125,6 +125,17 @@ impl fmt::Display for Timestamp {
 impl fmt::Debug for Timestamp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
+    }
+}
+
+/// The days in `month` of `year` in the proleptic Gregorian calendar.
+const fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => 0,
     }
 }
 
@@ -188,9 +199,36 @@ mod tests {
             "26-10-21T22:45:00Z",
             "2026-10-21T22:45:00.Z",
             "",
+            // Impossible calendar dates and a leap second.
+            "2026-02-30T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "1900-02-29T00:00:00Z",
+            "2100-02-29T00:00:00Z",
+            "2026-10-21T22:45:60Z",
         ] {
             assert_eq!(Timestamp::parse_utc(bad), None, "{bad}");
         }
+        for good in [
+            "2000-02-29T00:00:00Z",
+            "2024-02-29T23:59:59Z",
+            "2026-02-28T12:00:00Z",
+            "2026-04-30T23:59:59Z",
+        ] {
+            let at = Timestamp::parse_utc(good).unwrap();
+            assert_eq!(at.to_string(), good);
+        }
+    }
+
+    #[test]
+    fn rejects_impossible_calendar_dates_and_leap_seconds() {
+        assert!(Timestamp::parse_utc("2024-02-29T00:00:00Z").is_some());
+        assert!(Timestamp::parse_utc("2000-02-29T00:00:00Z").is_some());
+        assert!(Timestamp::parse_utc("1900-02-29T00:00:00Z").is_none());
+        assert!(Timestamp::parse_utc("2023-02-29T00:00:00Z").is_none());
+        assert!(Timestamp::parse_utc("2026-04-31T00:00:00Z").is_none());
+        assert!(Timestamp::parse_utc("2026-01-31T23:59:59Z").is_some());
+        assert!(Timestamp::parse_utc("2026-01-01T00:00:60Z").is_none());
     }
 
     #[test]

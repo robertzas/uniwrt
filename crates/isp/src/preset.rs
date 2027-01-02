@@ -196,6 +196,11 @@ impl Preset {
     /// The site's WAN from this preset and `answers`, or the first prompt a required value is
     /// missing for. IPv6 `auto` starts with DHCPv6 ([`Preset::fallback`] has the 6rd).
     pub fn wan(&self, answers: &Answers) -> Result<WanConfig, Prompt> {
+        for &prompt in &self.prompts {
+            if self.missing(prompt, answers) {
+                return Err(prompt);
+            }
+        }
         let v4 = &self.ipv4;
         let proto = match v4.proto {
             Ipv4Kind::Dhcp => {
@@ -222,6 +227,9 @@ impl Preset {
             },
             Ipv4Kind::None => WanProto::None,
         };
+        if matches!(v4.proto, Ipv4Kind::Static) && answers.dns.is_empty() {
+            return Err(Prompt::Dns);
+        }
         let v6 = &self.ipv6;
         let ipv6 = match v6.mode {
             Ipv6Kind::Off => WanIpv6::Off,
@@ -243,6 +251,27 @@ impl Preset {
             lines: Vec::new(),
             transit: uniwrt_model::site::lines::TRANSIT,
         })
+    }
+
+    /// Whether a prompted value is missing from the answers and the preset.
+    fn missing(&self, prompt: Prompt, answers: &Answers) -> bool {
+        let v4 = &self.ipv4;
+        let v6 = &self.ipv6;
+        match prompt {
+            Prompt::Username => answers.username.as_deref().is_none_or(str::is_empty),
+            Prompt::Password => answers.password.is_none(),
+            Prompt::Address => answers.address.is_none(),
+            Prompt::Gateway => answers.gateway.is_none(),
+            Prompt::Dns => answers.dns.is_empty(),
+            Prompt::Vlan => answers.vlan.or(v4.vlan).is_none(),
+            Prompt::Mac => answers.mac.is_none(),
+            Prompt::Aftr => answers
+                .aftr
+                .as_deref()
+                .or(v4.aftr.as_deref())
+                .is_none_or(str::is_empty),
+            Prompt::Sixrd => v6.sixrd.or(answers.sixrd).is_none(),
+        }
     }
 
     /// The IPv6 to try when DHCPv6 delegates no prefix: `auto`'s 6rd.

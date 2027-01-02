@@ -1,0 +1,23 @@
+id = "gb-bt-pppoe"
+name = "BT Broadband"
+variant = "PPPoE"
+country = "GB"
+status = "community"
+sources = [
+  "https://openwrt.org/docs/guide-user/network/wan/isp-configurations#united_kingdom",
+  "https://community.bt.com/t5/Home-setup-Wi-Fi-network/Replacing-BT-Smart-Hub-2/td-p/2279308",
+  "https://forum.openwrt.org/t/bt-fibre-pppoe-internet-settings/17681",
+]
+notes = "Openreach VDSL and FTTP lines where the router dials itself (a modem or ONT bridges the line): PPPoE on VLAN 101. The username is bthomehub@btbroadband.com and the password is bt (BT doesn't check the password; any non-empty one usually works). Native IPv6 comes by DHCPv6-PD."
+prompts = ["username", "password"]
+
+[ipv4]
+proto = "pppoe"
+vlan = 101
+mtu = 1492
+
+[ipv6]
+mode = "dhcpv6"
+
+[hints]
+address = "No PPPoE session on VLAN 101. BT's username is bthomehub@btbroadband.com with password bt; some FTTP ONTs handle the VLAN themselves, so try removing VLAN 101 if it still fails."

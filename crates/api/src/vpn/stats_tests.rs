@@ -13,7 +13,7 @@ fn server() -> WireGuard {
     serde_json::from_value(serde_json::json!({
         "enabled": true, "port": 51820, "address": "10.0.250.1/24",
         "endpoint": { "kind": "host", "host": "vpn.example.com" }, "dns": true,
-        "private_key": "config/vpn/wireguard/private_key", "public_key": "c2VydmVy",
+        "private_key": "config/0123456789abcdef0123456789abcdef", "public_key": "c2VydmVy",
         "peers": [
             { "id": "phone", "name": "Phone", "enabled": true, "address": "10.0.250.2",
               "public_key": "cGhvbmU=", "private_key": null, "preshared_key": null,

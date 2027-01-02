@@ -15,10 +15,14 @@ use crate::{
     node::{Node, NodeMode, NodeRole},
     site::{
         SecretRef, SiteConfig,
+        gateway::BackupProto,
+        lines::{ApLine, Uplink},
         migrate::upgrade,
         node::RawValue,
         validate::{Severity, has_errors},
+        wireless::{NodeScope, PlannedRadio, TxPower},
     },
+    wifi::{Band, ChannelWidth},
 };
 
 const HOME: &str = "wlans/home/passphrase";
@@ -215,6 +219,126 @@ fn another_controller_maps_the_nodes_by_mac() {
     );
 }
 
+fn planned(node: i64, radio: &str) -> PlannedRadio {
+    PlannedRadio {
+        node: NodeId::new(node),
+        radio: radio.to_owned(),
+        band: Band::G2,
+        channel: 6,
+        width: ChannelWidth::Mhz20,
+        tx_power: TxPower::Auto,
+    }
+}
+
+#[test]
+fn import_remaps_or_drops_every_node_reference() {
+    let mut site = head();
+    let (one, two) = (NodeId::new(1), NodeId::new(2));
+    let line = |id, node| ApLine {
+        id,
+        node,
+        vlan: 4090 + u16::from(id),
+        uplink: Uplink::Usb {
+            device: "usb0".to_owned(),
+        },
+        proto: BackupProto::Dhcp,
+    };
+    site.wlans[0].nodes = NodeScope::Only(vec![two, one]);
+    site.wlans[1].nodes = NodeScope::Except(vec![two, one]);
+    site.wan.lines = vec![line(1, two), line(2, one)];
+    site.radio.plan.radios = vec![planned(2, "radio0"), planned(1, "radio1")];
+    let file = exported(&site, &adopted());
+    // The garden AP (file node 2) is adopted as node 5; file node 1 is unmatched.
+    let mut there = SiteConfig::defaults(None);
+    let mut shed = head().nodes[0].clone();
+    shed.node = NodeId::new(4);
+    there.nodes.push(shed);
+    let nodes = [node(4, 4, "shed"), node(5, 2, "garden-ap")];
+    let none = BTreeMap::new();
+    let at = Head {
+        config: &there,
+        values: &none,
+    };
+    let imported = import(file, Some(values()), at, &nodes).unwrap();
+    let new_node = NodeId::new(5);
+    assert_eq!(
+        imported.site.wlans[0].nodes,
+        NodeScope::Only(vec![new_node])
+    );
+    assert_eq!(
+        imported.site.wlans[1].nodes,
+        NodeScope::Except(vec![new_node])
+    );
+    assert_eq!(
+        imported
+            .site
+            .wan
+            .lines
+            .iter()
+            .map(|l| (l.id, l.node))
+            .collect::<Vec<_>>(),
+        [(1, new_node)]
+    );
+    assert_eq!(
+        imported
+            .site
+            .radio
+            .plan
+            .radios
+            .iter()
+            .map(|r| (r.node, r.radio.as_str()))
+            .collect::<Vec<_>>(),
+        [(new_node, "radio0")]
+    );
+    let overrides: Vec<NodeId> = imported.site.nodes.iter().map(|n| n.node).collect();
+    assert_eq!(overrides, [NodeId::new(4), new_node]);
+    assert!(
+        !has_errors(&imported.preview.issues),
+        "{:?}",
+        imported.preview.issues
+    );
+}
+
+#[test]
+fn an_export_names_every_node_referenced_by_the_document() {
+    let mut site = head();
+    // Drop the garden's overrides: it is only referenced by WLAN scopes, lines and RF plans.
+    site.nodes.retain(|entry| entry.node != NodeId::new(2));
+    site.wlans[0].nodes = NodeScope::Only(vec![NodeId::new(1), NodeId::new(2)]);
+    site.wlans[1].nodes = NodeScope::Except(vec![NodeId::new(2)]);
+    site.wan.lines = vec![ApLine {
+        id: 1,
+        node: NodeId::new(2),
+        vlan: 4093,
+        uplink: Uplink::Usb {
+            device: "usb0".to_owned(),
+        },
+        proto: BackupProto::Dhcp,
+    }];
+    site.radio.plan.radios = vec![planned(2, "radio0"), planned(1, "radio0")];
+    let file = exported(&site, &adopted());
+    let named: Vec<(NodeId, &str)> = file
+        .nodes
+        .iter()
+        .map(|n| (n.node, n.name.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [(NodeId::new(1), "gateway"), (NodeId::new(2), "garden")]
+    );
+}
+
+#[test]
+fn an_export_drops_references_to_nodes_it_cannot_name() {
+    let mut site = head();
+    site.wlans[0].nodes = NodeScope::Only(vec![NodeId::new(1), NodeId::new(9)]);
+    site.radio.plan.radios = vec![planned(9, "radio0")];
+    let file = exported(&site, &adopted());
+    let config: SiteConfig = serde_json::from_value(file.config).unwrap();
+    assert_eq!(config.wlans[0].nodes, NodeScope::Only(vec![NodeId::new(1)]));
+    assert_eq!(config.radio.plan.radios, Vec::new());
+}
+
 #[test]
 fn missing_secrets_are_cleared_and_can_be_given() {
     let file = exported(&head(), &adopted());
@@ -258,11 +382,102 @@ fn missing_secrets_are_cleared_and_can_be_given() {
     let placeholder = imported.site.secret(HOME).unwrap();
     assert_eq!(imported.values[placeholder].as_str(), "long enough");
     assert_eq!(sources(&imported)[0], (HOME, SecretSource::File));
+    // The preview was refreshed: the passphrase's error is gone and its change is shown.
+    assert!(
+        !imported
+            .preview
+            .issues
+            .iter()
+            .any(|i| i.path == HOME && i.severity == Severity::Error),
+        "{:?}",
+        imported.preview.issues
+    );
+    assert!(
+        imported
+            .preview
+            .changes
+            .iter()
+            .any(|c| c.path.first().is_some_and(|p| p == "wlans")),
+        "{:?}",
+        imported.preview.changes
+    );
     assert!(
         fill_secret(
             &mut imported,
             "wlans/nope/passphrase",
             Zeroizing::new("long enough".to_owned())
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_missing_raw_secret_can_be_filled() {
+    let mut site = head();
+    let old = site.nodes[1].raw[0].options.remove("key").unwrap();
+    site.nodes[1].raw[0]
+        .options
+        .insert("pre_shared_key".to_owned(), old);
+    let file = exported(&site, &adopted());
+    assert!(
+        exported_secrets(&site, &adopted())
+            .iter()
+            .any(|(path, _)| path == "nodes/2/raw/0/pre_shared_key")
+    );
+    let mut there = head();
+    there.nodes[1].raw[0].options.remove("key");
+    let none = BTreeMap::new();
+    let at = Head {
+        config: &there,
+        values: &none,
+    };
+    let mut imported = import(file, None, at, &adopted()).unwrap();
+    assert_eq!(
+        sources(&imported).last(),
+        Some(&("nodes/2/raw/0/pre_shared_key", SecretSource::Missing))
+    );
+    assert!(
+        !imported.site.nodes[1].raw[0]
+            .options
+            .contains_key("pre_shared_key")
+    );
+    assert!(
+        fill_secret(
+            &mut imported,
+            "nodes/2/raw/9/pre_shared_key",
+            Zeroizing::new("new shared value".to_owned())
+        )
+        .is_err()
+    );
+    fill_secret(
+        &mut imported,
+        "nodes/2/raw/0/pre_shared_key",
+        Zeroizing::new("new shared value".to_owned()),
+    )
+    .unwrap();
+    let secret = imported
+        .site
+        .secret("nodes/2/raw/0/pre_shared_key")
+        .unwrap();
+    assert_eq!(imported.values[secret].as_str(), "new shared value");
+    assert!(matches!(
+        imported.site.nodes[1].raw[0].options.get("pre_shared_key"),
+        Some(RawValue::Secret { .. })
+    ));
+    assert_eq!(
+        sources(&imported).last(),
+        Some(&("nodes/2/raw/0/pre_shared_key", SecretSource::File))
+    );
+    assert!(
+        !has_errors(&imported.preview.issues),
+        "{:?}",
+        imported.preview.issues
+    );
+    assert!(
+        fill_secret(
+            &mut imported,
+            "nodes/2/raw/0/pre_shared_key",
+            Zeroizing::new("a\nb".to_owned())
         )
         .is_err()
     );

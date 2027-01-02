@@ -243,3 +243,28 @@ fn queries_seen_again_are_skipped_but_a_restart_counts() {
     assert_eq!(feed(&mut pairing, &far).len(), 1);
     assert_eq!(feed(&mut pairing, &lines).len(), 2);
 }
+
+#[test]
+fn a_replayed_query_leaves_the_newer_pending_query_alone() {
+    let mut pairing = Pairing::new("lan");
+    let done = feed(
+        &mut pairing,
+        &[
+            "41 10.0.0.2/1 query[A] old.example from 10.0.0.2",
+            "42 10.0.0.2/1 query[A] new.example from 10.0.0.2",
+            // A backfill of the older query arrives while the newer one waits.
+            "41 10.0.0.2/1 query[A] old.example from 10.0.0.2",
+            "42 10.0.0.2/1 cached new.example is 1.2.3.4",
+            // The old query's own answer still matches nothing.
+            "41 10.0.0.2/1 cached old.example is 1.2.3.5",
+        ],
+    );
+    assert_eq!(
+        outcomes(&done),
+        [
+            ("A", "old.example", Outcome::Forwarded),
+            ("A", "new.example", Outcome::Cached)
+        ]
+    );
+    assert_eq!(pairing.expire(at(11)), Vec::<DnsQuery>::new());
+}

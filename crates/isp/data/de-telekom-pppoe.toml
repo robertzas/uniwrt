@@ -1,0 +1,22 @@
+id = "de-telekom-pppoe"
+name = "Deutsche Telekom"
+variant = "PPPoE"
+country = "DE"
+status = "community"
+sources = [
+  "https://openwrt.org/docs/guide-user/network/wan/isp-configurations#deutsche_telekom",
+  "https://gist.github.com/madduci/8b8637b922e433d617261373220be44c",
+]
+notes = "VDSL and FTTH where the router dials itself (the Telekom router in bridge mode, or none). PPPoE runs on VLAN 7; the username and password are the access data from Telekom (the username is usually an ...@t-online.de address). IPv6 is native DHCPv6 with prefix delegation."
+prompts = ["username", "password"]
+
+[ipv4]
+proto = "pppoe"
+vlan = 7
+mtu = 1492
+
+[ipv6]
+mode = "dhcpv6"
+
+[hints]
+address = "No PPPoE session on VLAN 7. Telekom uses VLAN 7 with the username and password from your Telekom account; a router in front must be in bridge mode."

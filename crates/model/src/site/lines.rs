@@ -8,7 +8,7 @@ use std::net::Ipv4Addr;
 use serde::{Deserialize, Serialize};
 use uniwrt_core::{Ipv4Net, MacAddr, NodeId};
 
-use super::{SecretRef, gateway::BackupProto};
+use super::{SecretRef, gateway::BackupProto, node::NodeConfig};
 use crate::{facts::RadioFacts, wifi::Band};
 
 /// The most lines a site has.
@@ -65,21 +65,30 @@ impl ApLine {
         format!("wanl{}", self.id)
     }
 
-    /// The radio a Wi-Fi line's client goes on, of the AP's `radios`: the first of its band
-    /// that isn't `mesh`, the radio carrying the mesh. Render puts the client there and the RF
-    /// planner leaves it alone, as the upstream sets its channel. `None` for another uplink.
+    /// The radio a Wi-Fi line's client goes on, of the AP's `radios`: the first enabled radio of
+    /// its band that isn't `mesh` (not disabled by a node override in `config`), the radio
+    /// carrying the mesh. Render puts the client there and the RF planner leaves it alone, as the
+    /// upstream sets its channel. `None` for another uplink or no such radio.
     pub fn client_radio<'a>(
         &self,
         radios: &'a [RadioFacts],
         mesh: Option<&str>,
+        config: Option<&NodeConfig>,
     ) -> Option<&'a RadioFacts> {
         let Uplink::Wifi { band, .. } = &self.uplink else {
             return None;
         };
-        radios
-            .iter()
-            .filter(|radio| radio.band == *band)
-            .find(|radio| Some(radio.name.as_str()) != mesh)
+        let off = |name: &str| {
+            config.is_some_and(|config| {
+                config
+                    .radios
+                    .iter()
+                    .any(|radio| radio.radio == name && radio.disabled)
+            })
+        };
+        radios.iter().find(|radio| {
+            radio.band == *band && Some(radio.name.as_str()) != mesh && !off(&radio.name)
+        })
     }
 }
 

@@ -7,7 +7,7 @@ use serde_json::Value;
 use uniwrt_core::NodeId;
 
 use super::{
-    SiteConfig,
+    SecretRef, SiteConfig,
     migrate::upgrade,
     node::{RawSection, RawValue},
     validate::{Severity, validate},
@@ -58,6 +58,57 @@ fn any_package_may_be_patched_without_a_warning() {
 }
 
 #[test]
+fn secret_named_options_must_be_sealed() {
+    let mut plain = RawSection::new("network", "interface", None);
+    plain.options.insert("token".to_owned(), one("tok-123"));
+    plain
+        .options
+        .insert("pre_shared_key".to_owned(), one("shared"));
+    plain.options.insert("community".to_owned(), one("public"));
+    plain.options.insert(
+        "passphrase".to_owned(),
+        RawValue::List(vec!["one".to_owned(), "two".to_owned()]),
+    );
+    assert_eq!(
+        errors_with(vec![plain]),
+        [
+            "nodes/1/raw/0/options/community",
+            "nodes/1/raw/0/options/passphrase",
+            "nodes/1/raw/0/options/pre_shared_key",
+            "nodes/1/raw/0/options/token"
+        ]
+    );
+
+    let secret = SecretRef::numbered(0xabc);
+    let mut sealed = RawSection::new("network", "interface", None);
+    sealed.options.insert(
+        "token".to_owned(),
+        RawValue::Secret {
+            secret: secret.clone(),
+        },
+    );
+    sealed.options.insert(
+        "passphrase".to_owned(),
+        RawValue::Secret {
+            secret: secret.clone(),
+        },
+    );
+    sealed
+        .options
+        .insert("community".to_owned(), RawValue::Secret { secret });
+    assert_eq!(errors_with(vec![sealed.clone()]), Vec::<String>::new());
+    // The sealed section saves and imports back unchanged; an invalid reference doesn't read.
+    let json = serde_json::to_value(&sealed).unwrap();
+    assert_eq!(
+        serde_json::from_value::<RawSection>(json.clone()).unwrap(),
+        sealed
+    );
+    let mut bad = json;
+    bad["options"]["token"]["secret"] = serde_json::json!("config/short");
+    assert!(serde_json::from_value::<RawSection>(bad).is_err());
+}
+
+#[test]
 fn removals_unsets_and_matches_are_checked() {
     let mut both = RawSection::new("network", "route", None);
     (both.merge, both.remove) = (true, true);
@@ -80,6 +131,10 @@ fn removals_unsets_and_matches_are_checked() {
     secret.merge = true;
     secret.matching.insert("key".to_owned(), one("hunter22"));
     secret.matching.insert("ssid".to_owned(), one("a\nb"));
+    secret.matching.insert("token".to_owned(), one("tok"));
+    secret
+        .matching
+        .insert("passphrase".to_owned(), one("phrase"));
     let mut fine = RawSection::new("firewall", "rule", None);
     fine.remove = true;
     fine.matching.insert("src".to_owned(), one("wan"));
@@ -93,7 +148,9 @@ fn removals_unsets_and_matches_are_checked() {
             "nodes/1/raw/3/unset/mtu",
             "nodes/1/raw/4/matching",
             "nodes/1/raw/5/matching/key",
+            "nodes/1/raw/5/matching/passphrase",
             "nodes/1/raw/5/matching/ssid",
+            "nodes/1/raw/5/matching/token",
         ]
     );
 }

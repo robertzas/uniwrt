@@ -640,6 +640,7 @@ The uniwrt domain model: what the controller observes on nodes, what it records 
 - `src/site/lan_tests.rs`: Validating the LAN's parts that M4.2a added: port profiles, DHCP options, IPv6 clients and the controller's record.
 - `src/site/lines.rs`: Backup lines that enter the site at an access point (features/wan.md, Lines at access points; D-169): the AP NATs its uplink (a neighbour's Wi-Fi, a port or a USB tether) and hands it to the gateway over a VLAN of its own, where mwan3 fails over to it after the WAN and [`Failover`](super::gateway::Failover)'s backup, in the list's order.
 - `src/site/lines_tests.rs`: Backup lines at access points (D-169): their validation, transit addresses, secret slots, migration, and what removing or replacing their AP does to them.
+- `src/site/mesh.rs`: Which radio of a node carries the 802.11s mesh (features/mesh.md): render and the RF planner share this choice so they agree on a node with several radios of the mesh's band.
 - `src/site/migrate/mod.rs`: Schema migrations: forward-only steps that bring a stored document to [`SCHEMA_VERSION`].
 - `src/site/migrate/v20.rs`: The schema steps from v20 on, kept apart so the module stays small.
 - `src/site/mod.rs`: Desired state (features/lifecycle.md, Desired state & revisions): the one typed document the controller owns, [`SiteConfig`], and its history of [`revision`]s.
@@ -648,6 +649,7 @@ The uniwrt domain model: what the controller observes on nodes, what it records 
 - `src/site/node.rs`: Per-node desired state: which UCI packages the controller owns on the node (D-011), its radios' overrides, and raw UCI sections (the validated escape hatch, also where brownfield import keeps what it cannot map).
 - `src/site/plan_tests.rs`: The RF plan the site follows (schema v11, D-112): its migration and validation.
 - `src/site/raw_tests.rs`: Raw sections' removals, unset options and matched anonymous sections (D-143): their validation and the v19 migration.
+- `src/site/refs.rs`: Node references across a site document (features/lifecycle.md; D-130, D-131): node overrides, backup lines, WLAN scopes and RF plan entries all name nodes.
 - `src/site/remove.rs`: A node leaving the site (features/lifecycle.md, Replace / RMA / decommission; D-131): what the document says about it goes with it, so the next revision names no node that isn't adopted.
 - `src/site/replace.rs`: A node's device replaced (features/lifecycle.md, Replace / RMA / decommission; D-131): the new device takes over the node's settings.
 - `src/site/replace_tests.rs`: (no header comment)
@@ -1239,7 +1241,7 @@ ucode modules, embedded in the binary and installed on nodes by hash (`crates/no
 Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds the shared setup.
 
 - top level: index.css, main.tsx
-- `api/gen/`: TypeScript types generated from Rust DTOs by `just gen` (569 files); never edit
+- `api/gen/`: TypeScript types generated from Rust DTOs by `just gen` (570 files); never edit
 - `app/`: AccountMenu.tsx, AlertsBell.tsx, App.tsx, AppearanceMenu.tsx, CommandPalette.tsx, DriftChip.tsx, HealthBadge.tsx, NotFound.tsx, Palette.tsx, PendingChanges.tsx, SectionPage.tsx, Shell.tsx, Sidebar.tsx, SkinPicker.tsx, ThemeToggle.tsx, TopBar.tsx, commands.ts, nav.ts, routes.tsx
 - `app/setup/`: CardSteps.tsx, DeviceRows.tsx, DevicesStep.tsx, InternetStep.tsx, NetworksStep.tsx, ReviewStep.tsx, RouterStep.tsx, SetupWizard.tsx, WifiStep.tsx, plan.ts
 - `dev/`: Gallery.tsx

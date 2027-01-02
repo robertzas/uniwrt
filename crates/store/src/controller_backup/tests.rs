@@ -161,6 +161,7 @@ async fn a_backup_of_a_newer_schema_or_a_mismatched_key_is_refused() {
             version: "9".into(),
             schema,
             taken_at: testing::START,
+            unpacked_bytes: None,
         };
         let target = dir.path().join(name);
         write_backup(&target, &snapshot, &manifest, &key.to_text(), PASS, 4).unwrap();
@@ -218,6 +219,7 @@ async fn a_database_that_unpacks_far_past_the_backup_s_size_is_refused() {
         version: "9".into(),
         schema: 1,
         taken_at: testing::START,
+        unpacked_bytes: None,
     };
     let bomb = dir.path().join("bomb");
     write_backup(&bomb, &snapshot, &manifest, &key.to_text(), PASS, 4).unwrap();
