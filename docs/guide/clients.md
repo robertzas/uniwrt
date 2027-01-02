@@ -1,14 +1,14 @@
 # Clients
 
-A client is anything that connects through your adopted devices: phones, laptops, TVs, printers, smart home gadgets, and wired machines. The **Clients** page lists every client the controller has seen in the last 30 days, online or not, and each client has its own page with its connection, roaming history, signal, traffic and a troubleshooting doctor. Everything updates live.
+A client is anything that connects through your adopted devices: phones, laptops, TVs, printers, smart home gadgets, and wired machines. The **Clients** page lists every client the controller has seen in the last 30 days by default (an operator can change the window; see [Install and first start › Settings reference](install.md#settings-reference)), online or not, and each client has its own page with its connection, roaming history, signal, traffic and a troubleshooting doctor. Everything updates live.
 
-Clients you rename or block are kept even after 30 days away.
+Clients you rename or block are kept even after the retention window.
 
 ## Clients page
 
 ![The Clients page, listing every client with its connection, signal and traffic](https://robertzas.github.io/uniwrt/guide/images/clients.png)
 
-Open **Clients** in the sidebar. Until a client connects, the page says **No clients yet** and suggests the next step (adopting a device, or setting up Wi-Fi).
+Open **Clients** in the sidebar. Until a client connects, the page says **No clients yet** and suggests the next step (adopting a device, or setting up Wi-Fi when the site has no Wi-Fi network).
 
 At the top, four tiles sum up who is online and how well:
 
@@ -58,7 +58,7 @@ The buttons beside the name:
 The page has five tabs: [Overview](#overview), [Timeline](#timeline), [Signal](#signal), [Traffic](#traffic) and [Doctor](#doctor). **All clients** above the name returns to the list.
 
 - Viewers see the client page but not the action buttons; only **Events** is there.
-- A MAC address that wasn't seen in the last 30 days shows **Client not found**.
+- A MAC address that wasn't seen within the retention window (30 days by default) shows **Client not found**.
 
 ## Overview
 

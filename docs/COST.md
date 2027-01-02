@@ -20,6 +20,7 @@ One row per work package, appended at its checkpoint (AGENTS.md, session protoco
 | 2026-12-09 | M11.1b1 | opus-5.5 | 92 | 10.4M | 97% | 53.5k | $4.72 | /clear |
 | 2026-12-22 | Review (D-170), not landed | opus-5.6 | 68 | 18.5M | 98% | 99.5k | $9.01 | new session |
 | 2026-12-22 | Review (D-170), landed | opus-5.6 | 33 | 3.4M | 96% | 27.3k | $2.28 | /clear |
+| 2026-12-27 | Review round 3 (D-173, subagent fan-out) | deepseek-v4.1-flash | 71 | 19.8M | 98% | 105.6k | $9.46 | /clear |
 
 - Take the numbers from `just cost` at the checkpoint (the newest session transcript; it needs the token-optimization plugin, 0.4.1 or later). Prompt tokens are input + cache writes + cache reads; Cached is the reads' share.
 - A session that spans several WPs gets one row per WP: subtract the previous row's session totals.

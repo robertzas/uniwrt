@@ -25,7 +25,7 @@ A save changes nothing on the devices by itself. The country and time zone reach
 
 ### Schedules
 
-The **Schedules** card sets when the managed devices restart and when their LEDs are off, for the whole site. The controller runs these schedules itself, in the site's time zone. They don't change the devices' configuration, so a save needs no apply: the controller follows them from the moment you save.
+The **Schedules** card sets when the managed devices restart and when their LEDs are off, for the whole site. The controller runs these schedules itself, in the site's time zone. They don't change the devices' configuration, so a save needs no apply: the controller follows them from the moment you save. A schedule save is saved as the site's next revision like other site settings, even though nothing reaches the devices.
 
 Each schedule lists the devices that follow it under **Followed by**. A device can leave a schedule, or keep its own restart time, on its own page (see [Devices and adoption](devices.md)). Devices in observe mode never follow them.
 
@@ -60,7 +60,7 @@ Alerts always show in the bell at the top of the page. The **Notifications** tab
 
 Each notifier in the **Notifiers** list shows where it sends, which alerts it passes and how its last delivery went: **Nothing sent yet**, **Delivered** some time ago, or **Failed** with the reason.
 
-You can have at most 20 notifiers. Viewers see the list but can't change it.
+You can have at most 20 notifiers. Viewers see the list but can't change it. Saving a notifier or the messages' link address takes effect at once: it isn't a revision of the site.
 
 ### To add a notifier
 
@@ -130,7 +130,7 @@ Select **No links** to stop adding links.
 
 ## Revisions
 
-Every save of the site's configuration is a revision: an edit on any page, a restore, an import, or a device removed or replaced. The **Revisions** tab lists them, newest first, with their number, message, author, time and how many changes each made. **Latest** marks the newest. Select **Show older** to load more.
+Every save of the site's configuration is a revision: an edit on Networks, Wi-Fi, Internet, Security, VPN, a device's settings or this Site tab, a restore, an import, or a device removed or replaced. (Schedules are saved as revisions too, without needing an apply.) Settings that aren't part of the site — notifiers, floor plans, the WAN monitor's targets, backups and accounts — take effect at once and make no revision. The **Revisions** tab lists the revisions, newest first, with their number, message, author, time and how many changes each made. **Latest** marks the newest. Select **Show older** to load more.
 
 A revision is the configuration the site wants. Devices change only when you apply it. See [Changes: review, apply and history](changes.md).
 
@@ -191,13 +191,13 @@ Nothing changes on the devices until you apply. The VPN's server key and the pee
 
 ## Backups
 
-The **Backups** tab covers the controller's own backups. Each one is an encrypted file of the whole controller: devices, settings, users, all history, the secrets vault and its key. It doesn't hold firmware files. Backups of each router's configuration are on its device page instead (see [Devices and adoption](devices.md)).
+The **Backups** tab covers the controller's own backups. Each one is an encrypted file of the whole controller: devices, settings, users, all history, the secrets vault and its key. It doesn't hold firmware files. Backups of each router's configuration are on its device page instead (see [Devices and adoption](devices.md)). Taking, restoring and changing the passphrase take effect at once and aren't revisions of the site.
 
 Only administrators take, download and restore backups, because a backup holds every secret. Viewers see the list only.
 
 ### Controller backups
 
-Once a passphrase is set, the controller takes a backup every night (the card shows the time, 02:00 site time by default) and keeps the newest 7. The card shows:
+Once a passphrase is set, the controller takes a backup every night at 02:00 site time (the card shows the time) and keeps the newest 7. The card shows:
 
 - how the last backup went, with the error if it failed
 - the backups, newest first, with their time, size and file name
@@ -230,7 +230,7 @@ The file is a standard age-encrypted archive, so you can open it without uniwrt:
 
 ### Restore
 
-Restoring replaces the controller's whole state with a backup's: devices, settings, users, history and secrets. Use it to move the controller to a new host, or to go back after a disaster. The controller restarts to do it. What it replaces is kept in the data directory's `restore/previous` folder until the next restore.
+Restoring replaces the controller's whole state with a backup's: devices, settings, users, history and secrets. Use it to move the controller to a new host, or to go back after a disaster. The controller restarts to do it. What it replaces is kept in the data directory's `restore/previous` folder until the next restore; an interrupted restore is completed or safely retried at the next start, and the previous database and key stay until the restored one is in place.
 
 ### To restore a backup
 
@@ -285,7 +285,7 @@ Click the bin next to the user, then **Delete**. They are signed out everywhere 
 
 The **Support** tab makes a support bundle: one file to attach to a bug report. It holds:
 
-- the versions, the site's latest revision (without secrets) and the devices with their status
+- the versions, the site's latest revision (without secrets), the devices with their status, and the controller's readiness checks and storage statistics
 - the last 24 hours of events and logs, the internet monitor's data and the controller's own log
 - each device's details and, for those online, its configuration and a snapshot of its status, addresses, routes, neighbors and logs
 
@@ -308,7 +308,7 @@ You can also switch both from the command palette.
 
 ## Account
 
-The **Account** menu, at the foot of the sidebar under your initial, shows who is signed in and their role. Select **Sign out** to end your session.
+The **Account** menu, at the foot of the sidebar under your initial, shows who is signed in and their role. It has **Change password…** and **Sign out** (to end your session).
 
 ### To change your password
 

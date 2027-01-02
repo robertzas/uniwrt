@@ -1,14 +1,14 @@
 # Changes: review, apply and history
 
-uniwrt keeps your whole network's configuration as one document on the controller. Every page that changes something saves a new revision of that document, and nothing reaches your devices until an admin reviews the result and applies it. This chapter covers that cycle: saving, reviewing, applying, rolling back, and the history of revisions. It also covers drift (changes made on a device behind the controller's back), taking over an existing configuration, moving the site to another controller, and the UCI explorer for settings no page covers.
+uniwrt keeps your whole network's configuration as one document on the controller. Every page that changes the site's configuration saves a new revision of that document, and nothing reaches your devices until an admin reviews the result and applies it. A few settings live outside the site document — notifiers, floor plans, the WAN quality monitor's targets, saved searches and pins, controller and node backups, accounts and package installs — and those take effect at once (or start a job) without making a revision. This chapter covers the revision cycle: saving, reviewing, applying, rolling back, and the history of revisions. It also covers drift (changes made on a device behind the controller's back), taking over an existing configuration, moving the site to another controller, and the UCI explorer for settings no page covers.
 
 ## How changes work
 
-- **Every save is a revision.** When you save on any page, a toast says **Saved as revision N. Review and apply it to change the devices.** The devices keep running what they have.
+- **Every save of the site's configuration is a revision.** When you save on a page that edits the site, a toast says **Saved as revision N. Review and apply it to change the devices.** The devices keep running what they have. Schedules are saved as a revision too, but need no apply: the controller follows the saved site at once. Notifiers, floor plans, the WAN monitor's targets, backups and account changes are not site configuration and apply immediately (see above).
 - **Only managed devices change.** A newly adopted device is in observe mode: uniwrt reads it but never writes to it. An apply changes a device only after an admin turns management on for it and chooses which packages uniwrt writes, on the device's **Config** tab (see [Devices and adoption](devices.md)).
 - **Pending changes show in the top bar.** While the latest revision has not reached every managed device, everyone sees a **Review changes** button with the number of devices to update. While an apply runs, it reads **Applying…**. The command palette also has **Review and apply changes**.
 - **Applies are safe to try.** Each device applies the change as a transaction with a timer armed. A device that isn't confirmed in time puts its old configuration back by itself (see [Automatic rollback](#automatic-rollback)).
-- **The history is kept.** Every revision stays in **Settings** › **Revisions**, where you can compare any two and restore an older one (see [Revisions](#revisions)).
+- **The history is kept.** Every site revision is stored (the newest 500) in **Settings** › **Revisions**, where you can compare any two and restore an older one (see [Revisions](#revisions)).
 
 Viewers can't save, review or apply changes; they see the history and can export the site. For them, **Review changes** opens **Pending changes**: the managed devices the latest revision hasn't reached, each with the revision it runs (or **Not applied yet**), and an apply's progress while one runs. It shows no diffs, and **Nothing to apply** once every device is up to date.
 
@@ -38,7 +38,7 @@ If someone saves another revision while you review, the page says **Revision N w
 - **Installs first**: packages the new configuration needs that the device lacks. They come from OpenWrt's package feeds (or the controller's mirror, see [Offline packages](updates.md#offline-packages)) before anything else changes. A rollback keeps them installed, with their services off.
 - **Started at boot**: services the apply turns **on** or **off**.
 - A note when the device moves to another address, and when the controller's own network changes address. In that case the gateway keeps the old address beside the new one until the controller's host has an address on the new network, and its LAN ports go down for a few seconds so wired devices ask for a new address.
-- **The *package* package**: one expandable diff per UCI package, with each section **Added**, **Removed**, **Changed** or **Moved**, option by option. Secrets show as **secret**; the device receives the real value.
+- **Per-package diffs**: one expandable diff per UCI package, with each section **Added**, **Removed**, **Changed** or **Moved**, option by option. Secrets show as **secret**; the device receives the real value.
 - **Drift**: a package that was changed on the device by hand. This apply rewrites it (see [Drift](#drift)).
 - **Raw overrides**: UCI sections the site keeps for this device and writes as they are (see [UCI explorer](#uci-explorer)).
 
@@ -90,7 +90,7 @@ The revision the devices hold becomes the next revision, so nothing is pending. 
 
 ## Revisions
 
-**Settings** › **Revisions** lists every revision of the site, newest first. Each row shows its number, its message, its kind (**Defaults**, **Edit**, **Restore**, **Import**, **From a file**, **Device removed** or **Device replaced**), who saved it, when, and how many changes it holds. Click **Show older** for earlier ones.
+**Settings** › **Revisions** lists the site's revisions (the newest 500 are kept), newest first. Each row shows its number, its message, its kind (**Defaults**, **Edit**, **Restore**, **Import**, **From a file**, **Device removed** or **Device replaced**), who saved it, when, and how many changes it holds. Click **Show older** for earlier ones.
 
 The tab also has **Export**, and for admins **Import a file** and **Import from the devices**.
 

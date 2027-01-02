@@ -28,7 +28,6 @@ The progress line reads "3 of 6 done", and the title changes to **You're all set
 To hide the checklist, select the **×** button (**Hide the checklist**). It stays hidden in that browser. To show it again, run **Show the Get started checklist** from the command palette (Ctrl+K, or Cmd+K on a Mac), or select the same button at the top of the help center's [Getting started](getting-started.md) chapter.
 
 - Viewers don't see the checklist.
-- Once hidden, the checklist can't be shown again from the app.
 
 ### Network health
 
@@ -92,12 +91,12 @@ The top bar runs across every page. From left to right:
 - The current page's name.
 - **Search**: opens the [command palette](#command-palette). It shows the shortcut, ⌘K on a Mac, iPhone or iPad and Ctrl K elsewhere. On a phone it is a magnifier icon.
 - **Drift** (admins, only when there is drift): how many managed packages were changed on the devices after uniwrt confirmed them. Select it for the list: each entry shows the device and the package, whether it was removed, and how long ago, and opens that device's **Config** tab. **Review & overwrite** opens the review page, where applying the latest revision writes your settings back. See [Changes](changes.md).
-- **Review changes** (admins, only when there is something to apply): a count of the managed devices that the latest revision hasn't reached yet. Select it to [review and apply](changes.md#review-changes). While an apply runs it reads **Applying…** with a spinner. If the apply ends while you are on another page, a message says whether it worked.
+- **Review changes** (whenever something is pending or an apply is running; everyone sees it): a count of the managed devices that the latest revision hasn't reached yet, or **Applying…** with a spinner while an apply runs. Admins select it to [review and apply](changes.md#review-changes); viewers see which devices are pending (and a running apply's progress) without the plan or the apply actions. If an apply ends while you are on another page, a message says whether it worked.
 - **Help**: opens [help](#help) for the page you are on, beside it. Not shown in the help center.
 - The alerts bell, described below.
-- The controller status: **Online** with the controller's version, **Connecting**, or **Unreachable** when the controller doesn't answer. Hover over it for the build's commit and date. This is the status of the controller itself, not of your network; the network's health is on the [Dashboard](#network-health).
+- The controller status: **Online** with the controller's version, **Degraded** when a readiness check fails, **Connecting**, or **Unreachable** when the controller doesn't answer. Select it to open the **Controller status** popover: the failing readiness checks (or that every check passes), the build's commit and date, and storage status once sampled (**Low on space.** or **Space is available.**; exact volume and database sizes are in the support bundle). This is the status of the controller itself, not of your network; the network's health is on the [Dashboard](#network-health).
 
-On a phone, **Drift** and **Review changes** shrink to icons with a count, and the controller status leaves out the version.
+On a phone, **Drift** and **Review changes** shrink to icons with a count, and the controller status is its colored dot (select it for the popover).
 
 ### Alerts bell
 
@@ -125,7 +124,7 @@ You can also switch both from the [command palette](#command-palette).
 
 ## Account
 
-The **Account** menu sits below **Appearance** at the bottom of the sidebar, shown as your initial and user name. It shows your role (**Administrator** or **Viewer**) and has **Sign out**.
+The **Account** menu sits below **Appearance** at the bottom of the sidebar, shown as your initial and user name. It shows your role (**Administrator** or **Viewer**) and has **Change password…** and **Sign out** (see [Account](settings.md#account)).
 
 ## Command palette
 
@@ -140,13 +139,15 @@ To use the command palette:
 The palette offers, in groups:
 
 - **Go to**: every page in the sidebar.
-- **Devices**: **Adopt a device**, **Set up your internet router** (only while no gateway is adopted), **Review and apply changes**, then every adopted device, found by name, role, MAC address, IP address or model.
+- **Devices**: **Adopt a device**, **Set up your internet router** (only while a gateway waits for its setup), **Restart a device…**, then every adopted device, found by name, role, MAC address, IP address or model.
+- **Network**: **Add a Wi-Fi network**, **Add a network**, **Run a speed test**.
+- **Controller**: **Review and apply changes**, **Back up the controller now**, **Download the support bundle**.
 - **Clients**: every client the controller knows, found by name, hostname, MAC address, IP address or vendor.
 - **Appearance**: **Use the Graphite pro skin** and the other skins, **Use the light theme** and the other themes.
 - **Account**: **Sign out**.
-- **Help**: **Help for this page** and **Open the help center**. Once you type, also every chapter and section of this guide, with its chapter beside it: running one opens it in the help panel.
+- **Help**: **Show the Get started checklist** (admins), **Help for this page** and **Open the help center**. Once you type, also every chapter and section of this guide, with its chapter beside it: running one opens it in the help panel.
 
-- Viewers don't get the commands that change the network (adopting, setup, reviewing changes).
+- Viewers don't get the commands that change the network (adopting, setup, reviewing changes, restarting, adding Wi-Fi networks or networks, speed tests, backups, the support bundle or showing the checklist).
 
 ## Help
 
@@ -154,7 +155,7 @@ This guide is built into the app, for the version you run, and works offline. It
 
 To get help for a page:
 
-1. Select **Help** (the question mark) in the top bar, or press ?.
+1. Select **Help** (the question mark) in the top bar, or press ? outside a text field or dialog.
 2. The help panel opens at the page's section, beside the page on a wide screen and from the bottom edge on a phone. On a device's page or in Settings it opens at the tab you are on, and it follows you to the next page.
 3. Links in the panel open other sections in the panel; **Back** returns. Select **Open in the help center** to read the section as a full page, or **Close help** (or press Esc) to close the panel.
 
@@ -165,7 +166,7 @@ The help center, at `/help`, lists the **Chapters** on the left and, on a wide s
 | Where | Key | Does |
 |---|---|---|
 | Anywhere | ⌘K or Ctrl+K | Opens or closes the command palette |
-| Anywhere but a text field | ? | Opens or closes help for the page |
+| Anywhere but a text field or dialog | ? | Opens or closes help for the page |
 | Help panel | Esc | Closes the panel |
 | Command palette | ↑ ↓, Home, End | Moves through the results |
 | Command palette | ↵ | Runs the selected entry |
@@ -175,7 +176,7 @@ The help center, at `/help`, lists the **Chapters** on the left and, on a wide s
 | Topology map | Arrow keys | Pans the map |
 | Topology map | Esc | Clears the selection |
 
-The topology keys work while the map has focus: select the map or move to it with Tab. Screen reader and keyboard users can also reach every device, client and link through a hidden list of the map's contents: moving to an entry selects it and opens its details.
+The topology keys work while the map has focus: select the map or move to it with Tab. Every device, client and link is also reachable from **Devices and clients on the map** (the list button in the page header): choosing an entry closes the dialog and selects it, opening its details for keyboard and screen-reader users.
 
 ## Topology
 
@@ -212,6 +213,7 @@ The map fits itself to the screen until you pan or zoom. **Fit to screen** in th
 
 The toolbar's buttons are icons; hover over one for its name.
 
+- **Devices and clients on the map** (the list button beside the view switch): opens a dialog listing every device, client and link; choose one to select it and open its details.
 - **Zoom out**, **Zoom in** and **Fit to screen**.
 - **Unpin all**: shown in the RF / mesh and Clients views while some device is pinned.
 - **Weak spots**: see [Mesh health](#mesh-health).
