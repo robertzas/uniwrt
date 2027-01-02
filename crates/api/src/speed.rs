@@ -10,10 +10,7 @@
 
 use axum::{
     Json,
-    extract::{
-        Query, State,
-        rejection::{JsonRejection, QueryRejection},
-    },
+    extract::{State, rejection::JsonRejection},
     http::{StatusCode, header},
     response::{IntoResponse as _, Response},
 };
@@ -25,7 +22,9 @@ use uniwrt_store::{RevisionRepo as _, SpeedTestRepo as _};
 use crate::{
     Api, ApiError, ApiResult, Client, CurrentUser,
     alerts::{admin, audit},
+    extract::ApiQuery,
     jobs::jobs_error,
+    pagination,
 };
 
 const DEFAULT_LIMIT: usize = 50;
@@ -50,10 +49,9 @@ pub(crate) struct ListQuery {
 pub(crate) async fn list(
     State(api): State<Api>,
     _user: CurrentUser,
-    query: Result<Query<ListQuery>, QueryRejection>,
+    ApiQuery(query): ApiQuery<ListQuery>,
 ) -> ApiResult<Json<SpeedTests>> {
-    let Query(query) = query.map_err(|err| ApiError::BadRequest(err.body_text()))?;
-    let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let limit = pagination::limit(query.limit, DEFAULT_LIMIT, MAX_LIMIT)?;
     let tests = api.store().speed_tests(limit).await?;
     let head = api.store().head_revision().await?;
     let sqm = head.as_ref().and_then(|head| head.config.wan.sqm.as_ref());

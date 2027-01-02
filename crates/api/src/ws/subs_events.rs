@@ -21,6 +21,10 @@ const MAX_PENDING: usize = 1_000;
 
 pub(super) struct EventsPending {
     filter: EventFilter,
+    /// The newest state of each event already sent or queued, to ignore stale updates.
+    seen: BTreeMap<EventId, (uniwrt_core::Timestamp, u32)>,
+    /// The newest event id the snapshot carried.
+    snapshot_max: Option<EventId>,
     changed: BTreeMap<EventId, EventRecord>,
 }
 
@@ -47,8 +51,15 @@ impl EventsPending {
                 )
             })?;
         events.reverse();
+        let snapshot_max = events.iter().map(|record| record.id).max();
+        let seen = events
+            .iter()
+            .map(|record| (record.id, (record.last_at, record.count)))
+            .collect();
         let pending = Self {
             filter,
+            seen,
+            snapshot_max,
             changed: BTreeMap::new(),
         };
         Ok((pending, ServerMessage::EventsSnapshot { topic, events }))
@@ -59,16 +70,36 @@ impl EventsPending {
             return;
         };
         for record in events.iter().filter(|record| self.filter.admits(record)) {
+            let known = self.seen.get(&record.id).copied().or_else(|| {
+                self.changed
+                    .get(&record.id)
+                    .map(|known| (known.last_at, known.count))
+            });
+            if let Some((last_at, count)) = known {
+                if record.last_at < last_at || (record.last_at == last_at && record.count <= count)
+                {
+                    continue;
+                }
+            } else if self.snapshot_max.is_some_and(|max| {
+                record.id <= max && record.count <= 1 && record.last_at <= record.at
+            }) {
+                // An older record from before the snapshot's window.
+                continue;
+            }
+            self.seen.insert(record.id, (record.last_at, record.count));
             self.changed.insert(record.id, record.clone());
         }
         while self.changed.len() > MAX_PENDING {
             self.changed.pop_first();
         }
+        while self.seen.len() > MAX_PENDING {
+            self.seen.pop_first();
+        }
     }
 
-    pub(super) fn flush(&mut self, topic: String) -> Option<ServerMessage> {
+    pub(super) fn flush(&mut self, topic: &str) -> Option<ServerMessage> {
         (!self.changed.is_empty()).then(|| ServerMessage::EventsDelta {
-            topic,
+            topic: topic.to_owned(),
             events: std::mem::take(&mut self.changed).into_values().collect(),
         })
     }

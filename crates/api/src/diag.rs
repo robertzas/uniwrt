@@ -14,7 +14,7 @@ pub(crate) use tables::node;
 
 use axum::{
     Json,
-    extract::{Path, State, rejection::JsonRejection},
+    extract::{State, rejection::JsonRejection},
     http::{StatusCode, header},
     response::{IntoResponse as _, Response},
     routing::get,
@@ -29,7 +29,7 @@ use uniwrt_model::{
 };
 use uniwrt_store::{AuditRepo as _, NodeRepo as _};
 
-use crate::{Api, ApiError, ApiResult, Client, CurrentUser};
+use crate::{Api, ApiError, ApiResult, Client, CurrentUser, extract::ApiPath};
 
 /// What `POST v1/diag/runs` asks: a tool to run on a node.
 #[derive(Debug, Deserialize, TS)]
@@ -55,7 +55,7 @@ async fn list(State(api): State<Api>, _user: CurrentUser) -> Json<Vec<DiagRun>> 
 async fn one(
     State(api): State<Api>,
     _user: CurrentUser,
-    Path(id): Path<u32>,
+    ApiPath(id): ApiPath<u32>,
 ) -> ApiResult<Json<DiagRun>> {
     api.diag().get(id).map(Json).ok_or_else(|| not_found(id))
 }
@@ -118,7 +118,7 @@ async fn start(
 async fn stop(
     State(api): State<Api>,
     user: CurrentUser,
-    Path(id): Path<u32>,
+    ApiPath(id): ApiPath<u32>,
 ) -> ApiResult<Json<DiagRun>> {
     admin(user, "Only admins stop diagnostics")?;
     api.diag().stop(id).map(Json).map_err(|err| match err {

@@ -129,6 +129,7 @@ impl FromRequestParts<Api> for CurrentUser {
 }
 
 /// The user of the session with this token hash, if it is valid; an ended session is deleted.
+/// Records the request's use of the session (for ordinary HTTP requests).
 pub(crate) async fn current(
     api: &Api,
     token_sha256: [u8; 32],
@@ -143,6 +144,22 @@ pub(crate) async fn current(
     }
     if now.saturating_duration_since(session.last_seen_at) >= TOUCH_EVERY {
         api.store().touch_session(token_sha256).await?;
+    }
+    Ok(Some(CurrentUser { user: session.user }))
+}
+
+/// Checks the session with this token hash without recording use, for periodic checks on an
+/// open WebSocket or terminal: those must not keep an idle session alive.
+pub(crate) async fn validate(
+    api: &Api,
+    token_sha256: [u8; 32],
+) -> Result<Option<CurrentUser>, ApiError> {
+    let Some(session) = api.store().session(token_sha256).await? else {
+        return Ok(None);
+    };
+    if !is_live(session.expires_at, session.last_seen_at, api.now()) {
+        api.store().delete_session(token_sha256).await?;
+        return Ok(None);
     }
     Ok(Some(CurrentUser { user: session.user }))
 }
@@ -196,6 +213,54 @@ mod tests {
             HeaderValue::from_static("__Host-uniwrt-session="),
         );
         assert_eq!(presented(&empty), None);
+    }
+
+    #[tokio::test]
+    async fn validation_without_touch_does_not_keep_an_idle_session_alive() {
+        use std::sync::Arc;
+
+        use uniwrt_core::ManualClock;
+        use uniwrt_engine::{Engine, EngineConfig};
+        use uniwrt_model::user::Role;
+        use uniwrt_sim::SimLink;
+        use uniwrt_store::{NewSession, SessionRepo as _, Store, UserRepo as _};
+
+        use super::{ABSOLUTE, IDLE, Token, validate};
+        use crate::testing;
+
+        let dir = tempfile::tempdir().unwrap();
+        let start = Timestamp::from_unix_secs(1_793_318_400);
+        let clock = ManualClock::new(start);
+        let clock_arc: Arc<dyn uniwrt_core::Clock> = Arc::new(clock.clone());
+        let store = Store::open(dir.path().join("uniwrt.db"), clock_arc.clone())
+            .await
+            .unwrap();
+        let user = store
+            .create_first_user("admin", Role::Admin, "not-a-hash")
+            .await
+            .unwrap();
+        let fleet = Engine::<SimLink>::new(EngineConfig::default(), clock_arc.clone());
+        let api = testing::api(store.clone(), Arc::new(fleet), clock_arc).await;
+        let token = Token::generate().unwrap();
+        let sha = token.sha256();
+        store
+            .create_session(NewSession {
+                token_sha256: sha,
+                user: user.id,
+                expires_at: start.saturating_add(ABSOLUTE),
+                ip: None,
+                user_agent: None,
+            })
+            .await
+            .unwrap();
+        // Periodic checks over six days never touch last_seen.
+        for _ in 0..(6 * 24) {
+            clock.advance(Duration::from_hours(1));
+            assert!(validate(&api, sha).await.unwrap().is_some());
+        }
+        clock.advance(IDLE.saturating_sub(Duration::from_hours(6 * 24)));
+        assert!(validate(&api, sha).await.unwrap().is_none());
+        assert!(store.session(sha).await.unwrap().is_none());
     }
 
     #[test]

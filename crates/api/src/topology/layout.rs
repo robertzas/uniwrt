@@ -5,14 +5,14 @@
 
 use axum::{
     Json,
-    extract::{Path, State, rejection::JsonRejection},
+    extract::{State, rejection::JsonRejection},
     http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uniwrt_store::{Pin, TopologyRepo as _};
 
-use crate::{Api, ApiError, ApiResult, CurrentUser};
+use crate::{Api, ApiError, ApiResult, CurrentUser, extract::ApiPath};
 
 /// More pins than any network needs, which bounds what a client can store.
 const MAX_PINS: usize = 4096;
@@ -59,7 +59,7 @@ pub(crate) async fn list(
 pub(crate) async fn pin(
     State(api): State<Api>,
     _: CurrentUser,
-    Path(vertex): Path<String>,
+    ApiPath(vertex): ApiPath<String>,
     body: Result<Json<PinRequest>, JsonRejection>,
 ) -> ApiResult<StatusCode> {
     let Json(PinRequest { x, y }) = body?;
@@ -83,7 +83,7 @@ pub(crate) async fn pin(
 pub(crate) async fn unpin(
     State(api): State<Api>,
     _: CurrentUser,
-    Path(vertex): Path<String>,
+    ApiPath(vertex): ApiPath<String>,
 ) -> ApiResult<StatusCode> {
     api.store().unpin(&valid_vertex(vertex)?).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -147,7 +147,7 @@ mod tests {
         let res = demo.send(put("node:1", json!({ "x": 1e9, "y": 0 }))).await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         let res = demo.send(put("node:1", json!({ "x": 1 }))).await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let long = "x".repeat(129);
         let res = demo.send(put(&long, json!({ "x": 1, "y": 1 }))).await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);

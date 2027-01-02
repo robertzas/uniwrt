@@ -50,6 +50,7 @@ async fn the_bundle_holds_the_controller_s_files_and_each_node_s() {
         "controller/events.json",
         "controller/logs.txt",
         "controller/wan-monitor.json",
+        "controller/storage.json",
     ] {
         assert!(has(path), "{path} in {paths:?}");
     }
@@ -69,6 +70,13 @@ async fn the_bundle_holds_the_controller_s_files_and_each_node_s() {
     ] {
         assert!(has(&format!("{node_dir}/{file}")), "{file} in {paths:?}");
     }
+    let storage = entries
+        .iter()
+        .find(|entry| entry.path == format!("{root}/controller/storage.json"))
+        .unwrap();
+    let storage: serde_json::Value = serde_json::from_slice(&storage.data).unwrap();
+    assert!(storage["checks"].is_array(), "{storage}");
+    assert!(storage["ready"].is_boolean(), "{storage}");
     let wireless = entries
         .iter()
         .find(|entry| entry.path == format!("{root}/{node_dir}/snapshot/wireless.json"))

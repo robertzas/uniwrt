@@ -45,6 +45,7 @@ uniwrt's HTTP API (ARCHITECTURE.md, API): the `/api` routes, RFC 9457 problem+js
 - `src/client_actions/tests.rs`: The client actions on the demo, its gateway managing `wireless`: a kick reaches it and is audited, a block and an unblock show on the client and are audited, and bad requests are refused.
 - `src/clients.rs`: The client routes, with a session (features/observability.md, Clients): `GET /api/v1/clients` is every client the controller knows (the WS topic `clients` keeps it current), `GET /api/v1/clients/{mac}` one client with its last hour of samples and last day of sessions ([`ClientDetail`], the `client:<mac>` topic's snapshot), `GET /api/v1/clients/{mac}/sessions?since=<ms>` its sessions since a time, and `PATCH /api/v1/clients/{mac}` renames it (admins; audited).
 - `src/controller_backups.rs`: Controller backups and restore (features/lifecycle.md, Backups; D-126, D-129):
+- `src/controller_backups/upload.rs`: Receiving a controller restore upload: count bytes as they stream in so the raw body cannot exceed the cap (which `DefaultBodyLimit` does not enforce), check it against a declared `Content-Length`, and clean up on error.
 - `src/controller_backups_tests.rs`: Controller backups and their restore through the router (D-129): the passphrase, *Back up now*, the download, and a restore uploaded, unlocked and applied, by an admin or during first-run setup.
 - `src/controller_update.rs`: The controller's own update (features/lifecycle.md, Firmware; M7.1b2, D-123):
 - `src/controller_update_tests.rs`: The controller's own update through the router (D-123), against the fake releases on loopback and a scripted [`SelfUpdate`]: the offer, installs, refusals and the setting.
@@ -63,6 +64,7 @@ uniwrt's HTTP API (ARCHITECTURE.md, API): the `/api` routes, RFC 9457 problem+js
 - `src/drift.rs`: Drift (features/lifecycle.md, Drift; D-072, D-074):
 - `src/drift/tests.rs`: (no header comment)
 - `src/events.rs`: The events routes, with a session (features/observability.md, Events):
+- `src/extract.rs`: Shared extractor wrappers that turn axum's own extraction failures into [`ApiError`]s: every malformed path, query or JSON body is then answered as `application/problem+json`, the same shape as a handler's own errors, instead of axum's plain-text rejection.
 - `src/feeds.rs`: The package feed mirror (features/lifecycle.md, Offline packages; D-147):
 - `src/feeds_tests.rs`: The feed mirror's routes over the demo, whose upstream never answers: a node's feeds read and planned, the settings saved and in force at once, a refresh refused while off, and the nodes' route serving nothing it doesn't plan.
 - `src/finish.rs`: [`writes`]: a request that changes state runs to its end, even when its client goes away. hyper drops a handler's future with its connection, at whichever `await` it is: a revision would be committed without its audit entry or word to the engine, or a job's targets held for a job that never starts.
@@ -80,7 +82,7 @@ uniwrt's HTTP API (ARCHITECTURE.md, API): the `/api` routes, RFC 9457 problem+js
 - `src/floors/image.rs`: What an uploaded floor plan is, from its header alone: PNG or still WebP, and its size.
 - `src/floors/mod.rs`: Floor plans (features/wifi.md, Coverage & floor plans; D-117).
 - `src/floors/tests.rs`: The floor plan routes over the demo: floors added, edited and deleted, a plan uploaded and served, nodes placed and taken off, and what is refused.
-- `src/health.rs`: `GET /api/v1/health`: liveness plus the build identity.
+- `src/health.rs`: `GET /api/v1/health`: liveness, build identity and coarse readiness.
 - `src/import.rs`: Brownfield import, with an admin's session (features/lifecycle.md, Brownfield import; D-072, D-073):
 - `src/import/tests.rs`: (no header comment)
 - `src/ipam.rs`: The address plan's suggestions (features/network.md, Address plan; D-077), from the latest revision; nothing is saved:
@@ -91,12 +93,14 @@ uniwrt's HTTP API (ARCHITECTURE.md, API): the `/api` routes, RFC 9457 problem+js
 - `src/logs_tests.rs`: The logs routes over the demo's store, with entries recorded by hand.
 - `src/management.rs`: Management on and off, with an admin's session (directive 8; D-069): `PUT /api/v1/nodes/{id}/management` with `{"enabled":true}` starts the job that installs the transaction tool and the boot guard on the node and records it as managed; `false` removes them and puts the node back in observe mode.
 - `src/metrics.rs`: The metrics routes, with a session (features/observability.md, Metrics): `GET /api/v1/metrics?entity=<entity>&metrics=<a,b>&from=<ms>&to=<ms>&width=<points>` reads an entity's series over a time range at the resolution that holds it, reduced with LTTB to about `width` points ([`MetricsResponse`]); `GET /api/v1/metrics/series?under=<entity>` lists the series kept ([`SeriesInfo`]), for every entity or for one and those below it.
+- `src/node_facts.rs`: The named parts of a node's latest facts, for `GET /api/v1/nodes/{id}/facts?sets=<names>`: pages that poll a few fields (the WAN's interfaces, the gateway's leases or mappings) read a small slice instead of the whole [`NodeFacts`](uniwrt_model::facts::NodeFacts).
 - `src/node_role.rs`: A node's role, with an admin's session (D-100): `PUT /api/v1/nodes/{id}/role` with `{"role":"ap"}` stores it and tells the engine, which rebuilds the topology; the next apply renders it (a router that becomes an access point loses its DHCP server, firewall and WAN, whose port joins the bridge). 409 for a second gateway, for a managed gateway, and while an apply or a job for the node runs.
-- `src/nodes.rs`: The node routes, with a session: `GET /api/v1/nodes` summarizes every adopted node (the WS hub's `fleet` topic carries the same [`NodeSummary`]s), and `GET /api/v1/nodes/{id}` is one node with its status and facts ([`NodeDetail`], the `node:<id>` topic's snapshot).
+- `src/nodes.rs`: The node routes, with a session: `GET /api/v1/nodes` summarizes every adopted node (the WS hub's `fleet` topic carries the same [`NodeSummary`]s), `GET /api/v1/nodes/{id}` is one node with its status and facts ([`NodeDetail`], the `node:<id>` topic's snapshot), and `GET /api/v1/nodes/{id}/facts?sets=<names>` reads only the named parts of its facts ([`NodeFactsSlice`]).
 - `src/notifiers.rs`: The notifiers routes, with a session (features/observability.md, Notifications):
 - `src/notifiers_tests.rs`: The notifiers routes over the demo: notifiers created, listed without their secrets, edited with secrets kept, replaced or dropped as their kind needs, refused when invalid, deleted with their secrets (all in the vault); the settings; tests through a webhook on loopback.
 - `src/packages.rs`: The per-node package manager (features/network.md, Other services; D-139).
 - `src/packages/tests.rs`: The package manager's endpoints on the demo: the locks, and a change started as a job on a managed node, audited.
+- `src/pagination.rs`: Shared pagination helpers: one range check for every `limit` query parameter, and a page helper that asks the store for one extra row so `next` is only emitted when another row actually follows.
 - `src/problem.rs`: API errors as RFC 9457 problem details (`application/problem+json`): [`ApiError`], which handlers return, and the fallbacks for unknown routes and methods.
 - `src/reboot.rs`: Restarting nodes (features/network.md, Other services; D-137).
 - `src/reboot/tests.rs`: `POST v1/reboots` on the demo: managed nodes only, a job started and audited.
@@ -142,6 +146,7 @@ uniwrt's HTTP API (ARCHITECTURE.md, API): the `/api` routes, RFC 9457 problem+js
 - `src/wan_tests.rs`: The WAN wizard's routes against the simulated fleet, whose ISP serves DHCP on VLAN 201.
 - `src/wpad.rs`: The wpad swap, with an admin's session (D-085, D-089): `POST /api/v1/nodes/{id}/wpad` starts the job that swaps a managed node's basic wpad for the full one, which adds 802.11v.
 - `src/ws/conn.rs`: One WebSocket connection: its subscriptions fed by the engine's bus and the jobs' updates and flushed every [`FLUSH_EVERY`], kept alive with pings, and closed when its session ends, the peer goes silent, a send stalls or the controller stops.
+- `src/ws/job_tests.rs`: The job-end refresh matrix: every finished lifecycle job refreshes the topics its kind can change, and removes what a node that left the site should no longer show.
 - `src/ws/message.rs`: What travels over `/api/v1/ws`: the client's [`ClientMessage`] and the server's [`ServerMessage`]s, tagged by `type` and naming the topic as the client spelled it.
 - `src/ws/mod.rs`: The WS hub, `GET /api/v1/ws` with a session (ARCHITECTURE.md, API; D-041).
 - `src/ws/subs.rs`: A connection's subscriptions.
@@ -149,11 +154,13 @@ uniwrt's HTTP API (ARCHITECTURE.md, API): the `/api` routes, RFC 9457 problem+js
 - `src/ws/subs_clients.rs`: The clients' topics of a connection: `clients` keeps each changed client's latest view by MAC address between flushes, and `client:<mac>` one client's view, its new samples (up to a cap) and its changed sessions, with fast telemetry for the node it is at.
 - `src/ws/subs_clients_tests.rs`: The clients' topics over a real book fed with the canonical gateway's facts: snapshots, views merged by MAC address between flushes, a client's samples and sessions.
 - `src/ws/subs_config.rs`: The `config` topic of a connection (D-071): the site's latest revision, the revision each node holds and drift (D-074), whole, when subscribed and again whenever any of them changes (a save or a restore, [`Api::config_changed`]; an apply that ends; drift announced).
+- `src/ws/subs_dashboard.rs`: The `dashboard` WebSocket topic (ARCHITECTURE.md, WebSocket; D-171): the dashboard's summary (online, wired, Wi-Fi and weak-signal client counts, experience score and spread, the worst node and the top five busy clients) and the names events and alerts show.
+- `src/ws/subs_dashboard_tests.rs`: The `dashboard` topic over a real book: a server-computed summary, then only what changed.
 - `src/ws/subs_diag.rs`: The `diag:<id>` topic of a connection (D-141): one diagnostics run, its lines kept by the controller as a snapshot, then the lines it adds and how it ends.
 - `src/ws/subs_events.rs`: The `events` topic of a connection: the newest events recorded, then each one recorded or folded since that passes its filter (one node's, at a least level), by id between flushes so that a fold sends the record as it is now.
 - `src/ws/subs_tests.rs`: [`Subscriptions`] over a scripted fleet: snapshots, how deltas merge between flushes, the caps, topics replaced, and resyncs.
 - `src/ws/tests.rs`: The WS hub over a loopback socket, against the simulated fleet: the upgrade's checks, snapshots then deltas, interest while topics are held, jobs as they change, nodes and the site's revisions after jobs and saves, the rate of deltas, and closing.
-- `src/ws/topic.rs`: WS topics as clients name them: `fleet`, `node:<id>`, `logs` or `logs?node=<id>|host=<name>&min=<severity>` (each parameter optional, in any order: every source and every entry by default), `events` or `events?node=<id>&min=<level>` (likewise), `alerts`, `jobs`, `topology`, `clients`, `client:<mac>`, `rf`, `config` and `diag:<run>`.
+- `src/ws/topic.rs`: WS topics as clients name them: `fleet`, `node:<id>`, `logs` or `logs?node=<id>|host=<name>&min=<severity>` (each parameter optional, in any order: every source and every entry by default), `events` or `events?node=<id>&min=<level>` (likewise), `alerts`, `jobs`, `topology`, `clients`, `client-summaries`, `client:<mac>`, `dashboard`, `rf`, `config` and `diag:<run>`.
 - `src/ztp/hello.rs`: `POST /api/v1/ztp/hello`, without a session (features/adoption.md, Path B; D-102): a ZTP device's call home.
 - `src/ztp/image.rs`: Zero-touch images built by ASU (features/adoption.md, Path B; D-022, D-104), for admins:
 - `src/ztp/image_tests.rs`: Zero-touch images through the router, against the fake ASU on loopback: the catalog, a build with the role's first-boot script, its progress, audits, and who may ask.
@@ -1263,7 +1270,7 @@ ucode modules, embedded in the binary and installed on nodes by hash (`crates/no
 Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds the shared setup.
 
 - top level: index.css, main.tsx
-- `api/gen/`: TypeScript types generated from Rust DTOs by `just gen` (570 files); never edit
+- `api/gen/`: TypeScript types generated from Rust DTOs by `just gen` (583 files); never edit
 - `app/`: AccountMenu.tsx, AlertsBell.tsx, App.tsx, AppearanceMenu.tsx, CommandPalette.tsx, DriftChip.tsx, HealthBadge.tsx, NotFound.tsx, Palette.tsx, PendingChanges.tsx, SectionPage.tsx, Shell.tsx, Sidebar.tsx, SkinPicker.tsx, ThemeToggle.tsx, TopBar.tsx, commands.ts, nav.ts, routes.tsx
 - `app/setup/`: CardSteps.tsx, DeviceRows.tsx, DevicesStep.tsx, InternetStep.tsx, NetworksStep.tsx, ReviewStep.tsx, RouterStep.tsx, SetupWizard.tsx, WifiStep.tsx, plan.ts
 - `dev/`: Gallery.tsx

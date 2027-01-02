@@ -35,8 +35,8 @@ use crate::{
     site::{checked, ensure_first_revision},
 };
 
-/// A WAN to try.
-#[derive(Debug, Deserialize, TS)]
+/// A WAN to try. Not `Debug`: it may hold a password.
+#[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct WanTestBody {

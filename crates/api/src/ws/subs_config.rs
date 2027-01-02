@@ -32,15 +32,18 @@ pub(super) async fn read(api: &Api, topic: String) -> Result<ServerMessage, BadT
     })
 }
 
-/// Whether `job` changed the site's configuration or what nodes hold: an apply that ended, or
-/// a node that left the site, was replaced or reset (its revision and mode, D-131).
+/// Whether `job` changed what nodes hold (revisions, applied mode, drift anchors): an apply, a
+/// restore of a node's backup, or a node that left the site, was replaced, reset or retrusted
+/// (D-131, D-154).
 pub(crate) fn changes_config(job: &Job) -> bool {
     matches!(
         job.kind,
         JobKind::Apply
+            | JobKind::Restore
             | JobKind::Decommission
             | JobKind::Forget
             | JobKind::Replace
             | JobKind::Reset
+            | JobKind::Retrust
     ) && job.finished_at.is_some()
 }

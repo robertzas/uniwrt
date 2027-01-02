@@ -6,7 +6,8 @@
 //! - `POST /api/v1/apply` with `{"revision":<id>}` ([`ApplyBody`]), the revision the admin
 //!   reviewed, which must still be the latest (409 otherwise): starts the apply job and answers
 //!   202 with it, which `GET /api/v1/jobs/{id}` and the WS hub's `jobs` topic follow. Audited.
-//! - `GET /api/v1/apply/applied`: the revision each node holds ([`AppliedRevision`]s).
+//! - The `config` WS topic carries the revision each node holds ([`AppliedRevision`](uniwrt_model::apply::AppliedRevision)s); the
+//!   former `GET /api/v1/apply/applied` route had no consumer and is gone.
 
 use axum::{
     Json,
@@ -17,17 +18,12 @@ use axum::{
 use serde::Deserialize;
 use ts_rs::TS;
 use uniwrt_core::RevisionId;
-use uniwrt_model::{
-    apply::{AppliedRevision, ApplyPlan},
-    user::AuditAction,
-};
-use uniwrt_store::ApplyRepo as _;
+use uniwrt_model::{apply::ApplyPlan, user::AuditAction};
 
 use crate::{
     Api, ApiError, ApiResult, Client, CurrentUser,
     alerts::{admin, audit},
     jobs::jobs_error,
-    site::ensure_first_revision,
 };
 
 #[derive(Debug, Deserialize, TS)]
@@ -45,7 +41,7 @@ pub(crate) async fn plan(
     client: Client,
 ) -> ApiResult<Json<ApplyPlan>> {
     admin(&user, "plan applies")?;
-    ensure_first_revision(&api, None).await?;
+    // A GET: never commit a revision here; without one, `plan_for` answers 409.
     let plan = api.jobs().plan_for(Some(client.ip)).await;
     Ok(Json(plan.map_err(apply_error)?))
 }
@@ -76,13 +72,6 @@ pub(crate) async fn start(
         Json(job),
     )
         .into_response())
-}
-
-pub(crate) async fn applied(
-    State(api): State<Api>,
-    _user: CurrentUser,
-) -> ApiResult<Json<Vec<AppliedRevision>>> {
-    Ok(Json(api.store().applied_revisions().await?))
 }
 
 fn apply_error(err: uniwrt_jobs::Error) -> ApiError {
@@ -121,6 +110,11 @@ mod tests {
         let plan = json(res).await;
         let head = demo.store.head_revision().await.unwrap().unwrap().meta.id;
         assert_eq!(plan["revision"], head.get());
+        // GET /apply/plan is a read: it must not commit a revision.
+        assert_eq!(
+            demo.store.head_revision().await.unwrap().unwrap().meta.id,
+            head
+        );
         let actions: Vec<_> = plan["nodes"]
             .as_array()
             .unwrap()
@@ -164,17 +158,6 @@ mod tests {
         );
         let audit = demo.store.audit_log(10).await.unwrap();
         assert!(audit.iter().any(|entry| entry.action == AuditAction::Apply));
-
-        let res = demo
-            .send(request(
-                Method::GET,
-                "/v1/apply/applied",
-                None,
-                Some(&demo.cookie),
-            ))
-            .await;
-        assert_eq!(res.status(), StatusCode::OK);
-        assert!(json(res).await.is_array());
     }
 
     #[tokio::test]
@@ -197,7 +180,7 @@ mod tests {
                 Some(&demo.cookie),
             ))
             .await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let res = demo
             .send(request(
                 Method::POST,

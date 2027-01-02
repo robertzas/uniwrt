@@ -3,7 +3,7 @@ import type { WanConfig } from "./WanConfig";
 import type { WanIpv6 } from "./WanIpv6";
 
 /**
- * A WAN to try.
+ * A WAN to try. Not `Debug`: it may hold a password.
  */
 export type WanTestBody = { wan: WanConfig, 
 /**

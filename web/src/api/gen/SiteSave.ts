@@ -3,7 +3,8 @@ import type { RevisionId } from "./RevisionId";
 import type { SiteConfig } from "./SiteConfig";
 
 /**
- * A save: the edited document, the revision it was edited from, and the secrets to change.
+ * A save: the edited document, the revision it was edited from, and the secrets to change. Not
+ * `Debug`: it may carry secret values.
  */
 export type SiteSave = { base: RevisionId, 
 /**

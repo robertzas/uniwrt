@@ -13,7 +13,7 @@ use axum::{
         DefaultBodyLimit, Path, Query, State,
         rejection::{PathRejection, QueryRejection},
     },
-    http::StatusCode,
+    http::{HeaderMap, StatusCode, header},
 };
 use http_body_util::BodyExt as _;
 use serde::Deserialize;
@@ -51,6 +51,7 @@ pub(crate) async fn upload(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
+    headers: HeaderMap,
     query: Result<Query<UploadQuery>, QueryRejection>,
     body: Body,
 ) -> ApiResult<(StatusCode, Json<FirmwareUpload>)> {
@@ -58,9 +59,27 @@ pub(crate) async fn upload(
     admin(&user)?;
     let Query(query) =
         query.map_err(|_| ApiError::BadRequest("An image needs its file name".to_owned()))?;
+    let declared = match headers.get(header::CONTENT_LENGTH) {
+        Some(value) => Some(
+            value
+                .to_str()
+                .ok()
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .ok_or_else(|| {
+                    ApiError::BadRequest("Content-Length is not a number of bytes".to_owned())
+                })?,
+        ),
+        None => None,
+    };
+    if declared.is_some_and(|declared| declared > MAX_UPLOAD_BYTES) {
+        return Err(ApiError::PayloadTooLarge(format!(
+            "The image is larger than {} MiB",
+            MAX_UPLOAD_BYTES >> 20
+        )));
+    }
     let mut receiving = api
         .uploads()?
-        .receive(&query.name)
+        .receive_with_size(&query.name, declared)
         .await
         .map_err(upload_error)?;
     let mut body = body;
@@ -128,6 +147,8 @@ pub(crate) async fn remove(
 fn upload_error(err: Error) -> ApiError {
     match err {
         Error::Invalid(why) => ApiError::BadRequest(why),
+        Error::TooLarge(why) => ApiError::PayloadTooLarge(why),
+        Error::NoSpace(why) => ApiError::InsufficientStorage(why),
         other => firmware_error(other),
     }
 }

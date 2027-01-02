@@ -85,7 +85,7 @@ async fn a_replace_adopts_into_the_record_and_an_unreachable_device_changes_noth
     let bad = json!({ "host": "10.0.0.9", "host_key": "not a key" });
     assert_eq!(send(uri.clone(), bad).await, StatusCode::BAD_REQUEST);
     let extra = json!({ "host": "10.0.0.9", "host_key": new["host_key"], "name": "x" });
-    assert_eq!(send(uri, extra).await, StatusCode::BAD_REQUEST);
+    assert_eq!(send(uri, extra).await, StatusCode::UNPROCESSABLE_ENTITY);
     let missing = json!({ "host": "10.0.0.9", "host_key": new["host_key"] });
     assert_eq!(
         send("/v1/nodes/999/replace".to_owned(), missing).await,
@@ -203,7 +203,7 @@ async fn trusting_a_new_host_key_is_a_job_on_the_node_s_own_address() {
     );
     assert_eq!(
         send(json!({ "host_key": pinned.public_key, "name": "x" })).await,
-        StatusCode::BAD_REQUEST
+        StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(
         demo.send(request(

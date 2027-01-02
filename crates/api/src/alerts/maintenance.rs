@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use axum::{
     Json,
-    extract::{Path, State, rejection::JsonRejection},
+    extract::{State, rejection::JsonRejection},
     http::StatusCode,
 };
 use serde::Serialize;
@@ -23,7 +23,7 @@ use uniwrt_model::{
 use uniwrt_store::AlertRepo as _;
 
 use super::{admin, audit, reload};
-use crate::{Api, ApiError, ApiResult, Client, CurrentUser};
+use crate::{Api, ApiError, ApiResult, Client, CurrentUser, extract::ApiPath};
 
 /// The longest window, and how far ahead one may start.
 const MAX_LENGTH: Duration = Duration::from_hours(30 * 24);
@@ -105,7 +105,7 @@ pub(crate) async fn delete(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    Path(id): Path<i64>,
+    ApiPath(id): ApiPath<i64>,
 ) -> ApiResult<StatusCode> {
     admin(&user, "schedule maintenance")?;
     let id = WindowId::new(id);

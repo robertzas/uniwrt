@@ -6,17 +6,18 @@
 //! A filter is `categories=<name,…>&kinds=<name,…>&min=<level>&nodes=<id,…>&clients=<mac,…>&
 //! from=<ms>&to=<ms>`, every part optional ([`EventFilter`]).
 
-use axum::{
-    Json,
-    extract::{Query, State, rejection::QueryRejection},
-};
+use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uniwrt_core::{EventId, MacAddr, NodeId, Timestamp};
 use uniwrt_model::events::{EventCategory, EventFilter, EventLevel, EventRecord};
 use uniwrt_store::EventRepo as _;
 
-use crate::{Api, ApiError, ApiResult, CurrentUser};
+use crate::{
+    Api, ApiError, ApiResult, CurrentUser,
+    extract::ApiQuery,
+    pagination::{self, fetch_limit, page},
+};
 
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1_000;
@@ -47,22 +48,18 @@ pub(crate) struct EventsQuery {
 pub(crate) async fn list(
     State(api): State<Api>,
     _: CurrentUser,
-    query: Result<Query<EventsQuery>, QueryRejection>,
+    ApiQuery(query): ApiQuery<EventsQuery>,
 ) -> ApiResult<Json<EventPage>> {
-    let Query(query) = query.map_err(|err| ApiError::BadRequest(err.body_text()))?;
     let filter = filter(&query)?;
     let before = query.before.as_deref().map(cursor).transpose()?;
-    let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ApiError::BadRequest(format!(
-            "`limit` is from 1 to {MAX_LIMIT}"
-        )));
-    }
-    let events = api.store().events(filter, before, limit).await?;
-    let next = (events.len() == limit)
-        .then(|| events.last())
-        .flatten()
-        .map(|last| format!("{}:{}", last.at.as_unix_ms(), last.id));
+    let limit = pagination::limit(query.limit, DEFAULT_LIMIT, MAX_LIMIT)?;
+    let events = api
+        .store()
+        .events(filter, before, fetch_limit(limit))
+        .await?;
+    let (events, next) = page(events, limit, |last| {
+        format!("{}:{}", last.at.as_unix_ms(), last.id)
+    });
     Ok(Json(EventPage { events, next }))
 }
 
@@ -213,6 +210,10 @@ mod tests {
         let next = body["next"].as_str().unwrap().to_owned();
         let body = get(format!("/v1/events?nodes={ap}&limit=1&before={next}")).await;
         assert_eq!(kinds(&body), ["client_left"]);
+        // An exact page boundary has no next.
+        let body = get(format!("/v1/events?kinds=wan_down&nodes={gw}&limit=1")).await;
+        assert_eq!(kinds(&body), ["wan_down"]);
+        assert_eq!(body["next"], serde_json::Value::Null);
         for bad in [
             "/v1/events?categories=weather",
             "/v1/events?kinds=Client-Left",

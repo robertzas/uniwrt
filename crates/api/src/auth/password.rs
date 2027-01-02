@@ -116,6 +116,13 @@ impl Passwords {
         if let Some(wait) = limiter.wait(ip, username) {
             return Err(ApiError::TooManyRequests(wait));
         }
+        // Login and account changes reject oversized passwords first; a direct caller gets the
+        // same answer as a wrong password without hashing an unbounded input.
+        if password.len() > MAX_PASSWORD_BYTES {
+            limiter.failed(ip, username);
+            drop(permit);
+            return Ok(false);
+        }
         // The hash's own parameters apply, so hashes made at an older cost still verify.
         let argon2 = Arc::clone(&self.argon2);
         let (matches, permit) = Self::with(permit, move || {
@@ -178,10 +185,13 @@ pub(crate) fn check_new(password: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// The longest username accepted, as stored or at login.
+pub(crate) const MAX_USERNAME_BYTES: usize = 64;
+
 /// A username as stored: lowercase letters, digits, `.`, `_` and `-`, 1 to 64 of them.
 pub(crate) fn username(name: &str) -> Result<String, ApiError> {
     let name = name.trim().to_ascii_lowercase();
-    let valid = (1..=64).contains(&name.len())
+    let valid = (1..=MAX_USERNAME_BYTES).contains(&name.len())
         && name.bytes().all(|b| {
             b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
         });
@@ -226,6 +236,8 @@ mod tests {
         assert!(!verifies(&passwords, "wrong horse", Some(&hash)).await);
         assert!(!verifies(&passwords, "correct horse", None).await);
         assert!(!verifies(&passwords, "x", Some("not a hash")).await);
+        // Oversized passwords are refused without hashing them.
+        assert!(!verifies(&passwords, &"x".repeat(1_025), Some(&hash)).await);
         assert_ne!(
             passwords.hash(secret("correct horse")).await.unwrap(),
             hash,

@@ -2,9 +2,12 @@
 
 use axum::http::{Method, StatusCode};
 use serde_json::json;
-use uniwrt_core::{Clock as _, NodeId, SystemClock, Timestamp};
-use uniwrt_model::log::{LogEntry, LogVia, NewLog, Severity};
-use uniwrt_store::LogRepo as _;
+use uniwrt_core::{Clock as _, NodeId, SystemClock, Timestamp, UserId};
+use uniwrt_model::{
+    log::{LogEntry, LogFilter, LogVia, NewLog, Severity},
+    user::Role,
+};
+use uniwrt_store::{LogRepo as _, UserRepo as _};
 
 use crate::testing::{Demo, json, post, request};
 
@@ -93,6 +96,10 @@ async fn entries_are_found_a_page_at_a_time() {
     );
     assert!(body["next"].is_null());
     assert_eq!(body["records"][1]["host"], "switch");
+    // A page exactly filling `limit` does not claim another page.
+    let body = json(demo.send(demo.get("/v1/logs?limit=4")).await).await;
+    assert_eq!(programs(&body).len(), 4);
+    assert!(body["next"].is_null());
 
     let gw = demo.ids[0];
     let uri = format!("/v1/logs?nodes={gw}&q=phone");
@@ -156,6 +163,29 @@ async fn the_histogram_counts_by_severity() {
         .map(|c| c.as_u64().unwrap())
         .sum();
     assert_eq!(total, 4);
+    // Extreme timestamps with a valid span are clamped to a 400 answer, never an overflow.
+    let from = i64::MIN;
+    let to = i64::MAX;
+    let res = demo
+        .send(demo.get(&format!("/v1/logs/histogram?from={from}&to={to}")))
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    // A very large span up to the cap steps safely.
+    let from = 0;
+    let to = 14 * 86_400 * 1_000;
+    let uri = format!("/v1/logs/histogram?from={from}&to={to}&buckets=500");
+    let body = json(demo.send(demo.get(&uri)).await).await;
+    assert_eq!(body["step_ms"], 2_420_000);
+    // Up to the longest configurable log retention (3650 days) is accepted; a 30-day range
+    // works and steps without overflow.
+    let from: i64 = 0;
+    let to: i64 = 30 * 86_400 * 1_000;
+    let uri = format!("/v1/logs/histogram?from={from}&to={to}&buckets=500");
+    let res = demo.send(demo.get(&uri)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json(res).await;
+    assert_eq!(body["step_ms"], 5_184_000);
+    assert_eq!(body["buckets"].as_array().unwrap().len(), 500);
     // The last hour by default; a filter applies.
     let body = json(demo.send(demo.get("/v1/logs/histogram?min=error")).await).await;
     assert_eq!(body["buckets"].as_array().unwrap().len(), 60);
@@ -180,12 +210,15 @@ async fn searches_are_saved_listed_and_deleted() {
     assert!(saved["created_by"].is_number());
     let res = demo.send(post("/v1/logs/searches", &body, cookie)).await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
-    for bad in [
-        json!({"name": "", "filter": {}}),
-        json!({"name": "x", "filter": {"min": "loud"}}),
+    for (bad, expected) in [
+        (json!({"name": "", "filter": {}}), StatusCode::BAD_REQUEST),
+        (
+            json!({"name": "x", "filter": {"min": "loud"}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
     ] {
         let res = demo.send(post("/v1/logs/searches", &bad, cookie)).await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(res.status(), expected, "{bad}");
     }
     let list = json(demo.send(demo.get("/v1/logs/searches")).await).await;
     assert_eq!(list["searches"][0]["filter"]["text"], "radar");
@@ -194,6 +227,98 @@ async fn searches_are_saved_listed_and_deleted() {
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     let res = demo.send(request(Method::DELETE, &uri, None, cookie)).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn saved_searches_are_bounded_per_user_and_their_filters_are_bounded() {
+    let (demo, _) = Box::pin(seeded()).await;
+    let cookie = Some(demo.cookie.as_str());
+    let body = json!({"name": "first", "filter": {}});
+    let res = demo.send(post("/v1/logs/searches", &body, cookie)).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let first = json(res).await;
+    let admin = UserId::new(first["created_by"].as_i64().unwrap());
+
+    // Another user's saved searches do not count against this one.
+    let other = demo
+        .store
+        .create_user("other", Role::Viewer, "not-a-hash")
+        .await
+        .unwrap();
+    for i in 0..100 {
+        demo.store
+            .save_search(format!("other-{i}"), LogFilter::default(), Some(other.id))
+            .await
+            .unwrap();
+    }
+    let res = demo
+        .send(post(
+            "/v1/logs/searches",
+            &json!({"name": "second", "filter": {}}),
+            cookie,
+        ))
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    // Fill this user's quota; the next save is refused.
+    for i in 0..98 {
+        demo.store
+            .save_search(format!("mine-{i}"), LogFilter::default(), Some(admin))
+            .await
+            .unwrap();
+    }
+    let res = demo
+        .send(post(
+            "/v1/logs/searches",
+            &json!({"name": "over", "filter": {}}),
+            cookie,
+        ))
+        .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    // Deleting one makes room again.
+    let victim = demo
+        .store
+        .saved_searches()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|search| search.created_by == Some(admin) && search.name == "mine-0")
+        .unwrap();
+    let res = demo
+        .send(request(
+            Method::DELETE,
+            &format!("/v1/logs/searches/{}", victim.id),
+            None,
+            cookie,
+        ))
+        .await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = demo
+        .send(post(
+            "/v1/logs/searches",
+            &json!({"name": "over", "filter": {}}),
+            cookie,
+        ))
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    // Host and program names and the serialized filter are bounded.
+    let long = "x".repeat(129);
+    let too_big = vec!["\"".repeat(128); 32];
+    for filter in [
+        json!({ "hosts": [long] }),
+        json!({ "programs": [long] }),
+        json!({ "hosts": too_big }),
+    ] {
+        let res = demo
+            .send(post(
+                "/v1/logs/searches",
+                &json!({"name": "bad-filter", "filter": filter}),
+                cookie,
+            ))
+            .await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{filter}");
+    }
 }
 
 #[tokio::test]
@@ -209,9 +334,14 @@ async fn malformed_queries_are_refused() {
         "/v1/logs?limit=5000".to_owned(),
         "/v1/logs?before=nope".to_owned(),
         format!("/v1/logs?q={long}"),
+        format!("/v1/logs?hosts={long}"),
+        format!("/v1/logs?programs={long}"),
         format!("/v1/logs?nodes={many}"),
         "/v1/logs/histogram?from=10&to=10".to_owned(),
+        "/v1/logs/histogram?from=-9000000000000000000&to=9000000000000000000".to_owned(),
+        "/v1/logs/histogram?from=0&to=315360000001".to_owned(),
         "/v1/logs/histogram?buckets=0".to_owned(),
+        "/v1/logs/histogram?buckets=501".to_owned(),
         "/v1/logs/1/context?around=1000".to_owned(),
     ] {
         let res = demo.send(demo.get(&uri)).await;

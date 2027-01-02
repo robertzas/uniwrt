@@ -6,10 +6,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use axum::{
-    Json,
-    extract::{Path, Query, State, rejection::QueryRejection},
-};
+use axum::{Json, extract::State};
 use serde::Deserialize;
 use uniwrt_clients::doctor::{Diagnosis, DnsInput, Input, WlanInfo, diagnose};
 use uniwrt_core::{MacAddr, Timestamp};
@@ -24,7 +21,11 @@ use uniwrt_store::{
     DnsClient, DnsQueryFilter, DnsQueryRepo as _, EventRepo as _, LogRepo as _, RevisionRepo as _,
 };
 
-use crate::{Api, ApiError, ApiResult, CurrentUser, clients::parse_mac};
+use crate::{
+    Api, ApiError, ApiResult, CurrentUser,
+    clients::parse_mac,
+    extract::{ApiPath, ApiQuery},
+};
 
 const HOURS: u64 = 24;
 const MAX_HOURS: u64 = 168;
@@ -41,11 +42,10 @@ pub(crate) struct DoctorQuery {
 pub(crate) async fn get(
     State(api): State<Api>,
     _: CurrentUser,
-    mac: Path<String>,
-    query: Result<Query<DoctorQuery>, QueryRejection>,
+    mac: ApiPath<String>,
+    ApiQuery(query): ApiQuery<DoctorQuery>,
 ) -> ApiResult<Json<Diagnosis>> {
     let mac = parse_mac(&mac)?;
-    let Query(query) = query.map_err(|err| ApiError::BadRequest(err.body_text()))?;
     let hours = query.hours.unwrap_or(HOURS);
     if !(1..=MAX_HOURS).contains(&hours) {
         return Err(ApiError::BadRequest(format!(
@@ -111,7 +111,7 @@ async fn dns(
     }
     let store = api.store();
     let key = mac.to_string();
-    let hours = store.dns_hours(from);
+    let hours = store.dns_hours_for(&key, from);
     let failures = store.dns_queries(
         DnsQueryFilter {
             since: Some(from),
@@ -123,12 +123,9 @@ async fn dns(
         FAILURES_MAX,
     );
     let (hours, failures) = tokio::try_join!(hours, failures)?;
-    let (queries, blocked) = hours
-        .iter()
-        .filter(|hour| hour.client == key)
-        .fold((0, 0), |(queries, blocked), hour| {
-            (queries + hour.queries, blocked + hour.blocked)
-        });
+    let (queries, blocked) = hours.iter().fold((0, 0), |(queries, blocked), hour| {
+        (queries + hour.queries, blocked + hour.blocked)
+    });
     let failures: Vec<_> = failures.into_iter().map(|(_, query)| query).collect();
     Ok(DnsInput {
         logged,

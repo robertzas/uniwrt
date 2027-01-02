@@ -10,7 +10,7 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json,
-    extract::{Path, State, rejection::JsonRejection},
+    extract::{State, rejection::JsonRejection},
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -18,12 +18,13 @@ use uniwrt_clients::Client as ClientView;
 use uniwrt_core::{MacAddr, NodeId};
 use uniwrt_engine::{Bans, BansError, Kicked, WakeError};
 use uniwrt_model::{
+    client::ClientRecord,
     node::{NodeMode, NodeRole},
     user::{AuditAction, AuditEntry, Role},
 };
 use uniwrt_store::{AuditRepo as _, ClientRepo as _, NodeRepo as _};
 
-use crate::{Api, ApiError, ApiResult, Client, CurrentUser, clients::parse_mac};
+use crate::{Api, ApiError, ApiResult, Client, CurrentUser, clients::parse_mac, extract::ApiPath};
 
 /// What `POST /api/v1/clients/{mac}/kick` asks.
 #[derive(Debug, Deserialize, TS)]
@@ -144,7 +145,7 @@ pub(crate) async fn kick(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    mac: Path<String>,
+    mac: ApiPath<String>,
     body: Result<Json<ClientKick>, JsonRejection>,
 ) -> ApiResult<Json<KickOutcome>> {
     let Json(body) = body?;
@@ -172,7 +173,7 @@ pub(crate) async fn wake(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    mac: Path<String>,
+    mac: ApiPath<String>,
 ) -> ApiResult<Json<WakeOutcome>> {
     admin(&user, "wake")?;
     let mac = parse_mac(&mac)?;
@@ -238,7 +239,7 @@ pub(crate) async fn block(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    mac: Path<String>,
+    mac: ApiPath<String>,
 ) -> ApiResult<Json<Arc<ClientView>>> {
     set_block(api, user, client, &mac, true).await
 }
@@ -247,7 +248,7 @@ pub(crate) async fn unblock(
     State(api): State<Api>,
     user: CurrentUser,
     client: Client,
-    mac: Path<String>,
+    mac: ApiPath<String>,
 ) -> ApiResult<Json<Arc<ClientView>>> {
     set_block(api, user, client, &mac, false).await
 }
@@ -263,13 +264,44 @@ async fn set_block(
     let mac = known(&api, mac)?;
     let by = Some(user.user.username.clone());
     let unknown = || ApiError::NotFound(format!("There is no client {mac}"));
-    let record = api
-        .fleet()
-        .block_client(mac, blocked, by)
-        .ok_or_else(unknown)?;
-    api.store().save_choices(record).await?;
+    let view = api.fleet().client(mac).ok_or_else(unknown)?;
+    let own_alias = api.fleet().client_own_alias(mac).ok_or_else(unknown)?;
+    // Persist the choice before changing the live book and announcing it: a failed write or
+    // audit must leave the client and its stored choice as they were.
+    let blocked_at = if blocked {
+        view.client.blocked.or_else(|| Some(api.now()))
+    } else {
+        None
+    };
+    let previous = ClientRecord {
+        mac,
+        alias: own_alias.clone(),
+        hostname: view.client.hostname.clone(),
+        first_seen: view.client.first_seen,
+        last_seen: view.client.last_seen,
+        blocked: view.client.blocked,
+        wifi: view.client.wifi.clone(),
+    };
+    let desired = ClientRecord {
+        blocked: blocked_at,
+        ..previous.clone()
+    };
+    api.store().save_choices(desired).await?;
     let detail = format!("{mac} {}", if blocked { "blocked" } else { "unblocked" });
-    audit(&api, &user, &client, AuditAction::BlockClient, detail).await?;
+    if let Err(err) = audit(&api, &user, &client, AuditAction::BlockClient, detail).await {
+        if let Err(rollback) = api.store().save_choices(previous.clone()).await {
+            tracing::warn!(%rollback, %mac, "cannot roll back a client's block choice after an audit failure");
+        }
+        return Err(err);
+    }
+    if api.fleet().block_client(mac, blocked, by).is_none() {
+        // The client disappeared between the check and the live mutation; undo the stored
+        // choice so no block is left persisted for a gone client.
+        if let Err(rollback) = api.store().save_choices(previous).await {
+            tracing::warn!(%rollback, %mac, "cannot roll back a client's block choice for a gone client");
+        }
+        return Err(unknown());
+    }
     let view = api.fleet().client(mac).ok_or_else(unknown)?;
     Ok(Json(view.client))
 }

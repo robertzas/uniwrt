@@ -229,7 +229,7 @@ async fn setup_checks_the_username_and_the_password() {
     let res = h
         .send(post("/v1/auth/setup", Some(json!({ "username": "admin" }))))
         .await;
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(json(h.send(get("/v1/auth")).await).await["setup"], "open");
 }
 
@@ -411,7 +411,16 @@ async fn public_routes_and_problem_fallbacks() {
     assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(
         json(res).await,
-        json!({ "status": "ok", "version": "1.2.3", "commit": "abc", "built_at": "2026-10-30T00:00:00Z" })
+        json!({
+            "status": "ok",
+            "version": "1.2.3",
+            "commit": "abc",
+            "built_at": "2026-10-30T00:00:00Z",
+            "ready": true,
+            "degraded": false,
+            "checks": [{ "name": "store", "ok": true }],
+            "storage": null
+        })
     );
     assert_eq!(
         json(h.send(get("/v1/tls")).await).await["names"],
@@ -437,4 +446,30 @@ async fn public_routes_and_problem_fallbacks() {
             .unwrap()
             .contains("GET")
     );
+}
+
+#[tokio::test]
+async fn oversized_credentials_are_refused_as_problem_json() {
+    let h = harness().await;
+    h.set_up().await;
+    for (username, password) in [
+        ("u".repeat(200), PASSWORD.to_owned()),
+        ("admin".to_owned(), "p".repeat(2_000)),
+        ("admin".to_owned(), "p".repeat(10_000)),
+    ] {
+        let res = h.login(&username, &password).await;
+        assert!(
+            matches!(
+                res.status(),
+                StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNAUTHORIZED
+            ),
+            "{username:.8} {}",
+            res.status()
+        );
+        assert_eq!(
+            res.headers()[header::CONTENT_TYPE],
+            "application/problem+json",
+            "{username:.8}"
+        );
+    }
 }

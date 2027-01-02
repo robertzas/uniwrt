@@ -126,9 +126,9 @@ mod tests {
         };
         let node = format!("/v1/nodes/{}/management", demo.ids[0]);
         let res = send(node.clone(), json!({"enabled": "yes"})).await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let res = send(node, json!({"enabled": true, "extra": 1})).await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let res = send(
             "/v1/nodes/x/management".to_owned(),
             json!({"enabled": true}),

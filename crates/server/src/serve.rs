@@ -276,6 +276,7 @@ fn backup_api(
         backups: backups.clone(),
         staging: uniwrt_store::controller_backup::Staging::new(state_dir),
         restart: Arc::new(move || restart.ask_because("restarting to restore a backup")),
+        free_bytes: None,
     }
 }
 

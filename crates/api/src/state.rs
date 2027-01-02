@@ -12,12 +12,13 @@ use uniwrt_engine::{
 };
 use uniwrt_firmware::{Asu, GitHub, ImageCache, Uploads};
 use uniwrt_jobs::{Jobs, RolloutTiming, Rollouts};
+use uniwrt_metrics::Retention;
 use uniwrt_model::user::{Role, User};
 use uniwrt_store::{Store, UserRepo as _, Vault};
 use zeroize::Zeroizing;
 
 use crate::{
-    ApiError, BuildInfo, Certificate, FirstSite, PasswordCost, SETUP_WINDOW,
+    ApiError, BuildInfo, Certificate, FirstSite, HealthState, PasswordCost, SETUP_WINDOW,
     auth::{limit::LoginLimiter, password, password::Passwords, setup::Setup},
 };
 
@@ -72,6 +73,12 @@ pub struct ApiConfig {
     pub local_host: Option<uniwrt_jobs::LocalHost>,
     /// A new site's first revision instead of the defaults (demo mode's).
     pub first_site: Option<FirstSite>,
+    /// How long the metrics tiers are kept, for query resolution and span checks.
+    pub metrics_retention: Retention,
+    /// The overall deadline of a firmware catalog read's outbound calls.
+    pub firmware_deadline: Duration,
+    /// Readiness state shared with the server's monitors and supervisors.
+    pub health: HealthState,
     pub password_cost: PasswordCost,
     /// How long setup stays open after a start without users ([`SETUP_WINDOW`]).
     pub setup_window: Duration,
@@ -113,6 +120,9 @@ impl ApiConfig {
             diag: DiagConfig::default(),
             local_host: None,
             first_site: None,
+            metrics_retention: Retention::default(),
+            firmware_deadline: Duration::from_secs(10),
+            health: HealthState::default(),
             password_cost: PasswordCost::default(),
             setup_window: SETUP_WINDOW,
         }
@@ -163,6 +173,12 @@ struct Inner {
     self_update: Option<crate::controller_update::Updater>,
     controller_backups: Option<crate::controller_backups::Backups>,
     local_host: Option<uniwrt_jobs::LocalHost>,
+    /// How long the metrics tiers are kept.
+    metrics_retention: Retention,
+    /// The overall deadline of a firmware catalog read's outbound calls.
+    firmware_deadline: Duration,
+    /// Readiness reported by the health route.
+    health: HealthState,
     vault: Option<Vault>,
     passwords: Passwords,
     limiter: LoginLimiter,
@@ -170,6 +186,8 @@ struct Inner {
     hellos: crate::ztp::hello::HelloLimiter,
     /// The one-liners (`ztp/one_liner.rs`).
     one_liners: crate::ztp::one_liner::OneLiners,
+    /// Writes in flight, so shutdown can drain them before closing the store and jobs.
+    writes: crate::finish::WriteTracker,
     setup: Setup,
     /// True once the server stops: the WS connections close.
     closing: watch::Sender<bool>,
@@ -177,6 +195,14 @@ struct Inner {
     config: watch::Sender<u64>,
     /// A node whose record changed outside a job ([`Api::node_changed`]: its role).
     nodes: tokio::sync::broadcast::Sender<NodeId>,
+    /// The dashboard projection shared by WS subscribers, keyed by the client-book event that
+    /// produced it.
+    dashboard: std::sync::Mutex<
+        Option<(
+            Arc<uniwrt_clients::Changes>,
+            Arc<crate::ws::subs_dashboard::DashboardProjection>,
+        )>,
+    >,
     /// The newest import preview, until accepted (`import.rs`).
     imports: std::sync::Mutex<Option<crate::import::Held>>,
     /// The newest site file import's preview, until accepted (`site/file.rs`).
@@ -205,12 +231,14 @@ impl Api {
                 limiter: LoginLimiter::default(),
                 hellos: crate::ztp::hello::HelloLimiter::default(),
                 one_liners: crate::ztp::one_liner::OneLiners::default(),
+                writes: crate::finish::WriteTracker::default(),
                 setup: Setup::new(has_users, config.setup_window),
                 store: config.store,
                 fleet: config.fleet,
                 closing: watch::Sender::new(false),
                 config: watch::Sender::new(0),
                 nodes: tokio::sync::broadcast::Sender::new(16),
+                dashboard: std::sync::Mutex::default(),
                 clock: config.clock,
                 build: config.build,
                 certificate: config.certificate,
@@ -233,6 +261,9 @@ impl Api {
                 images: config.images,
                 self_update: config.self_update,
                 local_host: config.local_host,
+                metrics_retention: config.metrics_retention,
+                firmware_deadline: config.firmware_deadline,
+                health: config.health,
                 controller_backups: config
                     .controller_backups
                     .map(crate::controller_backups::Backups::new),
@@ -278,6 +309,32 @@ impl Api {
         self.inner.rollouts.stop();
     }
 
+    /// Waits up to `timeout` for detached state-changing handlers to finish; true when none is
+    /// left in flight. The server calls this after its listeners drain and before it closes the
+    /// store and stops the jobs.
+    pub async fn drain_writes(&self, timeout: Duration) -> bool {
+        self.inner.writes.drain(timeout).await
+    }
+
+    /// Like [`Self::drain_writes`], bounded by one absolute shutdown deadline.
+    pub async fn drain_writes_until(&self, deadline: tokio::time::Instant) -> bool {
+        self.inner.writes.drain_until(deadline).await
+    }
+
+    /// The writes currently in flight (after their client may have gone).
+    pub fn writes_in_flight(&self) -> usize {
+        self.inner.writes.in_flight()
+    }
+
+    pub(crate) fn write_tracker(&self) -> crate::finish::WriteTracker {
+        self.inner.writes.clone()
+    }
+
+    /// Add to the [`Api`]'s readiness state from the health route.
+    pub fn health_state(&self) -> HealthState {
+        self.inner.health.clone()
+    }
+
     pub(crate) fn store(&self) -> &Store {
         &self.inner.store
     }
@@ -299,6 +356,29 @@ impl Api {
     /// The nodes whose records change outside jobs, from now on.
     pub(crate) fn node_changes(&self) -> tokio::sync::broadcast::Receiver<NodeId> {
         self.inner.nodes.subscribe()
+    }
+
+    /// The dashboard projection for the client-book generation `changes`, computed once and
+    /// shared by every subscriber that sees the same event. The cache keeps `changes` alive so
+    /// its address cannot be reused while cached.
+    pub(crate) fn dashboard_projection(
+        &self,
+        changes: &Arc<uniwrt_clients::Changes>,
+        build: impl FnOnce() -> crate::ws::subs_dashboard::DashboardProjection,
+    ) -> Arc<crate::ws::subs_dashboard::DashboardProjection> {
+        let mut cache = self
+            .inner
+            .dashboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((key, projection)) = cache.as_ref()
+            && Arc::ptr_eq(key, changes)
+        {
+            return Arc::clone(projection);
+        }
+        let projection = Arc::new(build());
+        *cache = Some((Arc::clone(changes), Arc::clone(&projection)));
+        projection
     }
 
     /// Tells the WS hub's `config` topics that a revision was committed (the API's saves, and
@@ -323,6 +403,14 @@ impl Api {
 
     pub(crate) fn now(&self) -> Timestamp {
         self.inner.clock.now()
+    }
+
+    pub(crate) fn metrics_retention(&self) -> Retention {
+        self.inner.metrics_retention
+    }
+
+    pub(crate) fn firmware_deadline(&self) -> Duration {
+        self.inner.firmware_deadline
     }
 
     pub(crate) fn build(&self) -> BuildInfo {

@@ -4,26 +4,33 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
 };
+
+use std::time::Duration;
 
 use axum::{
     body::{self, Body},
-    http::{Method, StatusCode},
+    http::{Method, StatusCode, header},
 };
 use serde_json::{Value, json};
-use uniwrt_core::SystemClock;
+use uniwrt_core::{Clock as _, SystemClock};
 use uniwrt_engine::{Engine, EngineConfig};
-use uniwrt_model::user::AuditAction;
+use uniwrt_model::{
+    controller_backup::BackupOutcome,
+    user::{AuditAction, Role},
+};
 use uniwrt_sim::SimLink;
 use uniwrt_store::{
-    AuditRepo as _, Store,
-    controller_backup::{ControllerBackups, Staging},
+    AuditRepo as _, NewSession, SessionRepo as _, SettingsRepo as _, Store, UserRepo as _,
+    controller_backup::{
+        ControllerBackups, RESERVE_BYTES, Staging, unpacked_bound, unpacked_estimate,
+    },
 };
 
 use crate::{
     Api,
-    controller_backups::BackupConfig,
+    controller_backups::{BackupConfig, MAX_UPLOAD_BYTES},
     testing::{Handles, PASSWORD, api_full, json as body, login, request, router_send},
 };
 
@@ -34,9 +41,15 @@ struct Harness {
     /// The admin's session; `None` before first-run setup.
     cookie: Option<String>,
     restarts: Arc<AtomicUsize>,
+    /// Bytes the backup/restore preflight believes are free.
+    free: Arc<AtomicU64>,
 }
 
 async fn harness(with_admin: bool) -> Harness {
+    harness_with_free(with_admin, u64::MAX >> 1).await
+}
+
+async fn harness_with_free(with_admin: bool, free_bytes: u64) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(SystemClock);
     let store = Store::open(dir.path().join("uniwrt.db"), clock.clone())
@@ -44,6 +57,7 @@ async fn harness(with_admin: bool) -> Harness {
         .unwrap();
     let fleet = Engine::<SimLink>::new(EngineConfig::default(), clock.clone());
     let restarts = Arc::new(AtomicUsize::new(0));
+    let free = Arc::new(AtomicU64::new(free_bytes));
     let handles = Handles {
         controller_backups: Some(BackupConfig {
             backups: ControllerBackups::new(dir.path().join("backups"), None).with_work_factor(4),
@@ -54,6 +68,10 @@ async fn harness(with_admin: bool) -> Harness {
                     restarts.fetch_add(1, Ordering::SeqCst);
                 }
             }),
+            free_bytes: Some(Arc::new({
+                let free = Arc::clone(&free);
+                move |_| Some(free.load(Ordering::Relaxed))
+            })),
         }),
         ..Handles::default()
     };
@@ -70,6 +88,7 @@ async fn harness(with_admin: bool) -> Harness {
         api,
         cookie,
         restarts,
+        free,
     }
 }
 
@@ -102,6 +121,58 @@ impl Harness {
         )
         .await;
         (res.status(), body(res).await)
+    }
+
+    async fn upload_raw(
+        &self,
+        file: Body,
+        content_length: Option<u64>,
+    ) -> (StatusCode, Value, String) {
+        let (mut parts, _) = request(
+            Method::PUT,
+            "/v1/controller/restore",
+            None,
+            self.cookie.as_deref(),
+        )
+        .into_parts();
+        if let Some(len) = content_length {
+            parts.headers.insert(
+                header::CONTENT_LENGTH,
+                header::HeaderValue::from_str(&len.to_string()).unwrap(),
+            );
+        }
+        let res = router_send(&self.api, axum::http::Request::from_parts(parts, file)).await;
+        let status = res.status();
+        let content_type = res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        (status, body(res).await, content_type)
+    }
+
+    async fn viewer_cookie(&self) -> String {
+        let viewer = self
+            .store
+            .create_user("viewer", Role::Viewer, "not-a-hash")
+            .await
+            .unwrap();
+        let token = "viewer-session-token";
+        let digest = ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
+        let mut hash = [0u8; 32];
+        hash.copy_from_slice(digest.as_ref());
+        self.store
+            .create_session(NewSession {
+                token_sha256: hash,
+                user: viewer.id,
+                expires_at: SystemClock.now().saturating_add(Duration::from_hours(1)),
+                ip: None,
+                user_agent: None,
+            })
+            .await
+            .unwrap();
+        format!("{}={token}", crate::auth::session::COOKIE)
     }
 
     async fn audits(&self) -> Vec<String> {
@@ -290,5 +361,169 @@ async fn a_new_host_restores_during_first_run_setup_without_a_session() {
     assert_eq!(
         router_send(&with_admin.api, anonymous).await.status(),
         StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_or_incomplete_upload_is_refused_and_leaves_no_part() {
+    let h = harness(true).await;
+    let part = h.dir.path().join("restore").join("upload.age.part");
+    let upload = h.dir.path().join("restore").join("upload.age");
+
+    // A declared length past the cap is refused before a byte is read.
+    let (status, body, content_type) = h
+        .upload_raw(Body::empty(), Some(MAX_UPLOAD_BYTES + 1))
+        .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    assert_eq!(content_type, "application/problem+json");
+    assert!(!part.exists());
+    assert!(!upload.exists());
+    assert_eq!(
+        h.send(Method::GET, "/v1/controller/restore", None).await.1,
+        json!({ "state": "none" })
+    );
+
+    // A declared length that doesn't match the streamed bytes is refused and cleaned up.
+    let (status, body, content_type) = h
+        .upload_raw(Body::from(b"123456789012".to_vec()), Some(5))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(content_type, "application/problem+json");
+    assert!(!part.exists());
+    assert!(!upload.exists());
+    assert_eq!(
+        h.send(Method::GET, "/v1/controller/restore", None).await.1,
+        json!({ "state": "none" })
+    );
+
+    // A small valid upload still works.
+    let (status, state) = h.upload(b"not a backup".to_vec()).await;
+    assert_eq!(status, StatusCode::CREATED, "{state}");
+    assert_eq!(state["size_bytes"], 12);
+}
+
+#[tokio::test]
+async fn an_interrupted_upload_leftover_is_swept_by_state_delete_and_a_new_upload() {
+    let h = harness(true).await;
+    let restore = h.dir.path().join("restore");
+    std::fs::create_dir_all(&restore).unwrap();
+    let part = restore.join("upload.age.part");
+    std::fs::write(&part, b"partial upload").unwrap();
+    let (status, state) = h.send(Method::GET, "/v1/controller/restore", None).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state, json!({ "state": "none" }));
+    assert!(!part.exists(), "reading the state swept the leftover part");
+
+    std::fs::write(&part, b"partial upload").unwrap();
+    let (status, _) = h.send(Method::DELETE, "/v1/controller/restore", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!part.exists(), "DELETE swept the leftover part");
+
+    std::fs::write(&part, b"partial upload").unwrap();
+    let (status, state) = h.upload(b"not a backup".to_vec()).await;
+    assert_eq!(status, StatusCode::CREATED, "{state}");
+    assert_eq!(state["size_bytes"], 12);
+    assert!(!part.exists());
+}
+
+#[tokio::test]
+async fn low_space_refuses_backups_uploads_and_unlock_with_problem_json() {
+    let h = harness(true).await;
+    let good = json!({ "passphrase": "a long enough passphrase" });
+    h.send(
+        Method::PUT,
+        "/v1/controller/backups/passphrase",
+        Some(&good),
+    )
+    .await;
+
+    // Manual backup preflight: no room leaves no backup.
+    h.free.store(0, Ordering::SeqCst);
+    let (status, err) = h.send(Method::POST, "/v1/controller/backups", None).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{err}");
+    assert!(err["detail"].as_str().unwrap().contains("MiB free"));
+    assert!(!h.dir.path().join("backups").exists());
+
+    // Restore upload preflight: no room refuses before writing a part.
+    let (status, body, content_type) = h
+        .upload_raw(Body::from(b"123456789012".to_vec()), Some(12))
+        .await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{body}");
+    assert_eq!(content_type, "application/problem+json");
+    assert!(!h.dir.path().join("restore").join("upload.age").exists());
+
+    // An upload that fits is refused at unlock when its expansion estimate doesn't fit.
+    h.free.store(u64::MAX >> 1, Ordering::SeqCst);
+    let (status, state) = h.upload(b"not a backup".to_vec()).await;
+    assert_eq!(status, StatusCode::CREATED, "{state}");
+    // The unlock preflight uses the realistic expansion estimate, plus the shared reserve.
+    let expansion = unpacked_estimate(12);
+    assert!(expansion < unpacked_bound(12));
+    h.free
+        .store(expansion + RESERVE_BYTES - 1, Ordering::SeqCst);
+    let (status, err) = h
+        .send(Method::POST, "/v1/controller/restore/unlock", Some(&good))
+        .await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{err}");
+    h.free.store(1, Ordering::SeqCst);
+    let (status, err) = h
+        .send(Method::POST, "/v1/controller/restore/unlock", Some(&good))
+        .await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{err}");
+    assert_eq!(
+        h.send(Method::GET, "/v1/controller/restore", None).await.1["state"],
+        "uploaded"
+    );
+    h.free.store(expansion + RESERVE_BYTES, Ordering::SeqCst);
+    let (status, _) = h
+        .send(Method::POST, "/v1/controller/restore/unlock", Some(&good))
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "it reaches the passphrase check"
+    );
+}
+
+#[tokio::test]
+async fn viewers_see_backup_status_without_paths_or_error_text() {
+    let h = harness(true).await;
+    let at = uniwrt_core::Timestamp::from_unix_ms(1_793_318_400_000);
+    h.store
+        .put_setting(
+            BackupOutcome::KEY,
+            json!({ "at": at, "error": "cannot write /secret/data/backups: permission denied" }),
+        )
+        .await
+        .unwrap();
+    let viewer = h.viewer_cookie().await;
+    let res = router_send(
+        &h.api,
+        request(Method::GET, "/v1/controller/backups", None, Some(&viewer)),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let viewer_status = body(res).await;
+    let text = viewer_status.to_string();
+    assert!(!text.contains("/secret"), "{text}");
+    assert!(!text.contains(h.dir.path().to_str().unwrap()), "{text}");
+    assert_eq!(viewer_status["last"]["at"], at.as_unix_ms());
+    assert_eq!(
+        viewer_status["last"]["error"],
+        "The backup failed; see the controller's log"
+    );
+
+    let (_, admin_status) = h.send(Method::GET, "/v1/controller/backups", None).await;
+    assert!(
+        admin_status["last"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("/secret/data/backups")
+    );
+    assert!(
+        admin_status["dir"]
+            .as_str()
+            .unwrap()
+            .contains(h.dir.path().to_str().unwrap())
     );
 }

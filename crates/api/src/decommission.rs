@@ -237,7 +237,7 @@ mod tests {
         let res = send(Method::POST, uri.clone(), Some(json!({"firstboot": false}))).await;
         assert_eq!(res.status(), StatusCode::CONFLICT);
         let res = send(Method::POST, uri, Some(json!({}))).await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let res = send(Method::DELETE, "/v1/nodes/999".to_owned(), None).await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
         let res = send(Method::DELETE, "/v1/nodes/x".to_owned(), None).await;

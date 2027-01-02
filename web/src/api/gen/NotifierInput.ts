@@ -4,6 +4,6 @@ import type { NotifierSpec } from "./NotifierSpec";
 import type { SecretsInput } from "./SecretsInput";
 
 /**
- * A notifier as users set it.
+ * A notifier as users set it. Not `Debug`: it may carry secrets.
  */
 export type NotifierInput = { secrets: SecretsInput, name: string, enabled: boolean, spec: NotifierSpec, filter: NotifierFilter, };

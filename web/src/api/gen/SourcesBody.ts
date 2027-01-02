@@ -2,7 +2,7 @@
 import type { TokenChange } from "./TokenChange";
 
 /**
- * The site's sources as an admin sets them.
+ * The site's sources as an admin sets them. Not `Debug`: it may carry a token.
  */
 export type SourcesBody = { 
 /**

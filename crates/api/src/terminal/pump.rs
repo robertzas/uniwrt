@@ -29,6 +29,11 @@ use crate::{
 pub(crate) const IDLE: Duration = Duration::from_mins(30);
 /// How long the node may take to start the shell (SSH included).
 const START_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a write to the shell may wait on its stdin queue before the terminal is closed.
+#[cfg(not(test))]
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 const CLOSE_NORMAL: u16 = 1000;
 
 /// What the upgrade checked: the node, who asks, and the terminal's size.
@@ -212,8 +217,8 @@ async fn pump(
                 match message {
                     Message::Binary(data) => {
                         idle.as_mut().reset(Instant::now() + IDLE);
-                        if let Err(err) = terminal.write(data).await {
-                            return End::Lost(err.to_string());
+                        if let Err(err) = write_timed(terminal, data, WRITE_TIMEOUT).await {
+                            return End::Lost(err);
                         }
                     }
                     Message::Text(text) => match serde_json::from_str(&text) {
@@ -247,7 +252,7 @@ async fn pump(
                     return End::Left;
                 }
             }
-            _ = check.tick() => match session::current(api, session_sha256).await {
+            _ = check.tick() => match session::validate(api, session_sha256).await {
                 Ok(Some(_)) => {}
                 Ok(None) => return End::SessionEnded,
                 Err(err) => warn!(%err, "cannot check a terminal's session"),
@@ -255,6 +260,19 @@ async fn pump(
             () = &mut idle => return End::Idle,
             _ = closing.changed() => return End::Stopping,
         }
+    }
+}
+
+/// Writes `data` to the shell, bounding the wait on its bounded stdin queue: a stalled SSH
+/// channel must not hold the pump forever, keeping its slot and missing pings, idle and closing.
+async fn write_timed(terminal: &Terminal, data: Bytes, timeout: Duration) -> Result<(), String> {
+    match time::timeout(timeout, terminal.write(data)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) => Err(err.to_string()),
+        Err(_) => Err(format!(
+            "the device stopped taking input for {} s",
+            timeout.as_secs()
+        )),
     }
 }
 
@@ -304,12 +322,50 @@ fn took(elapsed: Duration) -> String {
 mod unit {
     use std::time::Duration;
 
-    use super::took;
+    use axum::body::Bytes;
+    use uniwrt_node::{PtySize, exec::terminal_pipe};
+
+    use super::{took, write_timed};
 
     #[test]
     fn durations_read_as_people_say_them() {
         assert_eq!(took(Duration::from_millis(400)), "0 s");
         assert_eq!(took(Duration::from_secs(252)), "4 min 12 s");
         assert_eq!(took(Duration::from_secs(3_790)), "1 h 3 min");
+    }
+
+    #[tokio::test]
+    async fn a_stalled_shell_does_not_block_writes_forever() {
+        let (terminal, _source) = terminal_pipe("a stalled shell", 1024, PtySize::DEFAULT);
+        for _ in 0..16 {
+            terminal.write(Bytes::from_static(b"x")).await.unwrap();
+        }
+        // The stdin queue is full and nobody drains it: the bounded write gives up.
+        let started = std::time::Instant::now();
+        let err = write_timed(
+            &terminal,
+            Bytes::from_static(b"paste"),
+            Duration::from_millis(20),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("stopped taking input"), "{err}");
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[tokio::test]
+    async fn a_write_reaches_a_draining_shell() {
+        let (terminal, mut source) = terminal_pipe("a shell", 1024, PtySize::DEFAULT);
+        write_timed(
+            &terminal,
+            Bytes::from_static(b"ls\r"),
+            Duration::from_millis(100),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            source.stdin.next().await.unwrap(),
+            Bytes::from_static(b"ls\r")
+        );
     }
 }

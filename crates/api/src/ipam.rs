@@ -78,15 +78,27 @@ pub(crate) async fn network(
         return Err(ApiError::BadRequest("A VLAN ID is 1 to 4094".to_owned()));
     }
     let config = head(&api).await?;
-    if let Some(other) = query
-        .vlan
-        .and_then(|vlan| config.networks.iter().find(|n| n.vlan == Some(vlan)))
-    {
-        return Err(ApiError::Conflict(format!(
-            "{} is on VLAN {} already",
-            other.name,
-            query.vlan.unwrap_or_default()
-        )));
+    if let Some(vlan) = query.vlan {
+        if let Some(other) = config.networks.iter().find(|n| n.vlan == Some(vlan)) {
+            return Err(ApiError::Conflict(format!(
+                "{} is on VLAN {vlan} already",
+                other.name
+            )));
+        }
+        if config.wan.vlan == Some(vlan) {
+            return Err(ApiError::Conflict(format!("VLAN {vlan} is the WAN's")));
+        }
+        if config.mesh.wired_vlan == vlan {
+            return Err(ApiError::Conflict(format!(
+                "VLAN {vlan} carries the wired backhaul"
+            )));
+        }
+        if let Some(line) = config.wan.lines.iter().find(|line| line.vlan == vlan) {
+            return Err(ApiError::Conflict(format!(
+                "Backup line {} takes VLAN {vlan}",
+                line.id
+            )));
+        }
     }
     ipam::network(&config, query.purpose, query.vlan)
         .map(Json)

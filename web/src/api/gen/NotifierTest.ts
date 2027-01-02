@@ -5,6 +5,7 @@ import type { NotifierSpec } from "./NotifierSpec";
 import type { SecretsInput } from "./SecretsInput";
 
 /**
- * A test of a notifier as given; with `id`, a stored one's secrets fill in those left out.
+ * A test of a notifier as given; with `id`, a stored one's secrets fill in those left out. Not
+ * `Debug`: it may carry secrets.
  */
 export type NotifierTest = { id: NotifierId | null, secrets: SecretsInput, name: string, enabled: boolean, spec: NotifierSpec, filter: NotifierFilter, };

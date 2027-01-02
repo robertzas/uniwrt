@@ -44,8 +44,8 @@ pub(crate) fn routes() -> axum::Router<Api> {
         .route("/v1/firmware/nodes/{id}/source", put(put_node_source))
 }
 
-/// The site's sources as an admin sets them.
-#[derive(Debug, Deserialize, TS)]
+/// The site's sources as an admin sets them. Not `Debug`: it may carry a token.
+#[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct SourcesBody {
@@ -55,8 +55,8 @@ pub struct SourcesBody {
     pub token: TokenChange,
 }
 
-/// What to do with the GitHub token.
-#[derive(Debug, Deserialize, TS)]
+/// What to do with the GitHub token. Not `Debug`: it may carry a token.
+#[derive(Deserialize, TS)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 #[ts(export)]
 pub enum TokenChange {
@@ -123,24 +123,17 @@ pub(crate) async fn put_sources(
     if let Some(repo) = &repo {
         check(&api, repo, token.as_deref().map(String::as_str)).await?;
     }
-    match &body.token {
-        TokenChange::Keep => {}
-        TokenChange::Set { .. } => {
-            let secret = token
-                .as_ref()
-                .map_or_default(|token| token.as_bytes().to_vec());
-            api.vault()?
-                .put_secret(TOKEN, Zeroizing::new(secret))
-                .await?;
-        }
-        TokenChange::Clear => {
-            api.vault()?.delete_secret(TOKEN).await?;
-        }
-    }
-    let mut sources = load(&api).await?;
+    let previous = load(&api).await?;
+    let mut sources = previous.clone();
     sources.repo = repo;
     sources.prereleases = body.prereleases;
     save(&api, &sources).await?;
+    if let Err(err) = apply_token(&api, &body.token, token.as_deref().map(String::as_str)).await {
+        if let Err(rollback) = save(&api, &previous).await {
+            tracing::warn!(%rollback, "cannot roll back the firmware sources after the token failed");
+        }
+        return Err(err);
+    }
     let token_word = match body.token {
         TokenChange::Keep => "kept",
         TokenChange::Set { .. } => "set",
@@ -158,7 +151,17 @@ pub(crate) async fn put_sources(
             "not offered"
         },
     );
-    audit(&api, &user, &client, detail).await?;
+    if let Err(err) = audit(&api, &user, &client, detail).await {
+        if !matches!(body.token, TokenChange::Keep)
+            && let Err(rollback) = write_token(&api, kept.as_deref().map(String::as_str)).await
+        {
+            tracing::warn!(%rollback, "cannot roll back the GitHub token");
+        }
+        if let Err(rollback) = save(&api, &previous).await {
+            tracing::warn!(%rollback, "cannot roll back the firmware sources after the audit failed");
+        }
+        return Err(err);
+    }
     Ok(Json(view(&sources, token.is_some())))
 }
 
@@ -189,7 +192,8 @@ pub(crate) async fn put_node_source(
         }
         other => other,
     };
-    let mut sources = load(&api).await?;
+    let previous = load(&api).await?;
+    let mut sources = previous.clone();
     if source == NodeSource::Site {
         sources.nodes.remove(&id);
     } else {
@@ -206,7 +210,12 @@ pub(crate) async fn put_node_source(
             NodeSource::Github { repo } => format!("GitHub {repo}"),
         }
     );
-    audit(&api, &user, &client, detail).await?;
+    if let Err(err) = audit(&api, &user, &client, detail).await {
+        if let Err(rollback) = save(&api, &previous).await {
+            tracing::warn!(%rollback, node_id = %id, "cannot roll back a node's firmware source");
+        }
+        return Err(err);
+    }
     Ok(Json(source))
 }
 
@@ -240,6 +249,29 @@ async fn check(api: &Api, repo: &str, token: Option<&str>) -> ApiResult<()> {
 async fn save(api: &Api, sources: &FirmwareSources) -> ApiResult<()> {
     let value = serde_json::to_value(sources).map_err(|err| ApiError::Internal(err.to_string()))?;
     api.store().put_setting(FirmwareSources::KEY, value).await?;
+    Ok(())
+}
+
+/// Applies an accepted token change to the vault.
+async fn apply_token(api: &Api, change: &TokenChange, token: Option<&str>) -> ApiResult<()> {
+    match change {
+        TokenChange::Keep => Ok(()),
+        TokenChange::Set { .. } => write_token(api, token).await,
+        TokenChange::Clear => write_token(api, None).await,
+    }
+}
+
+async fn write_token(api: &Api, token: Option<&str>) -> ApiResult<()> {
+    match token {
+        Some(token) => {
+            api.vault()?
+                .put_secret(TOKEN, Zeroizing::new(token.as_bytes().to_vec()))
+                .await?;
+        }
+        None => {
+            api.vault()?.delete_secret(TOKEN).await?;
+        }
+    }
     Ok(())
 }
 

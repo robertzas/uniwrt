@@ -34,33 +34,50 @@ async fn requests_are_checked_before_anything_is_tried() {
     let demo = Demo::start().await;
     let cookie = Some(demo.cookie.as_str());
     let bad = [
-        ("/v1/adopt/probe", json!({ "host": "a b" })),
-        ("/v1/adopt/probe", json!({ "host": "-oProxyCommand=x" })),
-        ("/v1/adopt/probe", json!({ "host": "10.0.0.2", "port": 0 })),
+        (
+            "/v1/adopt/probe",
+            json!({ "host": "a b" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/v1/adopt/probe",
+            json!({ "host": "-oProxyCommand=x" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/v1/adopt/probe",
+            json!({ "host": "10.0.0.2", "port": 0 }),
+            StatusCode::BAD_REQUEST,
+        ),
         (
             "/v1/adopt/probe",
             json!({ "host": "10.0.0.2", "user": "admin" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
             "/v1/adopt",
             json!({ "host": "10.0.0.2", "host_key": "not a key" }),
+            StatusCode::BAD_REQUEST,
         ),
         (
             "/v1/adopt",
             json!({ "host": "10.0.0.2", "host_key": host_key(), "remember_password": true }),
+            StatusCode::BAD_REQUEST,
         ),
         (
             "/v1/adopt",
             json!({ "host": "10.0.0.2", "host_key": host_key(), "name": "x".repeat(65) }),
+            StatusCode::BAD_REQUEST,
         ),
         (
             "/v1/adopt",
             json!({ "host": "10.0.0.2", "host_key": host_key(), "password": "p".repeat(1025) }),
+            StatusCode::BAD_REQUEST,
         ),
     ];
-    for (uri, request) in bad {
+    for (uri, request, expected) in bad {
         let res = demo.send(post(uri, &request, cookie)).await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{request}");
+        assert_eq!(res.status(), expected, "{request}");
     }
     let res = demo
         .send(post(

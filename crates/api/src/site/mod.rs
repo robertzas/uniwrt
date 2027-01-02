@@ -69,8 +69,9 @@ pub struct SecretState {
     pub set: bool,
 }
 
-/// A save: the edited document, the revision it was edited from, and the secrets to change.
-#[derive(Debug, Clone, Deserialize, TS)]
+/// A save: the edited document, the revision it was edited from, and the secrets to change. Not
+/// `Debug`: it may carry secret values.
+#[derive(Clone, Deserialize, TS)]
 #[ts(export)]
 pub struct SiteSave {
     pub base: RevisionId,
@@ -95,7 +96,8 @@ pub struct RevealSecret {
     pub path: String,
 }
 
-#[derive(Debug, Clone, Serialize, TS)]
+/// A secret's value. Not `Debug`: it is the secret.
+#[derive(Clone, Serialize, TS)]
 #[ts(export)]
 pub struct RevealedSecret {
     pub value: String,
@@ -123,6 +125,13 @@ pub(crate) async fn put(
         )));
     }
     let head = api.store().head_revision().await?.ok_or_else(no_site)?;
+    if save.base != head.meta.id {
+        return Err(uniwrt_store::Error::NotLatest {
+            base: save.base.to_string(),
+            head: head.meta.id.to_string(),
+        }
+        .into());
+    }
     let mut known = BTreeMap::new();
     let mut sealed = secrets(
         &api,

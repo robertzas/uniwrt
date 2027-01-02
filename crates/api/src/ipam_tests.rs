@@ -3,6 +3,13 @@
 
 use axum::http::{Method, StatusCode};
 use serde_json::Value;
+use uniwrt_core::NodeId;
+use uniwrt_model::site::{
+    gateway::BackupProto,
+    lines::{ApLine, Uplink},
+    revision::{NewRevision, RevisionKind},
+};
+use uniwrt_store::RevisionRepo as _;
 
 use crate::testing::{Demo, json, request};
 
@@ -55,4 +62,48 @@ async fn fix_ip_keeps_the_current_address() {
     assert_eq!(found["ip"], "10.0.0.32");
     let (status, _) = get(&demo, "/v1/ipam/reservation?ip=172.16.0.5").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn explicit_vlans_used_by_the_wan_backhaul_or_a_line_are_refused() {
+    let demo = Demo::start().await;
+    let head = demo.store.head_revision().await.unwrap().unwrap();
+    let mut config = head.config;
+    config.wan.vlan = Some(30);
+    config.mesh.wired_vlan = 77;
+    config.wan.lines = vec![ApLine {
+        id: 1,
+        node: NodeId::new(1),
+        vlan: 88,
+        uplink: Uplink::Usb {
+            device: "usb0".to_owned(),
+        },
+        proto: BackupProto::Dhcp,
+    }];
+    let revision = NewRevision {
+        base: Some(head.meta.id),
+        kind: RevisionKind::Edit,
+        restored_from: None,
+        author_id: None,
+        author: None,
+        message: "WAN, lines and backhaul".to_owned(),
+        config,
+    };
+    demo.store
+        .commit_revision(revision, Vec::new())
+        .await
+        .unwrap();
+    for vlan in [30, 77, 88] {
+        let (status, body) = get(
+            &demo,
+            &format!("/v1/ipam/network?purpose=guest&vlan={vlan}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+    // The usual IoT VLAN 30 is the WAN's now: the suggestion takes the next free one.
+    let (status, iot) = get(&demo, "/v1/ipam/network?purpose=iot").await;
+    assert_eq!(status, StatusCode::OK, "{iot}");
+    assert_eq!(iot["vlan"], 31);
+    assert_eq!(iot["ipv4"]["address"], "10.0.31.1/24");
 }

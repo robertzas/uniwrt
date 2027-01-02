@@ -9,7 +9,10 @@ use axum::{
     extract::ws::{CloseFrame, Message, WebSocket},
 };
 use tokio::{
-    sync::broadcast::error::RecvError,
+    sync::broadcast::{
+        self,
+        error::{RecvError, TryRecvError},
+    },
     time::{self, Instant, MissedTickBehavior},
 };
 use tracing::{debug, warn};
@@ -49,6 +52,7 @@ pub(crate) async fn run(api: Api, mut socket: WebSocket, session_sha256: [u8; 32
 }
 
 /// Serves until the connection ends; returns the close frame to send, if any.
+#[allow(clippy::too_many_lines)]
 async fn serve(
     api: &Api,
     socket: &mut WebSocket,
@@ -77,7 +81,18 @@ async fn serve(
                 heard = Instant::now();
                 match message {
                     Message::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
-                        Ok(message) => subs.set(api, message.sub).await,
+                        Ok(message) => {
+                            let (buffered, lagged) = drain_bus(&mut bus);
+                            if lagged {
+                                // The receiver missed events: resync the old topics and
+                                // snapshot the new ones from the state that includes them.
+                                let mut out = subs.resync(api).await;
+                                out.extend(subs.set(api, message.sub).await);
+                                out
+                            } else {
+                                subs.set_after(api, message.sub, buffered).await
+                            }
+                        }
                         Err(err) => vec![not_understood(&err.to_string())],
                     },
                     Message::Binary(_) => vec![not_understood("binary messages are not used")],
@@ -86,13 +101,28 @@ async fn serve(
                 }
             }
             event = bus.recv() => match event {
-                Ok(Event::Drift { .. }) => subs.config(api).await,
                 Ok(event) => {
-                    subs.apply(api, &event).await;
-                    continue;
+                    // Apply everything already queued before returning to a flush tick, so a
+                    // newer state is never sent after an older one from the same burst.
+                    let (rest, lagged) = drain_bus(&mut bus);
+                    let mut events = vec![event];
+                    events.extend(rest);
+                    let mut out = Vec::new();
+                    for event in events {
+                        if matches!(event, Event::Drift { .. }) {
+                            out.extend(subs.config(api).await);
+                        } else {
+                            subs.apply(api, &event).await;
+                        }
+                    }
+                    if lagged {
+                        out.extend(subs.resync(api).await);
+                    }
+                    out
                 }
                 Err(RecvError::Lagged(missed)) => {
                     debug!(missed, "a WS connection fell behind the bus; sending snapshots");
+                    let _ = drain_bus(&mut bus);
                     subs.resync(api).await
                 }
                 Err(RecvError::Closed) => return Some((CLOSE_GOING_AWAY, STOPPING)),
@@ -103,29 +133,64 @@ async fn serve(
                     if !subs::job_ended(&job) {
                         continue;
                     }
-                    subs.job_ended(api, &job).await
+                    let (buffered, lagged) = drain_bus(&mut bus);
+                    let mut out = if lagged {
+                        subs.resync(api).await
+                    } else {
+                        subs.apply_events(api, buffered).await
+                    };
+                    out.extend(subs.job_ended(api, &job).await);
+                    out
                 }
                 Err(RecvError::Lagged(missed)) => {
                     debug!(missed, "a WS connection fell behind the jobs; sending snapshots");
+                    let _ = drain_bus(&mut bus);
                     subs.resync(api).await
                 }
                 Err(RecvError::Closed) => return Some((CLOSE_GOING_AWAY, STOPPING)),
             },
             node = changed_nodes.recv() => match node {
-                Ok(node) => subs.records_changed(api, &BTreeSet::from([node])).await,
-                Err(RecvError::Lagged(_)) => subs.resync(api).await,
+                Ok(node) => {
+                    let (buffered, lagged) = drain_bus(&mut bus);
+                    let mut out = if lagged {
+                        subs.resync(api).await
+                    } else {
+                        subs.apply_events(api, buffered).await
+                    };
+                    out.extend(subs.records_changed(api, &BTreeSet::from([node])).await);
+                    out
+                }
+                Err(RecvError::Lagged(_)) => {
+                    let _ = drain_bus(&mut bus);
+                    subs.resync(api).await
+                }
                 Err(RecvError::Closed) => return Some((CLOSE_GOING_AWAY, STOPPING)),
             },
             update = diag.recv() => match update {
-                Ok(update) => subs.diag(&update),
-                Err(RecvError::Lagged(_)) => subs.resync(api).await,
+                Ok(update) => {
+                    subs.diag(&update);
+                    continue;
+                }
+                Err(RecvError::Lagged(_)) => {
+                    let _ = drain_bus(&mut bus);
+                    subs.resync(api).await
+                }
                 Err(RecvError::Closed) => return Some((CLOSE_GOING_AWAY, STOPPING)),
             },
             changed = config.changed() => match changed {
                 Ok(()) => subs.config(api).await,
                 Err(_) => return Some((CLOSE_GOING_AWAY, STOPPING)),
             },
-            _ = flush.tick() => subs.flush(api),
+            _ = flush.tick() => {
+                let (buffered, lagged) = drain_bus(&mut bus);
+                let mut out = if lagged {
+                    subs.resync(api).await
+                } else {
+                    subs.apply_events(api, buffered).await
+                };
+                out.extend(subs.flush(api));
+                out
+            }
             _ = ping.tick() => {
                 if heard.elapsed() > SILENCE_LIMIT {
                     debug!("a WS peer went silent; closing");
@@ -136,7 +201,7 @@ async fn serve(
                 }
                 continue;
             }
-            _ = check.tick() => match session::current(api, session_sha256).await {
+            _ = check.tick() => match session::validate(api, session_sha256).await {
                 Ok(Some(_)) => continue,
                 Ok(None) => return Some((CLOSE_SESSION_ENDED, "the session ended")),
                 Err(err) => {
@@ -157,6 +222,20 @@ pub(crate) fn interval(period: Duration) -> time::Interval {
     let mut interval = time::interval_at(Instant::now() + period, period);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     interval
+}
+
+/// Every event currently buffered on the bus (without waiting), and whether some were missed.
+fn drain_bus(bus: &mut broadcast::Receiver<Event>) -> (Vec<Event>, bool) {
+    let mut events = Vec::new();
+    let mut lagged = false;
+    loop {
+        match bus.try_recv() {
+            Ok(event) => events.push(event),
+            Err(TryRecvError::Lagged(_)) => lagged = true,
+            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+        }
+    }
+    (events, lagged)
 }
 
 fn not_understood(detail: &str) -> ServerMessage {
