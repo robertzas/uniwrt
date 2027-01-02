@@ -33,6 +33,7 @@ pub(super) async fn forget(
         .delete_node(node.id)
         .await
         .map_err(|err| internal("removing the node", &err))?;
+    crate::adopt::forget_passwords(shared, node.id, node.mac).await;
     let mut detail = "Removed from the controller with its history".to_owned();
     if let Some(revision) = revision {
         let _ = write!(

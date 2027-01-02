@@ -61,10 +61,16 @@ pub(crate) struct FakeNode {
     /// The tool refuses this command (`check`, `apply`, …) with `invalid`.
     pub(crate) refuse: Mutex<Option<&'static str>>,
     pub(crate) down: AtomicBool,
+    /// Delays every collect (tests of verification timing under paused time).
+    pub(crate) delay_collect: Mutex<Option<Duration>>,
     /// Rewrites what it collects from its `/etc/config` (the WAN test's ISP).
     pub(crate) collect_hook: Mutex<Option<CollectHook>>,
     /// Answers commands before the rest (the WAN test's `ping` and `wget`).
     pub(crate) exec_hook: Mutex<Option<ExecHook>>,
+    /// Drops the connection instead of replying after executing this tool command, once.
+    pub(crate) drop_after: Mutex<Option<&'static str>>,
+    /// Delays this tool command's reply.
+    pub(crate) delay_command: Mutex<Option<(&'static str, Duration)>>,
     /// The address the controller's host takes when the node's ports bounce (and loses when a
     /// rollback bounces them again); `None` for a host that keeps its address.
     pub(crate) renews_to: Mutex<Option<&'static str>>,
@@ -90,8 +96,11 @@ impl FakeNode {
             fault: Mutex::default(),
             refuse: Mutex::default(),
             down: AtomicBool::new(false),
+            delay_collect: Mutex::default(),
             collect_hook: Mutex::default(),
             exec_hook: Mutex::default(),
+            drop_after: Mutex::default(),
+            delay_command: Mutex::default(),
             renews_to: Mutex::default(),
             mtu: Mutex::new(1532),
             radios: Mutex::default(),
@@ -228,7 +237,7 @@ impl Dial for FleetDial {
                     pinned: host_key.clone(),
                 });
             }
-            Ok(Box::new(FakeRemote(Arc::clone(node))) as Box<dyn Remote>)
+            Ok(Box::new(FakeRemote(Arc::clone(node), AtomicBool::new(false))) as Box<dyn Remote>)
         })
     }
 }
@@ -240,15 +249,55 @@ fn refused(target: &Target) -> Error {
     }
 }
 
-struct FakeRemote(Arc<FakeNode>);
+struct FakeRemote(Arc<FakeNode>, AtomicBool);
 
 impl Remote for FakeRemote {
     fn exec(&self, request: ExecRequest) -> BoxFuture<'_, Result<ExecOutput>> {
-        Box::pin(async move { self.0.run(&request) })
+        Box::pin(async move {
+            if self.1.load(Ordering::SeqCst) {
+                return Err(Error::Disconnected {
+                    what: "exec".to_owned(),
+                });
+            }
+            let command = (request.argv.len() >= 2 && request.argv[0] == TOOL)
+                .then(|| request.argv[1].as_str());
+            let delay = {
+                let delay = self.0.delay_command.lock().unwrap();
+                delay
+                    .as_ref()
+                    .filter(|(name, _)| command == Some(*name))
+                    .map(|(_, delay)| *delay)
+            };
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            let drop = {
+                let drop = self.0.drop_after.lock().unwrap();
+                drop.is_some_and(|name| command == Some(name))
+            };
+            let result = self.0.run(&request);
+            if drop && result.is_ok() {
+                *self.0.drop_after.lock().unwrap() = None;
+                self.1.store(true, Ordering::SeqCst);
+                return Err(Error::Disconnected {
+                    what: "exec".to_owned(),
+                });
+            }
+            result
+        })
     }
 
     fn collect<'a>(&'a self, _sets: &'a [Set]) -> BoxFuture<'a, Result<Collected>> {
         Box::pin(async move {
+            let open = self.0.tool.lock().unwrap().open().is_some();
+            let delay = if open {
+                *self.0.delay_collect.lock().unwrap()
+            } else {
+                None
+            };
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
             if self.0.down.load(Ordering::SeqCst) {
                 return Err(Error::Disconnected {
                     what: "collect".to_owned(),
@@ -327,6 +376,22 @@ pub(crate) struct Fleet {
 /// Adopted nodes with these roles and addresses, managed, and the site's first revision
 /// (`super::super::plan::tests::site`) managing every package on them.
 pub(crate) async fn fleet(members: &[(NodeRole, &str)]) -> Fleet {
+    fleet_with_timing(
+        members,
+        ApplyTiming {
+            poll: Duration::from_millis(5),
+            verify: Duration::from_millis(300),
+            verify_uplink: Duration::from_millis(300),
+            wan_wait: Duration::from_millis(300),
+            cutover_lead: Duration::from_millis(50),
+            ..ApplyTiming::default()
+        },
+    )
+    .await
+}
+
+/// [`fleet`] with the apply's `timing`.
+pub(crate) async fn fleet_with_timing(members: &[(NodeRole, &str)], timing: ApplyTiming) -> Fleet {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(ManualClock::new(Timestamp::from_unix_secs(1_793_059_200)));
     let store = Store::open(dir.path().join("test.db"), clock.clone())
@@ -383,14 +448,7 @@ pub(crate) async fn fleet(members: &[(NodeRole, &str)]) -> Fleet {
             via: uniwrt_node::pkg::via::Via::default(),
             own_files: Vec::new(),
         },
-        ApplyTiming {
-            poll: Duration::from_millis(5),
-            verify: Duration::from_millis(300),
-            verify_uplink: Duration::from_millis(300),
-            wan_wait: Duration::from_millis(300),
-            cutover_lead: Duration::from_millis(50),
-            ..ApplyTiming::default()
-        },
+        timing,
     )
     .await
     .unwrap();

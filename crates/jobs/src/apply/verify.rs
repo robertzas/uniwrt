@@ -73,24 +73,32 @@ async fn verify(
     stop: &AtomicBool,
     pending: &AtomicUsize,
 ) -> Result<(), String> {
-    let result = check(shared, txn, live, stop).await;
-    if result.is_err() {
-        stop.store(true, Ordering::SeqCst);
-        return result;
-    }
-    pending.fetch_sub(1, Ordering::SeqCst);
-    let poll = shared.timing.poll;
-    while pending.load(Ordering::SeqCst) > 0 && !stop.load(Ordering::SeqCst) {
-        sleep(poll).await;
-        let timeout = live.part.timeout;
-        if live.deadline.is_some_and(|deadline| {
-            deadline.saturating_duration_since(Instant::now()) < timeout / 2
-        }) && live.tool(&txn::extend(txn, timeout)).await.is_ok()
-        {
-            live.deadline = Some(Instant::now() + timeout);
+    let result = async {
+        check(shared, txn, live, stop).await?;
+        pending.fetch_sub(1, Ordering::SeqCst);
+        let poll = shared.timing.poll;
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                return Err(STOPPED.to_owned());
+            }
+            if pending.load(Ordering::SeqCst) == 0 {
+                return Ok(());
+            }
+            sleep(poll).await;
+            let timeout = live.part.timeout;
+            if live.deadline.is_some_and(|deadline| {
+                deadline.saturating_duration_since(Instant::now()) < timeout / 2
+            }) && let Err(why) = extend_timer(shared, txn, live).await
+            {
+                return Err(why);
+            }
         }
     }
-    Ok(())
+    .await;
+    if result.is_err() {
+        stop.store(true, Ordering::SeqCst);
+    }
+    result
 }
 
 /// Waits until `live`'s transaction reports `applied`, logging in again at `candidates` when
@@ -140,6 +148,38 @@ pub(super) async fn wait_applied(
     }
 }
 
+/// Extends `live`'s dead-man timer; a lost login or a failed extend reconnects at the node's
+/// candidates and tries again once, rather than letting the timer expire silently. Fails with
+/// a clear reason when the timer can no longer be extended.
+async fn extend_timer(shared: &Shared, txn: &TxnId, live: &mut Live) -> Result<(), String> {
+    let timeout = live.part.timeout;
+    match live.tool(&txn::extend(txn, timeout)).await {
+        Ok(_) => {
+            live.deadline = Some(Instant::now() + timeout);
+            Ok(())
+        }
+        Err(first) => {
+            let first = chain(&first);
+            let candidates = live.candidates();
+            if !live.reconnect(shared, &candidates).await {
+                return Err(format!(
+                    "Cannot extend its timer: {first} (cannot log in again)"
+                ));
+            }
+            match live.tool(&txn::extend(txn, timeout)).await {
+                Ok(_) => {
+                    live.deadline = Some(Instant::now() + timeout);
+                    Ok(())
+                }
+                Err(retry) => Err(format!(
+                    "Cannot extend its timer after reconnecting: {}",
+                    chain(&retry)
+                )),
+            }
+        }
+    }
+}
+
 async fn check(
     shared: &Shared,
     txn: &TxnId,
@@ -175,11 +215,7 @@ async fn check(
 
     if !live.follows() {
         wait_applied(shared, txn, live, &candidates, until).await?;
-        let timeout = live.part.timeout;
-        live.tool(&txn::extend(txn, timeout))
-            .await
-            .map_err(|err| format!("Cannot extend its timer: {}", chain(&err)))?;
-        live.deadline = Some(Instant::now() + timeout);
+        extend_timer(shared, txn, live).await?;
     }
     super::ssh::check(shared, live, &candidates, until, stop).await?;
 

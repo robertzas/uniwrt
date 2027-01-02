@@ -3,14 +3,15 @@
 use std::{sync::Arc, time::Duration};
 
 use tokio::sync::{Notify, broadcast};
+use uniwrt_core::Clock as _;
 use uniwrt_model::{
     job::{Job, JobErrorCode, JobState, StepName, StepState},
     node::{NodeMode, NodeRole},
 };
-use uniwrt_node::{ControllerKey, HostKey, Target};
+use uniwrt_node::{ControllerKey, ExecOutput, ExitStatus, HostKey, Target};
 use uniwrt_store::{
-    BackupRepo as _, HostKeyRepo as _, InventoryRepo as _, JobRepo as _, NodeRepo as _,
-    VaultRepo as _,
+    BackupRepo as _, FactsRepo as _, HostKeyRepo as _, InventoryRepo as _, JobRepo as _,
+    NodeRepo as _, VaultRepo as _,
 };
 
 use crate::Error;
@@ -52,6 +53,9 @@ async fn adopting_with_the_password_installs_the_key_records_everything_and_watc
     );
 
     let node = setup.store.node(id).await.unwrap().unwrap();
+    let facts = setup.store.latest_facts(id).await.unwrap().unwrap();
+    assert_eq!(facts.collected_at, setup.clock.now());
+    assert_eq!(facts.system.collected_at, Some(facts.collected_at));
     assert_eq!(node.mode, NodeMode::Observe);
     assert_eq!(node.role, NodeRole::Ap);
     assert_eq!((node.host.as_str(), node.port), ("10.0.0.2", 22));
@@ -375,6 +379,10 @@ async fn one_job_at_a_time_per_target_and_a_stop_interrupts_it() {
     assert!(matches!(err, Error::Busy { .. }), "{err:?}");
 
     setup.jobs.shutdown().await;
+    assert!(
+        !setup.jobs.shared.busy("10.0.0.2:22"),
+        "shutdown releases the targets of interrupted jobs"
+    );
     let stopped = setup.store.job(job.id).await.unwrap().unwrap();
     assert_eq!(stopped.state, JobState::Failed);
     assert_eq!(stopped.error.unwrap().code, JobErrorCode::Interrupted);
@@ -415,4 +423,78 @@ async fn wait_for(updates: &mut broadcast::Receiver<Arc<Job>>, done: impl Fn(&Jo
     })
     .await
     .expect("the update comes");
+}
+
+#[tokio::test]
+async fn a_failed_set_password_does_not_leave_a_pending_secret() {
+    let setup = setup(true).await;
+    setup.node.password.lock().unwrap().clear();
+    *setup.node.script.lock().unwrap() = Some(Box::new(|argv| {
+        (argv == ["passwd", "root"]).then(|| {
+            Ok(ExecOutput {
+                status: ExitStatus::Code(1),
+                stdout: Vec::new(),
+                stderr: b"passwd: denied".to_vec(),
+            })
+        })
+    }));
+    let (job, _) = setup.adopt(setup.request(Some(""))).await;
+    assert_eq!(job.state, JobState::Failed);
+    let set = job
+        .steps
+        .iter()
+        .find(|step| step.name == StepName::SetPassword)
+        .unwrap();
+    assert_eq!(set.state, StepState::Failed, "{set:?}");
+    let mac = "1e:09:3b:df:16:4c";
+    assert!(
+        setup
+            .vault
+            .secret(&format!("adopt/{mac}/root_password"))
+            .await
+            .unwrap()
+            .is_none(),
+        "the pending secret is removed when passwd fails"
+    );
+}
+
+#[tokio::test]
+async fn an_ambiguous_set_password_keeps_the_pending_secret() {
+    for no_exit_status in [false, true] {
+        let setup = setup(true).await;
+        setup.node.password.lock().unwrap().clear();
+        *setup.node.script.lock().unwrap() = Some(Box::new(move |argv| {
+            (argv == ["passwd", "root"]).then(|| {
+                if no_exit_status {
+                    Ok(ExecOutput {
+                        status: ExitStatus::Unknown,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                    })
+                } else {
+                    Err(uniwrt_node::Error::Disconnected {
+                        what: "passwd".to_owned(),
+                    })
+                }
+            })
+        }));
+        let (job, _) = setup.adopt(setup.request(Some(""))).await;
+        assert_eq!(job.state, JobState::Failed);
+        let set = job
+            .steps
+            .iter()
+            .find(|step| step.name == StepName::SetPassword)
+            .unwrap();
+        assert_eq!(set.state, StepState::Failed, "{set:?}");
+        let mac = "1e:09:3b:df:16:4c";
+        let kept = setup
+            .vault
+            .secret(&format!("adopt/{mac}/root_password"))
+            .await
+            .unwrap();
+        assert!(
+            kept.is_some(),
+            "the pending secret is kept when the command's outcome is unknown"
+        );
+    }
 }

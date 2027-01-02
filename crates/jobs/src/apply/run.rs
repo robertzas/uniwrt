@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use uniwrt_model::{
     apply::{CableEnd, PlanAction},
     job::{JobError, JobErrorCode, JobNodeState},
-    node::Node,
+    node::{Node, NodeRole},
     site::SiteConfig,
 };
 use uniwrt_node::{
@@ -348,63 +348,67 @@ impl<'a> Run<'a> {
         Ok(format!("Applied on {}", nodes(active.len())))
     }
 
-    /// Extends the timers of the nodes before `i` that have less than half theirs left.
-    async fn keep_alive(&self, i: usize) {
-        for live in self.lives[..i].iter().filter(|live| live.active) {
-            let (Some(deadline), timeout) = (live.deadline, live.part.timeout) else {
+    /// Extends the timers of the nodes before `i` that have less than half theirs left,
+    /// logging in again at their candidates when the login dropped or the extend failed.
+    async fn keep_alive(&mut self, i: usize) {
+        for j in 0..i {
+            if !self.lives[j].active {
+                continue;
+            }
+            let (Some(deadline), timeout) = (self.lives[j].deadline, self.lives[j].part.timeout)
+            else {
                 continue;
             };
-            if deadline.saturating_duration_since(Instant::now()) < timeout / 2 {
-                // Best effort: verifying extends it again over a new login.
-                let _ = live.tool(&txn::extend(&self.txn, timeout)).await;
+            if deadline.saturating_duration_since(Instant::now()) >= timeout / 2 {
+                continue;
+            }
+            // Best effort: verifying extends it again over a new login.
+            let command = txn::extend(&self.txn, timeout);
+            if self.lives[j].tool(&command).await.is_err() {
+                let candidates = self.lives[j].candidates();
+                if self.lives[j].reconnect(self.shared, &candidates).await {
+                    let _ = self.lives[j].tool(&command).await;
+                }
             }
         }
     }
 
-    /// Confirms every transaction in order. A first confirm that fails rolls the rest back; a
-    /// later one leaves the apply partial, and the rest still confirm.
+    /// Confirms every transaction in order, then the nodes that only follow an address change.
+    /// A first confirm that fails rolls the rest back; a later one leaves the apply partial, and
+    /// the rest still confirm. Only real confirmed transactions count: follows nodes are
+    /// confirmed after them, and rolled-back nodes update their progress.
     pub(crate) async fn confirm(&mut self, progress: &mut Progress) -> Result<String, JobError> {
         let mut lost = Vec::new();
         let active = self.active();
         for &i in &active {
-            let live = &self.lives[i];
-            let id = live.node.id;
-            if live.follows() {
-                let live = &mut self.lives[i];
-                live.confirmed = true;
-                live.holds = Holds::Revision;
-                live.held = live.part.held.clone();
-                let detail = if live.host == live.node.host {
-                    format!("Stays at {}", live.host)
-                } else {
-                    format!("Moved to {}", live.host)
-                };
-                progress.node(id, JobNodeState::Confirmed, detail).await;
+            if self.lives[i].follows() {
                 continue;
             }
-            match live.tool(&txn::confirm(&self.txn)).await {
-                Ok(_) => {
-                    let live = &mut self.lives[i];
-                    live.confirmed = true;
-                    live.holds = if live.part.next.is_empty() {
-                        Holds::Revision
-                    } else {
-                        Holds::Part
-                    };
-                    live.held = live.part.held.clone();
-                    live.reading.confirmed(&live.part);
-                    progress
-                        .node(id, JobNodeState::Confirmed, "Confirmed")
-                        .await;
-                }
+            let id = self.lives[i].node.id;
+            let name = self.lives[i].node.name.clone();
+            let confirm = txn::confirm(&self.txn);
+            match self.lives[i].tool(&confirm).await {
+                Ok(_) => self.mark_confirmed(i, progress).await,
                 Err(err) => {
+                    // The node may have recorded the confirmation and only failed to report
+                    // or finish its journal. Confirmed is terminal there and must never be
+                    // rolled back: log in again at its candidates if the connection dropped,
+                    // then ask its status before treating the confirm as failed.
+                    let candidates = self.lives[i].candidates();
+                    self.lives[i].reconnect(self.shared, &candidates).await;
+                    let status = self.lives[i].tool(&txn::status()).await;
+                    if node_confirmed(&status, self.txn.as_str()) {
+                        // Best effort: an idempotent confirm finishes the node's journal.
+                        let _ = self.lives[i].tool(&confirm).await;
+                        self.mark_confirmed(i, progress).await;
+                        continue;
+                    }
                     let why = match &err {
                         uniwrt_node::Error::Txn { code: c, .. } if c == code::EXPIRED => {
                             "It rolled back by itself before the confirm".to_owned()
                         }
                         _ => format!("The confirm failed: {}", chain(&err)),
                     };
-                    let name = live.node.name.clone();
                     progress.node(id, JobNodeState::Failed, &why).await;
                     if !active.iter().any(|&j| self.lives[j].confirmed) {
                         self.roll_back(progress).await;
@@ -418,12 +422,49 @@ impl<'a> Run<'a> {
             }
         }
         if !lost.is_empty() {
-            // A failed node rolls back by itself at its deadline, if it hasn't already.
+            // A failed node rolls back by itself at its deadline, if it hasn't already; the
+            // unconfirmed ones that have no transaction simply never applied.
             for &i in &active {
-                if !self.lives[i].confirmed {
-                    let _ = self.lives[i].tool(&txn::rollback(&self.txn)).await;
+                if self.lives[i].confirmed || self.lives[i].follows() {
+                    continue;
                 }
+                let mut done = rolled_back(self.lives[i].tool(&txn::rollback(&self.txn)).await);
+                if !done {
+                    let candidates = self.lives[i].anywhere();
+                    if self.lives[i].reconnect(self.shared, &candidates).await {
+                        done = rolled_back(self.lives[i].tool(&txn::rollback(&self.txn)).await);
+                    }
+                }
+                let live = &self.lives[i];
+                if progress.node_state(live.node.id) == Some(JobNodeState::Failed) {
+                    continue;
+                }
+                let detail = if done {
+                    "Rolled back after another node's confirm failed".to_owned()
+                } else {
+                    let left = live.deadline.map_or(Duration::ZERO, |deadline| {
+                        deadline.saturating_duration_since(Instant::now())
+                    });
+                    format!(
+                        "Unreachable: it rolls back by itself within {} s",
+                        left.as_secs()
+                    )
+                };
+                progress
+                    .node(live.node.id, JobNodeState::RolledBack, detail)
+                    .await;
             }
+            // The gateway kept its new subnet: the access points that only follow it passed
+            // verification at their new addresses too, so confirm and record them even though
+            // another node was lost. If the gateway rolled back, they stay rolled back.
+            let gateway_confirmed = self
+                .lives
+                .iter()
+                .any(|live| live.active && live.node.role == NodeRole::Gateway && live.confirmed);
+            if gateway_confirmed {
+                self.confirm_followers(progress).await;
+            }
+            self.not_applied(progress).await;
             return Err(failed(
                 JobErrorCode::PartialApply,
                 format!(
@@ -433,7 +474,31 @@ impl<'a> Run<'a> {
                 ),
             ));
         }
+        // Every transaction confirmed: the nodes that only follow the gateway hold it too.
+        self.confirm_followers(progress).await;
         Ok(format!("Confirmed on {}", nodes(active.len())))
+    }
+
+    /// Confirms the nodes in the current round that only follow the gateway's address change.
+    async fn confirm_followers(&mut self, progress: &mut Progress) {
+        let active = self.active();
+        for &i in &active {
+            let live = &mut self.lives[i];
+            if !live.follows() || live.confirmed {
+                continue;
+            }
+            live.confirmed = true;
+            live.holds = Holds::Revision;
+            live.held = live.part.held.clone();
+            let detail = if live.host == live.node.host {
+                format!("Stays at {}", live.host)
+            } else {
+                format!("Moved to {}", live.host)
+            };
+            progress
+                .node(live.node.id, JobNodeState::Confirmed, detail)
+                .await;
+        }
     }
 
     /// Rolls back every applied node of the round, the gateway first, and marks the others not
@@ -477,7 +542,20 @@ impl<'a> Run<'a> {
             .iter()
             .filter(|live| live.active && live.deadline.is_none() && !live.confirmed)
         {
-            if progress.node_state(live.node.id) != Some(JobNodeState::Failed) {
+            if progress.node_state(live.node.id) == Some(JobNodeState::Failed) {
+                continue;
+            }
+            if live.follows() {
+                // It has no transaction of its own: it only follows the gateway's address
+                // change, so calling it "Not applied" would be untrue.
+                progress
+                    .node(
+                        live.node.id,
+                        JobNodeState::RolledBack,
+                        "Follows the gateway; it has no transaction of its own",
+                    )
+                    .await;
+            } else {
                 progress
                     .node(live.node.id, JobNodeState::RolledBack, "Not applied")
                     .await;
@@ -490,6 +568,38 @@ impl<'a> Run<'a> {
             live.close().await;
         }
     }
+
+    /// Records that node `i`'s current transaction is confirmed.
+    async fn mark_confirmed(&mut self, i: usize, progress: &mut Progress) {
+        let live = &mut self.lives[i];
+        live.confirmed = true;
+        live.holds = if live.part.next.is_empty() {
+            Holds::Revision
+        } else {
+            Holds::Part
+        };
+        live.held = live.part.held.clone();
+        live.reading.confirmed(&live.part);
+        progress
+            .node(live.node.id, JobNodeState::Confirmed, "Confirmed")
+            .await;
+    }
+}
+
+/// Whether the node's status says transaction `id` is confirmed, even if its confirm command
+/// failed to report the result or finish its journal.
+fn node_confirmed(status: &uniwrt_node::Result<Option<txn::Status>>, id: &str) -> bool {
+    let Ok(Some(status)) = status else {
+        return false;
+    };
+    status
+        .last
+        .as_ref()
+        .is_some_and(|last| last.id == id && last.outcome == txn::Outcome::Confirmed)
+        || status
+            .open
+            .as_ref()
+            .is_some_and(|open| open.id == id && open.state == txn::OpenState::Confirmed)
 }
 
 impl Live {

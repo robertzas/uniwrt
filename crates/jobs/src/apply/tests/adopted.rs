@@ -10,7 +10,10 @@ use uniwrt_model::{
 use uniwrt_store::{ApplyRepo as _, JobRepo as _, NodeRepo as _};
 
 use super::fleet::{Fleet, commit, fleet};
-use crate::apply::{self, Configured};
+use crate::{
+    apply::{self, Configured},
+    manage,
+};
 
 const GW: (NodeRole, &str) = (NodeRole::Gateway, "192.168.1.1");
 const AP: (NodeRole, &str) = (NodeRole::Ap, "192.168.1.21");
@@ -100,6 +103,94 @@ async fn no_apply_starts_while_another_runs_or_before_the_gateway_holds_a_revisi
     .await
     .err();
     assert_eq!(why.as_deref(), Some("Another apply is running"));
+}
+
+#[tokio::test]
+async fn a_child_apply_may_share_targets_its_parent_adoption_holds() {
+    let fleet = fleet(&[GW, AP]).await;
+    let (gw, ap) = (fleet.nodes[0].0.id, fleet.nodes[1].0.id);
+    fleet
+        .store
+        .set_node_mode(ap, NodeMode::Observe)
+        .await
+        .unwrap();
+    let held = fleet.head().await;
+    assert_eq!(fleet.apply().await.state, JobState::Succeeded);
+    let node = fleet
+        .store
+        .set_node_mode(ap, NodeMode::Managed)
+        .await
+        .unwrap()
+        .unwrap();
+    commit(&fleet.store, Some(held.meta.id), held.config.clone()).await;
+    fleet.journal.lock().unwrap().clear();
+
+    let revision = revision_of(&fleet, gw).await;
+    let parent_job = apply::job(&revision, std::slice::from_ref(&node), None);
+    let keys = vec![apply::TARGET.to_owned(), manage::target(ap)];
+    let (parent, release) = fleet
+        .jobs
+        .shared
+        .claim(keys, parent_job)
+        .await
+        .expect("the parent adoption holds the awaiting record and site configuration");
+    let Configured {
+        job,
+        revision: applied,
+        result,
+    } = apply::adopted_in_job(&fleet.jobs.shared, &revision, node, None, parent.job_id())
+        .await
+        .expect("the child apply starts sharing its parent's targets");
+    assert_eq!(result, Ok(()));
+    assert_eq!(applied, held.meta.id);
+    let stored = fleet.store.job(job).await.unwrap().unwrap();
+    assert_eq!(
+        (stored.kind, stored.state),
+        (JobKind::Apply, JobState::Succeeded)
+    );
+    // The parent still holds the targets until it ends; then they are free.
+    assert!(fleet.jobs.shared.busy(apply::TARGET));
+    assert!(fleet.jobs.shared.busy(&manage::target(ap)));
+    drop(release);
+    assert!(!fleet.jobs.shared.busy(apply::TARGET));
+    assert!(!fleet.jobs.shared.busy(&manage::target(ap)));
+}
+
+#[tokio::test]
+async fn a_child_apply_cannot_share_targets_held_by_another_job() {
+    let fleet = fleet(&[GW, AP]).await;
+    let (gw, ap) = (fleet.nodes[0].0.id, fleet.nodes[1].0.id);
+    assert_eq!(fleet.apply().await.state, JobState::Succeeded);
+    let revision = revision_of(&fleet, gw).await;
+    let parent = apply::job(&revision, &[], None);
+    let (parent_progress, parent_release) = fleet
+        .jobs
+        .shared
+        .claim(vec![manage::target(ap)], parent)
+        .await
+        .unwrap();
+    let other = apply::job(&revision, &[], None);
+    let (_other_progress, other_release) = fleet
+        .jobs
+        .shared
+        .claim(vec![apply::TARGET.to_owned()], other)
+        .await
+        .unwrap();
+    let node = fleet.store.node(ap).await.unwrap().unwrap();
+    let why = apply::adopted_in_job(
+        &fleet.jobs.shared,
+        &revision,
+        node,
+        None,
+        parent_progress.job_id(),
+    )
+    .await
+    .err();
+    assert_eq!(why.as_deref(), Some("Another apply is running"));
+    drop(other_release);
+    drop(parent_release);
+    assert!(!fleet.jobs.shared.busy(apply::TARGET));
+    assert!(!fleet.jobs.shared.busy(&manage::target(ap)));
 }
 
 async fn revision_of(fleet: &Fleet, gateway: NodeId) -> Revision {

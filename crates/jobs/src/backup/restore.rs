@@ -31,7 +31,7 @@ use uniwrt_node::{
     proto::ops::Set,
     txn::{self, TxnId, current},
 };
-use uniwrt_store::NodeRepo as _;
+use uniwrt_store::{ApplyRepo as _, NodeRepo as _};
 
 use super::take;
 use crate::{
@@ -171,22 +171,32 @@ async fn restore(
         )))
         .await;
     let remote = verify(shared, node, &checked, &txn, progress).await?;
-    progress.start(StepName::Confirm).await;
-    let command = txn::confirm(&txn);
-    let confirmed = remote
-        .exec(command.request.clone())
-        .await
-        .and_then(|output| command.parse(output));
-    remote.close().await;
-    confirmed.map_err(|err| txn_error(&err, "Confirming the restored configuration"))?;
-    progress
-        .done(Some(
-            "It holds the backup's configuration; the site's revision differs from it until the \
-             next apply"
-                .to_owned(),
-        ))
-        .await;
-    Ok(())
+    // Restores a backup's packages onto its node, and forgets the revision the site thought it
+    // held: it now holds the backup's configuration, not the site's.
+    async {
+        progress.start(StepName::Confirm).await;
+        let command = txn::confirm(&txn);
+        let confirmed = remote
+            .exec(command.request.clone())
+            .await
+            .and_then(|output| command.parse(output));
+        remote.close().await;
+        confirmed.map_err(|err| txn_error(&err, "Confirming the restored configuration"))?;
+        shared
+            .store
+            .clear_applied(node.id)
+            .await
+            .map_err(|err| internal("clearing the applied revision", &err))?;
+        progress
+            .done(Some(
+                "It holds the backup's configuration; the site's revision differs from it until \
+                 the next apply"
+                    .to_owned(),
+            ))
+            .await;
+        Ok(())
+    }
+    .await
 }
 
 /// The Check step: `None` when the node holds the backup's packages already.

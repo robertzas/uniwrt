@@ -4,12 +4,13 @@
 //! that `/tmp` holds the image and the backup of what it keeps. The flash keeps a resume record
 //! (the kernel's boot id and what the steps after the reboot need), then starts a detached script
 //! that stops the controller cleanly and runs sysupgrade: sysupgrade takes its backup before procd
-//! stops the services, so the database must be closed first. A refusal deletes the image and
-//! starts the controller again. Once the router and the controller are back, [`resume`] logs in
-//! over loopback: another boot id proves the flash, and the job goes on with install, verify, soak
-//! and record. The install step puts the `uniwrt` package back from its feed when the image
-//! lacks it ([`reinstall`]; ASU and official images never hold it), detached too: a newer package
-//! restarts the controller, which resumes the job again.
+//! stops the services, so the database must be closed first. Its log and the package reinstall's
+//! status live in the root-owned private `/var/run/uniwrt`, never in world-writable `/tmp`. A
+//! refusal deletes the image and starts the controller again. Once the router and the controller
+//! are back, [`resume`] logs in over loopback: another boot id proves the flash, and the job goes
+//! on with install, verify, soak and record. The install step puts the `uniwrt` package back from
+//! its feed when the image lacks it ([`reinstall`]; ASU and official images never hold it),
+//! detached too: a newer package restarts the controller, which resumes the job again.
 
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
@@ -19,7 +20,7 @@ use uniwrt_core::NodeId;
 use uniwrt_model::{
     facts::{NodeFacts, PackageManager},
     firmware::FirmwareImage,
-    job::{JobError, JobErrorCode, JobResume, StepName},
+    job::{JobError, JobErrorCode, JobResume, StepName, StepState},
     node::Node,
 };
 use uniwrt_node::{ExecRequest, pkg};
@@ -41,10 +42,11 @@ pub const PACKAGE: &str = "uniwrt";
 /// The package's files sysupgrade must keep besides the controller's own: its launcher and its
 /// init script.
 pub(super) const PACKAGE_FILES: [&str; 2] = ["/usr/bin/uniwrt", "/etc/init.d/uniwrt"];
-/// sysupgrade's output when it refuses the image, in RAM: gone once it flashed.
-pub(super) const FLASH_LOG: &str = "/tmp/uniwrt-sysupgrade.log";
+/// sysupgrade's output when it refuses the image, in RAM: gone once it flashed. The directory is
+/// the root-owned private `/var/run/uniwrt` (D-150), never world-writable `/tmp`.
+pub(super) const FLASH_LOG: &str = "/var/run/uniwrt/sysupgrade.log";
 /// The package's reinstall: its `log` and its exit code in `status`, in RAM.
-pub(super) const REINSTALL: &str = "/tmp/uniwrt-reinstall";
+pub(super) const REINSTALL: &str = "/var/run/uniwrt/reinstall";
 /// Room left in `/tmp` beside the image and the backup, as for any node.
 const TMP_MARGIN: u64 = 16 << 20;
 /// Answers that come at once.
@@ -57,26 +59,47 @@ pub(super) const KEPT: &str = r#"sysupgrade -l | while IFS= read -r f; do du -k 
 
 /// Starts the flash detached from the login (its own session where `setsid` exists, hangups
 /// ignored), since the controller it stops is the login's client: `$1` the image, `$2` the log.
-pub(super) const FLASH: &str = r#"trap '' HUP PIPE
+/// The log goes into the private, root-owned `/var/run/uniwrt` (never a pre-existing path or a
+/// symlink in world-writable `/tmp`).
+pub(super) const FLASH: &str = r#"umask 077
+trap '' HUP PIPE
 cd / || exit 1
+base=/var/run/uniwrt
+[ -L "$base" ] && exit 1
+mkdir -p "$base" || exit 1
+chown 0:0 "$base" || exit 1
+chmod 700 "$base" || exit 1
+log=$2
+case "$log" in "$base"/*) ;; *) exit 1 ;; esac
+[ -L "$log" ] && exit 1
+rm -f "$log" || exit 1
 s='sleep 2
 /etc/init.d/uniwrt stop
 sysupgrade "$1" && exit 0
 rm -f "$1"
 /etc/init.d/uniwrt start'
 if command -v setsid >/dev/null 2>&1; then
-	setsid sh -c "$s" sh "$1" </dev/null >"$2" 2>&1 &
+	setsid sh -c "$s" sh "$1" </dev/null >"$log" 2>&1 &
 else
-	sh -c "$s" sh "$1" </dev/null >"$2" 2>&1 &
+	sh -c "$s" sh "$1" </dev/null >"$log" 2>&1 &
 fi
 echo started"#;
 
 /// Runs a command (after `$1`, the directory) detached, as [`FLASH`]: its output to `$1/log`, its
-/// exit code to `$1/status` once it ends.
-pub(super) const DETACHED: &str = r#"d=$1
+/// exit code to `$1/status` once it ends. The directory is created fresh under the private
+/// root-owned `/var/run/uniwrt`, never following a pre-existing path or symlink.
+pub(super) const DETACHED: &str = r#"umask 077
+d=$1
 shift
 cd / || exit 1
-rm -rf "$d" && mkdir -p "$d" || exit 1
+base=/var/run/uniwrt
+[ -L "$base" ] && exit 1
+mkdir -p "$base" || exit 1
+chown 0:0 "$base" || exit 1
+chmod 700 "$base" || exit 1
+case "$d" in "$base"/*) ;; *) exit 1 ;; esac
+[ -L "$d" ] && exit 1
+rm -rf "$d" && mkdir -p "$d" && chmod 700 "$d" || exit 1
 trap '' HUP PIPE
 s='d=$1; shift; "$@"; r=$?; echo "$r" >"$d/status.part" && mv "$d/status.part" "$d/status"'
 if command -v setsid >/dev/null 2>&1; then
@@ -292,7 +315,21 @@ async fn resumed(
         )
     })?;
     let remote = back(shared, &node, boot_id, shared.timing.upgrade.back).await?;
-    if progress.running() == Some(StepName::Reboot) {
+    // Finish whatever step the controller's stop left running (Reboot normally, or Flash if
+    // it stopped in the window before Flash ended), then record Reboot done if it was still
+    // pending when the controller stopped between the flash and its reboot step.
+    if let Some(running) = progress.running() {
+        let detail = match running {
+            StepName::Reboot => Some("Back on the new firmware, with this controller".to_owned()),
+            StepName::Flash => {
+                Some("This controller stopped, then sysupgrade wrote the image".to_owned())
+            }
+            _ => None,
+        };
+        progress.done(detail).await;
+    }
+    if progress.state(StepName::Reboot) == Some(StepState::Pending) {
+        progress.start(StepName::Reboot).await;
         progress
             .done(Some(
                 "Back on the new firmware, with this controller".to_owned(),
@@ -536,5 +573,24 @@ mod tests {
             command(PackageManager::Opkg).join(" "),
             "opkg install --force-overwrite uniwrt"
         );
+    }
+
+    #[test]
+    fn scratch_files_are_private_under_var_run_not_tmp() {
+        for path in [FLASH_LOG, REINSTALL] {
+            assert!(
+                path.starts_with("/var/run/uniwrt/"),
+                "{path} is under /var/run/uniwrt"
+            );
+            assert!(!path.starts_with("/tmp"), "{path} is not in /tmp");
+        }
+        for script in [FLASH, DETACHED] {
+            assert!(script.contains("umask 077"), "{script}");
+            assert!(script.contains("chmod 700 \"$base\""), "{script}");
+            assert!(script.contains("[ -L \"$base\" ]"), "{script}");
+            assert!(script.contains("base=/var/run/uniwrt"), "{script}");
+        }
+        assert!(FLASH.contains("[ -L \"$log\" ]"));
+        assert!(DETACHED.contains("[ -L \"$d\" ]"));
     }
 }

@@ -5,11 +5,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
-use uniwrt_core::{Clock as _, MacAddr, NodeId};
+use uniwrt_core::{Clock as _, MacAddr, NodeId, Timestamp};
 use uniwrt_model::{
     job::{JobError, JobErrorCode, JobKind, JobState, NewJob},
     node::{NewNode, NodeMode, NodeRole},
@@ -17,8 +20,14 @@ use uniwrt_model::{
         NewRollout, Rollout, RolloutNode, RolloutNodeState, RolloutState, RolloutWait,
         UpgradeChoice, WINDOW,
     },
+    site::{
+        SiteConfig,
+        revision::{NewRevision, RevisionKind},
+    },
 };
-use uniwrt_store::{HostKeyRepo as _, JobRepo as _, NodeRepo as _, RolloutRepo as _};
+use uniwrt_store::{
+    HostKeyRepo as _, JobRepo as _, NodeRepo as _, RevisionRepo as _, RolloutRepo as _,
+};
 
 use super::{CanaryRequest, RolloutImages, RolloutRequest, RolloutTiming, Rollouts};
 use crate::{
@@ -326,6 +335,137 @@ async fn a_failure_halts_until_the_node_is_skipped_or_retried() {
 }
 
 #[tokio::test]
+async fn a_window_opens_at_the_sites_wall_clock_across_daylight_saving_changes() {
+    for (now, zone, opens) in [
+        // Spring forward: 03:30 CEST (UTC+2) is 01:30 UTC, not the winter offset's 02:30.
+        (
+            "2026-03-28T12:00:00Z",
+            "Europe/Berlin",
+            "2026-03-29T01:30:00Z",
+        ),
+        // Fall back: 03:30 CET (UTC+1) is 02:30 UTC, not the summer offset's 01:30.
+        (
+            "2026-10-24T12:00:00Z",
+            "Europe/Berlin",
+            "2026-10-25T02:30:00Z",
+        ),
+        // Denver's change is at 09:00 UTC; 03:30 MDT (UTC-6) is 09:30 UTC.
+        (
+            "2026-03-07T13:00:00Z",
+            "America/Denver",
+            "2026-03-08T09:30:00Z",
+        ),
+    ] {
+        let lab = lab(NodeRole::Gateway, 1).await;
+        set_timezone(&lab, zone).await;
+        lab.setup.clock.set(Timestamp::parse_utc(now).unwrap());
+        let [gateway, ap] = lab.nodes[..] else {
+            unreachable!()
+        };
+        let rollout = lab
+            .rollouts
+            .create(
+                RolloutRequest {
+                    nodes: vec![(gateway, asu()), (ap, asu())],
+                    canary: None,
+                    window: Some(WINDOW),
+                    facts: BTreeMap::new(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let waiting = until(&lab, &rollout, |r| r.waiting.is_some()).await;
+        assert_eq!(
+            waiting.waiting,
+            Some(RolloutWait::Window {
+                opens: Timestamp::parse_utc(opens).unwrap(),
+            }),
+            "{zone} at {now}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_driver_opens_the_window_on_the_local_wall_clock_after_spring_forward() {
+    let lab = lab(NodeRole::Gateway, 1).await;
+    set_timezone(&lab, "Europe/Berlin").await;
+    // 01:29 UTC is 03:29 CEST, a minute before the window opens on the change day.
+    lab.setup
+        .clock
+        .set(Timestamp::parse_utc("2026-03-29T01:29:00Z").unwrap());
+    let [gateway, ap] = lab.nodes[..] else {
+        unreachable!()
+    };
+    let rollout = lab
+        .rollouts
+        .create(
+            RolloutRequest {
+                nodes: vec![(gateway, asu()), (ap, asu())],
+                canary: None,
+                window: Some(WINDOW),
+                facts: BTreeMap::new(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let waiting = until(&lab, &rollout, |r| r.waiting.is_some()).await;
+    assert_eq!(
+        waiting.waiting,
+        Some(RolloutWait::Window {
+            opens: Timestamp::parse_utc("2026-03-29T01:30:00Z").unwrap(),
+        })
+    );
+    assert!(lab.images.asked.lock().unwrap().is_empty());
+
+    // At 03:30 CEST (01:30 UTC) the first node starts.
+    lab.setup
+        .clock
+        .set(Timestamp::parse_utc("2026-03-29T01:30:00Z").unwrap());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if lab.images.asked.lock().unwrap().contains(&ap) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+async fn set_timezone(lab: &Lab, zone: &str) {
+    let head = lab.setup.store.head_revision().await.unwrap();
+    let (base, mut config) = match head {
+        Some(head) => (Some(head.meta.id), head.config),
+        None => (None, SiteConfig::defaults(None)),
+    };
+    let kind = if base.is_some() {
+        RevisionKind::Edit
+    } else {
+        RevisionKind::Defaults
+    };
+    config.site.timezone = zone.to_owned();
+    lab.setup
+        .store
+        .commit_revision(
+            NewRevision {
+                base,
+                kind,
+                restored_from: None,
+                author_id: None,
+                author: None,
+                message: "site time zone".to_owned(),
+                config,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn nodes_start_only_inside_the_window_and_a_pause_holds_the_next() {
     let lab = lab(NodeRole::Gateway, 1).await;
     let [gateway, ap] = lab.nodes[..] else {
@@ -450,4 +590,79 @@ async fn an_upgrade_interrupted_by_a_restart_halts_the_rollout_on_its_node() {
         halted.error.as_deref(),
         Some("OpenWrt's upgrade failed: The controller stopped while the job ran")
     );
+}
+
+/// The lab's image source, panicking on the first upgrade request to inject a driver panic.
+struct PanicOnceImages {
+    inner: Arc<Images>,
+    panicked: AtomicBool,
+}
+
+impl RolloutImages for PanicOnceImages {
+    fn ahead<'a>(
+        &'a self,
+        node: NodeId,
+        choice: &'a UpgradeChoice,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.inner.ahead(node, choice)
+    }
+
+    fn request<'a>(
+        &'a self,
+        node: NodeId,
+        choice: &'a UpgradeChoice,
+    ) -> BoxFuture<'a, Result<UpgradeRequest, String>> {
+        if !self.panicked.swap(true, Ordering::SeqCst) {
+            return Box::pin(async { panic!("injected rollout driver panic") });
+        }
+        self.inner.request(node, choice)
+    }
+}
+
+#[tokio::test]
+async fn a_panicking_rollout_driver_restarts_and_finishes() {
+    let lab = lab(NodeRole::Gateway, 0).await;
+    lab.rollouts.stop();
+    let images = Arc::new(PanicOnceImages {
+        inner: Arc::clone(&lab.images),
+        panicked: AtomicBool::new(false),
+    });
+    let rollouts = Rollouts::new(
+        lab.setup.jobs.clone(),
+        RolloutTiming {
+            retry: Duration::from_millis(20),
+            look: Duration::from_millis(20),
+        },
+    );
+    rollouts.start(images);
+    let rollout = rollouts
+        .create(
+            RolloutRequest {
+                nodes: vec![(lab.nodes[0], asu())],
+                canary: None,
+                window: None,
+                facts: BTreeMap::new(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        lab.images.asked.lock().unwrap().clone(),
+        Vec::<NodeId>::new(),
+        "the first request panicked before asking the inner source"
+    );
+    let done = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let now = rollouts.get(rollout.id).await.unwrap().unwrap();
+            if now.state == RolloutState::Done {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the restarted driver finishes the rollout");
+    assert_eq!(done.nodes[0].state, RolloutNodeState::Upgraded);
+    rollouts.stop();
 }

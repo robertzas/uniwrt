@@ -124,6 +124,9 @@ pub(super) async fn take_over(
         })?
         .ok_or_else(|| internal("finding the node to replace", &"it is gone"))?;
     let same = old.mac == node.mac;
+    if !same {
+        crate::adopt::forget_pending_password(shared, old.mac).await;
+    }
     let mut detail = if same {
         format!("Adopted back into {}'s record in observe mode", node.name)
     } else {

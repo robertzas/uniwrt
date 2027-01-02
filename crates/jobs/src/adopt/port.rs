@@ -6,8 +6,11 @@
 //! lends the port to the management network ([`uniwrt_node::adoption_port::lend`]) until a
 //! deadline a tenth of its timer before the transaction's own, so a device that rolls back is never
 //! on the LAN; the job finds the device's lease by MAC in the gateway's leases, logs in there,
-//! confirms, keeps the lend and records the node at that address. Any failure after the lend
-//! gives the port back to the segment, and the device's timer rolls it back. Last, on the LAN,
+//! confirms, records the node at that address, and keeps the lend only once it is recorded. A
+//! failure after the lend before the confirm gives the port back to the segment and leaves the
+//! device's timer to roll it back; one recording the node after the confirm also gives the port
+//! back, but the confirmed staging config needs recovery (unplug the device or adopt it over
+//! the LAN). Last, on the LAN,
 //! the device gets the mesh's packages its image lacks ([`super::prepare`], D-108), then an
 //! apply job of its own gives the node the revision the gateway holds ([`apply::adopted`]);
 //! the device stays adopted whatever their outcome (the Configure step says so).
@@ -209,13 +212,8 @@ async fn through(
     {
         Ok(host) => host,
         Err(err) => {
-            let back = gateway.lend(lend::end_lend(&site.port.port), true).await;
+            let port = release_lend(gateway, &site.port.port).await;
             let left = (armed_at + timeout).saturating_duration_since(Instant::now());
-            let port = if back == Some(Lent::Ended) {
-                "The port is back on the adoption segment"
-            } else {
-                "The port returns to the adoption segment by itself"
-            };
             return Err(JobError {
                 message: format!(
                     "{}. {port}; the device rolls back to 192.168.1.1 within {} s, then it \
@@ -228,10 +226,42 @@ async fn through(
         }
     };
     let facts = found.facts.clone();
-    let node = super::record(shared, request, found, host.to_string(), true, progress).await?;
+    let node = match super::record(shared, request, found, host.to_string(), true, progress).await {
+        Ok(node) => node,
+        Err(err) => {
+            // The staging config was confirmed already, so the device will not roll back by
+            // itself: give the port back to the adoption segment and tell the caller the device
+            // needs recovery (unplug it or adopt it over the LAN).
+            let port = release_lend(gateway, &site.port.port).await;
+            return Err(JobError {
+                message: format!(
+                    "{}. {port}; the device has the staging config confirmed (Wi-Fi off, the LAN \
+                     asking for a lease that serves none) and needs recovery: unplug it to get it \
+                     back at 192.168.1.1, or adopt it over the LAN",
+                    err.message
+                ),
+                ..err
+            });
+        }
+    };
+    // Keep the lend only once the node is recorded; a failure above releases it first.
+    let kept = gateway.lend(lend::keep(&site.port.port), true).await;
+    if kept != Some(Lent::Kept) {
+        warn!(?kept, "cannot keep the adoption port's lend");
+    }
     super::watch(shared, request, node.clone(), facts, progress).await;
     configure(shared, site.gateway.id, node, progress).await;
     Ok(())
+}
+
+/// Gives the adoption port back to its segment; a sentence for people about how it returns.
+async fn release_lend(gateway: &mut Gateway<'_>, port: &str) -> &'static str {
+    let back = gateway.lend(lend::end_lend(port), true).await;
+    if back == Some(Lent::Ended) {
+        "The port is back on the adoption segment"
+    } else {
+        "The port returns to the adoption segment by itself"
+    }
 }
 
 /// On the LAN, the mesh's packages, then the node's own render from the revision the gateway
@@ -261,7 +291,8 @@ async fn configure(shared: &Arc<Shared>, gateway: NodeId, node: Node, progress: 
         return;
     }
     progress.start(StepName::Configure).await;
-    match apply::adopted(shared, &revision, node, progress.created_by()).await {
+    let parent = progress.job_id();
+    match apply::adopted_in_job(shared, &revision, node, progress.created_by(), parent).await {
         Ok(Configured {
             job,
             revision,
@@ -452,15 +483,9 @@ async fn on_lan(
     let confirmed = tool(device.as_ref(), &txn::confirm(txn)).await;
     device.close().await;
     confirmed.map_err(|err| txn_error(&err, "Confirming the staging config"))?;
-    let kept = gateway.lend(lend::keep(port), true).await;
-    let detail = if kept == Some(Lent::Kept) {
-        "Kept the staging config; the port stays on the LAN until the device is unplugged"
-    } else {
-        warn!(?kept, "cannot keep the adoption port's lend");
-        "Kept the staging config; the port returns to the adoption segment soon, so unplug the \
-         device and place it"
-    };
-    progress.done(Some(detail.to_owned())).await;
+    progress
+        .done(Some("Kept the staging config".to_owned()))
+        .await;
     Ok(host)
 }
 
