@@ -106,6 +106,21 @@ fn public(method: &str, path: &str) -> bool {
     PUBLIC.contains(&(method, path))
 }
 
+/// Whether a state-changing request is one the API accepts without a session: a public write,
+/// or the restore's while setup is open. The write layer gives these a small share of its
+/// slots (`finish::writes`).
+pub(crate) fn open_write(api: &Api, method: &Method, path: &str) -> bool {
+    let method = method.as_str();
+    if matches!(method, "GET" | "HEAD" | "OPTIONS" | "CONNECT") {
+        return false;
+    }
+    if PUBLIC.contains(&(method, path)) {
+        return true;
+    }
+    let restore = path == RESTORE || path.starts_with("/v1/controller/restore/");
+    restore && api.setup().state().0 == SetupState::Open
+}
+
 /// The layer: refuses requests their session's role doesn't allow, before the handler runs.
 pub(crate) async fn check(
     State(api): State<Api>,
