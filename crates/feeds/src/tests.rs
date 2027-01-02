@@ -7,7 +7,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -32,6 +32,12 @@ struct Upstream {
     files: Mutex<HashMap<String, (Vec<u8>, String)>>,
     down: AtomicBool,
     asked: Mutex<Vec<String>>,
+    /// Delay each fetch by this many milliseconds, for concurrency tests.
+    delay: AtomicU64,
+    /// Write partial bytes to `dest` before the delay, for cancelled-download tests.
+    partial_first: AtomicBool,
+    active: AtomicUsize,
+    max_active: AtomicUsize,
 }
 
 impl Upstream {
@@ -90,6 +96,16 @@ impl Source for Upstream {
     ) -> BoxFuture<'a, Result<Fetched, Error>> {
         Box::pin(async move {
             self.asked.lock().unwrap().push(url.to_owned());
+            let delay = self.delay.load(Ordering::Relaxed);
+            if delay > 0 {
+                let active = self.active.fetch_add(1, Ordering::AcqRel) + 1;
+                self.max_active.fetch_max(active, Ordering::AcqRel);
+                if self.partial_first.load(Ordering::Relaxed) {
+                    tokio::fs::write(dest, b"partial").await.unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                self.active.fetch_sub(1, Ordering::AcqRel);
+            }
             if self.down.load(Ordering::Relaxed) {
                 return Err(Error::Unreachable {
                     url: url.to_owned(),
@@ -125,11 +141,11 @@ impl Source for Upstream {
 }
 
 struct Harness {
-    _dir: tempfile::TempDir,
     root: std::path::PathBuf,
     upstream: Arc<Upstream>,
     clock: ManualClock,
     mirror: Mirror,
+    _dir: tempfile::TempDir,
 }
 
 async fn harness() -> Harness {
@@ -141,11 +157,11 @@ async fn harness() -> Harness {
         .await
         .unwrap();
     Harness {
-        _dir: dir,
         root,
         upstream,
         clock,
         mirror,
+        _dir: dir,
     }
 }
 
@@ -217,7 +233,7 @@ async fn an_apk_feed_round_trips_through_the_mirror() {
         });
         h.upstream.put(&format!("{apk}/{name}-1-r1.apk"), &file);
     }
-    let index = crate::index::Index { entries };
+    let index = crate::index::Index::new(entries);
     h.upstream.put(
         &format!("{apk}/packages.adb"),
         &crate::index::adb::write(&index).unwrap(),
@@ -251,6 +267,7 @@ async fn a_sync_keeps_what_is_wanted_with_its_dependencies_and_serves_it() {
     let h = harness().await;
     h.upstream.publish(FEED, None);
     h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    let old_a = h.root.join(PATH).join("a_1_x86_64.ipk");
     assert_eq!(
         kept(&h.root),
         BTreeSet::from(
@@ -272,6 +289,10 @@ async fn a_sync_keeps_what_is_wanted_with_its_dependencies_and_serves_it() {
         body(&h.mirror, "a_1_x86_64.ipk").await.unwrap(),
         b"package a"
     );
+    assert!(
+        crate::mirror::lock(&h.mirror.inner.access).contains_key(&old_a),
+        "serving records the access tick"
+    );
     let sig = body(&h.mirror, "Packages.sig").await.unwrap();
     assert_eq!(sig.len(), 32);
 
@@ -292,6 +313,11 @@ async fn a_sync_keeps_what_is_wanted_with_its_dependencies_and_serves_it() {
         None,
     );
     h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    assert!(!old_a.exists(), "the sweep removed the old package");
+    assert!(
+        !crate::mirror::lock(&h.mirror.inner.access).contains_key(&old_a),
+        "the sweep pruned its access tick"
+    );
     assert_eq!(
         kept(&h.root),
         BTreeSet::from(
@@ -431,3 +457,635 @@ async fn whole_feeds_keep_everything_and_an_empty_plan_keeps_nothing() {
 
 #[path = "images_tests.rs"]
 mod images;
+
+#[tokio::test]
+async fn the_cache_budget_evicts_the_least_recently_used_package() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    // a and b are kept (9 bytes each); serve them in a known order so b is older than a.
+    h.mirror.set_budget(26);
+    assert_eq!(
+        body(&h.mirror, "b_1_x86_64.ipk").await.unwrap(),
+        b"package b"
+    );
+    assert_eq!(
+        body(&h.mirror, "a_1_x86_64.ipk").await.unwrap(),
+        b"package a"
+    );
+    // Fetching c brings the cache to 27 bytes, one over budget: b (LRU) is evicted.
+    assert_eq!(
+        body(&h.mirror, "c_1_x86_64.ipk").await.unwrap(),
+        b"package c"
+    );
+    let files = kept(&h.root);
+    assert!(!files.contains("b_1_x86_64.ipk"), "{files:?}");
+    assert!(files.contains("a_1_x86_64.ipk"));
+    assert!(files.contains("c_1_x86_64.ipk"));
+    let evicted = h.root.join(PATH).join("b_1_x86_64.ipk");
+    assert!(
+        !crate::mirror::lock(&h.mirror.inner.access).contains_key(&evicted),
+        "eviction prunes the access map"
+    );
+    let status = h.mirror.status();
+    assert_eq!((status.sets[0].kept, status.bytes), (2, 18));
+
+    // A package larger than the whole budget is refused instead of emptying the cache for it.
+    h.mirror.set_budget(5);
+    assert!(matches!(
+        body(&h.mirror, "b_1_x86_64.ipk").await,
+        Err(ServeError::Unavailable(why)) if why.contains("budget")
+    ));
+    assert!(kept(&h.root).contains("a_1_x86_64.ipk"));
+}
+
+#[tokio::test]
+async fn concurrent_serves_open_fetched_files_before_another_evicts_them() {
+    let h = harness().await;
+    // 12-byte packages; the budget holds only one, so every fetch evicts an older one.
+    let packages: Vec<(String, String, String, Vec<u8>)> = (0..16)
+        .map(|i| {
+            let name = format!("p{i}");
+            let body = format!("package {i:04}").into_bytes();
+            (name.clone(), "1".to_owned(), "libc".to_owned(), body)
+        })
+        .collect();
+    let refs: Vec<(&str, &str, &str, &[u8])> = packages
+        .iter()
+        .map(|(n, v, d, b)| (n.as_str(), v.as_str(), d.as_str(), b.as_slice()))
+        .collect();
+    h.upstream.publish(&refs, None);
+    h.mirror.sync(plan(&[]), true).await.unwrap();
+    h.mirror.set_budget(20);
+    for i in (0..16).step_by(2) {
+        let first = format!("p{i}_1_x86_64.ipk");
+        let second = format!("p{}_1_x86_64.ipk", i + 1);
+        let (a, b) = tokio::join!(body(&h.mirror, &first), body(&h.mirror, &second));
+        assert_eq!(a.unwrap(), packages[i].3, "{first}");
+        assert_eq!(b.unwrap(), packages[i + 1].3, "{second}");
+    }
+}
+
+#[tokio::test]
+async fn active_files_are_protected_from_eviction() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.set_budget(1_000);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    let dir = h.root.join(PATH);
+    let a = dir.join("a_1_x86_64.ipk");
+    let b = dir.join("b_1_x86_64.ipk");
+    // a is newer by tick, so b would be evicted first if neither were protected.
+    body(&h.mirror, "b_1_x86_64.ipk").await.unwrap();
+    body(&h.mirror, "a_1_x86_64.ipk").await.unwrap();
+    h.mirror.set_budget(9);
+    h.mirror.inner.protect(&a);
+    crate::cache::enforce(&h.mirror.inner, Some(&b)).await;
+    assert!(a.exists() && b.exists(), "both protected files survive");
+    h.mirror.inner.unprotect(&a);
+    crate::cache::enforce(&h.mirror.inner, Some(&a)).await;
+    assert!(
+        a.exists() && !b.exists(),
+        "the unprotected LRU file is evicted"
+    );
+    assert!(!crate::mirror::lock(&h.mirror.inner.access).contains_key(&b));
+}
+
+#[tokio::test]
+async fn eviction_protection_is_refcounted_and_prunes_access_ticks() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    let dir = h.root.join(PATH);
+    let a = dir.join("a_1_x86_64.ipk");
+    let b = dir.join("b_1_x86_64.ipk");
+    body(&h.mirror, "b_1_x86_64.ipk").await.unwrap();
+    body(&h.mirror, "a_1_x86_64.ipk").await.unwrap();
+    h.mirror.set_budget(9);
+    h.mirror.inner.protect(&a);
+    h.mirror.inner.protect(&a);
+    assert_eq!(
+        crate::mirror::lock(&h.mirror.inner.active).get(&a),
+        Some(&2),
+        "two requests protect the same path"
+    );
+    h.mirror.inner.unprotect(&a);
+    assert!(h.mirror.inner.is_protected(&a));
+    // Only b's direct protection guards it; a must still be protected by its second count.
+    crate::cache::enforce(&h.mirror.inner, Some(&b)).await;
+    assert!(
+        a.exists() && b.exists(),
+        "a second holder keeps a protected"
+    );
+    h.mirror.inner.unprotect(&a);
+    assert!(!h.mirror.inner.is_protected(&a));
+    h.mirror.set_budget(1);
+    crate::cache::enforce(&h.mirror.inner, None).await;
+    assert!(!a.exists() && !b.exists());
+    let access = crate::mirror::lock(&h.mirror.inner.access);
+    assert!(!access.contains_key(&a), "eviction prunes a's access tick");
+    assert!(!access.contains_key(&b), "eviction prunes b's access tick");
+}
+
+#[tokio::test]
+async fn free_space_clamps_the_budget_reserves_downloads_and_evicts() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    // a and b are kept (9 bytes each). With reserve + 5 bytes free, the effective budget is
+    // kept (18) + free (reserve + 5) - reserve = 23, so a 9-byte package fits by evicting the
+    // least recently used old package instead of being refused.
+    let free = Arc::new(AtomicU64::new(crate::RESERVE_BYTES + 5));
+    let probe = Arc::clone(&free);
+    h.mirror
+        .set_free_space(move |_| Some(probe.load(Ordering::Relaxed)));
+    assert_eq!(h.mirror.inner.effective_budget(), 23);
+    assert_eq!(
+        body(&h.mirror, "c_1_x86_64.ipk").await.unwrap(),
+        b"package c"
+    );
+    let status = h.mirror.status();
+    assert_eq!(status.sets[0].kept, 2, "{status:?}");
+    assert_eq!(status.sets[0].bytes, 18);
+    assert_eq!(
+        h.mirror.inner.kept_bytes(),
+        18,
+        "the evicted package left the kept accounting"
+    );
+    let files = kept(&h.root);
+    assert!(files.contains("c_1_x86_64.ipk"));
+    assert_eq!(
+        u8::from(files.contains("a_1_x86_64.ipk")) + u8::from(files.contains("b_1_x86_64.ipk")),
+        1,
+        "one old package was evicted: {files:?}"
+    );
+
+    // A package larger than the configured budget is refused instead of emptying the cache.
+    let evicted = if kept(&h.root).contains("a_1_x86_64.ipk") {
+        "b_1_x86_64.ipk"
+    } else {
+        "a_1_x86_64.ipk"
+    };
+    h.mirror.set_budget(5);
+    assert!(matches!(
+        body(&h.mirror, evicted).await,
+        Err(ServeError::Unavailable(why)) if why.contains("budget")
+    ));
+    assert_eq!(
+        kept(&h.root)
+            .iter()
+            .filter(|name| std::path::Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext == "ipk"))
+            .count(),
+        2
+    );
+
+    // Enforcement keeps the reserve: free below the reserve evicts packages until it fits.
+    h.mirror.set_budget(100);
+    free.store(crate::RESERVE_BYTES - 5, Ordering::Relaxed);
+    assert_eq!(h.mirror.inner.effective_budget(), 13);
+    crate::cache::enforce(&h.mirror.inner, None).await;
+    assert_eq!(h.mirror.status().sets[0].kept, 1);
+    assert_eq!(h.mirror.status().sets[0].bytes, 9);
+    assert_eq!(h.mirror.inner.kept_bytes(), 9);
+}
+
+#[tokio::test]
+async fn configured_budget_rejects_oversized_downloads_without_a_free_space_provider() {
+    let h = harness().await;
+    h.mirror.set_budget(10);
+    assert!(
+        h.mirror
+            .inner
+            .reserve_download_evicting(11, None)
+            .await
+            .is_err(),
+        "a package over the configured budget is refused"
+    );
+    let reservation = h
+        .mirror
+        .inner
+        .reserve_download_evicting(10, None)
+        .await
+        .unwrap();
+    assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 10);
+    drop(reservation);
+    assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 0);
+    // Images and indexes reserve space but are not counted in the package budget.
+    let space = h
+        .mirror
+        .inner
+        .reserve_space_evicting(100, None)
+        .await
+        .unwrap();
+    assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 100);
+    drop(space);
+    assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_reservations_count_inflight_against_free_space() {
+    let h = harness().await;
+    h.mirror.set_budget(100);
+    let free = Arc::new(AtomicU64::new(crate::RESERVE_BYTES + 4));
+    let probe = Arc::clone(&free);
+    h.mirror
+        .set_free_space(move |_| Some(probe.load(Ordering::Relaxed)));
+    let barrier = Arc::new(tokio::sync::Barrier::new(9));
+    let successes = Arc::new(AtomicUsize::new(0));
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let inner = Arc::clone(&h.mirror.inner);
+        let barrier = Arc::clone(&barrier);
+        let successes = Arc::clone(&successes);
+        tasks.push(tokio::spawn(async move {
+            let held = inner.reserve_download_evicting(4, None).await.ok();
+            if held.is_some() {
+                successes.fetch_add(1, Ordering::AcqRel);
+            }
+            barrier.wait().await;
+            drop(held);
+        }));
+    }
+    barrier.wait().await;
+    for task in tasks {
+        task.await.unwrap();
+    }
+    assert_eq!(
+        successes.load(Ordering::Acquire),
+        1,
+        "only one reservation fits the four free bytes"
+    );
+    assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn a_known_free_space_budget_does_not_refuse_a_package_that_eviction_makes_room_for() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    // Free is only 5 bytes beyond the reserve, but evicting one old package makes room.
+    let free = Arc::new(AtomicU64::new(crate::RESERVE_BYTES + 5));
+    let probe = Arc::clone(&free);
+    h.mirror
+        .set_free_space(move |_| Some(probe.load(Ordering::Relaxed)));
+    assert_eq!(h.mirror.inner.effective_budget(), 23);
+    assert_eq!(
+        body(&h.mirror, "c_1_x86_64.ipk").await.unwrap(),
+        b"package c"
+    );
+    assert!(kept(&h.root).contains("c_1_x86_64.ipk"));
+    assert_eq!(h.mirror.inner.kept_bytes(), 18);
+    assert_eq!(h.mirror.status().sets[0].kept, 2);
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_global_fetch_limit_bounds_concurrent_downloads() {
+    let h = harness().await;
+    let packages: Vec<(String, String, String, Vec<u8>)> = (0..6)
+        .map(|i| {
+            (
+                format!("p{i}"),
+                "1".to_owned(),
+                "libc".to_owned(),
+                format!("package {i:04}").into_bytes(),
+            )
+        })
+        .collect();
+    let refs: Vec<(&str, &str, &str, &[u8])> = packages
+        .iter()
+        .map(|(n, v, d, b)| (n.as_str(), v.as_str(), d.as_str(), b.as_slice()))
+        .collect();
+    h.upstream.publish(&refs, None);
+    h.mirror.sync(plan(&[]), true).await.unwrap();
+    h.mirror.set_budget(1_000_000);
+    h.mirror.set_fetch_limit(2);
+    h.upstream.delay.store(80, Ordering::Relaxed);
+    let mut tasks = tokio::task::JoinSet::new();
+    for i in 0..6 {
+        let mirror = h.mirror.clone();
+        let file = format!("p{i}_1_x86_64.ipk");
+        tasks.spawn(async move { body(&mirror, &file).await.unwrap() });
+    }
+    while let Some(done) = tasks.join_next().await {
+        assert_eq!(done.unwrap().len(), "package 0000".len());
+    }
+    let max = h.upstream.max_active.load(Ordering::Acquire);
+    assert!((1..=2).contains(&max), "max concurrent downloads {max}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_same_path_serves_survive_eviction_under_a_tight_budget() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.set_budget(1_000);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    // One 9-byte package fits; every fetch's enforce evicts the other path if it isn't held.
+    h.mirror.set_budget(9);
+    let dir = h.root.join(PATH);
+    let files = [
+        ("a_1_x86_64.ipk", b"package a".to_vec()),
+        ("c_1_x86_64.ipk", b"package c".to_vec()),
+    ];
+    for _ in 0..10 {
+        for (file, _) in &files {
+            let path = dir.join(file);
+            let _ = std::fs::remove_file(&path);
+        }
+        h.mirror.inner.forget_access(
+            &files
+                .iter()
+                .map(|(file, _)| dir.join(file))
+                .collect::<Vec<_>>(),
+        );
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(12));
+        let mut tasks = tokio::task::JoinSet::new();
+        for i in 0..12 {
+            let mirror = h.mirror.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            let (file, expect) = files[i % files.len()].clone();
+            tasks.spawn(async move {
+                barrier.wait().await;
+                assert_eq!(body(&mirror, file).await.unwrap(), expect, "{file}");
+            });
+        }
+        while let Some(task) = tasks.join_next().await {
+            task.unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_an_index_refresh_releases_its_reservation_and_permit() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.upstream.delay.store(5_000, Ordering::Relaxed);
+    h.upstream.partial_first.store(true, Ordering::Relaxed);
+    h.mirror.set_fetch_limit(1);
+    let feed = Feed::parse(BASE).unwrap();
+    let inner = h.mirror.inner.clone();
+    let task = tokio::spawn(async move {
+        crate::sync::refresh_index(&inner, &feed, PackageManager::Opkg).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while h.mirror.inner.inflight.load(Ordering::Relaxed) == 0 || partials(&h.root).is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the index download wrote a partial file");
+    task.abort();
+    let _ = task.await;
+    assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 0);
+    assert!(partials(&h.root).is_empty(), "{:?}", partials(&h.root));
+    let semaphore = crate::mirror::lock(&h.mirror.inner.fetches).clone();
+    assert_eq!(semaphore.available_permits(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_a_package_download_removes_its_partial_file() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    let entry = h
+        .mirror
+        .inner
+        .index(PATH, PackageManager::Opkg)
+        .await
+        .unwrap()
+        .entry_by_file("c_1_x86_64.ipk")
+        .unwrap()
+        .clone();
+    let feed = Feed::parse(BASE).unwrap();
+    h.upstream.delay.store(5_000, Ordering::Relaxed);
+    h.upstream.partial_first.store(true, Ordering::Relaxed);
+    h.mirror.set_fetch_limit(1);
+    let inner = h.mirror.inner.clone();
+    let task = tokio::spawn(async move { crate::sync::fetch_package(&inner, &feed, &entry).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while h.mirror.inner.inflight.load(Ordering::Relaxed) == 0 || partials(&h.root).is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the package download wrote a partial file");
+    task.abort();
+    let _ = task.await;
+    assert!(partials(&h.root).is_empty(), "{:?}", partials(&h.root));
+    assert_eq!(h.mirror.inner.inflight.load(Ordering::Relaxed), 0);
+    let semaphore = crate::mirror::lock(&h.mirror.inner.fetches).clone();
+    assert_eq!(semaphore.available_permits(), 1);
+}
+
+/// Names of the files currently in `.partial/`.
+fn partials(root: &Path) -> Vec<String> {
+    std::fs::read_dir(root.join(".partial")).map_or_else(
+        |_| Vec::new(),
+        |read| {
+            read.flatten()
+                .map(|item| item.file_name().to_string_lossy().into_owned())
+                .collect()
+        },
+    )
+}
+
+#[tokio::test]
+async fn pull_through_and_a_sweep_keep_the_accounting_consistent_under_the_keep_lock() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    let dir = h.root.join(PATH);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    *crate::mirror::lock(&h.mirror.inner.sweep_gate) = Some((entered.clone(), release.clone()));
+    let before_keep = Arc::new(tokio::sync::Notify::new());
+    *crate::mirror::lock(&h.mirror.inner.fetch_before_keep) = Some(before_keep.clone());
+    let mirror = h.mirror.clone();
+    let sync = tokio::spawn(async move { mirror.sync(plan(&["a"]), false).await.unwrap() });
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("the sync reached its sweep");
+    assert!(
+        h.mirror.inner.keep_lock.try_lock().is_err(),
+        "the sweep holds the keep lock until its snapshot is accounted"
+    );
+    let mirror = h.mirror.clone();
+    let fetch = tokio::spawn(async move { body(&mirror, "c_1_x86_64.ipk").await });
+    tokio::time::timeout(Duration::from_secs(5), before_keep.notified())
+        .await
+        .expect("the pull-through download reached the keep lock");
+    *crate::mirror::lock(&h.mirror.inner.sweep_gate) = None;
+    *crate::mirror::lock(&h.mirror.inner.fetch_before_keep) = None;
+    release.notify_one();
+    sync.await.unwrap();
+    assert_eq!(fetch.await.unwrap().unwrap(), b"package c");
+    let packages: Vec<String> = kept(&h.root)
+        .into_iter()
+        .filter(|name| {
+            std::path::Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext == "ipk")
+        })
+        .collect();
+    let bytes: u64 = packages
+        .iter()
+        .map(|name| std::fs::metadata(dir.join(name)).unwrap().len())
+        .sum();
+    assert_eq!(packages.len(), 3, "{packages:?}");
+    let status = h.mirror.status();
+    assert_eq!(status.sets[0].kept as usize, packages.len());
+    assert_eq!(status.sets[0].bytes, bytes);
+    assert_eq!(h.mirror.inner.kept_bytes(), bytes);
+}
+
+#[tokio::test]
+async fn state_saves_are_coalesced_and_served_names_are_persisted() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    let before = h.mirror.inner.state_saves.load(Ordering::Relaxed);
+    let key = crate::state::set_key(&set());
+    for i in 0..8 {
+        h.mirror.inner.with_state(|state| {
+            crate::state::remember_requested(state, key.clone(), &format!("q{i}"));
+        });
+        h.mirror.inner.schedule_state_save();
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let saved = crate::state::load(&h.root);
+            let names = saved.requested.get(&key).cloned().unwrap_or_default();
+            if (0..8).all(|i| names.contains(&format!("q{i}"))) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the coalesced state save persisted");
+    assert_eq!(
+        h.mirror.inner.state_saves.load(Ordering::Relaxed) - before,
+        1,
+        "a burst of changes writes the state once"
+    );
+
+    // Serving a package not kept yet schedules a background save too.
+    let before = h.mirror.inner.state_saves.load(Ordering::Relaxed);
+    assert_eq!(
+        body(&h.mirror, "c_1_x86_64.ipk").await.unwrap(),
+        b"package c"
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let saved = crate::state::load(&h.root);
+            if saved
+                .requested
+                .get(&key)
+                .is_some_and(|names| names.contains("c"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the requested name is persisted in the background");
+    assert!(h.mirror.inner.state_saves.load(Ordering::Relaxed) > before);
+}
+
+#[tokio::test]
+async fn a_failed_background_state_save_stays_dirty_and_retries() {
+    let h = harness().await;
+    let key = crate::state::set_key(&set());
+    h.mirror.inner.with_state(|state| {
+        crate::state::remember_requested(state, key.clone(), "kept");
+    });
+    // Replace the partial directory with a file so the state write fails after the debounce.
+    let partial = h.root.join(crate::state::PARTIAL);
+    std::fs::remove_dir_all(&partial).unwrap();
+    std::fs::write(&partial, b"blocked").unwrap();
+    let failures = h.mirror.inner.state_failures.load(Ordering::Relaxed);
+    h.mirror.inner.schedule_state_save();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while h.mirror.inner.state_failures.load(Ordering::Relaxed) == failures {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the background save failed once");
+    assert!(
+        h.mirror.inner.state_dirty.load(Ordering::Acquire),
+        "a failed save keeps the state dirty"
+    );
+    assert!(!h.root.join(crate::state::STATE).exists());
+
+    // Once the directory is writable again, the retry persists the same unsaved change on its
+    // own, without another request scheduling a save.
+    std::fs::remove_file(&partial).unwrap();
+    std::fs::create_dir_all(&partial).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let saved = crate::state::load(&h.root);
+            if saved
+                .requested
+                .get(&key)
+                .is_some_and(|names| names.contains("kept"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the retry persisted the state");
+    assert!(
+        h.mirror.inner.state_failures.load(Ordering::Relaxed) > failures,
+        "the failure was observed"
+    );
+    assert!(!h.mirror.inner.state_dirty.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn a_graceful_flush_persists_state_before_the_debounce() {
+    let h = harness().await;
+    let key = crate::state::set_key(&set());
+    h.mirror
+        .inner
+        .with_state(|state| crate::state::remember_requested(state, key.clone(), "flushed"));
+    h.mirror.inner.schedule_state_save();
+    h.mirror.flush_state().await.unwrap();
+    let saved = crate::state::load(&h.root);
+    assert!(
+        saved
+            .requested
+            .get(&key)
+            .is_some_and(|names| names.contains("flushed"))
+    );
+    assert!(!h.mirror.inner.state_dirty.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn dropping_a_dirty_mirror_flushes_its_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("feeds");
+    let mirror = Mirror::open(
+        root.clone(),
+        Arc::new(Upstream::default()),
+        Arc::new(ManualClock::new(Timestamp::from_unix_secs(1_800_000_000))),
+    )
+    .await
+    .unwrap();
+    let key = crate::state::set_key(&set());
+    mirror
+        .inner
+        .with_state(|state| crate::state::remember_requested(state, key.clone(), "dropped"));
+    mirror.inner.schedule_state_save();
+    drop(mirror);
+    let saved = crate::state::load(&root);
+    assert!(
+        saved
+            .requested
+            .get(&key)
+            .is_some_and(|names| names.contains("dropped"))
+    );
+}

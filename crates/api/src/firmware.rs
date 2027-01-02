@@ -400,10 +400,12 @@ pub(crate) fn upgrade<'a>(
 }
 
 /// What the firmware client's errors mean to a client.
+#[allow(clippy::match_same_arms)]
 pub(crate) fn firmware_error(err: Error) -> ApiError {
     match err {
         Error::NotFound(why) => ApiError::NotFound(why),
         Error::Busy(_) => ApiError::Unavailable(err.to_string()),
+        Error::TooLarge(_) | Error::NoSpace(_) => ApiError::BadGateway(err.to_string()),
         Error::Unreachable { .. }
         | Error::Status { .. }
         | Error::Invalid(_)

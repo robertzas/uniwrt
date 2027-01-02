@@ -224,7 +224,12 @@ impl Asu {
             return Ok(overview.clone());
         }
         let url = format!("{}/json/v1/overview.json", self.inner.base);
-        let overview = catalog::overview(&self.get(&url, MAX_ANSWER).await?)?;
+        let body = self.get(&url, MAX_ANSWER).await?;
+        let overview = if self.inner.base.starts_with("http://") {
+            catalog::overview_with(&body, true)?
+        } else {
+            catalog::overview(&body)?
+        };
         self.cache().overview = Some((now, overview.clone()));
         Ok(overview)
     }

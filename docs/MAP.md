@@ -331,6 +331,7 @@ Events (features/observability.md, Events, alerts, notifications): deriving the 
 
 The controller's package feed mirror (features/lifecycle.md, Offline packages; D-147).
 
+- `src/cache.rs`: The mirror's package cache budget, enforced by evicting the least recently used package.
 - `src/closure.rs`: The packages to keep of a feed set (the feeds one release, target and architecture's nodes use, D-147): the wanted names with everything they depend on, as the package manager would resolve them.
 - `src/feed.rs`: Feeds as the mirror knows them (D-147): where a feed's index and packages are upstream ([`Feed`], parsed from a node's feed line), and the path the mirror keeps and serves them under: the upstream host, then its path, so `https://downloads.openwrt.org/releases/…/base` is kept in `<root>/downloads.openwrt.org/releases/…/base` and served at `/feeds/downloads.openwrt.org/releases/…/base/<file>`.
 - `src/images.rs`: The official images the mirror keeps for upgrades on offer (D-147, M9.0c1b2): each kept where its URL says, as the feeds are (`<root>/<host>/<path>/<file>`), downloaded once and kept only when its size and SHA-256 are the ones its release lists, and deleted by the sweep once no plan names it.
@@ -343,6 +344,7 @@ The controller's package feed mirror (features/lifecycle.md, Offline packages; D
 - `src/lib.rs`: The controller's package feed mirror (features/lifecycle.md, Offline packages; D-147).
 - `src/mirror.rs`: [`Mirror`]: the feeds kept in a directory of the controller's, what is planned for them ([`Plan`]), and what they hold ([`Mirror::status`]).
 - `src/next.rs`: The feeds of a release a node is offered (D-147, M9.0c1b2), derived from the ones it runs: OpenWrt's feeds name the release in their path (`releases/24.10.8/packages/x86_64/base`), so the next release's are the same with that segment replaced, the package architecture's too where it changes, and the kernel modules' directory (`kmods/6.6.144-1-50da…`, which names the kernel build) replaced by the one the release's `profiles.json` names.
+- `src/partial.rs`: A download's temporary file under `.partial/`, removed when dropped unless disarmed once renamed into place.
 - `src/serve.rs`: Serving the mirror to nodes (D-147): a planned feed's index (refreshed first when upstream was last asked over an hour ago and answers within 30 s; else the copy kept), or a package its index lists: kept, or downloaded now, checked, kept and remembered as wanted (pull through).
 - `src/source.rs`: Where feeds come from ([`Source`]): the upstream servers over HTTP(S) ([`HttpSource`]: hyper with rustls and Mozilla's roots, conditional GETs, a file streamed to disk as it arrives and stopped past its size limit), or a fake in tests and demo mode.
 - `src/state.rs`: What the mirror remembers between starts, in `<root>/.state.json`: each feed's validators and times, why its last refresh failed, the names nodes fetched through the mirror per feed set (kept from then on, D-147), and the last sync.

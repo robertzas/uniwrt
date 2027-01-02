@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use hyper::Uri;
 use serde::Deserialize;
 use uniwrt_model::firmware::FirmwareProfile;
 
@@ -78,6 +79,12 @@ fn yes() -> bool {
 }
 
 pub(crate) fn overview(body: &[u8]) -> Result<Overview, Error> {
+    overview_with(body, false)
+}
+
+/// [`overview`], allowing an `http://` upstream URL only when ASU itself is configured over
+/// plain HTTP (local development and the test fake).
+pub(crate) fn overview_with(body: &[u8], allow_http: bool) -> Result<Overview, Error> {
     let raw: RawOverview = serde_json::from_slice(body).map_err(|err| invalid("overview", &err))?;
     let mut releases: Vec<((u32, u32, u32), String)> = raw
         .latest
@@ -108,9 +115,43 @@ pub(crate) fn overview(body: &[u8]) -> Result<Overview, Error> {
     branches.sort_by_key(|(number, _)| std::cmp::Reverse(*number));
     Ok(Overview {
         releases: releases.into_iter().map(|(_, release)| release).collect(),
-        upstream: raw.upstream_url.trim_end_matches('/').to_owned(),
+        upstream: upstream_url(&raw.upstream_url, allow_http)?,
         branches: branches.into_iter().map(|(_, branch)| branch).collect(),
     })
+}
+
+/// The download server ASU names: an absolute HTTPS URL (or HTTP when ASU itself is configured
+/// over HTTP), without whitespace, credentials, query or fragment. It becomes links and the base
+/// of the controller's own fetches, so nothing a compromised ASU answers may point elsewhere.
+fn upstream_url(raw: &str, allow_http: bool) -> Result<String, Error> {
+    let trimmed = raw.trim_end_matches('/');
+    let invalid = || {
+        Error::Invalid(format!(
+            "ASU's upstream URL {raw:?} isn't an absolute {} URL",
+            if allow_http { "HTTP(S)" } else { "HTTPS" }
+        ))
+    };
+    if trimmed.is_empty() || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(invalid());
+    }
+    let http = allow_http && trimmed.starts_with("http://");
+    if !(trimmed.starts_with("https://") || http) {
+        return Err(invalid());
+    }
+    let uri: Uri = trimmed.parse().map_err(|_| invalid())?;
+    let scheme = uri.scheme_str();
+    if !(scheme == Some("https") || (http && scheme == Some("http"))) {
+        return Err(invalid());
+    }
+    let authority = uri.authority().map(hyper::http::uri::Authority::as_str);
+    if authority.is_none_or(|authority| {
+        authority.is_empty() || authority.contains('@') || uri.host().is_none()
+    }) || uri.query().is_some()
+        || trimmed.contains('#')
+    {
+        return Err(invalid());
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// A final release's number (`25.12.6`): release candidates and snapshots have none.
@@ -265,6 +306,46 @@ mod tests {
             }
         );
         assert!(matches!(overview(b"{}"), Err(Error::Invalid(_))));
+    }
+
+    #[test]
+    fn only_a_safe_absolute_upstream_url_is_accepted() {
+        let body = |upstream: &str| {
+            format!(r#"{{"latest":["25.12.6"],"upstream_url":"{upstream}","branches":{{}}}}"#)
+        };
+        for bad in [
+            "",
+            "downloads.openwrt.org",
+            "javascript:alert(1)",
+            "ftp://downloads.openwrt.org",
+            "https://user:pass@downloads.openwrt.org",
+            "https://downloads.openwrt.org with space",
+            "https://downloads.openwrt.org?x=1",
+            "https:///missing-host",
+            "http://downloads.openwrt.org",
+        ] {
+            let err = overview(body(bad).as_bytes()).unwrap_err();
+            assert!(
+                matches!(&err, Error::Invalid(why) if why.contains("upstream URL")),
+                "{bad}: {err:?}"
+            );
+        }
+        // Plain HTTP is only allowed for an ASU configured over HTTP (development and tests).
+        let http = body("http://127.0.0.1:8080/");
+        assert_eq!(
+            overview(http.as_bytes()).unwrap_err().to_string(),
+            "ASU's upstream URL \"http://127.0.0.1:8080/\" isn't an absolute HTTPS URL"
+        );
+        assert_eq!(
+            overview_with(http.as_bytes(), true).unwrap().upstream,
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            overview(body("https://downloads.openwrt.org/").as_bytes())
+                .unwrap()
+                .upstream,
+            "https://downloads.openwrt.org"
+        );
     }
 
     #[test]

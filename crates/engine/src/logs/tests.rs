@@ -43,6 +43,7 @@ fn syslog(peer: [u8; 4], hostname: Option<&str>, tcp: bool, text: &str) -> Recei
         peer: IpAddr::from(peer),
         at: START,
         tcp,
+        connection: None,
         message: Message {
             hostname: hostname.map(str::to_owned),
             timed: false,
@@ -221,6 +222,7 @@ async fn syslog_takes_over_from_the_agent_and_hands_back() {
     h.syslog
         .send(Received::Closed {
             peer: IpAddr::from(GATEWAY),
+            connection: 0,
         })
         .await
         .unwrap();
@@ -317,6 +319,7 @@ async fn dnsmasq_s_query_log_goes_to_the_statistics_not_the_logs() {
             at,
             tcp,
             message,
+            connection: _,
         } = syslog(GATEWAY, None, false, text)
         else {
             unreachable!()
@@ -330,6 +333,7 @@ async fn dnsmasq_s_query_log_goes_to_the_statistics_not_the_logs() {
                 peer,
                 at,
                 tcp,
+                connection: None,
                 message,
             })
             .await

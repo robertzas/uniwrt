@@ -8,6 +8,8 @@ pub mod opkg;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
+
 use uniwrt_model::facts::PackageManager;
 
 use crate::Error;
@@ -47,6 +49,24 @@ pub struct Entry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Index {
     pub entries: Vec<Entry>,
+    /// Each entry's file name to its index in `entries`, built once so serving looks up by file
+    /// without scanning the (thousands of) entries.
+    files: HashMap<String, usize>,
+}
+
+impl Index {
+    pub fn new(entries: Vec<Entry>) -> Self {
+        let mut files = HashMap::with_capacity(entries.len());
+        for (i, entry) in entries.iter().enumerate() {
+            files.entry(entry.file.clone()).or_insert(i);
+        }
+        Self { entries, files }
+    }
+
+    /// The entry whose file name is `file`, if the index lists one.
+    pub fn entry_by_file(&self, file: &str) -> Option<&Entry> {
+        self.files.get(file).map(|&i| &self.entries[i])
+    }
 }
 
 /// The files of a feed's index for `manager`, the one [`parse`] reads first. opkg fetches

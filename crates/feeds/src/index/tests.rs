@@ -67,6 +67,18 @@ fn a_provided_name_resolves_in_both_formats() {
 }
 
 #[test]
+fn parsed_indexes_lookup_entries_by_file() {
+    for (manager, bytes) in [(PackageManager::Opkg, OPKG), (PackageManager::Apk, APK)] {
+        let index = parse(manager, bytes).unwrap();
+        for entry in &index.entries {
+            assert_eq!(index.entry_by_file(&entry.file), Some(entry));
+        }
+        assert_eq!(index.entry_by_file("nope.ipk"), None);
+        assert_eq!(index.entry_by_file(""), None);
+    }
+}
+
+#[test]
 fn the_writer_s_index_reads_back_as_it_was_given() {
     let read = parse(PackageManager::Apk, APK).unwrap();
     let written = super::adb::write(&read).unwrap();
