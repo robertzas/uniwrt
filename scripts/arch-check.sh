@@ -127,10 +127,14 @@ done <<<"$edges"
 impure_re="^($(IFS='|' && echo "${impure[*]}"))$"
 for crate in "${crates[@]}"; do
   [[ ${layer_of[$crate]} == L0 && -n ${present[$crate]:-} ]] || continue
-  while read -r name; do
-    fail "crates/$crate (L0) depends on $name; see \`cargo tree -p uniwrt-$crate -e normal -i $name\`"
-  done < <(cargo tree --locked -p "uniwrt-$crate" -e normal --all-features --target all \
-    --prefix none --format '{p}' | awk '{ print $1 }' | grep -E "$impure_re" | sort -u || true)
+  if tree=$(cargo tree --locked -p "uniwrt-$crate" -e normal --all-features --target all \
+    --prefix none --format '{p}'); then
+    while read -r name; do
+      fail "crates/$crate (L0) depends on $name; see \`cargo tree -p uniwrt-$crate -e normal -i $name\`"
+    done < <(awk '{ print $1 }' <<<"$tree" | grep -E "$impure_re" | sort -u || true)
+  else
+    fail "cargo tree failed for uniwrt-$crate (L0 purity check could not run)"
+  fi
 
   mapfile -t sources < <(find "crates/$crate" -name '*.rs' -not -path '*/target/*' | sort)
   ((${#sources[@]})) || continue

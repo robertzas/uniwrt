@@ -70,6 +70,18 @@ on() {
   printf 'set --%s\n%s\n' "$args" "$script" | timeout "$HW_TIMEOUT" "${cmd[@]}" "${N_HOST[$node]}" sh -s
 }
 
+# private_tmp_dir NODE: creates a root-owned private directory (mode 0700) under the node's
+# world-writable /tmp with mktemp and prints its path; files a check writes and runs as root go
+# inside it, never at a predictable /tmp path or through a possible pre-existing symlink.
+# shellcheck disable=SC2016 # $d and the quotes are the node shell's
+PRIVATE_TMP='umask 077; d=$(mktemp -d -p /tmp uniwrt-hw.XXXXXX) || exit 1; chmod 0700 "$d"; printf "%s\n" "$d"'
+private_tmp_dir() {
+  local node=$1 dir
+  dir=$(on "$node" "$PRIVATE_TMP") || return 1
+  [[ $dir =~ ^/tmp/uniwrt-hw\.[A-Za-z0-9]+$ ]] || return 1
+  printf '%s\n' "$dir"
+}
+
 # cached NODE KEY SCRIPT [ARG…]: on NODE SCRIPT…, read once per run (facts the checks share).
 cached() {
   local node=$1 key=$2 file

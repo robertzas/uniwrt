@@ -214,7 +214,7 @@ pub(crate) struct ServeArgs {
     /// Run a simulated fleet (a gateway, 3 access points and 30 clients) instead of the adopted
     /// nodes. Its database lives in a temporary directory inside the data directory and is
     /// deleted at exit; the real data is never touched.
-    #[arg(long, env = "UNIWRT_DEMO")]
+    #[arg(long, env = "UNIWRT_DEMO", value_parser = parse_on_off)]
     pub(crate) demo: bool,
     /// The simulation's seed: the same seed gives the same fleet and story.
     #[arg(long, env = "UNIWRT_DEMO_SEED", value_name = "SEED", default_value_t = SimConfig::DEFAULT_SEED, requires = "demo")]
@@ -229,7 +229,7 @@ pub(crate) struct ServeArgs {
     /// Simulate a factory-default gateway alone (192.168.1.1, root without a password) with
     /// nothing adopted and no user, so that the first run happens as on a new network: create
     /// the admin, then set the router up in the wizard.
-    #[arg(long, env = "UNIWRT_DEMO_FACTORY", requires = "demo")]
+    #[arg(long, env = "UNIWRT_DEMO_FACTORY", requires = "demo", value_parser = parse_on_off)]
     pub(crate) demo_factory: bool,
 }
 
@@ -510,6 +510,72 @@ mod tests {
         assert!(Cli::try_parse_from(["uniwrt", "--demo", "--demo-access-points", "0"]).is_err());
         let factory = ["--demo", "--demo-factory", "--demo-access-points", "2"];
         assert!(Cli::try_parse_from(std::iter::once("uniwrt").chain(factory)).is_err());
+    }
+
+    // The probe runs in a child process with UNIWRT_DEMO / UNIWRT_DEMO_FACTORY set, because
+    // clap reads the process environment and the workspace forbids mutating it in-process.
+    #[test]
+    fn demo_env_probe() {
+        let Ok(expect) = std::env::var("UNIWRT_CLI_ENV_PROBE") else {
+            return;
+        };
+        let parsed = Cli::try_parse_from(["uniwrt", "serve"]);
+        match expect.as_str() {
+            "demo=true" => {
+                let cli = parsed.expect("UNIWRT_DEMO should parse");
+                assert!(cli.serve.demo && !cli.serve.demo_factory);
+            }
+            "demo=false" => {
+                let cli = parsed.expect("UNIWRT_DEMO should parse");
+                assert!(!cli.serve.demo && !cli.serve.demo_factory);
+            }
+            "factory=true" => {
+                let cli = parsed.expect("UNIWRT_DEMO_FACTORY should parse");
+                assert!(cli.serve.demo && cli.serve.demo_factory);
+            }
+            "reject" => assert!(parsed.is_err(), "an invalid on/off value should be refused"),
+            other => panic!("unknown probe expectation {other:?}"),
+        }
+    }
+
+    #[test]
+    fn demo_flags_accept_on_off_from_the_environment() {
+        let exe = std::env::current_exe().unwrap();
+        let probe = |envs: &[(&str, &str)], expect: &str| {
+            let mut command = std::process::Command::new(&exe);
+            command
+                .args(["--exact", "cli::tests::demo_env_probe", "--nocapture"])
+                .env_remove("UNIWRT_DEMO")
+                .env_remove("UNIWRT_DEMO_FACTORY")
+                .env("UNIWRT_CLI_ENV_PROBE", expect);
+            for (name, value) in envs {
+                command.env(name, value);
+            }
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "probe {expect} with {envs:?} failed:\n{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        for value in ["1", "true", "on"] {
+            probe(&[("UNIWRT_DEMO", value)], "demo=true");
+        }
+        for value in ["0", "false", "off"] {
+            probe(&[("UNIWRT_DEMO", value)], "demo=false");
+        }
+        for value in ["1", "true"] {
+            probe(
+                &[("UNIWRT_DEMO", "1"), ("UNIWRT_DEMO_FACTORY", value)],
+                "factory=true",
+            );
+        }
+        probe(&[("UNIWRT_DEMO", "yes")], "reject");
+        probe(
+            &[("UNIWRT_DEMO", "1"), ("UNIWRT_DEMO_FACTORY", "yes")],
+            "reject",
+        );
     }
 
     #[test]

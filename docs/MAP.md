@@ -1397,6 +1397,8 @@ Shell scripts, init script, configuration and keep list of the gateway package, 
 - `scripts/pins.sh`: The pinned images and release matrix of the test environment (TESTING.md; BUILD.md, Hygiene).
 - `scripts/pins.test.sh`: Checks the test environment's pin manifest against the scripts and CI: every OpenWrt image and Alpine image is digest-pinned, CI's system matrix and wifi-lab's releases are in scripts/pins.sh, and the tool versions in CI, justfile and the installer scripts agree.
 - `scripts/profile.sh`: CPU flamegraphs (D-149, M9.2c; `just profile`), sampled in process by pprof: no perf, no root.
+- `scripts/release-digest.sh`: Reads a GitHub release body on stdin and extracts or checks the container image digest recorded in its `Container image:` line (CI's release/promote/verify pipeline; scripts/release-digest.test.sh).
+- `scripts/release-digest.test.sh`: Tests scripts/release-digest.sh: the container image digest is extracted from or checked against a release body, refusals are loud, and CI's release/promote/verify wiring uses it.
 - `scripts/release-tags.sh`: Prints the floating release tags (latest, X.Y, and X from 1.0) that version $1 should move, based on the release tags in this checkout: a floating tag is written only when no higher release exists in its range, so re-running or repairing an older release never moves `latest`, `X.Y` or `X` back.
 - `scripts/release-tags.test.sh`: Tests scripts/release-tags.sh against throwaway git repositories; `just check` and CI run it.
 - `scripts/repro.sh`: Rebuilds the controller's OpenWrt packages twice from BIN_DIR with the same SOURCE_DATE_EPOCH and compares every output file's SHA-256, so a non-reproducible package build fails loudly.

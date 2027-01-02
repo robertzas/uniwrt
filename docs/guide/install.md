@@ -225,7 +225,7 @@ Moving from another controller? Under the form, **Moving a controller? Restore a
 
 On its first start the controller creates its own small certificate authority (the local CA) and uses it to issue its HTTPS certificate. Browsers don't know this CA, so they warn until you trust it on each device you use. Once you do, the warnings are gone for good, and the certificate renews itself.
 
-The CA is limited: it can sign only local names (`localhost`, and names under `lan`, `home.arpa`, `local` and `internal`), private and link-local addresses, and the names configured on the first start. A device that trusts it can't be fooled about any other site, even by someone who stole the CA's key. The controller also replaces the CA and certificate if the CA is not currently valid or has too little lifetime left (for example one created before NTP set the clock); the log then says clients must download and trust `/api/v1/tls/ca.crt` again.
+The CA is limited: it can sign only local names (`localhost`, and names under `lan`, `home.arpa`, `local` and `internal`), private and link-local addresses, and the names configured on the first start. A device that trusts it can't be fooled about any other site, even by someone who stole the CA's key. The controller also replaces the CA and certificate when the CA's validity is empty or over, or it has less than enough lifetime left to issue a usable certificate; the log then says clients must download and trust `/api/v1/tls/ca.crt` again. If the controller starts with its clock before the CA's validity (for example a router without a battery-backed clock, booted before NTP), it keeps the stored CA and certificate and logs a warning until the clock steps.
 
 ### Download and check the CA
 

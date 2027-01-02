@@ -217,7 +217,7 @@ backup_verdict() {
 # of what it keeps; a real backup in /tmp measures it.
 check_local_backup() {
   needs_local || return 0
-  local node=$LOCAL out kept tmp size
+  local node=$LOCAL out kept tmp size dir
   out=$(on "$node" 'sysupgrade -l | while IFS= read -r f; do du -k "$f" 2>/dev/null || printf "0\t%s\n" "$f"; done |
     awk "{ s += \$1 } END { print s + 0 }"; df -k /tmp | awk "NR == 2 { print \$4 }"' | paste -sd' ') || {
     fail "$node" 'sysupgrade -l could not be read'
@@ -228,12 +228,16 @@ check_local_backup() {
     skip "$node" "/tmp has $((tmp >> 10)) MB free, too little for a backup of up to $((kept >> 10)) MB"
     return
   fi
-  confirm "Take sysupgrade's backup into $node's /tmp (up to $((kept >> 10)) MB of RAM for a moment) to compare it with the controller's estimate, then delete it?" || {
+  confirm "Take sysupgrade's backup into a private directory in $node's /tmp (up to $((kept >> 10)) MB of RAM for a moment) to compare it with the controller's estimate, then delete it?" || {
     skip "$node" 'declined'
     return
   }
-  undo_push "on $(printf %q "$node") 'rm -f /tmp/uniwrt-hw-backup.tar.gz'"
-  size=$(on "$node" 'sysupgrade -b /tmp/uniwrt-hw-backup.tar.gz >/dev/null 2>&1 && du -k /tmp/uniwrt-hw-backup.tar.gz | cut -f1') || {
+  dir=$(private_tmp_dir "$node") || {
+    fail "$node" 'could not create a private backup directory'
+    return
+  }
+  undo_push "on $(printf %q "$node") 'rm -rf \"\$1\"' $(printf %q "$dir")"
+  size=$(on "$node" 'sysupgrade -b "$1/backup.tar.gz" >/dev/null 2>&1 && du -k "$1/backup.tar.gz" | cut -f1' "$dir") || {
     fail "$node" 'sysupgrade -b failed'
     undo_run
     return
