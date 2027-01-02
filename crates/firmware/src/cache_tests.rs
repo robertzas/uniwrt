@@ -1,6 +1,6 @@
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 use axum::{
@@ -122,6 +122,49 @@ async fn a_copy_kept_on_this_host_is_taken_once_it_matches() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(left.len(), 1, "nothing of the refused copies: {left:?}");
+}
+
+#[tokio::test]
+async fn free_space_is_reserved_before_a_part_file_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let free = Arc::new(AtomicU64::new(0));
+    let probe = Arc::clone(&free);
+    let cache = ImageCache::open(dir.path().join("images"), "uniwrt/test")
+        .await
+        .unwrap()
+        .with_free_bytes(Arc::new(move |_| Some(probe.load(Ordering::Relaxed))));
+    let wanted = image("a.bin", "http://127.0.0.1:9/a.bin".to_owned(), BODY);
+    let images = dir.path().join("images");
+
+    // Margin plus one byte short: refused before any file is created.
+    free.store(
+        crate::uploads::SPACE_MARGIN + BODY.len() as u64 - 1,
+        Ordering::Relaxed,
+    );
+    let err = cache.fetch(&wanted).await.unwrap_err();
+    assert!(matches!(err, Error::NoSpace(_)), "{err:?}");
+    assert_eq!(std::fs::read_dir(&images).unwrap().count(), 0);
+
+    let local = dir.path().join("local.bin");
+    std::fs::write(&local, BODY).unwrap();
+    let err = cache.fetch_local(&wanted, &local).await.unwrap_err();
+    assert!(matches!(err, Error::NoSpace(_)), "{err:?}");
+    assert_eq!(std::fs::read_dir(&images).unwrap().count(), 0);
+
+    // Margin plus the image fits: the local copy is taken.
+    free.store(
+        crate::uploads::SPACE_MARGIN + BODY.len() as u64,
+        Ordering::Relaxed,
+    );
+    let path = cache.fetch_local(&wanted, &local).await.unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), BODY);
+
+    // A listed size over the controller's cap is refused even with plenty of space.
+    free.store(u64::MAX, Ordering::Relaxed);
+    let mut huge = image("huge.bin", "http://127.0.0.1:9/huge.bin".to_owned(), BODY);
+    huge.size_bytes = Some(MAX_UPLOAD_BYTES + 1);
+    let err = cache.fetch(&huge).await.unwrap_err();
+    assert!(matches!(err, Error::TooLarge(_)), "{err:?}");
 }
 
 #[tokio::test]

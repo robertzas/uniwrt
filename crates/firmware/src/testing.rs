@@ -108,6 +108,7 @@ async fn profiles(Path(release): Path<String>) -> (StatusCode, Json<Value>) {
     }
     let profiles = json!({"release": release, "profiles": [
         {"id": "glinet_gl-mt6000", "target": "mediatek/filogic", "titles": [{"vendor": "GL.iNet", "model": "GL-MT6000"}]},
+        {"id": "glinet_gl-mt3000", "target": "mediatek/filogic", "titles": [{"vendor": "GL.iNet", "model": "GL-MT3000"}]},
         {"id": "generic", "target": "x86/64", "titles": [{"title": "Generic x86/64"}]},
         {"id": "refused_one", "target": "ath79/generic", "titles": [{"vendor": "Acme", "model": "Refused"}]}
     ]});
@@ -204,7 +205,7 @@ async fn profile(
                 json!({"architecture": "aarch64_cortex-a53", "packages": {"kmod-batman-adv": "1", "kmod-mt7915e": "1"}}),
             ),
         ),
-        "glinet_gl-mt6000.json" | "refused_one.json" => (
+        "glinet_gl-mt6000.json" | "glinet_gl-mt3000.json" | "refused_one.json" => (
             StatusCode::OK,
             Json(json!({"default_packages": defaults, "device_packages": ["kmod-mt7915e"]})),
         ),
@@ -243,15 +244,20 @@ async fn poll(State(state): State<Shared>, Path(hash): Path<String>) -> (StatusC
             Json(json!({"status": 404, "detail": "could not find provided request hash"})),
         );
     }
-    let (polls, version) = {
+    let (polls, version, target, profile) = {
         let mut seen = state.lock().unwrap_or_else(PoisonError::into_inner);
         seen.polls += 1;
-        let version = seen
-            .builds
-            .last()
+        let last = seen.builds.last();
+        let version = last
             .and_then(|build| build["version"].as_str())
             .map(str::to_owned);
-        (seen.polls, version)
+        let target = last
+            .and_then(|build| build["target"].as_str())
+            .map(|target| target.replace('/', "-"));
+        let profile = last
+            .and_then(|build| build["profile"].as_str())
+            .map(str::to_owned);
+        (seen.polls, version, target, profile)
     };
     if polls == 1 {
         return (
@@ -261,13 +267,17 @@ async fn poll(State(state): State<Shared>, Path(hash): Path<String>) -> (StatusC
             ),
         );
     }
+    let release = version.as_deref().unwrap_or("snapshot");
+    let target = target.unwrap_or_else(|| "mediatek-filogic".to_owned());
+    let profile = profile.unwrap_or_else(|| "glinet_gl-mt6000".to_owned());
     let image = |name: &str, kind: &str| json!({"name": name, "type": kind, "filesystem": "squashfs", "size": 10_598_720, "sha256": SHA256});
+    let name = |kind: &str| format!("openwrt-{release}-{target}-{profile}-squashfs-{kind}.bin");
     (
         StatusCode::OK,
         Json(
             json!({"status": 200, "detail": "done", "request_hash": HASH, "bin_dir": HASH, "version_number": version, "images": [
-                image("openwrt-squashfs-sysupgrade.bin", "sysupgrade"),
-                image("openwrt-squashfs-factory.bin", "factory")
+                image(&name("sysupgrade"), "sysupgrade"),
+                image(&name("factory"), "factory")
             ]}),
         ),
     )

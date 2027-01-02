@@ -86,6 +86,7 @@ async fn serve(
                             if lagged {
                                 // The receiver missed events: resync the old topics and
                                 // snapshot the new ones from the state that includes them.
+                                drain_jobs(&mut jobs);
                                 let mut out = subs.resync(api).await;
                                 out.extend(subs.set(api, message.sub).await);
                                 out
@@ -116,6 +117,7 @@ async fn serve(
                         }
                     }
                     if lagged {
+                        drain_jobs(&mut jobs);
                         out.extend(subs.resync(api).await);
                     }
                     out
@@ -123,6 +125,7 @@ async fn serve(
                 Err(RecvError::Lagged(missed)) => {
                     debug!(missed, "a WS connection fell behind the bus; sending snapshots");
                     let _ = drain_bus(&mut bus);
+                    drain_jobs(&mut jobs);
                     subs.resync(api).await
                 }
                 Err(RecvError::Closed) => return Some((CLOSE_GOING_AWAY, STOPPING)),
@@ -135,6 +138,7 @@ async fn serve(
                     }
                     let (buffered, lagged) = drain_bus(&mut bus);
                     let mut out = if lagged {
+                        drain_jobs(&mut jobs);
                         subs.resync(api).await
                     } else {
                         subs.apply_events(api, buffered).await
@@ -145,6 +149,7 @@ async fn serve(
                 Err(RecvError::Lagged(missed)) => {
                     debug!(missed, "a WS connection fell behind the jobs; sending snapshots");
                     let _ = drain_bus(&mut bus);
+                    drain_jobs(&mut jobs);
                     subs.resync(api).await
                 }
                 Err(RecvError::Closed) => return Some((CLOSE_GOING_AWAY, STOPPING)),
@@ -153,6 +158,7 @@ async fn serve(
                 Ok(node) => {
                     let (buffered, lagged) = drain_bus(&mut bus);
                     let mut out = if lagged {
+                        drain_jobs(&mut jobs);
                         subs.resync(api).await
                     } else {
                         subs.apply_events(api, buffered).await
@@ -162,6 +168,7 @@ async fn serve(
                 }
                 Err(RecvError::Lagged(_)) => {
                     let _ = drain_bus(&mut bus);
+                    drain_jobs(&mut jobs);
                     subs.resync(api).await
                 }
                 Err(RecvError::Closed) => return Some((CLOSE_GOING_AWAY, STOPPING)),
@@ -173,6 +180,7 @@ async fn serve(
                 }
                 Err(RecvError::Lagged(_)) => {
                     let _ = drain_bus(&mut bus);
+                    drain_jobs(&mut jobs);
                     subs.resync(api).await
                 }
                 Err(RecvError::Closed) => return Some((CLOSE_GOING_AWAY, STOPPING)),
@@ -184,6 +192,7 @@ async fn serve(
             _ = flush.tick() => {
                 let (buffered, lagged) = drain_bus(&mut bus);
                 let mut out = if lagged {
+                    drain_jobs(&mut jobs);
                     subs.resync(api).await
                 } else {
                     subs.apply_events(api, buffered).await
@@ -222,6 +231,12 @@ pub(crate) fn interval(period: Duration) -> time::Interval {
     let mut interval = time::interval_at(Instant::now() + period, period);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     interval
+}
+
+/// Every job update already queued for this connection, discarded: each was saved to the store
+/// before it was announced, so a snapshot read after this includes it (or newer state).
+fn drain_jobs<T: Clone>(jobs: &mut broadcast::Receiver<T>) {
+    while let Ok(_) | Err(TryRecvError::Lagged(_)) = jobs.try_recv() {}
 }
 
 /// Every event currently buffered on the bus (without waiting), and whether some were missed.
@@ -266,5 +281,28 @@ pub(crate) async fn send(socket: &mut WebSocket, message: Message) -> Result<(),
             debug!("a WS send stalled; closing");
             Err(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::broadcast::{self, error::TryRecvError};
+
+    use super::drain_jobs;
+
+    #[tokio::test]
+    async fn draining_jobs_after_a_lag_discards_retained_updates() {
+        let (tx, mut rx) = broadcast::channel(2);
+        for update in 0..5 {
+            tx.send(update).unwrap();
+        }
+        assert!(matches!(
+            rx.recv().await,
+            Err(broadcast::error::RecvError::Lagged(_))
+        ));
+        drain_jobs(&mut rx);
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        tx.send(99).unwrap();
+        assert_eq!(rx.recv().await.unwrap(), 99);
     }
 }

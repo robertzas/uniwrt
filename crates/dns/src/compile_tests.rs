@@ -87,6 +87,18 @@ fn the_cap_keeps_own_blocks_then_lists_in_order() {
 }
 
 #[test]
+fn high_line_count_lists_stay_bounded_and_count_the_cut() {
+    use std::fmt::Write as _;
+    let mut body = String::new();
+    for i in 0..50_000 {
+        writeln!(body, "d{i}.example").unwrap();
+    }
+    let out = compile(&[body.as_bytes()], &[], &[], 10);
+    assert_eq!((out.domains, out.cut), (10, 49_990));
+    assert_eq!(lines(&out.text).len(), 10);
+}
+
+#[test]
 fn nothing_compiles_to_a_header_alone() {
     let out = compile(&[], &[], &[], 0);
     assert_eq!(out.domains, 0);

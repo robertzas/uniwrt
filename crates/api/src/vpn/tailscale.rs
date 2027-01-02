@@ -83,6 +83,21 @@ impl From<TailscaleAnswer> for TailscaleLogin {
     }
 }
 
+/// A node's answer to login or logout, refusing an `auth_url` that isn't a safe https link: a
+/// node's answer is untrusted (threat-model.md §1, A3).
+fn checked_login(node_name: &str, answer: TailscaleAnswer) -> ApiResult<TailscaleLogin> {
+    if answer
+        .auth_url
+        .as_deref()
+        .is_some_and(|url| !is_login_url(url))
+    {
+        return Err(ApiError::BadGateway(format!(
+            "{node_name} answered a login URL that isn't an https link"
+        )));
+    }
+    Ok(answer.into())
+}
+
 pub(crate) async fn status(
     State(api): State<Api>,
     _: CurrentUser,
@@ -146,18 +161,8 @@ pub(crate) async fn login(
     };
     let node = ready(&api).await?;
     let answer = call(&api, &node, Tailscale::new(TailscaleAction::Login, prefs)).await?;
-    // The UI links it: a node's answer is untrusted (threat-model.md §1, A3).
-    if answer
-        .auth_url
-        .as_deref()
-        .is_some_and(|url| !is_login_url(url))
-    {
-        return Err(ApiError::BadGateway(format!(
-            "{} answered a login URL that isn't an https link",
-            node.name
-        )));
-    }
-    let detail = match answer.auth_url {
+    let answer = checked_login(&node.name, answer)?;
+    let detail = match &answer.auth_url {
         Some(_) => format!("started a Tailscale login on {}", node.name),
         None => format!(
             "asked for a Tailscale login on {}, which needs none",
@@ -165,7 +170,7 @@ pub(crate) async fn login(
         ),
     };
     audit(&api, &user, &client, AuditAction::Tailscale, detail).await?;
-    Ok(Json(answer.into()))
+    Ok(Json(answer))
 }
 
 pub(crate) async fn logout(
@@ -176,9 +181,10 @@ pub(crate) async fn logout(
     admin(&user, "log Tailscale out")?;
     let node = ready(&api).await?;
     let answer = call(&api, &node, Tailscale::logout()).await?;
+    let answer = checked_login(&node.name, answer)?;
     let detail = format!("logged Tailscale out on {}", node.name);
     audit(&api, &user, &client, AuditAction::Tailscale, detail).await?;
-    Ok(Json(answer.into()))
+    Ok(Json(answer))
 }
 
 async fn gateway(api: &Api) -> ApiResult<Option<Node>> {

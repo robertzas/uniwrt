@@ -611,6 +611,32 @@ pub trait ClientRepo: Send + Sync {
     /// its alias and when it was blocked (or none).
     fn save_choices(&self, record: ClientRecord) -> impl Future<Output = Result<()>> + Send;
 
+    /// Saves a record like [`save_clients`](Self::save_clients), with the user's alias choice
+    /// only: the stored block is left alone.
+    fn save_client_alias(&self, record: ClientRecord) -> impl Future<Output = Result<()>> + Send;
+
+    /// Saves a record like [`save_clients`](Self::save_clients), with the user's block choice
+    /// only: the stored alias is left alone.
+    fn save_client_block(&self, record: ClientRecord) -> impl Future<Output = Result<()>> + Send;
+
+    /// Restores a client's alias to `alias` when the stored alias is still `expected`; whether
+    /// it changed the stored choice.
+    fn restore_client_alias(
+        &self,
+        mac: MacAddr,
+        expected: Option<&str>,
+        alias: Option<String>,
+    ) -> impl Future<Output = Result<bool>> + Send;
+
+    /// Restores a client's block to `blocked` when the stored block is still `expected`; whether
+    /// it changed the stored choice.
+    fn restore_client_block(
+        &self,
+        mac: MacAddr,
+        expected: Option<Timestamp>,
+        blocked: Option<Timestamp>,
+    ) -> impl Future<Output = Result<bool>> + Send;
+
     /// Saves sessions, each replacing the one of its client with the same start.
     fn save_sessions(
         &self,

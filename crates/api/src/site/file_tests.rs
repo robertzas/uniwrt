@@ -219,6 +219,42 @@ async fn another_site_drops_unknown_nodes_and_asks_for_missing_secrets() {
 }
 
 #[tokio::test]
+async fn expired_previews_are_dropped() {
+    use std::time::Duration;
+
+    use super::HELD;
+
+    let demo = Demo::start_with(false).await;
+    let (_, file) = send(&demo, Method::GET, "/v1/site/export", None).await;
+    let expire = |demo: &Demo| {
+        let mut held = demo.api.site_imports();
+        let held = held.as_mut().expect("a held preview");
+        held.at = demo.api.now().saturating_sub(HELD + Duration::from_secs(1));
+    };
+
+    let (status, held_preview) = preview(&demo, &file, None).await;
+    assert_eq!(status, StatusCode::OK, "{held_preview}");
+    expire(&demo);
+    let (status, _) = accept(&demo, &json!({ "id": "wrong" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        demo.api.site_imports().is_none(),
+        "the expired preview was dropped"
+    );
+
+    let (status, held_preview) = preview(&demo, &file, None).await;
+    assert_eq!(status, StatusCode::OK, "{held_preview}");
+    let id = held_preview["id"].clone();
+    expire(&demo);
+    let (status, _) = accept(&demo, &json!({ "id": id })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        demo.api.site_imports().is_none(),
+        "the expired preview was dropped on accept too"
+    );
+}
+
+#[tokio::test]
 async fn bad_files_and_stale_previews_are_refused() {
     let demo = Demo::start_with(false).await;
     let (_, file) = send(&demo, Method::GET, "/v1/site/export", None).await;

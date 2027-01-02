@@ -78,6 +78,47 @@ async fn what_isnt_an_image_leaves_nothing_behind() {
 }
 
 #[tokio::test]
+async fn declared_sizes_bound_writes_and_must_arrive_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let uploads = Uploads::open(dir.path().join("firmware")).await.unwrap();
+    let image = sysupgrade_image("glinet,gl-mt6000", "24.10.9", 2_000);
+
+    // More bytes than Content-Length declared is a bad request, not a full disk.
+    let mut declared = uploads
+        .receive_with_size("short.bin", Some(1))
+        .await
+        .unwrap();
+    let err = declared.write(&image[..8]).await;
+    assert!(matches!(err, Err(Error::Invalid(_))), "{err:?}");
+    drop(declared);
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("firmware"))
+            .unwrap()
+            .count(),
+        0
+    );
+
+    // Fewer bytes than Content-Length declared are refused before the image is kept.
+    let mut short = uploads
+        .receive_with_size("truncated.bin", Some(image.len() as u64 + 1))
+        .await
+        .unwrap();
+    short.write(&image).await.unwrap();
+    let err = short.finish(Timestamp::from_unix_ms(1000)).await;
+    assert!(matches!(err, Err(Error::Invalid(_))), "{err:?}");
+    assert_eq!(uploads.list().await.unwrap(), []);
+
+    // The exact declared size is accepted.
+    let mut exact = uploads
+        .receive_with_size("exact.bin", Some(image.len() as u64))
+        .await
+        .unwrap();
+    exact.write(&image).await.unwrap();
+    let kept = exact.finish(Timestamp::from_unix_ms(2000)).await.unwrap();
+    assert_eq!(kept.size_bytes, image.len() as u64);
+}
+
+#[tokio::test]
 async fn full_disks_and_quotas_are_reported_as_no_space() {
     let path = Path::new("/firmware/upload.part");
     for err in [

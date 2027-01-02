@@ -65,9 +65,6 @@ impl Mirror {
             let _held = guard.lock().await;
             return open_protected(inner, &dest).await;
         }
-        if let Ok(served) = open_protected(inner, &dest).await {
-            return Ok(served);
-        }
         let index = inner
             .index(dir, manager)
             .await

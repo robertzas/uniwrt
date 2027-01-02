@@ -111,7 +111,8 @@ pub(crate) async fn patch(
         .fleet()
         .rename_client(mac, alias.clone())
         .ok_or_else(|| unknown(mac))?;
-    if let Err(err) = api.store().save_choices(record.clone()).await {
+    let expected_alias = record.alias.clone();
+    if let Err(err) = api.store().save_client_alias(record).await {
         // Keep the live book and the stored choices in step when persistence fails. Roll back
         // only if this request's alias is still the live one, restoring the client's own
         // previous alias so an inherited group alias is not materialized on it.
@@ -136,9 +137,11 @@ pub(crate) async fn patch(
         .await
     {
         // Undo both the stored alias and the live view: the rename is not audited.
-        let mut previous_record = record;
-        previous_record.alias = old_alias.clone();
-        if let Err(rollback) = api.store().save_choices(previous_record).await {
+        if let Err(rollback) = api
+            .store()
+            .restore_client_alias(mac, expected_alias.as_deref(), old_alias.clone())
+            .await
+        {
             warn!(%rollback, %mac, "cannot roll back a client alias after an audit failure");
         }
         let _ = api

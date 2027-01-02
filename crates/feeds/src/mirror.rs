@@ -117,6 +117,8 @@ pub(crate) struct Inner {
     #[cfg(test)]
     pub sweep_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     #[cfg(test)]
+    pub state_save_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    #[cfg(test)]
     pub fetch_before_keep: Mutex<Option<Arc<tokio::sync::Notify>>>,
     pub syncing: AtomicBool,
     pub reports: Mutex<BTreeMap<FeedSet, SetReport>>,
@@ -238,6 +240,14 @@ impl Inner {
         };
         #[cfg(test)]
         self.state_saves.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        {
+            let gate = lock(&self.state_save_gate).clone();
+            if let Some((entered, release)) = gate {
+                entered.notify_one();
+                release.notified().await;
+            }
+        }
         state::save(&self.root, &state).await?;
         // Clear dirty only when no change happened since the snapshot; a failure above leaves
         // it set so the background task retries.
@@ -282,8 +292,8 @@ impl Inner {
                     }
                     break;
                 }
-                match inner.save_state_locked().await {
-                    Ok(()) => delay = STATE_SAVE_DEBOUNCE,
+                match inner.save_state_if_dirty().await {
+                    Ok(_) => delay = STATE_SAVE_DEBOUNCE,
                     Err(err) => {
                         #[cfg(test)]
                         inner.state_failures.fetch_add(1, Ordering::Relaxed);
@@ -607,6 +617,8 @@ impl Mirror {
                 state_failures: AtomicU64::new(0),
                 #[cfg(test)]
                 sweep_gate: Mutex::default(),
+                #[cfg(test)]
+                state_save_gate: Mutex::default(),
                 #[cfg(test)]
                 fetch_before_keep: Mutex::default(),
                 syncing: AtomicBool::new(false),

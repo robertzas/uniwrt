@@ -86,6 +86,38 @@ async fn a_preview_of_an_older_revision_is_refused() {
 }
 
 #[tokio::test]
+async fn expired_previews_are_dropped() {
+    use std::time::Duration;
+
+    use crate::import::HELD;
+
+    let demo = Demo::start().await;
+    let expire = |demo: &Demo| {
+        let mut held = demo.api.imports();
+        let held = held.as_mut().expect("a held preview");
+        held.at = demo.api.now().saturating_sub(HELD + Duration::from_secs(1));
+    };
+    let _ = preview(&demo).await;
+    expire(&demo);
+    assert_eq!(accept(&demo, &json!("wrong")).await, StatusCode::NOT_FOUND);
+    assert!(
+        demo.api.imports().is_none(),
+        "the expired preview was dropped"
+    );
+
+    let held_preview = preview(&demo).await;
+    expire(&demo);
+    assert_eq!(
+        accept(&demo, &held_preview["id"]).await,
+        StatusCode::NOT_FOUND
+    );
+    assert!(
+        demo.api.imports().is_none(),
+        "the expired preview was dropped on accept too"
+    );
+}
+
+#[tokio::test]
 async fn controllers_without_a_dial_cannot_import() {
     let demo = Demo::start_with(false).await;
     let res = demo

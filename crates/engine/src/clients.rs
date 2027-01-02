@@ -308,6 +308,34 @@ mod tests {
             self.store.save_choices(record).await
         }
 
+        async fn save_client_alias(&self, record: ClientRecord) -> uniwrt_store::Result<()> {
+            self.store.save_client_alias(record).await
+        }
+
+        async fn save_client_block(&self, record: ClientRecord) -> uniwrt_store::Result<()> {
+            self.store.save_client_block(record).await
+        }
+
+        async fn restore_client_alias(
+            &self,
+            mac: uniwrt_core::MacAddr,
+            expected: Option<&str>,
+            alias: Option<String>,
+        ) -> uniwrt_store::Result<bool> {
+            self.store.restore_client_alias(mac, expected, alias).await
+        }
+
+        async fn restore_client_block(
+            &self,
+            mac: uniwrt_core::MacAddr,
+            expected: Option<Timestamp>,
+            blocked: Option<Timestamp>,
+        ) -> uniwrt_store::Result<bool> {
+            self.store
+                .restore_client_block(mac, expected, blocked)
+                .await
+        }
+
         async fn save_sessions(&self, sessions: Vec<ClientSession>) -> uniwrt_store::Result<()> {
             if self.fail.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(uniwrt_store::Error::VaultLocked);

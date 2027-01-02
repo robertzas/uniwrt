@@ -336,6 +336,44 @@ async fn a_sync_keeps_what_is_wanted_with_its_dependencies_and_serves_it() {
 }
 
 #[tokio::test]
+async fn corrupted_kept_packages_are_repaired_and_unindexed_files_are_not_served() {
+    let h = harness().await;
+    h.upstream.publish(FEED, None);
+    h.mirror.sync(plan(&["a"]), true).await.unwrap();
+    let dir = h.root.join(PATH);
+
+    // A same-size corrupted file fails its hash check and is fetched again when served.
+    let a = dir.join("a_1_x86_64.ipk");
+    std::fs::write(&a, vec![b'x'; b"package a".len()]).unwrap();
+    let asked = h.upstream.asked("a_1_x86_64.ipk");
+    assert_eq!(
+        body(&h.mirror, "a_1_x86_64.ipk").await.unwrap(),
+        b"package a"
+    );
+    assert_eq!(h.upstream.asked("a_1_x86_64.ipk"), asked + 1);
+    assert_eq!(std::fs::read(&a).unwrap(), b"package a");
+
+    // A sync revalidates the files it already keeps, repairing a corrupted one too.
+    let b = dir.join("b_1_x86_64.ipk");
+    std::fs::write(&b, vec![b'x'; b"package b".len()]).unwrap();
+    let asked = h.upstream.asked("b_1_x86_64.ipk");
+    h.mirror.sync(plan(&["a"]), false).await.unwrap();
+    assert_eq!(h.upstream.asked("b_1_x86_64.ipk"), asked + 1);
+    assert_eq!(std::fs::read(&b).unwrap(), b"package b");
+    let status = h.mirror.status();
+    assert_eq!((status.sets[0].kept, status.bytes), (2, 18));
+
+    // A file under a planned feed that the index doesn't list is never served.
+    let extra = dir.join("leftover_1_x86_64.ipk");
+    std::fs::write(&extra, b"leftover").unwrap();
+    assert!(matches!(
+        body(&h.mirror, "leftover_1_x86_64.ipk").await,
+        Err(ServeError::NotFound)
+    ));
+    assert!(extra.exists());
+}
+
+#[tokio::test]
 async fn a_package_that_doesn_t_match_its_index_is_never_kept() {
     let h = harness().await;
     h.upstream.publish(FEED, Some("b"));
@@ -991,6 +1029,46 @@ async fn state_saves_are_coalesced_and_served_names_are_persisted() {
     .await
     .expect("the requested name is persisted in the background");
     assert!(h.mirror.inner.state_saves.load(Ordering::Relaxed) > before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_save_cannot_overwrite_a_newer_state() {
+    let h = harness().await;
+    let key = crate::state::set_key(&set());
+    h.mirror.inner.with_state(|state| {
+        crate::state::remember_requested(state, key.clone(), "old");
+    });
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    *crate::mirror::lock(&h.mirror.inner.state_save_gate) =
+        Some((Arc::clone(&entered), Arc::clone(&release)));
+    h.mirror.inner.schedule_state_save();
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("the background save took its snapshot");
+    *crate::mirror::lock(&h.mirror.inner.state_save_gate) = None;
+
+    // Change the state while the background save is paused before writing, and save it.
+    h.mirror.inner.with_state(|state| {
+        crate::state::remember_requested(state, key.clone(), "new");
+    });
+    let mirror = h.mirror.clone();
+    let newer = tokio::spawn(async move { mirror.inner.save_state().await.unwrap() });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    release.notify_one();
+    newer.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while h.mirror.inner.state_saving.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the background saver stopped");
+
+    let saved = crate::state::load(&h.root);
+    let names = saved.requested.get(&key).unwrap();
+    assert!(names.contains("old") && names.contains("new"), "{names:?}");
+    assert!(!h.mirror.inner.state_dirty.load(Ordering::Acquire));
 }
 
 #[tokio::test]

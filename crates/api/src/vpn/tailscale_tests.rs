@@ -10,7 +10,9 @@ use uniwrt_model::{
     site::{SiteConfig, vpn::tailscale::Tailscale},
 };
 
-use super::{is_login_url, report};
+use uniwrt_node::proto::ops::TailscaleAnswer;
+
+use super::{checked_login, is_login_url, report};
 use crate::testing::{Demo, json, request};
 
 fn site() -> SiteConfig {
@@ -117,6 +119,29 @@ async fn a_login_needs_tailscale_on_and_a_managed_gateway_running_it() {
     );
     let (status, body) = send(&demo, Method::POST, "/v1/vpn/tailscale/logout", None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
+#[test]
+fn login_and_logout_answers_refuse_unsafe_urls() {
+    let answer = |url: Option<&str>| TailscaleAnswer {
+        state: TailscaleState::NeedsLogin,
+        auth_url: url.map(str::to_owned),
+    };
+    assert!(matches!(
+        checked_login("gw", answer(Some("http://evil.example"))),
+        Err(crate::ApiError::BadGateway(_))
+    ));
+    assert!(matches!(
+        checked_login("gw", answer(Some("javascript:alert(1)"))),
+        Err(crate::ApiError::BadGateway(_))
+    ));
+    let ok = checked_login("gw", answer(Some("https://login.tailscale.com/a/1")))
+        .expect("a safe login URL");
+    assert_eq!(
+        ok.auth_url.as_deref(),
+        Some("https://login.tailscale.com/a/1")
+    );
+    assert!(checked_login("gw", answer(None)).is_ok());
 }
 
 #[test]
