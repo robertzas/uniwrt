@@ -131,15 +131,26 @@ fn bridge_port(network: &Package, device: &str) -> String {
     port.to_owned()
 }
 
+/// A bridge's ports as tokens: both `option ports` and each `list ports` item may hold several
+/// whitespace-separated ports, as first-boot's `uci get` splits them.
+fn bridge_ports(value: &Value) -> Vec<String> {
+    value
+        .items()
+        .iter()
+        .flat_map(|ports| ports.split_whitespace().map(str::to_owned))
+        .collect()
+}
+
 /// Adds `port` to the bridge's ports, preserving whether they are a list or one option, and
 /// changing nothing when the port is already there.
 fn add_bridge_port(bridge: &mut uniwrt_uci::Section, port: &str) {
     match bridge.get("ports").cloned() {
-        Some(Value::List(mut ports)) => {
+        Some(Value::List(ports)) => {
+            let mut ports = bridge_ports(&Value::List(ports));
             if !ports.iter().any(|p| p == port) {
                 ports.push(port.to_owned());
-                bridge.set("ports", ports);
             }
+            bridge.set("ports", Value::List(ports));
         }
         Some(Value::Single(ports)) => {
             let mut items: Vec<String> = ports.split_whitespace().map(str::to_owned).collect();
@@ -253,10 +264,7 @@ fn drop_bridge_port(bridge: &mut uniwrt_uci::Section, wan_device: &str) {
     let Some(value) = bridge.get("ports").cloned() else {
         return;
     };
-    let ports: Vec<String> = match &value {
-        Value::Single(ports) => ports.split_whitespace().map(str::to_owned).collect(),
-        Value::List(ports) => ports.clone(),
-    };
+    let ports = bridge_ports(&value);
     if !ports.iter().any(|port| port == wan_device) {
         return;
     }
@@ -566,6 +574,46 @@ config switch_vlan
         assert_eq!(vlans[0].option("vlan"), Some("1"));
         assert_eq!(vlans[0].option("ports"), Some("2 3 4 5 0t 1"));
         network.validate().unwrap();
+    }
+
+    #[test]
+    fn a_multi_token_list_port_is_split_and_dropped() {
+        let text = SWCONFIG_NETWORK.replace("list ports 'eth0.1'", "list ports 'eth0.1 eth0.2'");
+        let mut current = BTreeMap::new();
+        current.insert(
+            "network".to_owned(),
+            uniwrt_uci::parse("network", &text).unwrap(),
+        );
+        let staged = staging(&current).unwrap().packages;
+        let network = &staged["network"];
+        let bridge = network.sections_of("device").next().unwrap();
+        assert_eq!(
+            bridge.get("ports"),
+            Some(&Value::List(vec!["eth0.1".to_owned()])),
+            "eth0.2 is dropped from the multi-token list item"
+        );
+        network.validate().unwrap();
+    }
+
+    #[test]
+    fn list_port_items_are_split_into_tokens_when_added() {
+        let mut bridge = uniwrt_uci::Section::named("device", "br-lan");
+        bridge.set("ports", Value::List(vec!["lan1 lan2".to_owned()]));
+        add_bridge_port(&mut bridge, "lan1");
+        assert_eq!(
+            bridge.get("ports"),
+            Some(&Value::List(vec!["lan1".to_owned(), "lan2".to_owned()])),
+            "the embedded port isn't added twice"
+        );
+        add_bridge_port(&mut bridge, "wan");
+        assert_eq!(
+            bridge.get("ports"),
+            Some(&Value::List(vec![
+                "lan1".to_owned(),
+                "lan2".to_owned(),
+                "wan".to_owned()
+            ]))
+        );
     }
 
     #[test]

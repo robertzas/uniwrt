@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use super::{
     FileError, FileNode, SiteFile,
-    secrets::{placeholder, resolve_secrets},
+    secrets::{import_plain_raw_secrets, placeholder, resolve_secrets},
 };
 use crate::{
     node::Node,
@@ -136,19 +136,28 @@ pub fn import(
     let opened = values.is_some();
     let mut site = upgrade(file.config)?;
     let base = head.config.clone();
+    let file_ids: BTreeSet<NodeId> = file.nodes.iter().map(|entry| entry.node).collect();
     let (nodes, map) = match_nodes(&file.nodes, adopted)?;
-    // Node ids of the file become the adopted nodes'; unmatched nodes' entries go.
-    remap_node_refs(&mut site, |node| map.get(&node).copied());
-    let values: BTreeMap<String, Zeroizing<String>> = values
+    // Node ids of the file become the adopted nodes'; entries of unmatched file nodes go. A
+    // reference to an id the file's node table doesn't name is a legacy export (older releases
+    // listed only nodes with overrides): keep it as it is, so its scopes, lines and plan stay.
+    remap_node_refs(&mut site, |node| {
+        map.get(&node)
+            .copied()
+            .or_else(|| (!file_ids.contains(&node)).then_some(node))
+    });
+    let mut values: BTreeMap<String, Zeroizing<String>> = values
         .unwrap_or_default()
         .into_iter()
         .filter_map(|(path, value)| Some((local_path(&path, &map)?, value)))
         .collect();
+    import_plain_raw_secrets(&mut site, head.config, &mut values);
     let mut rejected = Vec::new();
     let (secrets, sealed) = resolve_secrets(&mut site, head, &values, &mut rejected);
     let head = head.config;
-    // The adopted nodes the file doesn't name keep their overrides.
-    let named: BTreeSet<NodeId> = map.values().copied().collect();
+    // The adopted nodes the file has no overrides for keep their overrides; `file.nodes` only
+    // names the nodes the document references, so that their MACs map.
+    let named: BTreeSet<NodeId> = site.nodes.iter().map(|entry| entry.node).collect();
     let kept: Vec<NodeId> = head
         .nodes
         .iter()

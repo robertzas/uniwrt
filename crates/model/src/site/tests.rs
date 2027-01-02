@@ -774,7 +774,7 @@ fn wireless_rules() {
 
 #[test]
 fn radio_channels_and_widths_must_fit_their_band() {
-    // Every UI-offered choice passes: 2.4 GHz channels 1–13 at 20 or 40 MHz, 5 GHz 132–144 at
+    // Every UI-offered choice passes: 2.4 GHz channels 1–14 at 20 or 40 MHz, 5 GHz 132–144 at
     // 160 MHz, and 6 GHz's trailing channels at 320 MHz.
     let issues = issues_after(|c| {
         let two = &mut c.radio.bands[0];
@@ -787,6 +787,22 @@ fn radio_channels_and_widths_must_fit_their_band() {
             band: Band::G6,
             channel: Channel::Fixed(233),
             width: ChannelWidth::Mhz320,
+            tx_power: super::wireless::TxPower::Auto,
+        });
+    });
+    assert!(
+        !issues
+            .iter()
+            .any(|(path, severity)| path.starts_with("radio/bands") && *severity == Severity::Error),
+        "{issues:?}"
+    );
+    // Channel 14 is accepted on 2.4 GHz, and the 6 GHz channel 2 too.
+    let issues = issues_after(|c| {
+        c.radio.bands[0].channel = Channel::Fixed(14);
+        c.radio.bands.push(BandPolicy {
+            band: Band::G6,
+            channel: Channel::Fixed(2),
+            width: ChannelWidth::Mhz20,
             tx_power: super::wireless::TxPower::Auto,
         });
     });
@@ -1022,6 +1038,32 @@ fn failover_and_networks_stay_clear_of_the_adoption_port() {
         !paths.contains(&"wan/failover/proto/address".to_owned()),
         "{paths:?}"
     );
+    // A static WAN in the adoption port's subnet clashes too, on both sides.
+    let paths = error_paths(|c| {
+        c.wan.proto = WanProto::Static {
+            address: "192.168.1.50/24".parse().unwrap(),
+            gateway: "192.168.1.1".parse().unwrap(),
+            dns: vec!["9.9.9.9".parse().unwrap()],
+        };
+    });
+    assert!(
+        paths.contains(&"wan/proto/address".to_owned())
+            && paths.contains(&"adoption_port".to_owned()),
+        "{paths:?}"
+    );
+    let paths = error_paths(|c| {
+        c.adoption_port = None;
+        c.wan.proto = WanProto::Static {
+            address: "192.168.1.50/24".parse().unwrap(),
+            gateway: "192.168.1.1".parse().unwrap(),
+            dns: vec!["9.9.9.9".parse().unwrap()],
+        };
+    });
+    assert!(
+        !paths.contains(&"wan/proto/address".to_owned())
+            && !paths.contains(&"adoption_port".to_owned()),
+        "{paths:?}"
+    );
 }
 
 #[test]
@@ -1086,6 +1128,20 @@ fn the_wired_backhaul_needs_a_vlan_of_its_own() {
     assert!(has(&taken, "mesh/wired_vlan", Severity::Error), "{taken:?}");
     let out_of_range = issues_after(|c| c.mesh.wired_vlan = 4095);
     assert!(has(&out_of_range, "mesh/wired_vlan", Severity::Error));
+    // Render reserves the wired backhaul's VLAN even with the mesh off.
+    let off = issues_after(|c| {
+        c.mesh.enabled = false;
+        c.mesh.wired_vlan = 0;
+    });
+    assert!(has(&off, "mesh/wired_vlan", Severity::Error), "{off:?}");
+    // The WAN may not take the wired backhaul's VLAN either.
+    let wan = issues_after(|c| c.wan.vlan = Some(c.mesh.wired_vlan));
+    assert!(has(&wan, "wan/vlan", Severity::Error), "{wan:?}");
+    let wan_off = issues_after(|c| {
+        c.mesh.enabled = false;
+        c.wan.vlan = Some(c.mesh.wired_vlan);
+    });
+    assert!(has(&wan_off, "wan/vlan", Severity::Error), "{wan_off:?}");
 }
 
 #[test]

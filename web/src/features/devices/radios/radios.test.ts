@@ -65,8 +65,8 @@ describe("radio overrides", () => {
     // A channel fixed already stays offered.
     expect(channelChoices(band, "5g", 144).map((c) => c.number)).toEqual([36, 40, 100, 144]);
     expect(channelChoices(band, "5g", 165).map((c) => c.number)).toContain(165);
-    // Without the phy, the band's list.
-    expect(channelChoices(undefined, "2g", null)).toHaveLength(13);
+    // Without the phy, the band's list, channel 14 included.
+    expect(channelChoices(undefined, "2g", null)).toHaveLength(14);
     expect(channelChoices(undefined, "5g", null).find((c) => c.number === 52)?.dfs).toBe(true);
     expect(widthChoices(band, "5g")).toEqual([20, 40, 80]);
     expect(widthChoices(undefined, "6g")).toEqual([20, 40, 80, 160, 320]);

@@ -130,6 +130,19 @@ pub(crate) async fn draft(
     let mut issues = Vec::new();
     let sealed = seal(shared, head, &mut site, import.secrets, &mut issues).await?;
     issues.extend(validate(&site, &adopted));
+    // A node that couldn't render with the import keeps its settings and blocks accept.
+    for node in &import.nodes {
+        for issue in &node.issues {
+            issues.push(Issue {
+                path: format!("nodes/{}", node.node),
+                severity: Severity::Error,
+                message: format!(
+                    "The node can't render with the import ({}): {}",
+                    issue.path, issue.message
+                ),
+            });
+        }
+    }
     let imported: BTreeMap<NodeId, NodeImport> = import
         .nodes
         .into_iter()

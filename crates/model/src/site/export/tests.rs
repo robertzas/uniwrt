@@ -329,6 +329,95 @@ fn an_export_names_every_node_referenced_by_the_document() {
 }
 
 #[test]
+fn a_legacy_file_that_omits_referenced_nodes_keeps_their_references() {
+    let file = SiteFile::parse(
+        serde_json::from_str(include_str!(
+            "../../../fixtures/site-file/legacy-v1-referenced-only.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    // Older releases named only nodes with overrides; node 2 is only referenced.
+    assert_eq!(file.nodes.len(), 1);
+    let head = head();
+    let mut current = values();
+    current.insert(
+        "wan/lines/1/passphrase".to_owned(),
+        Zeroizing::new("line passphrase".to_owned()),
+    );
+    current.insert(
+        "services/ddns/home/secret".to_owned(),
+        Zeroizing::new("ddns-token".to_owned()),
+    );
+    let at = Head {
+        config: &head,
+        values: &current,
+    };
+    let imported = import(file, Some(current.clone()), at, &adopted()).unwrap();
+    assert_eq!(
+        imported.site.wlans[1].nodes,
+        NodeScope::Except(vec![NodeId::new(2)])
+    );
+    assert_eq!(
+        imported.site.wlans[2].nodes,
+        NodeScope::Only(vec![NodeId::new(1), NodeId::new(2)])
+    );
+    assert_eq!(imported.site.wan.lines[0].node, NodeId::new(2));
+    assert!(
+        imported
+            .site
+            .radio
+            .plan
+            .radios
+            .iter()
+            .any(|radio| radio.node == NodeId::new(2) && radio.radio == "radio1")
+    );
+    assert!(
+        !has_errors(&imported.preview.issues),
+        "{:?}",
+        imported.preview.issues
+    );
+}
+
+#[test]
+fn a_node_the_file_only_references_keeps_the_head_s_overrides() {
+    let mut site = head();
+    site.nodes.retain(|entry| entry.node != NodeId::new(2));
+    site.wlans[1].nodes = NodeScope::Except(vec![NodeId::new(2)]);
+    site.wlans[2].nodes = NodeScope::Only(vec![NodeId::new(1), NodeId::new(2)]);
+    let file = exported(&site, &adopted());
+    assert!(
+        file.nodes.iter().any(|entry| entry.node == NodeId::new(2)),
+        "the referenced node is named for its MAC"
+    );
+    let mut there = head();
+    there.nodes[1].hostname = Some("custom-b".to_owned());
+    let none = BTreeMap::new();
+    let at = Head {
+        config: &there,
+        values: &none,
+    };
+    let imported = import(file, None, at, &adopted()).unwrap();
+    assert_eq!(imported.preview.kept, [NodeId::new(2)]);
+    let kept = imported
+        .site
+        .nodes
+        .iter()
+        .find(|entry| entry.node == NodeId::new(2))
+        .unwrap();
+    assert_eq!(kept.hostname.as_deref(), Some("custom-b"));
+    assert_eq!(
+        imported.site.wlans[1].nodes,
+        NodeScope::Except(vec![NodeId::new(2)])
+    );
+    assert!(
+        !has_errors(&imported.preview.issues),
+        "{:?}",
+        imported.preview.issues
+    );
+}
+
+#[test]
 fn an_export_drops_references_to_nodes_it_cannot_name() {
     let mut site = head();
     site.wlans[0].nodes = NodeScope::Only(vec![NodeId::new(1), NodeId::new(9)]);
@@ -480,6 +569,48 @@ fn a_missing_raw_secret_can_be_filled() {
             Zeroizing::new("a\nb".to_owned())
         )
         .is_err()
+    );
+}
+
+#[test]
+fn a_legacy_file_s_plain_secret_raw_options_are_sealed() {
+    let file = SiteFile::parse(
+        serde_json::from_str(include_str!(
+            "../../../fixtures/site-file/legacy-v1-plain-secrets.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let head = head();
+    let none = BTreeMap::new();
+    let at = Head {
+        config: &head,
+        values: &none,
+    };
+    let imported = import(file, None, at, &adopted()).unwrap();
+    assert!(
+        !has_errors(&imported.preview.issues),
+        "{:?}",
+        imported.preview.issues
+    );
+    let token = match &imported.site.nodes[0].raw[0].options["token"] {
+        RawValue::Secret { secret } => secret,
+        other => panic!("token isn't sealed: {other:?}"),
+    };
+    assert_eq!(imported.values[token].as_str(), "tok-123");
+    let community = match &imported.site.nodes[1].raw[0].options["community"] {
+        RawValue::Secret { secret } => secret,
+        other => panic!("community isn't sealed: {other:?}"),
+    };
+    assert_eq!(imported.values[community].as_str(), "public private");
+    let listed = sources(&imported);
+    assert!(
+        listed.contains(&("nodes/1/raw/0/token", SecretSource::File)),
+        "{listed:?}"
+    );
+    assert!(
+        listed.contains(&("nodes/2/raw/0/community", SecretSource::File)),
+        "{listed:?}"
     );
 }
 

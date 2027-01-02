@@ -3,14 +3,15 @@
 //! secrets, if exported, in one passphrase-encrypted blob.
 //!
 //! - **File ([`SiteFile`]):** `format` [`FORMAT`], `version` [`VERSION`], when, by which
-//!   uniwrt, from which revision; `nodes` names each node the document has overrides for by its
-//!   MAC; `config` is the document as stored (its secret slots hold their vault references,
-//!   which an import reads only as "set"); `secrets` is `null` or an armored age file of a JSON
-//!   object of path → value ([`SiteConfig::secrets`]'s paths), which the API seals and opens.
+//!   uniwrt, from which revision; `nodes` names each node the document references (its
+//!   overrides, WLAN scopes, backup lines and RF plan) by its MAC; `config` is the document as
+//!   stored (its secret slots hold their vault references, which an import reads only as "set");
+//!   `secrets` is `null` or an armored age file of a JSON object of path → value
+//!   ([`SiteConfig::secrets`]'s paths), which the API seals and opens.
 //! - **Import ([`import`]):** the document is upgraded to this schema (a newer one is
 //!   refused); each node of the file maps onto the adopted node with its MAC, and one without a
-//!   match is dropped with its overrides; an adopted node the file doesn't name keeps the
-//!   latest revision's overrides. Each secret slot the file sets takes the file's value
+//!   match is dropped with its overrides; an adopted node whose overrides the file doesn't hold
+//!   keeps the latest revision's overrides. Each secret slot the file sets takes the file's value
 //!   (checked as a save checks it), else the latest revision's secret at the same path
 //!   (*kept*), else nothing (*missing*). The result is the document to save, the values to seal
 //!   (under placeholder references), and the [`SiteImportPreview`] to review, with the
@@ -48,7 +49,7 @@ pub struct SiteFile {
     pub uniwrt: String,
     /// The revision exported.
     pub revision: RevisionId,
-    /// The nodes the document has overrides for.
+    /// The nodes the document references.
     pub nodes: Vec<FileNode>,
     /// The site's document ([`SiteConfig`]) at its schema.
     #[cfg_attr(feature = "ts", ts(type = "unknown"))]
@@ -84,8 +85,9 @@ pub enum FileError {
 }
 
 impl SiteFile {
-    /// `config` of revision `revision` as a file: its nodes named by their inventory records
-    /// (overrides of a node no longer adopted can't be named, so they are left out).
+    /// `config` of revision `revision` as a file: every adopted node the document references
+    /// named by its inventory record (references to a node no longer adopted can't be named, so
+    /// they are left out).
     pub fn new(
         revision: RevisionId,
         config: &SiteConfig,

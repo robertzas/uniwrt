@@ -130,6 +130,18 @@ pub fn import(
     mint: &mut dyn FnMut() -> SecretRef,
 ) -> Import {
     let mut site = base.clone();
+    // The node entries to restore if fitting a node fails: a failed node keeps its settings.
+    let previous: BTreeMap<NodeId, Option<NodeConfig>> = sources
+        .iter()
+        .map(|source| {
+            let old = site
+                .nodes
+                .iter()
+                .find(|config| config.node == source.node)
+                .cloned();
+            (source.node, old)
+        })
+        .collect();
     let mut secrets = BTreeMap::new();
     let mut seal = |value: &str| {
         let secret = mint();
@@ -163,7 +175,26 @@ pub fn import(
     }
     let nodes = sources
         .iter()
-        .map(|source| fit::node(&mut site, (&mut secrets, &mut *mint), source, &renames))
+        .map(|source| {
+            let node = fit::node(&mut site, (&mut secrets, &mut *mint), source, &renames);
+            if !node.issues.is_empty() {
+                match previous.get(&source.node).cloned().flatten() {
+                    Some(old) => {
+                        if let Some(entry) = site
+                            .nodes
+                            .iter_mut()
+                            .find(|config| config.node == source.node)
+                        {
+                            *entry = old;
+                        } else {
+                            site.nodes.push(old);
+                        }
+                    }
+                    None => site.nodes.retain(|config| config.node != source.node),
+                }
+            }
+            node
+        })
         .collect();
     Import {
         site,

@@ -7,15 +7,16 @@ use uniwrt_model::{
     import::{NodeImportState, SectionFate},
     node::{NodeMode, NodeRole},
     site::{
-        node::RawValue,
+        node::{RawSection, RawValue},
         revision::{NewRevision, RevisionKind},
+        validate::has_errors,
     },
 };
 use uniwrt_store::{NodeRepo as _, RevisionRepo as _};
 
 use crate::{
     Error, ImportDraft, ImportScope,
-    apply::tests::fleet::{Fleet, fleet},
+    apply::tests::fleet::{Fleet, commit, fleet},
 };
 
 const GW: (NodeRole, &str) = (NodeRole::Gateway, "192.168.1.1");
@@ -164,6 +165,64 @@ async fn nodes_not_reached_are_left_unread() {
         "{ap:?}"
     );
     assert_eq!(draft.preview.nodes[0].state, NodeImportState::Imported);
+}
+
+#[tokio::test]
+async fn a_failed_node_keeps_its_overrides_and_blocks_accept() {
+    let fleet = brownfield().await;
+    let gateway = fleet.nodes[0].0.id;
+    let head = fleet.store.head_revision().await.unwrap().unwrap();
+    let mut config = head.config.clone();
+    let node = config
+        .nodes
+        .iter_mut()
+        .find(|node| node.node == gateway)
+        .unwrap();
+    let mut kept = RawSection::new("network", "route", Some("kept".to_owned()));
+    kept.options.insert(
+        "target".to_owned(),
+        RawValue::Option("10.8.0.0/24".to_owned()),
+    );
+    node.raw.push(kept);
+    commit(&fleet.store, Some(head.meta.id), config).await;
+    {
+        let mut tool = fleet.fake(0).tool.lock().unwrap();
+        let network = tool.files.get_mut("network").unwrap();
+        network.push_str(
+            "\nconfig route 'bad'\n\toption interface 'lan'\n\toption target '10.9.0.0/24'\n\
+             \tlist community 'public'\n\tlist community 'private'\n",
+        );
+    }
+    let draft = fleet.jobs.import(None).await.unwrap();
+    let view = draft
+        .preview
+        .nodes
+        .iter()
+        .find(|node| node.node == gateway)
+        .unwrap();
+    assert_eq!(view.state, NodeImportState::Failed, "{view:?}");
+    assert!(
+        has_errors(&draft.preview.issues),
+        "{:?}",
+        draft.preview.issues
+    );
+    assert!(
+        draft
+            .preview
+            .issues
+            .iter()
+            .any(|issue| issue.path == format!("nodes/{gateway}")),
+        "{:?}",
+        draft.preview.issues
+    );
+    let node = draft
+        .site
+        .nodes
+        .iter()
+        .find(|node| node.node == gateway)
+        .unwrap();
+    assert_eq!(node.raw.len(), 1, "{:?}", node.raw);
+    assert_eq!(node.raw[0].name.as_deref(), Some("kept"));
 }
 
 #[tokio::test]
