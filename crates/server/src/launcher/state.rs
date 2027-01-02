@@ -101,6 +101,7 @@ impl Bin {
     pub(crate) fn choose(&self, state: &mut State, builtin: Version, trials: bool) -> Choice {
         if !trials && let Some(trial) = state.trial.take() {
             tracing::info!(%trial, "self-upgrade is off: not trying the release staged before");
+            state.snapshot = None;
         }
         let usable = |name: &Option<String>| -> Option<Version> {
             let version: Version = name.as_deref()?.parse().ok()?;
@@ -109,9 +110,20 @@ impl Bin {
                 && self.binary(version).is_file())
             .then_some(version)
         };
-        let trial = usable(&state.trial);
-        if trial.is_none() {
-            state.trial = None;
+        let mut trial = usable(&state.trial);
+        if trial.is_some() && state.snapshot == state.trial && !self.has_snapshot() {
+            if let Some(version) = trial.take() {
+                tracing::warn!(
+                    %version,
+                    "the database snapshot for the pending trial is missing or incomplete; not \
+                     starting it"
+                );
+            }
+            self.drop_snapshot();
+            state.snapshot = None;
+        }
+        if trial.is_none() && state.trial.take().is_some() {
+            state.snapshot = None;
         }
         let current = usable(&state.current);
         if current.is_none() {
@@ -186,15 +198,21 @@ impl Bin {
         })
     }
 
+    /// Whether `rollback/` holds a usable snapshot: its main database file was copied (the WAL
+    /// and shared-memory files are optional, as they were at the copy).
+    fn has_snapshot(&self) -> bool {
+        self.dir.join(ROLLBACK).join(DATABASE_FILES[0]).is_file()
+    }
+
     /// Puts the database back as the snapshot has it: its files copied back, the others removed.
     pub(crate) fn restore(&self) -> io::Result<()> {
-        let rollback = self.dir.join(ROLLBACK);
-        if !rollback.is_dir() {
+        if !self.has_snapshot() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "no database snapshot to restore",
+                "no complete database snapshot to restore",
             ));
         }
+        let rollback = self.dir.join(ROLLBACK);
         for name in DATABASE_FILES {
             let (kept, live) = (rollback.join(name), self.data.join(name));
             if kept.is_file() {

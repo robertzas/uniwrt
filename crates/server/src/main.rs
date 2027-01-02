@@ -15,7 +15,6 @@
 //! - **Tests:** unit tests sit next to each module. Router tests drive `http::router` with
 //!   `tower::ServiceExt::oneshot`; serve and healthcheck tests use loopback sockets.
 
-#![allow(clippy::large_futures)]
 mod adoption_port;
 mod auto_update;
 mod autotune;
@@ -47,9 +46,12 @@ mod profiling;
 mod recollect;
 mod reset_admin;
 mod restore;
+mod retention;
 mod scheduled_backups;
 mod scheduled_reboots;
 mod serve;
+mod storage;
+mod supervisor;
 mod tls;
 mod ui;
 mod version;
@@ -81,6 +83,7 @@ fn main() -> ExitCode {
     // heap / ~56 MB API heap locally, with no measurable CPU cost on this workload.
     mimalloc::option_set(mimalloc::sys::mi_option_purge_delay, 0);
     private::restrict_new_files();
+    logging::install_panic_hook();
     let cli = Cli::parse();
     let result = match cli.command {
         None => launcher::run(cli.serve),

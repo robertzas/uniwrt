@@ -90,8 +90,63 @@ pub(crate) fn host_key(path: &Path, named: bool) -> anyhow::Result<Option<Master
 }
 
 /// Writes `key` to a new key file at `path`, mode 0600.
+#[cfg(test)]
 pub(crate) fn write(path: &Path, key: &MasterKey) -> io::Result<()> {
     create(path, key)
+}
+
+/// Atomically replaces `path` with `key` (mode 0600) through a private temporary file and a
+/// rename, fsyncing the file and its parent directory.
+pub(crate) fn replace(path: &Path, key: &MasterKey) -> io::Result<()> {
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::create_dir_all(dir)?;
+    }
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    let temp = std::path::PathBuf::from(temp);
+    let _ = fs::remove_file(&temp);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let mut text = key.to_text();
+    text.push('\n');
+    let written = (|| -> io::Result<()> {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(err) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
+    }
+    sync_parent(path)
+}
+
+/// The key this host already has (`UNIWRT_MASTER_KEY`, or the key file at `path` when it
+/// exists), without creating anything.
+pub(crate) fn existing_key(path: &Path) -> anyhow::Result<Option<MasterKey>> {
+    match std::env::var(ENV) {
+        Ok(text) => {
+            return Ok(Some(
+                MasterKey::parse(&text).with_context(|| format!("{ENV} is malformed"))?,
+            ));
+        }
+        Err(std::env::VarError::NotUnicode(_)) => bail!("{ENV} is not valid UTF-8"),
+        Err(std::env::VarError::NotPresent) => {}
+    }
+    match read(path) {
+        Ok(key) => key.map(Some),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => {
+            Err(err).with_context(|| format!("cannot read the master key {}", path.display()))
+        }
+    }
 }
 
 /// Reads the key file; the outer error is the file's, the inner one its content's.
@@ -106,7 +161,7 @@ fn read(path: &Path) -> io::Result<anyhow::Result<MasterKey>> {
 }
 
 fn create(path: &Path, key: &MasterKey) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
     }
     let mut file = OpenOptions::new()
@@ -117,7 +172,16 @@ fn create(path: &Path, key: &MasterKey) -> io::Result<()> {
     let mut text = key.to_text();
     text.push('\n');
     file.write_all(text.as_bytes())?;
-    file.sync_all()
+    file.sync_all()?;
+    drop(file);
+    sync_parent(path)
+}
+
+fn sync_parent(path: &Path) -> io::Result<()> {
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

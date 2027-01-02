@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use tokio::{
     sync::{broadcast::error::RecvError, watch},
-    task::JoinHandle,
     time::{Instant, sleep_until},
 };
 use tracing::{debug, warn};
+use uniwrt_api::HealthState;
 use uniwrt_core::NodeId;
 use uniwrt_engine::{Engine, Event};
 use uniwrt_jobs::{Jobs, PortLook};
@@ -25,50 +25,73 @@ use uniwrt_model::{
 use uniwrt_node::adoption_port::is_port_link;
 use uniwrt_store::{NodeRepo as _, RevisionRepo as _, Store};
 
-use crate::fleet_link::FleetLink;
+use crate::{
+    fleet_link::FleetLink,
+    supervisor::{self, Supervised},
+};
 
 const SETTLE: Duration = Duration::from_secs(2);
 const RETRY_EVERY: Duration = Duration::from_secs(10);
 const LOOK_FOR: Duration = Duration::from_mins(3);
 
-pub(crate) struct PortWatch {
-    task: JoinHandle<()>,
-    stop: watch::Sender<bool>,
-}
+pub(crate) struct PortWatch(Supervised);
 
 impl PortWatch {
-    pub(crate) fn start(store: Store, jobs: Jobs, engine: &Engine<FleetLink>) -> Self {
-        let mut events = engine.subscribe();
-        let (stop, mut stopped) = watch::channel(false);
-        let task = tokio::spawn(async move {
-            let mut plan: Option<Plan> = None;
-            loop {
-                let due = plan.map(|plan| plan.at);
-                tokio::select! {
-                    event = events.recv() => match event {
-                        Ok(event) => {
-                            if let Some(gateway) = trigger(&store, &event).await {
-                                plan = Some(Plan::triggered(gateway, Instant::now(), plan));
-                            }
-                        }
-                        Err(RecvError::Lagged(_)) => {}
-                        Err(RecvError::Closed) => return,
-                    },
-                    () = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
-                        if let Some(current) = plan.take() {
-                            plan = look(&jobs, current).await;
-                        }
-                    }
-                    _ = stopped.changed() => return,
-                }
-            }
+    pub(crate) fn start(
+        store: Store,
+        jobs: Jobs,
+        engine: &Engine<FleetLink>,
+        health: &HealthState,
+    ) -> Self {
+        let store_for_make = store;
+        let jobs_for_make = jobs;
+        let engine_for_make = engine.clone();
+        let health_for_task = health.clone();
+        let task = supervisor::spawn_observed("adoption-port", health, true, move |stopped| {
+            let store = store_for_make.clone();
+            let jobs = jobs_for_make.clone();
+            let engine = engine_for_make.clone();
+            let health = health_for_task.clone();
+            async move { run(store, jobs, engine, stopped, health).await }
         });
-        Self { task, stop }
+        Self(task)
     }
 
     pub(crate) async fn stop(self) {
-        let _ = self.stop.send(true);
-        let _ = self.task.await;
+        self.0.stop().await;
+    }
+}
+
+async fn run(
+    store: Store,
+    jobs: Jobs,
+    engine: Engine<FleetLink>,
+    mut stopped: watch::Receiver<bool>,
+    health: HealthState,
+) {
+    let mut events = engine.subscribe();
+    let mut plan: Option<Plan> = None;
+    let mut pulse = supervisor::pulse();
+    loop {
+        let due = plan.map(|plan| plan.at);
+        tokio::select! {
+            _ = pulse.tick() => health.beat("adoption-port"),
+            event = events.recv() => match event {
+                Ok(event) => {
+                    if let Some(gateway) = trigger(&store, &event).await {
+                        plan = Some(Plan::triggered(gateway, Instant::now(), plan));
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return,
+            },
+            () = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                if let Some(current) = plan.take() {
+                    plan = look(&jobs, current).await;
+                }
+            }
+            () = supervisor::wait_stopped(&mut stopped) => return,
+        }
     }
 }
 

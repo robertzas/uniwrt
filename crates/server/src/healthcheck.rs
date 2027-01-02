@@ -1,10 +1,12 @@
-//! `uniwrt healthcheck`: `GET /api/v1/health` on the local server; success means a 200.
+//! `uniwrt healthcheck`: `GET /api/v1/health` on the local server; success means a 200 that is
+//! ready (`ready` not false and `status` `ok`). Plain 200 answers without JSON still pass, for
+//! compatibility with older servers and test fixtures.
 //!
 //! Docker's HEALTHCHECK runs this because scratch images have no curl. It uses a blocking socket
 //! with timeouts and starts no async runtime, so each probe stays cheap.
 
 use std::{
-    io::{BufRead as _, BufReader, Read as _, Write as _},
+    io::{Read as _, Write as _},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     time::Duration,
 };
@@ -37,13 +39,86 @@ pub(crate) fn check(addr: SocketAddr, timeout: Duration) -> anyhow::Result<()> {
         stream,
         "GET /api/v1/health HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: uniwrt-healthcheck\r\nConnection: close\r\n\r\n"
     )?;
-    let mut status_line = String::new();
-    BufReader::new(stream.take(1024)).read_line(&mut status_line)?;
-    match status_code(&status_line) {
-        Some(200) => Ok(()),
+    let mut raw = Vec::new();
+    stream.take(64 * 1024).read_to_end(&mut raw)?;
+    let (code, body) = parse_response(&raw);
+    match code {
+        Some(200) => check_ready(&body),
         Some(code) => bail!("the server answered {code}"),
-        None => bail!("not an HTTP response: {:?}", status_line.trim_end()),
+        None => {
+            let first = String::from_utf8_lossy(&raw);
+            let first = first.lines().next().unwrap_or("").trim_end();
+            bail!("not an HTTP response: {first:?}");
+        }
     }
+}
+
+/// The status code and body of one response, decoding a chunked body when present.
+fn parse_response(raw: &[u8]) -> (Option<u16>, Vec<u8>) {
+    let text = String::from_utf8_lossy(raw);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_ref(), ""));
+    let mut lines = head.lines();
+    let code = lines.next().and_then(status_code);
+    let chunked = lines.any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with("transfer-encoding:") && lower.contains("chunked")
+    });
+    let body = if chunked {
+        decode_chunked(body.as_bytes())
+    } else {
+        body.as_bytes().to_vec()
+    };
+    (code, body)
+}
+
+fn decode_chunked(mut data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let Some(line_end) = data.windows(2).position(|w| w == b"\r\n") else {
+            return Vec::new();
+        };
+        let line = String::from_utf8_lossy(&data[..line_end]);
+        let size = line.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(size, 16) else {
+            return Vec::new();
+        };
+        data = &data[line_end + 2..];
+        if size == 0 {
+            return out;
+        }
+        if data.len() < size + 2 {
+            return Vec::new();
+        }
+        out.extend_from_slice(&data[..size]);
+        data = &data[size + 2..];
+    }
+}
+
+/// Fails when the health body is JSON saying the controller is degraded or not ready.
+fn check_ready(body: &[u8]) -> anyhow::Result<()> {
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return Ok(());
+    };
+    if json.get("ready").and_then(serde_json::Value::as_bool) == Some(false) {
+        let failed: Vec<&str> = json
+            .get("checks")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|check| check.get("ok").and_then(serde_json::Value::as_bool) == Some(false))
+            .filter_map(|check| check.get("name").and_then(serde_json::Value::as_str))
+            .collect();
+        if failed.is_empty() {
+            bail!("the controller is not ready");
+        }
+        bail!("the controller is not ready ({})", failed.join(", "));
+    }
+    if let Some(status) = json.get("status").and_then(serde_json::Value::as_str)
+        && status != "ok"
+    {
+        bail!("the controller reports status {status}");
+    }
+    Ok(())
 }
 
 /// The code from a status line such as `HTTP/1.1 200 OK`.
@@ -64,7 +139,7 @@ mod tests {
     use axum::Router;
     use tokio::net::TcpListener;
 
-    use super::{check, probe_addr, status_code};
+    use super::{check, parse_response, probe_addr, status_code};
     use crate::{http, ui::EMBEDDED};
 
     #[test]
@@ -111,6 +186,43 @@ mod tests {
         probe(spawn(http::router(&EMBEDDED, api)).await)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn fails_when_the_controller_is_not_ready() {
+        use axum::{Json, routing::get};
+
+        let app = Router::new().route(
+            "/api/v1/health",
+            get(|| async {
+                Json(serde_json::json!({
+                    "status": "degraded",
+                    "ready": false,
+                    "checks": [{"name": "storage", "ok": false}]
+                }))
+            }),
+        );
+        let err = probe(spawn(app).await).await.unwrap_err();
+        assert!(err.to_string().contains("not ready (storage)"), "{err:#}");
+
+        let app = Router::new().route(
+            "/api/v1/health",
+            get(|| async { Json(serde_json::json!({"status": "degraded"})) }),
+        );
+        let err = probe(spawn(app).await).await.unwrap_err();
+        assert!(err.to_string().contains("status degraded"), "{err:#}");
+    }
+
+    #[test]
+    fn parses_json_bodies_including_chunked_ones() {
+        let (code, body) = parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+        assert_eq!(code, Some(200));
+        assert_eq!(body, b"{}");
+        let (code, body) = parse_response(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nd\r\n{\"ready\":true\r\n1\r\n}\r\n0\r\n\r\n",
+        );
+        assert_eq!(code, Some(200));
+        assert_eq!(body, b"{\"ready\":true}");
     }
 
     #[tokio::test]

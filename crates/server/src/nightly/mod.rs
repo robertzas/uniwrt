@@ -22,15 +22,14 @@ use std::{
     time::Duration,
 };
 
-use tokio::{sync::watch, task::JoinHandle};
 use tracing::{info, warn};
-use uniwrt_api::Api;
+use uniwrt_api::{Api, HealthState};
 use uniwrt_core::{Clock, JobId, NodeId, RevisionId, Timestamp};
 use uniwrt_jobs::Jobs;
 use uniwrt_model::{
     events::EventKind,
     node::NodeMode,
-    rf::{BandGain, NightlySkip, RfSettings, nightly_window},
+    rf::{BandGain, NIGHTLY_WINDOW_MIN, NightlySkip, RfSettings},
     site::{SiteConfig, tz},
     wifi::Band,
 };
@@ -40,13 +39,17 @@ use uniwrt_rf::plan::{
 };
 use uniwrt_store::Store;
 
-use crate::fleet::Fleet;
+use crate::{
+    auto_update::{UTC_ZONE, daily_window_in},
+    fleet::Fleet,
+    supervisor::{self, Supervised},
+};
 
 /// How often it looks whether the window is open.
 const LOOK_EVERY: Duration = Duration::from_mins(10);
 
 /// The optimizer's task; nothing runs without RF insight (no fleet).
-pub(crate) struct NightlyOptimizer(Option<(JoinHandle<()>, watch::Sender<bool>)>);
+pub(crate) struct NightlyOptimizer(Option<Supervised>);
 
 impl NightlyOptimizer {
     pub(crate) fn start(
@@ -55,38 +58,46 @@ impl NightlyOptimizer {
         jobs: &Jobs,
         api: &Api,
         clock: &Arc<dyn Clock>,
+        health: &HealthState,
     ) -> Self {
         let Some(rf) = fleet.rf() else {
             return Self(None);
         };
-        let site = ctx::Ctx {
-            store: store.clone(),
-            jobs: jobs.clone(),
-            engine: fleet.engine.clone(),
-            rf,
-            api: api.clone(),
-            clock: Arc::clone(clock),
-        };
-        let (stop, mut stopped) = watch::channel(false);
-        let task = tokio::spawn(async move {
-            let mut state = State::default();
-            let mut look = tokio::time::interval(LOOK_EVERY);
-            look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tokio::select! {
-                    _ = look.tick() => {}
-                    _ = stopped.changed() => return,
+        let (store, jobs, api, clock) =
+            (store.clone(), jobs.clone(), api.clone(), Arc::clone(clock));
+        let engine = fleet.engine.clone();
+        let task_health = health.clone();
+        let task =
+            supervisor::spawn_observed("nightly-optimizer", health, true, move |mut stopped| {
+                let site = ctx::Ctx {
+                    store: store.clone(),
+                    jobs: jobs.clone(),
+                    engine: engine.clone(),
+                    rf: rf.clone(),
+                    api: api.clone(),
+                    clock: Arc::clone(&clock),
+                };
+                let health = task_health.clone();
+                async move {
+                    let mut state = State::default();
+                    let mut look = tokio::time::interval(LOOK_EVERY);
+                    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    let mut pulse = supervisor::pulse();
+                    loop {
+                        tokio::select! {
+                            _ = look.tick() => self::look(&site, &mut state).await,
+                            _ = pulse.tick() => health.beat("nightly-optimizer"),
+                            () = supervisor::wait_stopped(&mut stopped) => return,
+                        }
+                    }
                 }
-                self::look(&site, &mut state).await;
-            }
-        });
-        Self(Some((task, stop)))
+            });
+        Self(Some(task))
     }
 
     pub(crate) async fn stop(self) {
-        if let Some((task, stop)) = self.0 {
-            let _ = stop.send(true);
-            let _ = task.await;
+        if let Some(task) = self.0 {
+            task.stop().await;
         }
     }
 }
@@ -176,10 +187,8 @@ async fn look(site: &impl Site, state: &mut State) {
         Err(err) => return warn!(%err, "nightly RF: cannot read the site"),
     };
     let now = site.now();
-    let offset = tz::posix(&head.config.site.timezone)
-        .and_then(|posix| tz::local(posix, now))
-        .map_or(0, |local| local.offset_s);
-    let window = nightly_window(now, offset, settings.nightly_at_min);
+    let zone = tz::posix(&head.config.site.timezone).unwrap_or(UTC_ZONE);
+    let window = daily_window_in(zone, now, settings.nightly_at_min, NIGHTLY_WINDOW_MIN);
     if let Some((_, reason, bands)) = state.waiting.take_if(|(n, ..)| window != Some(*n)) {
         info!(
             ?reason,

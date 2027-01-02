@@ -3,8 +3,9 @@
 //!
 //! [`start`] loads both from the vault, making the CA on the first run and reissuing the leaf
 //! when its names, its CA or its expiry call for it; [`Tls`] serves the current leaf to rustls
-//! and describes it to the API; [`Renewer`] checks once a day and swaps in a new leaf, so no
-//! restart is needed.
+//! and describes it to the API; [`Renewer`] notices wall-clock jumps within
+//! [`CHECK_EVERY`] and fully checks the leaf once a day, swapping in a new leaf when needed, so
+//! no restart is needed.
 
 mod issue;
 pub(crate) mod listener;
@@ -27,8 +28,9 @@ use rustls::{
     sign::CertifiedKey,
 };
 use serde::Serialize;
+use tokio::sync::watch;
 use tracing::{info, warn};
-use uniwrt_api::{Certificate, TlsInfo};
+use uniwrt_api::{Certificate, HealthState, TlsInfo};
 use uniwrt_core::Clock;
 use uniwrt_store::{Vault, VaultRepo as _};
 use zeroize::Zeroizing;
@@ -38,7 +40,13 @@ use names::{Host, Names, Permitted, TlsName};
 
 const CA_SECRET: &str = "tls/ca";
 const LEAF_SECRET: &str = "tls/leaf";
-const CHECK_EVERY: Duration = Duration::from_hours(24);
+/// How often the renewer wakes to notice a wall-clock jump.
+pub(super) const CHECK_EVERY: Duration = Duration::from_mins(5);
+/// A full check runs at least this often even without a jump.
+const FULL_CHECK_EVERY: Duration = Duration::from_hours(24);
+/// A wall-clock step larger than this triggers an immediate check (a router getting NTP after
+/// booting at 1970, for example, must not wait a day to reissue its leaf).
+const CLOCK_JUMP: Duration = Duration::from_hours(1);
 
 /// What the HTTPS listener serves now. Clones share it.
 #[derive(Clone)]
@@ -55,7 +63,8 @@ struct Current {
     info: TlsInfo,
 }
 
-/// Renews the leaf while the controller runs; see [`Renewer::run`].
+/// Renews the leaf while the controller runs; see [`Renewer::run_until`].
+#[derive(Clone)]
 pub(crate) struct Renewer {
     tls: Tls,
     vault: Vault,
@@ -76,19 +85,42 @@ pub(crate) async fn start(
         reason = "ring has no post-quantum key exchange; kept for the cross builds (D-168)"
     )]
     let provider = Arc::new(provider::default_provider());
+    let now = clock.now();
     let wanted = Names::wanted(&configured, &listen, &Host::detect());
     let ca = if let Some(ca) = load::<Ca>(&vault, CA_SECRET).await? {
-        ca
+        if let Some(why) = ca.replacement(now) {
+            let next = Ca::create(Permitted::for_ca(&wanted), now)?;
+            store(&vault, CA_SECRET, &next).await?;
+            warn!(
+                old = %ca.name,
+                new = %next.name,
+                why,
+                "replaced the controller's local CA ({why}); clients must download \
+                 /api/v1/tls/ca.crt again to trust the controller"
+            );
+            next
+        } else {
+            ca
+        }
     } else {
-        let ca = Ca::create(Permitted::for_ca(&wanted), clock.now())?;
+        let ca = Ca::create(Permitted::for_ca(&wanted), now)?;
         store(&vault, CA_SECRET, &ca).await?;
         info!(ca = %ca.name, "created the controller's local CA; download it from /api/v1/tls/ca.crt to trust it");
         ca
     };
     let names = signable(&ca, &wanted);
+    let before_ca = now < ca.not_before();
     let leaf = match load::<Leaf>(&vault, LEAF_SECRET).await? {
-        Some(leaf) if leaf.renewal(&ca.name, &names, clock.now()).is_none() => leaf,
-        _ => issue(&vault, &ca, &names, clock.now()).await?,
+        Some(leaf) if leaf.renewal(&ca.name, &names, now).is_none() => leaf,
+        Some(leaf) if before_ca => {
+            warn!(
+                ca = %ca.name,
+                now = %now,
+                "the controller's clock is before its local CA's validity; keeping the stored CA and certificate until the clock steps"
+            );
+            leaf
+        }
+        _ => issue(&vault, &ca, &names, now).await?,
     };
     let tls = Tls {
         current: Arc::new(RwLock::new(Current::new(&ca, leaf, &provider)?)),
@@ -162,34 +194,111 @@ impl fmt::Debug for Tls {
     }
 }
 
+/// Watches the wall clock between renewer ticks: a big step (in either direction) or a full day
+/// elapsed means check now.
+#[derive(Debug)]
+pub(super) struct ClockWatch {
+    last_now: uniwrt_core::Timestamp,
+    since_check: Duration,
+}
+
+impl ClockWatch {
+    pub(super) fn new(now: uniwrt_core::Timestamp) -> Self {
+        Self {
+            last_now: now,
+            since_check: Duration::ZERO,
+        }
+    }
+
+    pub(super) fn due(&mut self, now: uniwrt_core::Timestamp, elapsed: Duration) -> bool {
+        self.since_check = self.since_check.saturating_add(elapsed);
+        let step = i128::from(now.as_unix_ms()) - i128::from(self.last_now.as_unix_ms());
+        self.last_now = now;
+        let jump = CLOCK_JUMP.as_millis();
+        let jumped = step.unsigned_abs() > jump;
+        let full = self.since_check >= FULL_CHECK_EVERY;
+        if jumped || full {
+            self.since_check = Duration::ZERO;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 impl Renewer {
-    /// Checks the leaf once a day for as long as it runs; abort the task to stop it.
-    pub(crate) async fn run(self) {
+    /// Wakes every [`CHECK_EVERY`] and checks the leaf on a wall-clock jump or once a day; runs
+    /// until `stopped` turns true.
+    pub(crate) async fn run_until(self, mut stopped: watch::Receiver<bool>, health: HealthState) {
+        let mut watch = ClockWatch::new(self.clock.now());
+        let mut pulse = crate::supervisor::pulse();
+        // A persistent interval, so a health pulse never cancels the wait for the next check.
+        let mut check =
+            tokio::time::interval_at(tokio::time::Instant::now() + CHECK_EVERY, CHECK_EVERY);
+        check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last_tick = tokio::time::Instant::now();
         loop {
-            tokio::time::sleep(CHECK_EVERY).await;
-            if let Err(err) = self.check().await {
-                warn!("cannot renew the HTTPS certificate: {err:#}");
+            tokio::select! {
+                _ = check.tick() => {
+                    let now_tick = tokio::time::Instant::now();
+                    let elapsed = now_tick.duration_since(last_tick);
+                    last_tick = now_tick;
+                    let now = self.clock.now();
+                    if watch.due(now, elapsed)
+                        && let Err(err) = self.check().await
+                    {
+                        warn!("cannot renew the HTTPS certificate: {err:#}");
+                    }
+                }
+                _ = pulse.tick() => health.beat("tls-renewer"),
+                () = crate::supervisor::wait_stopped(&mut stopped) => return,
             }
         }
     }
 
-    /// Reissues the leaf if it is due; true when it did.
+    /// Reissues the leaf if it is due, or replaces the CA and leaf when the CA is no longer
+    /// valid or lacks remaining lifetime; true when it did.
     async fn check(&self) -> anyhow::Result<bool> {
+        let now = self.clock.now();
+        let wanted = Names::wanted(&self.configured, &self.listen, &Host::detect());
         let ca = load::<Ca>(&self.vault, CA_SECRET)
             .await?
             .context("the vault has lost the local CA")?;
-        let names = signable(
-            &ca,
-            &Names::wanted(&self.configured, &self.listen, &Host::detect()),
-        );
-        let now = self.clock.now();
-        let Some(why) = self
-            .tls
-            .read(|current| current.leaf.renewal(&ca.name, &names, now))
-        else {
+        if now < ca.not_before() {
+            warn!(
+                ca = %ca.name,
+                now = %now,
+                "the controller's clock is before its local CA's validity; keeping the stored CA and certificate until the clock steps"
+            );
             return Ok(false);
+        }
+        let (ca, replaced) = match ca.replacement(now) {
+            None => (ca, false),
+            Some(why) => {
+                let next = Ca::create(Permitted::for_ca(&wanted), now)?;
+                store(&self.vault, CA_SECRET, &next).await?;
+                warn!(
+                    old = %ca.name,
+                    new = %next.name,
+                    why,
+                    "replaced the controller's local CA ({why}); clients must download \
+                     /api/v1/tls/ca.crt again to trust the controller"
+                );
+                (next, true)
+            }
         };
-        info!("renewing the HTTPS certificate: {why}");
+        let names = signable(&ca, &wanted);
+        if replaced {
+            info!("renewing the HTTPS certificate: its CA was replaced");
+        } else {
+            let Some(why) = self
+                .tls
+                .read(|current| current.leaf.renewal(&ca.name, &names, now))
+            else {
+                return Ok(false);
+            };
+            info!("renewing the HTTPS certificate: {why}");
+        }
         let leaf = issue(&self.vault, &ca, &names, now).await?;
         let next = Current::new(&ca, leaf, &self.tls.provider)?;
         *self
