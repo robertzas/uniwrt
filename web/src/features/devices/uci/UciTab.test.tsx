@@ -122,7 +122,9 @@ async function renderTab(options: { role?: "admin" | "viewer"; managed?: boolean
   const { socket, ws } = openTestSocket();
   const Router = createAppRouter(memoryHistory("/devices/1?tab=uci"));
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket} role={options.role ?? "admin"}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -264,5 +266,24 @@ describe("UciTab", () => {
     uci = () => Response.json(read());
     await userEvent.click(within(card).getByRole("button", { name: "Try again" }));
     expect(await within(card).findByRole("article", { name: "network.lan" })).toBeInTheDocument();
+  });
+
+  it("shows a QueryError when the site fails to load", async () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        url === "/api/v1/site"
+          ? Response.json(
+              { title: "Internal Server Error", detail: "site unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            )
+          : base(url, init),
+      ),
+    );
+    const card = await renderTab();
+    expect(await within(card).findByText("site unavailable")).toBeInTheDocument();
+    expect(within(card).getByText("This page hit a problem")).toBeInTheDocument();
+    await waitFor(() => expect(within(card).getAllByRole("alert")).toHaveLength(1));
   });
 });

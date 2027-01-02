@@ -14,6 +14,7 @@ const NOW = Date.now();
 let stored: LogRecord[] = [];
 let saved: SavedSearch[] = [];
 let calls: { url: string; method: string; body?: unknown }[] = [];
+let pageFails = 0;
 
 function entry(id: number, extra: Partial<LogRecord> = {}): LogRecord {
   return {
@@ -37,6 +38,7 @@ function entry(id: number, extra: Partial<LogRecord> = {}): LogRecord {
 beforeEach(() => {
   calls = [];
   saved = [];
+  pageFails = 0;
   stored = [
     entry(3, {
       program: "hostapd",
@@ -59,6 +61,13 @@ beforeEach(() => {
       const method = init?.method ?? "GET";
       calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       const path = url.split("?")[0];
+      if (path === "/api/v1/logs" && pageFails > 0) {
+        pageFails -= 1;
+        return Response.json(
+          { title: "Internal Server Error", detail: "logs down" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        );
+      }
       if (path === "/api/v1/logs") return Response.json({ records: stored, next: null });
       if (path === "/api/v1/logs/histogram") {
         const from = NOW - 3_600_000;
@@ -201,6 +210,41 @@ describe("the logs page", () => {
     await waitFor(() => expect(history.get()).toBe("/insights/logs"));
   });
 
+  it("follows an external URL change instead of committing a pending debounced search", async () => {
+    const user = userEvent.setup();
+    const { history } = await renderAt("/insights/logs");
+    await screen.findByText("port 3 down");
+    const search = screen.getByRole("searchbox", { name: "Search the logs" });
+    await user.type(search, "slow");
+    history.set({ value: "/insights/logs?q=saved" });
+    await waitFor(() => expect(search).toHaveValue("saved"));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(new URL(history.get(), "http://t").searchParams.get("q")).toBe("saved");
+    expect(search).toHaveValue("saved");
+  });
+
+  it("clears a cancelled saved search's name and guards a typed one", async () => {
+    const user = userEvent.setup();
+    await renderAt("/insights/logs?q=port");
+    await waitFor(() => expect(entries().length).toBeGreaterThan(0));
+    await user.click(screen.getByRole("button", { name: "Saved searches" }));
+    await user.click(await screen.findByRole("button", { name: "Save this search…" }));
+    let dialog = await screen.findByRole("dialog", { name: "Save search" });
+    await user.type(within(dialog).getByLabelText("Name"), "Draft");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Save search" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    confirm.mockRestore();
+    await user.click(screen.getByRole("button", { name: "Saved searches" }));
+    await user.click(await screen.findByRole("button", { name: "Save this search…" }));
+    dialog = await screen.findByRole("dialog", { name: "Save search" });
+    expect(within(dialog).getByLabelText("Name")).toHaveValue("");
+  });
+
   it("explains an annotated entry and opens the context around it", async () => {
     const user = userEvent.setup();
     await renderAt("/insights/logs");
@@ -255,6 +299,51 @@ describe("the logs page", () => {
     });
     // The search in use names the button.
     expect(await screen.findByRole("button", { name: "Saved searches: Switch" })).toBeVisible();
+  });
+
+  it("zooms with the histogram keyboard and back out", async () => {
+    const user = userEvent.setup();
+    const { history } = await renderAt("/insights/logs");
+    await screen.findByText("port 3 down");
+    const plot = await screen.findByRole("img", { name: /^Log volume: 3 entries/ });
+    expect(plot).toHaveAttribute("tabindex", "0");
+    plot.focus();
+    await user.keyboard("{Home}{Enter}");
+    await waitFor(() => {
+      const params = new URL(history.get(), "http://test").searchParams;
+      expect(params.get("from")).toBeTruthy();
+      expect(params.get("to")).toBeTruthy();
+    });
+    const zoomed = new URL(history.get(), "http://test").searchParams;
+    expect(Number(zoomed.get("to")) - Number(zoomed.get("from"))).toBe(60_000);
+    plot.focus();
+    await user.keyboard("{Shift>}{Enter}{/Shift}");
+    await waitFor(() => {
+      const params = new URL(history.get(), "http://test").searchParams;
+      expect(params.get("from")).toBeNull();
+      expect(params.get("range")).toBe("1h");
+    });
+  });
+
+  it("shows a stale banner with Retry while entries are on screen", async () => {
+    const user = userEvent.setup();
+    const { ws } = await renderAt("/insights/logs");
+    expect(await screen.findByText("port 3 down")).toBeVisible();
+    pageFails = 1;
+    ws.receive({ type: "log_snapshot", topic: "logs", entries: [] });
+    ws.receive({ type: "log_snapshot", topic: "logs", entries: [] });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Live logs could not be refreshed; showing what was loaded.");
+    // The old records stay visible and the Retry is reachable beside them.
+    expect(screen.getByText("port 3 down")).toBeVisible();
+    expect(entries()).toHaveLength(3);
+
+    stored = [entry(4, { message: "newest after retry" }), ...stored];
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(await screen.findByText("newest after retry")).toBeVisible();
+    expect(screen.getByText("port 3 down")).toBeVisible();
+    expect(entries()).toHaveLength(4);
   });
 
   it("says what it found nothing for", async () => {

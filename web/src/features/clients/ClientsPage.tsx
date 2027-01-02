@@ -1,4 +1,3 @@
-import { useNavigate } from "@solidjs/router";
 import { Search, Users } from "lucide";
 import { createEffect, createMemo, createSignal, For, Show, useContext } from "solid-js";
 import type { Client } from "../../api/gen/Client";
@@ -7,13 +6,16 @@ import { scoreTone } from "../../lib/clients";
 import { NONE } from "../../lib/format";
 import { LiveContext } from "../../lib/live";
 import { SET_UP_WIFI, useNextSteps } from "../../lib/nextStep";
+import { createNow } from "../../lib/now";
+import { useSite } from "../../lib/site";
 import { Badge } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { Icon } from "../../ui/Icon";
 import { Stat } from "../../ui/Stat";
 import { Table } from "../../ui/Table";
-import { clientColumns, createNow } from "./columns";
+import { CONTROL_BORDER } from "../../ui/tokens";
+import { clientColumns } from "./columns";
 import { type ClientRow, groupClients } from "./store";
 import * as strings from "./strings";
 
@@ -47,8 +49,14 @@ function matches(row: ClientRow, filter: Filter, words: readonly string[]): bool
 export function ClientsPage() {
   const live = useContext(LiveContext);
   const next = useNextSteps();
-  const navigate = useNavigate();
   const view = createClientsView(live);
+  const empty = () => view.ready && view.clients.length === 0;
+  const site = useSite({ enabled: empty });
+  const emptyActions = () => {
+    const data = site.isSuccess ? site.data : undefined;
+    const noWlan = data !== undefined && data.config.wlans.length === 0;
+    return next.adoptFirst(noWlan ? SET_UP_WIFI : undefined);
+  };
   const now = createNow();
   const [query, setQuery] = createSignal("");
   const [filter, setFilter] = createSignal<Filter>("all");
@@ -80,13 +88,15 @@ export function ClientsPage() {
         fallback={
           <EmptyState
             icon={Users}
+            headingLevel={1}
             title={t.empty.title}
             description={t.empty.description}
-            actions={next.adoptFirst(SET_UP_WIFI)}
+            actions={emptyActions()}
           />
         }
       >
         <div class="mx-auto flex max-w-7xl flex-col gap-4">
+          <h1 class="sr-only">{t.title}</h1>
           <Summary clients={view.clients} nodeName={nodeName} />
           <Card class="overflow-hidden">
             <CardHeader
@@ -108,10 +118,13 @@ export function ClientsPage() {
                       value={query()}
                       onInput={(event) => setQuery(event.currentTarget.value)}
                       placeholder={t.searchPlaceholder}
-                      class="h-8 w-56 rounded-control border border-edge bg-canvas pr-3 pl-8 text-sm outline-none placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30"
+                      class={[
+                        "h-8 w-56 rounded-control border bg-canvas pr-3 pl-8 text-sm placeholder:text-fg-subtle focus-visible:outline-2 focus-visible:outline-accent",
+                        CONTROL_BORDER,
+                      ]}
                     />
                   </label>
-                  <fieldset class="flex rounded-control border border-edge p-0.5">
+                  <fieldset class={["flex rounded-control border p-0.5", CONTROL_BORDER]}>
                     <legend class="sr-only">{t.filter.label}</legend>
                     <For each={filters}>
                       {(option) => (
@@ -139,7 +152,7 @@ export function ClientsPage() {
               columns={columns}
               rows={rows()}
               rowKey={(row) => row.client.mac}
-              onRowClick={(row) => navigate(`/clients/${row.client.mac}`)}
+              rowHref={(row) => `/clients/${row.client.mac}`}
               empty={t.noMatch}
             />
           </Card>

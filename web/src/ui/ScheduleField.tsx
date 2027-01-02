@@ -1,5 +1,5 @@
 import { Plus, X } from "lucide";
-import { For, Show } from "solid-js";
+import { createUniqueId, For, Show } from "solid-js";
 import * as strings from "../lib/strings";
 import { Button } from "./Button";
 import { Checkbox } from "./Checkbox";
@@ -34,6 +34,7 @@ export function ScheduleField(props: {
   disabled?: boolean;
 }) {
   const fresh = () => props.fresh?.() ?? { days: [...WEEK], from: "07:00", to: "22:00" };
+  const errorId = createUniqueId();
   const set = (index: number, next: Partial<ScheduleSpan>) =>
     props.onChange({
       spans: props.spans.map((span, i) => (i === index ? { ...span, ...next } : span)),
@@ -68,19 +69,23 @@ export function ScheduleField(props: {
                   <input
                     type="time"
                     aria-label={t.from}
+                    aria-invalid={props.error ? "true" : undefined}
+                    aria-describedby={props.error ? errorId : undefined}
                     value={span.from}
                     disabled={props.disabled}
                     onInput={(event) => set(index(), { from: event.currentTarget.value })}
-                    class={[INPUT, "h-8 w-28 border-edge"]}
+                    class={[INPUT, "h-8 w-28"]}
                   />
                   –
                   <input
                     type="time"
                     aria-label={t.to}
+                    aria-invalid={props.error ? "true" : undefined}
+                    aria-describedby={props.error ? errorId : undefined}
                     value={span.to}
                     disabled={props.disabled}
                     onInput={(event) => set(index(), { to: event.currentTarget.value })}
-                    class={[INPUT, "h-8 w-28 border-edge"]}
+                    class={[INPUT, "h-8 w-28"]}
                   />
                   <Show when={wraps(span)}>
                     {(text) => <span class="whitespace-nowrap">{text()}</span>}
@@ -111,9 +116,11 @@ export function ScheduleField(props: {
             </Button>
           </Show>
           <Show when={props.error}>
-            <p class="text-crit text-xs" role="alert">
-              {props.error}
-            </p>
+            {(error) => (
+              <p id={errorId} class="text-crit-text text-xs" role="alert">
+                {error()}
+              </p>
+            )}
           </Show>
         </div>
       </Show>

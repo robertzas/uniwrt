@@ -284,7 +284,8 @@ describe("Devices", () => {
   it("names an access point's clients from the gateway's leases", async () => {
     const gateway = detail(wirelessFacts());
     const fetch = vi.fn(async (url: string) => {
-      if (url === "/api/v1/nodes/1") return Response.json(gateway);
+      if (url === "/api/v1/nodes/1/facts?sets=leases")
+        return Response.json({ collected_at: 1, leases: gateway.facts?.leases ?? [] });
       if (url.startsWith("/api/v1/events?"))
         return Response.json({
           events: [
@@ -307,7 +308,8 @@ describe("Devices", () => {
 
     const clients = await screen.findByRole("table", { name: "Wi-Fi clients" });
     await waitFor(() => expect(clients).toHaveTextContent("laptop"));
-    expect(fetch).toHaveBeenCalledWith("/api/v1/nodes/1", expect.anything());
+    expect(fetch).toHaveBeenCalledWith("/api/v1/nodes/1/facts?sets=leases", expect.anything());
+    expect(fetch).not.toHaveBeenCalledWith("/api/v1/nodes/1", expect.anything());
     // What it steered, its clients named by the leases too.
     const steering = await screen.findByRole("region", { name: "Steering" });
     expect(steering).toHaveTextContent("1 disconnected");

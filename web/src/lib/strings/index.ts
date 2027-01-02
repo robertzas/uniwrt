@@ -39,6 +39,7 @@ export { schedule } from "./schedule";
 export { settings } from "./settings";
 export { setup } from "./setup";
 export { skin } from "./skin";
+export { table } from "./table";
 export { theme } from "./theme";
 export { topology } from "./topology";
 export { ztp } from "./ztp";

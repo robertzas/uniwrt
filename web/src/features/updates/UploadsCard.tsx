@@ -6,8 +6,10 @@ import { formatBytes, formatTime } from "../../lib/format";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
+import { focusOnMount } from "../../ui/focus";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
+import { CONTROL_BORDER } from "../../ui/tokens";
 
 const t = strings.firmware.uploads;
 
@@ -60,7 +62,7 @@ export function UploadsCard(props: {
           <Show when={props.admin}>
             <label
               class={[
-                "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-control border border-edge bg-surface px-3 font-medium text-fg text-sm hover:bg-raised focus-within:ring-2 focus-within:ring-accent/40",
+                `inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-control border ${CONTROL_BORDER} bg-surface px-3 font-medium text-fg text-sm hover:bg-raised focus-within:ring-2 focus-within:ring-accent/40`,
                 uploading() && "pointer-events-none opacity-60",
               ]}
             >
@@ -131,11 +133,16 @@ export function UploadsCard(props: {
                         </Button>
                       }
                     >
-                      <span class="text-crit text-sm">{t.confirm(upload.name)}</span>
+                      <span class="text-crit-text text-sm">{t.confirm(upload.name)}</span>
                       <Button size="sm" variant="ghost" onClick={() => setConfirming(undefined)}>
                         {t.cancel}
                       </Button>
-                      <Button size="sm" class="text-crit" onClick={() => remove(upload.sha256)}>
+                      <Button
+                        size="sm"
+                        class="text-crit-text"
+                        ref={focusOnMount}
+                        onClick={() => remove(upload.sha256)}
+                      >
                         {t.delete}
                       </Button>
                     </Show>

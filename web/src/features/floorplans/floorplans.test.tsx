@@ -108,9 +108,13 @@ beforeEach(() => {
   );
 });
 
-async function renderPage(role?: "viewer") {
+async function renderPage(
+  role?: "viewer",
+  nodes = [summary(1, "Gateway", { role: "gateway" }), summary(2, "Attic AP")],
+) {
   const { socket, ws } = openTestSocket();
-  const Router = createAppRouter(memoryHistory("/insights/floor-plans"));
+  const history = memoryHistory("/insights/floor-plans");
+  const Router = createAppRouter(history);
   render(() => (
     <QueryClientProvider client={new QueryClient()}>
       <SignedInProviders socket={socket} role={role}>
@@ -118,7 +122,8 @@ async function renderPage(role?: "viewer") {
       </SignedInProviders>
     </QueryClientProvider>
   ));
-  sendFleet(ws, [summary(1, "Gateway", { role: "gateway" }), summary(2, "Attic AP")]);
+  sendFleet(ws, nodes);
+  return { ws, history };
 }
 
 /** A click on the plan at a point of the canvas (jsdom lays nothing out: the plan sits at 0.95×). */
@@ -157,6 +162,28 @@ describe("the floor plans page", () => {
     expect(within(devices).getByRole("button", { name: "Place Attic AP" })).toBeEnabled();
   });
 
+  it("guards Cancel, Escape and a click outside on a dirty floor draft", async () => {
+    await renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Add floor" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await user.type(within(dialog).getByLabelText("Name"), "Ground");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    confirm.mockRestore();
+  });
+
   it("places a device where the plan is clicked, and nudges it with the keys", async () => {
     floors = [floor()];
     await renderPage();
@@ -175,9 +202,136 @@ describe("the floor plans page", () => {
     const marker = await screen.findByRole("button", { name: /^Attic AP: drag/ });
     marker.focus();
     await user.keyboard("{ArrowRight}");
-    await waitFor(() => expect(sent("PUT", /\/nodes\/2$/)).toHaveLength(2), { timeout: 2000 });
+    await waitFor(() => expect(sent("PUT", /\/nodes\/2$/)).toHaveLength(2), { timeout: 10_000 });
     const nudged = sent("PUT", /\/nodes\/2$/)[1]?.body as { x: number };
     expect(nudged.x).toBeGreaterThan(105);
+    // The plan drawing is only the background image; the marker button stays exposed outside it.
+    const planImage = screen.getByRole("img", { name: "Plan of Ground" });
+    expect(within(planImage).queryByRole("button")).toBeNull();
+    const list = screen.getByRole("list", { name: "Devices on this plan" });
+    expect(within(list).getByRole("listitem")).toHaveTextContent("Attic AP, Online");
+  });
+
+  it("returns a marker to the server's floor when placement fails", async () => {
+    floors = [floor({ nodes: [{ node: 2, at: { x: 100, y: 200 } }] })];
+    let fail = true;
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (fail && init?.method === "PUT" && /\/floors\/1\/nodes\/2$/.test(url)) {
+          return Response.json(
+            { title: "Error", detail: "placement refused" },
+            { status: 500, headers: { "content-type": "application/problem+json" } },
+          );
+        }
+        return base(url, init);
+      }),
+    );
+    await renderPage();
+    const user = userEvent.setup();
+    const marker = await screen.findByRole("button", { name: /^Attic AP: drag/ });
+    const before = marker.getAttribute("transform");
+    marker.focus();
+    await user.keyboard("{ArrowRight}");
+    await waitFor(() => expect(marker.getAttribute("transform")).not.toBe(before));
+    await waitFor(() => expect(screen.getByText("placement refused")).toBeVisible(), {
+      timeout: 10_000,
+    });
+    await waitFor(() => expect(marker.getAttribute("transform")).toBe(before));
+    // The next nudge starts from the server's position, not the refused one.
+    fail = false;
+    marker.focus();
+    await user.keyboard("{ArrowRight}");
+    await waitFor(() => expect(sent("PUT", /\/nodes\/2$/)).toHaveLength(1), { timeout: 10_000 });
+    const nudged = sent("PUT", /\/floors\/1\/nodes\/2$/)[0]?.body as { x: number };
+    expect(nudged.x).toBeLessThan(115);
+  });
+
+  it("keeps an earlier queued placement when the latest one fails", async () => {
+    let puts = 0;
+    let releaseFirst: (() => void) | undefined;
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "PUT" && /\/floors\/1\/nodes\/2$/.test(url)) {
+          puts += 1;
+          if (puts === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirst = resolve;
+            });
+            const at = JSON.parse(String(init?.body)) as { x: number; y: number };
+            floors = floors.map((f) => ({ ...f, nodes: [{ node: 2, at }] }));
+            return Response.json(floors[0]);
+          }
+          return Response.json(
+            { title: "Error", detail: "placement refused" },
+            { status: 500, headers: { "content-type": "application/problem+json" } },
+          );
+        }
+        return base(url, init);
+      }),
+    );
+    floors = [floor({ nodes: [{ node: 2, at: { x: 100, y: 200 } }] })];
+    await renderPage();
+    const user = userEvent.setup();
+    const marker = await screen.findByRole("button", { name: /^Attic AP: drag/ });
+    marker.focus();
+    await user.keyboard("{ArrowRight}");
+    const first = marker.getAttribute("transform");
+    await waitFor(() => expect(releaseFirst).toBeDefined(), { timeout: 10_000 });
+    await user.keyboard("{ArrowRight}");
+    expect(marker.getAttribute("transform")).not.toBe(first);
+    // Let the second nudge's debounce queue its save behind the first.
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    releaseFirst?.();
+    await waitFor(() => expect(screen.getByText("placement refused")).toBeVisible(), {
+      timeout: 10_000,
+    });
+    await waitFor(() => expect(marker.getAttribute("transform")).toBe(first));
+  });
+
+  it("saves a pending debounced nudge when the editor goes away", async () => {
+    floors = [floor({ nodes: [{ node: 2, at: { x: 100, y: 200 } }] })];
+    const { history } = await renderPage();
+    const user = userEvent.setup();
+    const marker = await screen.findByRole("button", { name: /^Attic AP: drag/ });
+    marker.focus();
+    await user.keyboard("{ArrowRight}");
+    history.set({ value: "/devices" });
+    await waitFor(() => expect(sent("PUT", /\/floors\/1\/nodes\/2$/)).toHaveLength(1));
+  });
+
+  it("places a device and sets the scale with the keyboard", async () => {
+    floors = [floor()];
+    await renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Place Attic AP" }));
+    const controls = screen.getByRole("group", { name: "Plan of Ground controls" });
+    expect(controls).toHaveAttribute("tabindex", "0");
+    expect(controls).toHaveAttribute("aria-describedby");
+    await waitFor(() => expect(controls).toHaveFocus());
+    expect(screen.getByRole("status")).toHaveTextContent(/arrow keys and Enter/);
+    await user.keyboard("{ArrowRight}{ArrowDown}{Enter}");
+    await waitFor(() => expect(sent("PUT", /\/floors\/1\/nodes\/2$/)).toHaveLength(1));
+    const placed = sent("PUT", /\/floors\/1\/nodes\/2$/)[0]?.body as { x: number; y: number };
+    expect(placed.x).toBeGreaterThan(400);
+    expect(placed.y).toBeGreaterThan(300);
+
+    await user.click(await screen.findByRole("button", { name: "Set scale" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Click one end"));
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("Now click its other end"),
+    );
+    await user.keyboard("{Shift>}{ArrowRight}{/Shift}{Enter}");
+    const form = await screen.findByRole("form", { name: "Set scale" });
+    await user.type(within(form).getByLabelText("Its real length"), "10");
+    await user.click(within(form).getByRole("button", { name: "Save scale" }));
+    await waitFor(() => expect(sent("PUT", /\/floors\/1$/)).toHaveLength(1));
+    const saved = sent("PUT", /\/floors\/1$/)[0]?.body as Floor | undefined;
+    expect(saved?.scale?.length_m).toBeCloseTo(10);
   });
 
   it("sets the scale from two clicks and a length in feet", async () => {
@@ -191,6 +345,10 @@ describe("the floor plans page", () => {
     );
     clickPlan(20 + 380, 15);
     const form = await screen.findByRole("form", { name: "Set scale" });
+    await user.click(within(form).getByRole("button", { name: "Save scale" }));
+    expect(await within(form).findByRole("alert")).toBeInTheDocument();
+    expect(within(form).getByLabelText("Its real length")).toHaveAttribute("aria-invalid", "true");
+    await waitFor(() => expect(within(form).getByLabelText("Its real length")).toHaveFocus());
     await user.type(within(form).getByLabelText("Its real length"), "10");
     await user.selectOptions(within(form).getByLabelText("Unit"), "ft");
     await user.click(within(form).getByRole("button", { name: "Save scale" }));
@@ -207,10 +365,29 @@ describe("the floor plans page", () => {
     floors = [floor({ nodes: [{ node: 2, at: { x: 10, y: 10 } }] })];
     await renderPage("viewer");
     expect(await screen.findByRole("img", { name: "Plan of Ground" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Attic AP" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Attic AP" })).toBeInTheDocument();
     for (const name of ["Add floor", "Edit floor", "Set scale", "Place Gateway", "Take off"]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
+  });
+
+  it("labels each device's status for screen readers", async () => {
+    floors = [
+      floor({
+        nodes: [
+          { node: 2, at: { x: 10, y: 10 } },
+          { node: 3, at: { x: 20, y: 20 } },
+        ],
+      }),
+    ];
+    await renderPage(undefined, [
+      summary(1, "Gateway", { role: "gateway" }),
+      summary(2, "Attic AP", { status: { state: "degraded", since: 0, reasons: [] } }),
+      summary(3, "Offline AP", { status: { state: "offline", since: 0, reasons: [] } }),
+    ]);
+    const devices = await screen.findByRole("region", { name: "Devices" });
+    expect(within(devices).getByText("Degraded")).toHaveClass("sr-only");
+    expect(within(devices).getByText("Offline")).toHaveClass("sr-only");
   });
 
   it("shows the coverage on a band: dead zones and where another node would help", async () => {

@@ -158,6 +158,26 @@ describe("Settings → Users", () => {
     expect(within(dialog).getByText(/from the account menu/)).toBeInTheDocument();
   });
 
+  it("keeps last activity ticking while the tab is open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const base = Date.now();
+      users = [
+        { ...admin, last_seen_at: base - 10 * 60_000 },
+        { ...bob, last_seen_at: base - 3_600_000 },
+      ];
+      renderTab();
+      const table = await screen.findByRole("table", { name: "Users" });
+      expect(within(table).getAllByRole("row")[1]).toHaveTextContent("10m ago");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await waitFor(() =>
+        expect(within(table).getAllByRole("row")[1]).toHaveTextContent("11m ago"),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("deletes a user after asking", async () => {
     const user = userEvent.setup();
     renderTab();

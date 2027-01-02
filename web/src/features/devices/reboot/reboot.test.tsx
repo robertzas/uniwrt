@@ -10,7 +10,6 @@ import { createAppRouter } from "../../../app/routes";
 import { detail, facts, summary } from "../../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../../test/providers";
 import type { FakeWebSocket } from "../../../test/socket";
-import { Toaster } from "../../../ui/Toast";
 import { defaultPick, rebootOrder, runningReboot } from "./reboot";
 
 const FLEET = [
@@ -87,7 +86,6 @@ async function renderAt(path: string): Promise<FakeWebSocket> {
     <QueryClientProvider client={new QueryClient()}>
       <SignedInProviders socket={socket}>
         <Router />
-        <Toaster />
       </SignedInProviders>
     </QueryClientProvider>
   ));

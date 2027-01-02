@@ -1,4 +1,4 @@
-import { createSignal, For, Show, untrack } from "solid-js";
+import { createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { NodeScope } from "../../api/gen/NodeScope";
 import type { SiteView } from "../../api/gen/SiteView";
 import type { Wlan } from "../../api/gen/Wlan";
@@ -7,8 +7,9 @@ import { ApiError, errorText } from "../../lib/api";
 import { saveSite, sortNetworks } from "../../lib/site";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
-import { FormField, SELECT } from "../../ui/FormField";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
+import { FormField, focusFirstInvalid, SELECT } from "../../ui/FormField";
+import { focusOnMount } from "../../ui/focus";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { ScheduleField } from "../../ui/ScheduleField";
@@ -65,9 +66,13 @@ export function WlanEditor(props: {
   // The editor mounts per open: its draft starts from the WLAN (or preset) it opened on.
   const opened = untrack(() => props.wlan ?? presetWlan("main", props.view.config));
   const isNew = untrack(() => props.wlan === undefined);
+  const initial = untrack(() => draftOf(opened));
   const [preset, setPreset] = createSignal<Preset>("main");
   const [current, setCurrent] = createSignal<Wlan>(opened);
-  const [draft, setDraft] = createSignal<WlanDraft>(untrack(() => draftOf(opened)));
+  const [draft, setDraft] = createSignal<WlanDraft>(initial);
+  const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
+  const errorIds = { bands: createUniqueId(), nodes: createUniqueId() };
+  let form: HTMLFormElement | undefined;
   const [errors, setErrors] = createSignal<DraftErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();
@@ -111,6 +116,7 @@ export function WlanEditor(props: {
         setErrors(mapped.errors);
         setOther(mapped.other);
         setFailure(err.message);
+        focusFirstInvalid(form);
       } else {
         setFailure(errorText(err));
       }
@@ -118,6 +124,13 @@ export function WlanEditor(props: {
       setBusy(false);
     }
   };
+
+  const canClose = () =>
+    confirmDiscard({
+      busy: busy(),
+      dirty: saved() === undefined && dirty(),
+      message: t.discard,
+    });
 
   const save = () => {
     const { wlan, secrets, errors: found } = wlanOf(draft(), current(), others());
@@ -131,7 +144,10 @@ export function WlanEditor(props: {
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && !busy() && props.onClose()}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      confirmClose={canClose}
       title={isNew ? t.titleNew : t.title(props.wlan?.ssid ?? "")}
       size="lg"
     >
@@ -141,16 +157,26 @@ export function WlanEditor(props: {
           <div class="flex flex-col gap-4 px-5 pb-5">
             <SavedRevision revision={saved() ?? 0} />
             <DialogFooter>
-              <Button onClick={() => props.onClose()}>{t.close}</Button>
+              <Button
+                onClick={() => {
+                  if (canClose()) props.onClose();
+                }}
+              >
+                {t.close}
+              </Button>
             </DialogFooter>
           </div>
         }
       >
         <form
+          ref={(el) => {
+            form = el;
+          }}
           class="flex flex-col gap-6 px-5 pt-1 pb-5"
           onSubmit={(event) => {
             event.preventDefault();
             save();
+            focusFirstInvalid(event.currentTarget);
           }}
         >
           <Show when={isNew}>
@@ -235,7 +261,11 @@ export function WlanEditor(props: {
               </Show>
             </div>
           </section>
-          <section class="flex flex-col gap-3" aria-label={t.bands}>
+          <section
+            class="flex flex-col gap-3"
+            aria-label={t.bands}
+            aria-describedby={errors().bands ? errorIds.bands : undefined}
+          >
             <h3 class="font-semibold text-sm">{t.bands}</h3>
             <div class="flex flex-wrap gap-2">
               <For each={BANDS}>
@@ -243,6 +273,8 @@ export function WlanEditor(props: {
                   <button
                     type="button"
                     aria-pressed={draft().bands.includes(band) ? "true" : "false"}
+                    aria-invalid={errors().bands ? "true" : undefined}
+                    aria-describedby={errors().bands ? errorIds.bands : undefined}
                     class={[TOGGLE, toggled(draft().bands.includes(band))]}
                     onClick={() => change({ bands: flip(draft().bands, band) })}
                   >
@@ -252,7 +284,11 @@ export function WlanEditor(props: {
                 )}
               </For>
             </div>
-            <p class={["text-xs", errors().bands ? "text-crit" : "text-fg-muted"]}>
+            <p
+              id={errorIds.bands}
+              role={errors().bands ? "alert" : undefined}
+              class={["text-xs", errors().bands ? "text-crit-text" : "text-fg-muted"]}
+            >
               {errors().bands ?? t.bandsHint}
             </p>
             <BandSecurity
@@ -262,7 +298,11 @@ export function WlanEditor(props: {
               onChange={(bandSecurity) => change({ bandSecurity })}
             />
           </section>
-          <section class="flex flex-col gap-3" aria-label={t.devices}>
+          <section
+            class="flex flex-col gap-3"
+            aria-label={t.devices}
+            aria-describedby={errors().nodes ? errorIds.nodes : undefined}
+          >
             <h3 class="font-semibold text-sm">{t.devices}</h3>
             <Segmented
               class="self-start"
@@ -282,12 +322,18 @@ export function WlanEditor(props: {
                       checked={draft().nodes.includes(node.id)}
                       onChange={() => change({ nodes: flip(draft().nodes, node.id) })}
                       label={node.name}
+                      invalid={Boolean(errors().nodes)}
+                      describedby={errors().nodes ? errorIds.nodes : undefined}
                     />
                   )}
                 </For>
               </div>
               <Show when={errors().nodes}>
-                <p class="text-crit text-xs">{errors().nodes}</p>
+                {(error) => (
+                  <p id={errorIds.nodes} class="text-crit-text text-xs" role="alert">
+                    {error()}
+                  </p>
+                )}
               </Show>
             </Show>
           </section>
@@ -333,7 +379,7 @@ export function WlanEditor(props: {
                 onChange={(fast) => change({ fast })}
               />
             </div>
-            <p class={["text-xs", fastHint(draft()).warn ? "text-warn" : "text-fg-muted"]}>
+            <p class={["text-xs", fastHint(draft()).warn ? "text-warn-text" : "text-fg-muted"]}>
               {fastHint(draft()).text}
             </p>
             <Checkbox
@@ -361,7 +407,9 @@ export function WlanEditor(props: {
           <Show when={failure()}>
             <div class="flex flex-col gap-1">
               <RequestError text={failure()} />
-              <For each={other()}>{(message) => <p class="text-crit text-xs">{message}</p>}</For>
+              <For each={other()}>
+                {(message) => <p class="text-crit-text text-xs">{message}</p>}
+              </For>
             </div>
           </Show>
           <Show when={deleting()}>
@@ -374,6 +422,7 @@ export function WlanEditor(props: {
                 <Button
                   size="sm"
                   variant="primary"
+                  ref={focusOnMount}
                   disabled={busy()}
                   onClick={() =>
                     props.wlan &&
@@ -395,7 +444,13 @@ export function WlanEditor(props: {
               </Button>
             </Show>
             <span class="flex-1" />
-            <Button variant="ghost" onClick={() => props.onClose()} disabled={busy()}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (canClose()) props.onClose();
+              }}
+              disabled={busy()}
+            >
               {t.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={busy()}>

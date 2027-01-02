@@ -1,15 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { createRoot, flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FirmwareOffer } from "../api/gen/FirmwareOffer";
 import type { NodeFirmware } from "../api/gen/NodeFirmware";
+import type { Rollout } from "../api/gen/Rollout";
+import { api } from "./api";
 import type { FirmwareRow } from "./firmware";
 import {
   choiceLabel,
   choiceShort,
+  createRollouts,
   defaultChoice,
   isActive,
   moving,
   newestOffer,
   previewOrder,
+  ROLLOUT_POLL_MS,
   rowChoices,
 } from "./rollouts";
 
@@ -141,5 +146,77 @@ describe("rollout states", () => {
       true,
       false,
     ]);
+  });
+});
+
+describe("the rollout poll", () => {
+  const rollout = (extra: Partial<Rollout> = {}): Rollout => ({
+    id: 7,
+    state: "running",
+    nodes: [],
+    canary: null,
+    window: null,
+    waiting: null,
+    error: null,
+    created_by: null,
+    started_at: 1,
+    finished_at: null,
+    ...extra,
+  });
+  const setHidden = (hidden: boolean) =>
+    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setHidden(false);
+  });
+  afterEach(() => {
+    setHidden(false);
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("does not overlap a read in flight on visibility wake, and ignores a late answer", async () => {
+    vi.spyOn(api.firmware.rollouts, "list").mockResolvedValue([rollout()]);
+    const resolvers: ((value: Rollout) => void)[] = [];
+    const get = vi
+      .spyOn(api.firmware.rollouts, "get")
+      .mockImplementation(() => new Promise<Rollout>((resolve) => resolvers.push(resolve)));
+    let poll!: ReturnType<typeof createRollouts>;
+    const dispose = createRoot((stop) => {
+      poll = createRollouts({});
+      return stop;
+    });
+    flush();
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    expect(poll.rollouts()).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(ROLLOUT_POLL_MS);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    // A visibility wake runs the poll at once; the in-flight read must not be doubled.
+    setHidden(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    setHidden(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(get).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(ROLLOUT_POLL_MS);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    resolvers[0]?.(rollout({ started_at: 2 }));
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    expect(poll.rollouts()?.[0]?.started_at).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(ROLLOUT_POLL_MS);
+    expect(get).toHaveBeenCalledTimes(2);
+    dispose();
+    resolvers[1]?.(rollout({ started_at: 3 }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(poll.rollouts()?.[0]?.started_at).toBe(2);
   });
 });

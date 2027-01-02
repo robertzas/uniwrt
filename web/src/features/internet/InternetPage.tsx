@@ -1,17 +1,19 @@
-import { useNavigate } from "@solidjs/router";
+import { useNavigate, useSearchParams } from "@solidjs/router";
 import { useQuery } from "@tanstack/solid-query";
 import { Eye, Globe, TriangleAlert } from "lucide";
 import { createEffect, createSignal, For, Show, useContext } from "solid-js";
-import { api } from "../../lib/api";
+import { api, errorText } from "../../lib/api";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
+import { createNow } from "../../lib/now";
 import { SessionContext } from "../../lib/session";
+import { useSite } from "../../lib/site";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { Icon } from "../../ui/Icon";
-import { RequestError } from "../../ui/JobOutcome";
+import { QueryError } from "../../ui/QueryError";
 import { FailoverCard } from "./FailoverCard";
 import { MonitorCard } from "./monitor/MonitorCard";
 import { SpeedCard } from "./SpeedCard";
@@ -31,11 +33,10 @@ export function InternetPage() {
   const session = useContext(SessionContext);
   const next = useNextSteps();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams<{ run?: string }>();
   const admin = () => session.user.role === "admin";
-  const site = useQuery(() => ({
-    queryKey: ["site", live.config.head?.id],
-    queryFn: ({ signal }) => api.site.get(signal),
-  }));
+  const site = useSite();
+  const siteView = () => (site.isSuccess ? site.data : undefined);
   const presets = useQuery(() => ({
     queryKey: ["isp-presets"],
     queryFn: ({ signal }) => api.wan.presets(signal),
@@ -49,14 +50,19 @@ export function InternetPage() {
   const [wizard, setWizard] = createSignal(false);
   const [take, setTake] = createSignal(0);
   const [suggested, setSuggested] = createSignal<[number, number]>();
-  const wan = () => site.data?.config.wan;
+  const wan = () => siteView()?.config.wan;
+  const wizardData = () => {
+    const view = siteView();
+    const list = presets.data;
+    return wizard() && view && list ? { site: view, presets: list } : undefined;
+  };
   const nodeName = (id: number) =>
     live.fleet.nodes.find((node) => node.id === id)?.name ?? `#${id}`;
-  const now = Date.now();
+  const now = createNow();
   /** The gateway, when its `network` package isn't managed: applies leave its WAN alone. */
   const unmanaged = () => {
     const node = gateway();
-    const nodes = site.data?.config.nodes;
+    const nodes = siteView()?.config.nodes;
     if (!node || !nodes) return undefined;
     const managed = nodes.find((config) => config.node === node.id)?.managed ?? [];
     return managed.includes("network") ? undefined : node;
@@ -86,7 +92,7 @@ export function InternetPage() {
       <Show when={gateway()?.mode === "observe" ? gateway() : undefined}>
         {(node) => (
           <div class="flex flex-wrap items-center gap-3 rounded-control border border-info/40 bg-info/10 px-3 py-2.5 text-sm">
-            <Icon icon={Eye} class="size-4 shrink-0 text-info" />
+            <Icon icon={Eye} class="size-4 shrink-0 text-info-text" />
             <p class="min-w-0 flex-1">{t.observed(node().name)}</p>
             <Button
               size="sm"
@@ -101,7 +107,7 @@ export function InternetPage() {
       <Show when={unmanaged()}>
         {(node) => (
           <div class="flex flex-wrap items-center gap-3 rounded-control border border-warn/40 bg-warn/10 px-3 py-2.5 text-sm">
-            <Icon icon={TriangleAlert} class="size-4 shrink-0 text-warn" />
+            <Icon icon={TriangleAlert} class="size-4 shrink-0 text-warn-text" />
             <p class="min-w-0 flex-1">{t.unmanagedNetwork(node().name)}</p>
             <Button
               size="sm"
@@ -119,7 +125,7 @@ export function InternetPage() {
           actions={
             <Show when={admin() && site.isSuccess && presets.isSuccess}>
               <Button size="sm" onClick={() => setWizard(true)}>
-                {site.data?.config.wan.preset === null ? t.setUp : t.change}
+                {siteView()?.config.wan.preset === null ? t.setUp : t.change}
               </Button>
             </Show>
           }
@@ -127,10 +133,30 @@ export function InternetPage() {
         <div class="px-4 pb-4">
           <Show
             when={site.isSuccess && presets.isSuccess}
-            fallback={<p class="text-fg-muted text-sm">{t.loading}</p>}
+            fallback={
+              <Show
+                when={site.isError || presets.isError}
+                fallback={
+                  <p role="status" class="text-fg-muted text-sm">
+                    {t.loading}…
+                  </p>
+                }
+              >
+                <QueryError
+                  compact
+                  description={errorText(site.error ?? presets.error)}
+                  onRetry={() => {
+                    void site.refetch();
+                    void presets.refetch();
+                  }}
+                />
+              </Show>
+            }
           >
             <dl class="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-sm">
-              <For each={rowsOf(site.data?.config.wan ?? (undefined as never), presets.data ?? [])}>
+              <For
+                each={rowsOf(siteView()?.config.wan ?? (undefined as never), presets.data ?? [])}
+              >
                 {([label, value]) => (
                   <>
                     <dt class="text-fg-muted">{label}</dt>
@@ -140,7 +166,6 @@ export function InternetPage() {
               </For>
             </dl>
           </Show>
-          <RequestError text={site.error?.message ?? presets.error?.message} />
           <Show when={!admin()}>
             <p class="mt-3 text-fg-subtle text-sm">{t.adminOnly}</p>
           </Show>
@@ -154,6 +179,8 @@ export function InternetPage() {
               admin={admin()}
               managed={gateway()?.mode === "managed"}
               sqmOn={current().sqm !== null}
+              autoRun={params.run === "speed"}
+              onAutoRun={() => setParams({ run: undefined }, { replace: true })}
               onTake={(suggestion) => {
                 setSuggested([suggestion.download_kbps, suggestion.upload_kbps]);
                 setTake((n) => n + 1);
@@ -173,18 +200,12 @@ export function InternetPage() {
               gateway={gateway()?.id}
               ipv4={current().proto.kind !== "none"}
             />
-            <MonitorCard admin={admin()} now={now} />
-            <TimelineCard nodeName={nodeName} now={now} />
+            <MonitorCard admin={admin()} now={now()} />
+            <TimelineCard nodeName={nodeName} now={now()} />
           </>
         )}
       </Show>
-      <Show
-        when={
-          wizard() && site.data && presets.data
-            ? { site: site.data, presets: presets.data }
-            : undefined
-        }
-      >
+      <Show when={wizardData()}>
         {(data) => (
           <WanWizard
             site={data().site}

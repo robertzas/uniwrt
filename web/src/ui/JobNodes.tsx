@@ -36,13 +36,13 @@ const NODE_ICONS: Record<NodeState, { icon: IconNode; class: string }> = {
   pending: { icon: Circle, class: "text-fg-subtle" },
   unchanged: { icon: CircleMinus, class: "text-fg-subtle" },
   skipped: { icon: CircleMinus, class: "text-fg-subtle" },
-  staged: { icon: CircleDot, class: "text-info" },
+  staged: { icon: CircleDot, class: "text-info-text" },
   applied: { icon: LoaderCircle, class: "animate-spin text-accent" },
   verified: { icon: CircleCheck, class: "text-accent" },
-  confirmed: { icon: CircleCheckBig, class: "text-ok" },
-  rolled_back: { icon: Undo2, class: "text-warn" },
-  backed_up: { icon: CircleCheckBig, class: "text-ok" },
-  failed: { icon: CircleX, class: "text-crit" },
+  confirmed: { icon: CircleCheckBig, class: "text-ok-text" },
+  rolled_back: { icon: Undo2, class: "text-warn-text" },
+  backed_up: { icon: CircleCheckBig, class: "text-ok-text" },
+  failed: { icon: CircleX, class: "text-crit-text" },
 };
 
 /**

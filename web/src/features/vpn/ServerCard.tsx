@@ -3,10 +3,12 @@ import { createSignal, Show } from "solid-js";
 import type { SiteView } from "../../api/gen/SiteView";
 import type { VpnStatus } from "../../api/gen/VpnStatus";
 import type { WireGuard } from "../../api/gen/WireGuard";
+import { copyText } from "../../lib/clipboard";
 import { formatDuration } from "../../lib/format";
 import { StatusDot, type Tone } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
+import { showToast } from "../../ui/Toast";
 import * as strings from "./strings";
 import { endpointText } from "./wireguard";
 
@@ -40,9 +42,12 @@ export function ServerCard(props: {
   const [copied, setCopied] = createSignal(false);
   const server = () => props.view.config.vpn.wireguard;
   const copy = async (key: string) => {
-    await navigator.clipboard?.writeText(key);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (await copyText(key)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } else {
+      showToast({ title: strings.common.copyFailed, tone: "crit" });
+    }
   };
 
   return (

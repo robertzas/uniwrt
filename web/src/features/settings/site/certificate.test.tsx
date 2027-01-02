@@ -1,8 +1,10 @@
 import { render, screen, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
+import userEvent from "@testing-library/user-event";
 import { Loading } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TlsInfo } from "../../../api/gen/TlsInfo";
+import { Toaster } from "../../../ui/Toast";
 import { CertificateCard } from "./CertificateCard";
 
 const info: TlsInfo = {
@@ -28,6 +30,7 @@ describe("Settings › Site › HTTPS certificate", () => {
       <QueryClientProvider client={new QueryClient()}>
         <Loading>
           <CertificateCard />
+          <Toaster />
         </Loading>
       </QueryClientProvider>
     ));
@@ -44,5 +47,27 @@ describe("Settings › Site › HTTPS certificate", () => {
       "/help/install#trust-the-controllers-certificate",
     );
     expect(within(card).getByRole("button", { name: "Copy the fingerprint" })).toBeVisible();
+  });
+
+  it("reports a clipboard that is unavailable instead of claiming a copy", async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    render(() => (
+      <QueryClientProvider client={new QueryClient()}>
+        <Loading>
+          <CertificateCard />
+          <Toaster />
+        </Loading>
+      </QueryClientProvider>
+    ));
+    const card = await screen.findByRole("region", { name: "HTTPS certificate" });
+    await user.click(await within(card).findByRole("button", { name: "Copy the fingerprint" }));
+    expect(await screen.findByText("Couldn't copy to the clipboard.")).toBeVisible();
+    expect(screen.queryByText("Fingerprint copied")).not.toBeInTheDocument();
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await user.click(within(card).getByRole("button", { name: "Copy the fingerprint" }));
+    expect(await screen.findByText("Fingerprint copied")).toBeVisible();
+    expect(writeText).toHaveBeenCalledWith(info.ca_sha256);
   });
 });

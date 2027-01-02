@@ -95,7 +95,7 @@ function Layer(props: {
   children: JSX.Element;
 }) {
   return (
-    <li class={["flex flex-col gap-1.5", { "opacity-60": props.leftOut }]}>
+    <li class="flex flex-col gap-1.5">
       <div class="flex flex-wrap items-center gap-2">
         <p class="font-medium text-fg-muted text-xs">{props.title}</p>
         <Show when={props.badge}>{(badge) => <Badge tone="ok">{badge()}</Badge>}</Show>

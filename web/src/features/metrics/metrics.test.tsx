@@ -63,6 +63,7 @@ describe("the Metrics explorer", () => {
     );
     expect(within(list).getByText("Whole network")).toBeVisible();
     expect(within(list).getByText("radio0")).toBeVisible();
+    expect(within(list).getByRole("heading", { name: "Nodes", level: 2 })).toBeVisible();
 
     expect(await screen.findByRole("img", { name: "CPU · Memory" })).toBeVisible();
     expect(screen.getByRole("img", { name: "Load" })).toBeVisible();
@@ -81,7 +82,7 @@ describe("the Metrics explorer", () => {
     await user.click(screen.getByRole("button", { name: "Memory" }));
     expect(screen.getByRole("button", { name: "Memory" })).toHaveAttribute("aria-pressed", "true");
 
-    await user.click(screen.getByRole("button", { name: "Last hour" }));
+    await user.click(screen.getByRole("button", { name: "1h" }));
     await waitFor(() => expect(history.get()).toContain("range=1h"));
   });
 

@@ -12,6 +12,7 @@ import { Checkbox } from "../../ui/Checkbox";
 import { Icon } from "../../ui/Icon";
 import { JobSuccessNote, RequestError } from "../../ui/JobOutcome";
 import { showToast } from "../../ui/Toast";
+import { CONTROL_BORDER } from "../../ui/tokens";
 
 const t = strings.firmware.controller;
 
@@ -185,7 +186,7 @@ export function ControllerCard(props: { admin: boolean }) {
             <RequestError text={failedText(found())} />
             <Show when={found().failure}>
               {(failure) => (
-                <p role="alert" class="flex items-start gap-2 text-warn">
+                <p role="alert" class="flex items-start gap-2 text-warn-text">
                   <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0" />
                   {t.rolledBack(failure().version, formatDateTime(failure().at), failure().reason)}
                 </p>
@@ -213,7 +214,10 @@ export function ControllerCard(props: { admin: boolean }) {
                   <label class="flex items-center gap-1.5 text-xs">
                     <span class="text-fg-muted">{t.time}</span>
                     <select
-                      class="h-7 rounded-control border border-edge bg-surface px-1.5 text-fg text-xs tabular-nums"
+                      class={[
+                        "h-7 rounded-control border bg-surface px-1.5 text-fg text-xs tabular-nums",
+                        CONTROL_BORDER,
+                      ]}
                       value={String(found().settings.at_min)}
                       disabled={saving()}
                       onChange={(event) =>

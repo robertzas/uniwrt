@@ -1,4 +1,3 @@
-import { useNavigate } from "@solidjs/router";
 import { createMemo, Show } from "solid-js";
 import type { LeaseFacts } from "../../api/gen/LeaseFacts";
 import type { NodeFacts } from "../../api/gen/NodeFacts";
@@ -109,7 +108,6 @@ const columns: Column<ClientRow>[] = [
 
 /** The node's Wi-Fi clients, live; a row opens the client. */
 export function ClientsCard(props: { facts: NodeFacts; leases: readonly LeaseFacts[] }) {
-  const navigate = useNavigate();
   const rows = createMemo(() => clientRows(props.facts, props.leases));
   return (
     <Card class="min-w-0 overflow-hidden">
@@ -123,7 +121,7 @@ export function ClientsCard(props: { facts: NodeFacts; leases: readonly LeaseFac
           columns={columns}
           rows={rows()}
           rowKey={(row) => row.station.mac}
-          onRowClick={(row) => navigate(`/clients/${row.station.mac}`)}
+          rowHref={(row) => `/clients/${row.station.mac}`}
         />
       </Show>
     </Card>

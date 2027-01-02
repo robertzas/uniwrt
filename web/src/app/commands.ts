@@ -1,6 +1,9 @@
 import {
   BookOpen,
   CircleHelp,
+  DatabaseBackup,
+  Gauge,
+  HardDriveDownload,
   Laptop,
   ListChecks,
   LogOut,
@@ -8,12 +11,15 @@ import {
   Palette,
   Plus,
   RadioTower,
+  RotateCw,
   Router,
   Sun,
   Upload,
+  Wifi,
 } from "lucide";
 import type { Client } from "../api/gen/Client";
 import type { NodeSummary } from "../api/gen/NodeSummary";
+import { api, errorText } from "../lib/api";
 import {
   type Skin,
   setCurrentSkin,
@@ -23,9 +29,11 @@ import {
 } from "../lib/appearance";
 import { setDismissed } from "../lib/checklist";
 import { clientName, kindIcons } from "../lib/clients";
+import { saveFile } from "../lib/download";
 import { HELP_INDEX, HELP_PATH, type HelpChapter, type HelpTopic } from "../lib/help";
 import * as strings from "../lib/strings";
 import type { IconNode } from "../ui/Icon";
+import { showToast } from "../ui/Toast";
 import { navItems } from "./nav";
 
 /** An entry in the ⌘K palette. Features add theirs here as they land. */
@@ -90,6 +98,58 @@ export function appCommands(context: CommandContext): Command[] {
             keywords: "add new router access point openwrt ssh discovered",
             run: () => navigate("/devices?adopt=1"),
           },
+          {
+            id: "devices:restart",
+            group: p.groups.devices,
+            label: p.restart,
+            icon: RotateCw,
+            keywords: "reboot restart device gateway access point",
+            run: () => navigate("/devices?reboot=1"),
+          },
+          {
+            id: "wifi:add",
+            group: p.groups.network,
+            label: p.addWlan,
+            icon: Wifi,
+            keywords: "new ssid wifi wireless network add",
+            run: () => navigate("/wifi?new=1"),
+          },
+          {
+            id: "networks:add",
+            group: p.groups.network,
+            label: p.addNetwork,
+            icon: Plus,
+            keywords: "new vlan subnet lan add",
+            run: () => navigate("/networks?new=1"),
+          },
+          {
+            id: "internet:speed",
+            group: p.groups.network,
+            label: p.speedTest,
+            icon: Gauge,
+            keywords: "speedtest bufferbloat measure line internet",
+            run: () => navigate("/internet?run=speed"),
+          },
+          {
+            id: "controller:backup",
+            group: p.groups.controller,
+            label: p.backUp,
+            icon: DatabaseBackup,
+            keywords: "backup back up now controller save",
+            run: () => {
+              void controllerBackup();
+            },
+          },
+          {
+            id: "support:bundle",
+            group: p.groups.controller,
+            label: p.support,
+            icon: HardDriveDownload,
+            keywords: "support bundle diagnostics download bug report",
+            run: () => {
+              void supportBundle();
+            },
+          },
         ]
       : []),
     ...(context.admin && context.setupPending
@@ -108,10 +168,10 @@ export function appCommands(context: CommandContext): Command[] {
       ? [
           {
             id: "changes:review",
-            group: p.groups.devices,
+            group: p.groups.controller,
             label: strings.changes.command,
             icon: Upload,
-            keywords: "pending apply review diff revision rollback discard",
+            keywords: "pending changes apply review diff revision rollback discard run",
             run: () => navigate("/changes"),
           },
         ]
@@ -179,6 +239,33 @@ export function appCommands(context: CommandContext): Command[] {
       : []),
     ...(context.openHelp ? helpCommands(context, context.openHelp) : []),
   ];
+}
+
+async function controllerBackup() {
+  try {
+    await api.controller.backups.create();
+    showToast({ title: strings.settings.backups.backedUp, tone: "ok" });
+  } catch (err) {
+    showToast({
+      title: strings.settings.backups.backUpFailed,
+      description: errorText(err),
+      tone: "crit",
+    });
+  }
+}
+
+async function supportBundle() {
+  try {
+    const file = await api.support.bundle();
+    saveFile(file);
+    showToast({ title: strings.settings.support.done(file.name), tone: "ok" });
+  } catch (err) {
+    showToast({
+      title: strings.settings.support.download,
+      description: errorText(err),
+      tone: "crit",
+    });
+  }
 }
 
 function helpCommands(context: CommandContext, open: (topic?: HelpTopic) => void): Command[] {

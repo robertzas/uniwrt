@@ -11,7 +11,6 @@ import type { Route } from "../../../api/gen/Route";
 import type { TrackedConnection } from "../../../api/gen/TrackedConnection";
 import { createAppRouter } from "../../../app/routes";
 import { Shell } from "../../../app/Shell";
-import { client } from "../../../test/clients";
 import { detail, facts, summary } from "../../../test/fixtures";
 import { pcap } from "../../../test/pcap";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../../test/providers";
@@ -301,7 +300,7 @@ describe("the Tools tab", () => {
   it("warns of a missing tool and installs it through the package job", async () => {
     const user = userEvent.setup();
     const { form } = await renderTab({ managed: true });
-    await user.click(within(form).getByRole("button", { name: "Cable test" }));
+    await user.click(within(form).getByRole("button", { name: "Cable" }));
     expect(within(form).getByLabelText("Port")).toBeTruthy();
     await within(form).findByText(/needs the ethtool-full package/);
     const card = screen.getByRole("region", { name: "Optional tools" });
@@ -320,11 +319,20 @@ describe("the Tools tab", () => {
   it("reads the tables, linked to clients, sorted and filtered", async () => {
     const user = userEvent.setup();
     const { ws } = await renderTab();
-    await waitFor(() => expect(subscribed(ws)).toContain("clients"));
+    await waitFor(() => expect(subscribed(ws)).toContain("client-summaries"));
     ws.receive({
-      type: "clients_snapshot",
-      topic: "clients",
-      clients: [client("02:00:00:00:00:01", { alias: "laptop", ips: ["192.168.1.20"] })],
+      type: "client_summaries_snapshot",
+      topic: "client-summaries",
+      clients: [
+        {
+          mac: "02:00:00:00:00:01",
+          alias: "laptop",
+          hostname: null,
+          ips: ["192.168.1.20"],
+          online: true,
+          connection: null,
+        },
+      ],
     });
     const card = screen.getByRole("region", { name: "Tables" });
     const cache = await within(card).findByRole("table", { name: "Neighbor cache" });

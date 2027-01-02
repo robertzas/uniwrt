@@ -58,7 +58,7 @@ export function NetworkRow(props: {
         </p>
         <For each={props.warnings}>
           {(warning) => (
-            <p class="mt-1.5 flex items-start gap-1.5 text-warn text-xs">
+            <p class="mt-1.5 flex items-start gap-1.5 text-warn-text text-xs">
               <Icon icon={TriangleAlert} class="mt-px size-3.5 shrink-0" />
               {warning}
             </p>

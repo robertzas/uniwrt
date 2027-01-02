@@ -3,6 +3,7 @@ import { CircleAlert, Eye, EyeOff } from "lucide";
 import { createSignal, createUniqueId, Show } from "solid-js";
 import * as strings from "../lib/strings";
 import { Icon } from "./Icon";
+import { CONTROL_BORDER } from "./tokens";
 
 export interface TextFieldProps {
   label: string;
@@ -53,8 +54,8 @@ export function TextField(props: TextFieldProps) {
           aria-invalid={props.error ? "true" : undefined}
           aria-describedby={note() ? `${id}-note` : undefined}
           class={[
-            "h-10 w-full rounded-control border bg-canvas px-3 text-fg text-sm outline-none transition-[border-color,box-shadow] placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30 disabled:opacity-60",
-            props.error ? "border-crit" : "border-edge",
+            "h-10 w-full rounded-control border bg-canvas px-3 text-fg text-sm placeholder:text-fg-subtle focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60",
+            props.error ? "border-crit" : CONTROL_BORDER,
             { "pr-10": password() },
           ]}
         />
@@ -76,10 +77,11 @@ export function TextField(props: TextFieldProps) {
         {(text) => (
           <p
             id={`${id}-note`}
+            role={props.error ? "alert" : undefined}
             class={["flex items-start gap-1.5 text-xs", props.error ? "text-fg" : "text-fg-subtle"]}
           >
             <Show when={props.error}>
-              <Icon icon={CircleAlert} class="mt-px size-3.5 shrink-0 text-crit" />
+              <Icon icon={CircleAlert} class="mt-px size-3.5 shrink-0 text-crit-text" />
             </Show>
             {text()}
           </p>

@@ -4,6 +4,7 @@ import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { FormField, INPUT } from "../../../ui/FormField";
 import { Icon } from "../../../ui/Icon";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import type { Secret } from "./draft";
 
 const t = strings.settings.notifications.secret;
@@ -90,7 +91,7 @@ export function SecretField(props: {
               autocapitalize="none"
               spellcheck={false}
               aria-invalid={props.error ? "true" : undefined}
-              class={[INPUT, "flex-1 font-mono", props.error ? "border-crit" : "border-edge"]}
+              class={[INPUT, "flex-1 font-mono", props.error ? "border-crit" : CONTROL_BORDER]}
             />
             <Button
               type="button"

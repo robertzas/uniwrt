@@ -70,6 +70,7 @@ export default defineConfig({
   timeout: 30_000,
   expect: { timeout: 10_000 },
   forbidOnly: ci,
+  failOnFlakyTests: Boolean(process.env.CI),
   retries: ci ? 1 : 0,
   reporter: ci ? [["github"], ["list"]] : "list",
   use: {

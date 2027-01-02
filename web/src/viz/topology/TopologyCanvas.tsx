@@ -153,7 +153,12 @@ export function TopologyCanvas(props: {
     if (scene) view.setScene(scene);
     if (shaped) layOut(shaped);
     view.fit();
+    const hook = canvas as HTMLCanvasElement & {
+      topologyPositions?: () => Record<string, Point>;
+    };
+    hook.topologyPositions = () => view.vertexPositions();
     return () => {
+      delete hook.topologyPositions;
       unwatch();
       motion.removeEventListener("change", onMotion);
       layout?.dispose();

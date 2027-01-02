@@ -1,4 +1,12 @@
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onSettled,
+  Show,
+} from "solid-js";
 import type { LogHistogram } from "../../api/gen/LogHistogram";
 import { formatDateTime, formatTime } from "../../lib/format";
 import { bucketAt, bucketWindow, peak } from "./histogram";
@@ -26,8 +34,11 @@ export function Histogram(props: {
   failed: boolean;
   onWidth: (width: number) => void;
   onZoom: (from: number, to: number) => void;
+  /** Zooms back out after a keyboard or pointer zoom, when there is a previous range. */
+  onZoomOut?: () => void;
 }) {
   let box: HTMLDivElement | undefined;
+  const hintId = createUniqueId();
   const [hover, setHover] = createSignal<number>();
   const [drag, setDrag] = createSignal<{ start: number; end: number }>();
   const top = createMemo(() => (props.data ? peak(props.data) : 1));
@@ -94,6 +105,61 @@ export function Histogram(props: {
       ? undefined
       : { index, bucket, levels: countsByLevel(bucket.counts), step: props.data.step_ms };
   };
+  createEffect(
+    () => props.data?.buckets.length ?? 0,
+    (count) => {
+      setHover((index) => {
+        if (index === undefined) return index;
+        return count === 0 ? undefined : Math.min(index, count - 1);
+      });
+    },
+  );
+  const readout = () => {
+    const s = shown();
+    if (!s) return "";
+    const range = `${label(s.bucket.start)} – ${formatTime(s.bucket.start + s.step)}`;
+    const counts = LEVELS.map(
+      (level) => `${strings.logs.level[level]} ${s.levels[level].toLocaleString()}`,
+    ).join(", ");
+    return t.bar(range, counts);
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    const data = props.data;
+    if (!data || data.buckets.length === 0) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const last = data.buckets.length - 1;
+    const current = Math.min(last, Math.max(0, hover() ?? 0));
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (event.shiftKey) {
+        props.onZoomOut?.();
+      } else {
+        const window = bucketWindow(data, current, current);
+        props.onZoom(window.from, window.to);
+      }
+      return;
+    }
+    let next: number | undefined;
+    switch (event.key) {
+      case "ArrowLeft":
+        next = Math.max(0, current - 1);
+        break;
+      case "ArrowRight":
+        next = Math.min(last, current + 1);
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = last;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    setHover(next);
+  };
+  const hasBuckets = () => (props.data?.buckets.length ?? 0) > 0;
 
   return (
     <figure class="flex flex-col gap-2">
@@ -115,7 +181,19 @@ export function Histogram(props: {
         ref={box}
         role="img"
         aria-label={t.summary(total(), totals().error, totals().warning)}
-        class="relative h-16 touch-none select-none"
+        aria-describedby={hintId}
+        aria-keyshortcuts={
+          hasBuckets() ? "ArrowLeft ArrowRight Home End Enter Shift+Enter" : undefined
+        }
+        tabindex={hasBuckets() ? 0 : undefined}
+        class="relative h-16 touch-none select-none rounded-control focus-visible:outline-2 focus-visible:outline-accent"
+        onKeyDown={onKeyDown}
+        onFocus={() => {
+          if (hasBuckets() && hover() === undefined) setHover(0);
+        }}
+        onBlur={() => {
+          if (!drag()) setHover(undefined);
+        }}
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
@@ -211,6 +289,12 @@ export function Histogram(props: {
           )}
         </Show>
       </div>
+      <p id={hintId} class="sr-only">
+        {t.instructions}
+      </p>
+      <p class="sr-only" aria-live="polite">
+        {readout()}
+      </p>
       <Show when={props.data}>
         {(data) => (
           <div class="flex justify-between text-[0.6875rem] text-fg-subtle tabular-nums">

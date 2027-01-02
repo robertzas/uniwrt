@@ -27,6 +27,7 @@ export const device = {
   restartObserve: "Turn management on to restart it.",
   steering,
   loading: "Loading the device",
+  tabLoading: "Loading the tab",
   notFound,
   waiting: "Waiting for the first data from this device.",
   stat,

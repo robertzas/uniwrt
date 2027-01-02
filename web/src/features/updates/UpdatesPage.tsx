@@ -191,7 +191,7 @@ export function UpdatesPage() {
           <Show when={admin()}>
             <button
               type="button"
-              class="rounded-control text-accent text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              class="rounded-control text-accent text-xs hover:underline focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2"
               aria-label={`${t.source.change}: ${name(row)}`}
               onClick={() => setSourcing(row)}
             >
@@ -233,6 +233,7 @@ export function UpdatesPage() {
 
   return (
     <div class="flex flex-col gap-4">
+      <h1 class="sr-only">{t.title}</h1>
       <ControllerCard admin={admin()} />
       <Card class="mx-auto w-full max-w-7xl overflow-hidden" aria-label={t.title}>
         <CardHeader

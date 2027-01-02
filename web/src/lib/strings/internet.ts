@@ -60,6 +60,8 @@ export const internet = {
     outages: {
       title: "Outages",
       description: "The last 30 days, newest first.",
+      loading: "Loading the outages",
+      failed: "The outages could not be read.",
       none: "No outages in the last 30 days.",
       ongoing: "Ongoing",
       lasted: (d: string) => `Lasted ${d}`,
@@ -198,6 +200,8 @@ export const internet = {
   timeline: {
     title: "Connection history",
     description: "The WAN going down and coming back, address changes and failovers, last 7 days.",
+    loading: "Loading the connection history",
+    failed: "The connection history could not be read.",
     none: "Nothing happened in the last 7 days.",
     upFor: (d: string) => `Up ${d} without a break`,
   },
@@ -272,6 +276,7 @@ export const internet = {
     review: "Review and apply",
     close: "Close",
     stale: "Someone saved another revision meanwhile: saving again on the latest.",
+    discard: "Discard this internet setup?",
   },
   fields: {
     vlan: { label: "VLAN ID", hint: "Leave empty if the ISP doesn't tag the line." },

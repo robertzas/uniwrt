@@ -50,7 +50,7 @@ export function TailscaleLoginDialog(props: {
             <Show
               when={!done() && login().auth_url}
               fallback={
-                <p role="status" class="text-ok text-sm">
+                <p role="status" class="text-ok-text text-sm">
                   {done() ? t.done(done()?.tailnet ?? "") : t.already}
                 </p>
               }

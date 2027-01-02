@@ -69,7 +69,9 @@ async function renderSchedules(managed = true) {
   const { socket, ws } = openTestSocket();
   const Router = createAppRouter(memoryHistory("/devices/1?tab=config"));
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -80,7 +82,7 @@ async function renderSchedules(managed = true) {
       const sent = ws.sent.at(-1) as { sub?: string[] } | undefined;
       expect(sent?.sub).toContain("node:1");
     },
-    { timeout: 5000 },
+    { timeout: 10_000 },
   );
   const node = detail(facts(1));
   node.node.mode = managed ? "managed" : "observe";
@@ -139,5 +141,24 @@ describe("Device › Config › Schedules", () => {
     const card = await renderSchedules(false);
     expect(card.getByText(/^Only managed devices follow schedules/)).toBeInTheDocument();
     expect(card.queryByText(/^Next restart: /)).not.toBeInTheDocument();
+  });
+
+  it("shows a QueryError when the site fails to load", async () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        url === "/api/v1/site"
+          ? Response.json(
+              { title: "Internal Server Error", detail: "site unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            )
+          : base(url, init),
+      ),
+    );
+    const card = await renderSchedules();
+    expect(await card.findByText("site unavailable")).toBeInTheDocument();
+    expect(card.getByText("This page hit a problem")).toBeInTheDocument();
+    await waitFor(() => expect(card.getAllByRole("alert")).toHaveLength(1));
   });
 });

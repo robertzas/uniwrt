@@ -1,13 +1,13 @@
 import type { JSX } from "@solidjs/web";
 import { Ruler } from "lucide";
-import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { Floor } from "../../api/gen/Floor";
 import type { LengthUnit } from "../../api/gen/LengthUnit";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import { api, errorText } from "../../lib/api";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
-import { INPUT, SELECT } from "../../ui/FormField";
+import { focusFirstInvalid, INPUT, SELECT } from "../../ui/FormField";
 import { Icon } from "../../ui/Icon";
 import { showToast } from "../../ui/Toast";
 import { PlanCanvas, type PlanFrame, type PlanPoint } from "../../viz/floorplan/PlanCanvas";
@@ -56,7 +56,15 @@ export function FloorEditor(props: {
   const [length, setLength] = createSignal("");
   const [unit, setUnit] = createSignal<LengthUnit>("m");
   const [scaleError, setScaleError] = createSignal<string>();
+  let scaleForm: HTMLFormElement | undefined;
   const timers = new Map<number, ReturnType<typeof setTimeout>>();
+  /** Nudged positions not saved yet, flushed if the editor goes away. */
+  const pending = new Map<number, PlanPoint>();
+  /** Each node's saves run in order; only the newest answer reaches the floor. */
+  const queues = new Map<number, Promise<void>>();
+  const seqs = new Map<number, number>();
+  /** The latest floor saved for a node while a newer queued save superseded its answer. */
+  const unapplied = new Map<number, Floor>();
 
   const image = () => props.floor.image;
   const names = createMemo(() => new Map(props.nodes.map((n) => [n.id, n])));
@@ -86,14 +94,51 @@ export function FloorEditor(props: {
       else next.delete(node);
       return next;
     });
-  const save = async (node: number, at: PlanPoint) => {
-    try {
-      props.onSaved(await api.floors.place(props.floor.id, node, clamp(at)));
-    } catch (err) {
-      showToast({ title: errorText(err) ?? t.dialog.failed, tone: "crit" });
-    } finally {
-      setMoved(node, undefined);
-    }
+  const save = (node: number, at: PlanPoint) => {
+    const floorId = untrack(() => props.floor.id);
+    const target = clamp(at);
+    const seq = (seqs.get(node) ?? 0) + 1;
+    seqs.set(node, seq);
+    const previous = queues.get(node) ?? Promise.resolve();
+    const run = previous
+      .catch(() => undefined)
+      .then(async () => {
+        try {
+          const saved = await api.floors.place(floorId, node, target);
+          if (seqs.get(node) !== seq) {
+            // A newer save is queued: keep this answer in case that save fails.
+            unapplied.set(node, saved);
+            return;
+          }
+          unapplied.delete(node);
+          props.onSaved(saved);
+          const current = untrack(() => moving().get(node));
+          if (!current || (current.x === target.x && current.y === target.y)) {
+            setMoved(node, undefined);
+          }
+        } catch (err) {
+          if (seqs.get(node) !== seq) return;
+          showToast({ title: errorText(err) ?? t.dialog.failed, tone: "crit" });
+          // Back to the last floor the server kept, and the position it has there.
+          const kept = unapplied.get(node);
+          unapplied.delete(node);
+          if (kept) props.onSaved(kept);
+          const current = untrack(() => moving().get(node));
+          if (current && current.x === target.x && current.y === target.y) {
+            setMoved(node, undefined);
+          }
+        }
+      });
+    queues.set(node, run);
+    void run.finally(() => {
+      if (queues.get(node) === run) queues.delete(node);
+    });
+  };
+  const cancelNudge = (node: number) => {
+    const timer = timers.get(node);
+    if (timer !== undefined) clearTimeout(timer);
+    timers.delete(node);
+    pending.delete(node);
   };
   const drop = (node: number) => {
     const at = moving().get(node);
@@ -104,18 +149,21 @@ export function FloorEditor(props: {
     if (!from) return;
     const at = clamp({ x: from.x + dx, y: from.y + dy });
     setMoved(node, at);
+    pending.set(node, at);
     clearTimeout(timers.get(node));
     timers.set(
       node,
       setTimeout(() => {
         timers.delete(node);
-        void save(node, at);
+        const latest = pending.get(node);
+        pending.delete(node);
+        if (latest) void save(node, latest);
       }, NUDGE_SAVE_MS),
     );
   };
 
   const tolerance = () => SNAP_PX / zoom();
-  const pick = (point: PlanPoint, event: PointerEvent) => {
+  const pick = (point: PlanPoint, event: { altKey: boolean }) => {
     const mode = props.mode;
     const at = clamp(point);
     if (mode.kind === "walls") {
@@ -142,6 +190,7 @@ export function FloorEditor(props: {
     if (mode.kind !== "scale" || !mode.from || !mode.to) return;
     if (!Number.isFinite(value) || meters < 0.1 || meters > 1000) {
       setScaleError(t.scale.invalid);
+      focusFirstInvalid(scaleForm);
       return;
     }
     const { name, level, height_m } = props.floor;
@@ -192,6 +241,10 @@ export function FloorEditor(props: {
     return () => {
       document.removeEventListener("keydown", onKey);
       for (const timer of timers.values()) clearTimeout(timer);
+      // Leaving before the debounce fires still saves what was nudged.
+      for (const [node, at] of [...pending]) void save(node, at);
+      timers.clear();
+      pending.clear();
     };
   });
 
@@ -218,160 +271,189 @@ export function FloorEditor(props: {
   return (
     <Show when={image()}>
       {(plan) => (
-        <PlanCanvas
-          src={api.floors.imageUrl(props.floor.id, plan().version)}
-          width={plan().width_px}
-          height={plan().height_px}
-          label={t.canvas.plan(props.floor.name)}
-          picking={props.mode.kind !== "idle"}
-          onPick={pick}
-          onHover={(point, event) => {
-            if (props.mode.kind === "walls") {
-              props.walls.move(point && clamp(point), tolerance(), event.altKey);
-            }
-          }}
-          onZoom={setZoom}
-          underlay={props.underlay?.(moving())}
-          overlay={
-            <>
-              <Show when={props.mode.kind === "walls"}>
-                <WallsToolbar
-                  state={props.walls}
-                  length={distance}
-                  onDone={() => props.onMode({ kind: "idle" })}
-                />
-              </Show>
-              <Show when={hint()}>
-                {(text) => (
-                  <p
-                    role="status"
-                    class="absolute top-2 left-2 max-w-[70%] rounded-control border border-edge bg-surface/95 px-3 py-2 text-sm shadow-card"
-                  >
-                    {text()}
-                    <Show when={scaleError()}>
-                      {(error) => <span class="mt-1 block text-crit text-xs">{error()}</span>}
-                    </Show>
-                  </p>
-                )}
-              </Show>
-              <Show when={props.mode.kind === "scale" && props.mode.to}>
-                <form
-                  aria-label={t.scale.set}
-                  onSubmit={saveScale}
-                  class="absolute top-2 left-2 flex max-w-[calc(100%-4rem)] flex-wrap items-end gap-2 rounded-control border border-edge bg-surface/95 p-3 shadow-card"
-                >
-                  <div class="flex flex-col gap-1 text-xs">
-                    <label for="scale-length" class="font-medium">
-                      {t.scale.length}
-                    </label>
-                    <input
-                      id="scale-length"
-                      class={[INPUT, "w-28"]}
-                      type="number"
-                      inputmode="decimal"
-                      step="any"
-                      min="0"
-                      value={length()}
-                      onInput={(event) => setLength(event.currentTarget.value)}
-                      autofocus
-                    />
-                  </div>
-                  <div class="flex flex-col gap-1 text-xs">
-                    <label for="scale-unit" class="font-medium">
-                      {t.scale.unit}
-                    </label>
-                    <select
-                      id="scale-unit"
-                      class={[SELECT, "w-20"]}
-                      value={unit()}
-                      onChange={(event) => setUnit(event.currentTarget.value as LengthUnit)}
+        <>
+          <PlanCanvas
+            src={api.floors.imageUrl(props.floor.id, plan().version)}
+            width={plan().width_px}
+            height={plan().height_px}
+            label={t.canvas.plan(props.floor.name)}
+            picking={props.mode.kind !== "idle"}
+            onPick={pick}
+            onHover={(point, event) => {
+              if (props.mode.kind === "walls") {
+                props.walls.move(point && clamp(point), tolerance(), event.altKey);
+              }
+            }}
+            onZoom={setZoom}
+            underlay={props.underlay?.(moving())}
+            overlay={
+              <>
+                <Show when={props.mode.kind === "walls"}>
+                  <WallsToolbar
+                    state={props.walls}
+                    length={distance}
+                    onDone={() => props.onMode({ kind: "idle" })}
+                  />
+                </Show>
+                <Show when={hint()}>
+                  {(text) => (
+                    <p
+                      role="status"
+                      class="absolute top-2 left-2 max-w-[70%] rounded-control border border-edge bg-surface/95 px-3 py-2 text-sm shadow-card"
                     >
-                      <option value="m">m</option>
-                      <option value="ft">ft</option>
-                    </select>
-                  </div>
-                  <Button type="submit" variant="primary" size="sm">
-                    {t.scale.save}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => props.onMode({ kind: "idle" })}
+                      {text()}
+                      <Show when={scaleError()}>
+                        {(error) => (
+                          <span role="alert" class="mt-1 block text-crit-text text-xs">
+                            {error()}
+                          </span>
+                        )}
+                      </Show>
+                    </p>
+                  )}
+                </Show>
+                <Show when={props.mode.kind === "scale" && props.mode.to}>
+                  <form
+                    ref={(el) => {
+                      scaleForm = el;
+                    }}
+                    aria-label={t.scale.set}
+                    onSubmit={saveScale}
+                    class="absolute top-2 left-2 flex max-w-[calc(100%-4rem)] flex-wrap items-end gap-2 rounded-control border border-edge bg-surface/95 p-3 shadow-card"
                   >
-                    {t.scale.cancel}
-                  </Button>
-                  <Show when={scaleError()}>
-                    {(error) => <p class="w-full text-crit text-xs">{error()}</p>}
-                  </Show>
-                </form>
-              </Show>
-              <Show when={bar()}>
-                {(b) => (
-                  <div
-                    role="img"
-                    aria-label={`${t.scale.bar}: ${b().label}`}
-                    class="pointer-events-none absolute bottom-2 left-2 flex items-center gap-2 rounded-control bg-surface/90 px-2 py-1 text-fg text-xs shadow-card"
-                  >
-                    <Icon icon={Ruler} class="size-3.5 text-fg-muted" />
-                    <svg width={Math.round(b().px)} height="8" aria-hidden="true">
-                      <path
-                        d={`M0.5 0v8M${Math.round(b().px) - 0.5} 0v8M0 4H${Math.round(b().px)}`}
-                        class="stroke-fg"
-                        stroke-width="1.5"
+                    <div class="flex flex-col gap-1 text-xs">
+                      <label for="scale-length" class="font-medium">
+                        {t.scale.length}
+                      </label>
+                      <input
+                        id="scale-length"
+                        class={[INPUT, "w-28"]}
+                        type="number"
+                        inputmode="decimal"
+                        step="any"
+                        min="0"
+                        value={length()}
+                        onInput={(event) => setLength(event.currentTarget.value)}
+                        aria-invalid={scaleError() ? "true" : undefined}
+                        aria-describedby={scaleError() ? "floor-scale-error" : undefined}
+                        autofocus
                       />
-                    </svg>
-                    <span class="font-mono tabular-nums">{b().label}</span>
-                  </div>
-                )}
-              </Show>
-            </>
-          }
-        >
-          {(frame) => (
-            <>
-              <WallsLayer
-                frame={frame}
-                walls={props.walls.shown()}
-                state={props.mode.kind === "walls" ? props.walls : undefined}
-                length={distance}
-              />
-              <Show when={props.mode.kind === "scale" && props.mode.from}>
-                {(from) => {
-                  const a = () => frame.project(from());
-                  const b = () => {
-                    const mode = props.mode;
-                    return mode.kind === "scale" && mode.to ? frame.project(mode.to) : a();
-                  };
-                  return (
-                    <g class="pointer-events-none">
-                      <line
-                        x1={a().x}
-                        y1={a().y}
-                        x2={b().x}
-                        y2={b().y}
-                        class="stroke-accent"
-                        stroke-width="2.5"
-                        stroke-dasharray="6 4"
-                      />
-                      <circle cx={a().x} cy={a().y} r="5" class="fill-accent" />
-                      <circle cx={b().x} cy={b().y} r="5" class="fill-accent" />
-                    </g>
-                  );
-                }}
-              </Show>
-              {props.marks?.(frame)}
-              <Markers
-                frame={frame}
-                markers={markers()}
-                editable={props.admin && props.mode.kind === "idle"}
-                onMove={(node, at) => setMoved(node, clamp(at))}
-                onDrop={drop}
-                onNudge={nudge}
-              />
-            </>
-          )}
-        </PlanCanvas>
+                    </div>
+                    <div class="flex flex-col gap-1 text-xs">
+                      <label for="scale-unit" class="font-medium">
+                        {t.scale.unit}
+                      </label>
+                      <select
+                        id="scale-unit"
+                        class={[SELECT, "w-20"]}
+                        value={unit()}
+                        onChange={(event) => setUnit(event.currentTarget.value as LengthUnit)}
+                      >
+                        <option value="m">m</option>
+                        <option value="ft">ft</option>
+                      </select>
+                    </div>
+                    <Button type="submit" variant="primary" size="sm">
+                      {t.scale.save}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => props.onMode({ kind: "idle" })}
+                    >
+                      {t.scale.cancel}
+                    </Button>
+                    <Show when={scaleError()}>
+                      {(error) => (
+                        <p
+                          id="floor-scale-error"
+                          role="alert"
+                          class="w-full text-crit-text text-xs"
+                        >
+                          {error()}
+                        </p>
+                      )}
+                    </Show>
+                  </form>
+                </Show>
+                <Show when={bar()}>
+                  {(b) => (
+                    <div
+                      role="img"
+                      aria-label={`${t.scale.bar}: ${b().label}`}
+                      class="pointer-events-none absolute bottom-2 left-2 flex items-center gap-2 rounded-control bg-surface/90 px-2 py-1 text-fg text-xs shadow-card"
+                    >
+                      <Icon icon={Ruler} class="size-3.5 text-fg-muted" />
+                      <svg width={Math.round(b().px)} height="8" aria-hidden="true">
+                        <path
+                          d={`M0.5 0v8M${Math.round(b().px) - 0.5} 0v8M0 4H${Math.round(b().px)}`}
+                          class="stroke-fg"
+                          stroke-width="1.5"
+                        />
+                      </svg>
+                      <span class="font-mono tabular-nums">{b().label}</span>
+                    </div>
+                  )}
+                </Show>
+              </>
+            }
+          >
+            {(frame) => (
+              <>
+                <WallsLayer
+                  frame={frame}
+                  walls={props.walls.shown()}
+                  state={props.mode.kind === "walls" ? props.walls : undefined}
+                  length={distance}
+                />
+                <Show when={props.mode.kind === "scale" && props.mode.from}>
+                  {(from) => {
+                    const a = () => frame.project(from());
+                    const b = () => {
+                      const mode = props.mode;
+                      return mode.kind === "scale" && mode.to ? frame.project(mode.to) : a();
+                    };
+                    return (
+                      <g class="pointer-events-none">
+                        <line
+                          x1={a().x}
+                          y1={a().y}
+                          x2={b().x}
+                          y2={b().y}
+                          class="stroke-accent"
+                          stroke-width="2.5"
+                          stroke-dasharray="6 4"
+                        />
+                        <circle cx={a().x} cy={a().y} r="5" class="fill-accent" />
+                        <circle cx={b().x} cy={b().y} r="5" class="fill-accent" />
+                      </g>
+                    );
+                  }}
+                </Show>
+                {props.marks?.(frame)}
+                <Markers
+                  frame={frame}
+                  markers={markers()}
+                  editable={props.admin && props.mode.kind === "idle"}
+                  onMove={(node, at) => {
+                    cancelNudge(node);
+                    setMoved(node, clamp(at));
+                  }}
+                  onDrop={drop}
+                  onNudge={nudge}
+                />
+              </>
+            )}
+          </PlanCanvas>
+          <ul class="sr-only" aria-label={t.devices.list}>
+            <For each={markers()}>
+              {(marker) => (
+                <li>{`${marker.name}${marker.state ? `, ${t.devices.state[marker.state]}` : ""}`}</li>
+              )}
+            </For>
+          </ul>
+        </>
       )}
     </Show>
   );

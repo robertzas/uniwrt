@@ -2,6 +2,8 @@ import { Download, ShieldCheck, Terminal } from "lucide";
 import { createEffect, createSignal, Match, Show, Switch } from "solid-js";
 import type { ZtpOneLiner } from "../../../api/gen/ZtpOneLiner";
 import { api, errorText } from "../../../lib/api";
+import { copyText } from "../../../lib/clipboard";
+import { visibleInterval } from "../../../lib/poll";
 import { relative } from "../../../lib/rf";
 import { Button } from "../../../ui/Button";
 import { Dialog, DialogFooter } from "../../../ui/Dialog";
@@ -9,6 +11,7 @@ import { Icon } from "../../../ui/Icon";
 import { JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
 import { Tab, TabList, TabPanel, Tabs } from "../../../ui/Tabs";
 import { TextField } from "../../../ui/TextField";
+import { showToast } from "../../../ui/Toast";
 import * as strings from "../strings";
 import { ImageTab } from "./ImageTab";
 import { RolePicker } from "./ZtpDialogs";
@@ -74,7 +77,14 @@ export function SetupDialog(props: {
 function OneLiner(props: { open: boolean; onCalledHome: () => void }) {
   const [setupRole, setSetupRole] = createSignal<"ap" | "bridge">("ap");
   const [name, setName] = createSignal("");
-  const [made, setMade] = createSignal<ZtpOneLiner>();
+  const [made, setMadeSignal] = createSignal<ZtpOneLiner>();
+  // Local changes (a new command, a withdrawal, another) advance the revision so an in-flight
+  // poll's older answer cannot overwrite them.
+  let revision = 0;
+  const setMade = (one: ZtpOneLiner | undefined) => {
+    revision += 1;
+    setMadeSignal(one);
+  };
   const [error, setError] = createSignal<string>();
   const [pending, setPending] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
@@ -100,18 +110,40 @@ function OneLiner(props: { open: boolean; onCalledHome: () => void }) {
     (token) => {
       if (!token) return;
       const controller = new AbortController();
-      const timer = setInterval(async () => {
-        try {
-          const fresh = await api.ztp.oneLiners.get(token, controller.signal);
-          setMade(fresh);
-          if (fresh.state === "used") props.onCalledHome();
-        } catch {
-          // The next read tries again.
-        }
+      let stopped = false;
+      let busy = false;
+      let notified = false;
+      const stop = visibleInterval(() => {
+        if (busy || stopped || controller.signal.aborted) return;
+        busy = true;
+        const at = revision;
+        void (async () => {
+          try {
+            const fresh = await api.ztp.oneLiners.get(token, controller.signal);
+            if (
+              stopped ||
+              controller.signal.aborted ||
+              at !== revision ||
+              made()?.token !== token
+            ) {
+              return;
+            }
+            setMade(fresh);
+            if (fresh.state === "used" && !notified) {
+              notified = true;
+              props.onCalledHome();
+            }
+          } catch {
+            // The next read tries again.
+          } finally {
+            busy = false;
+          }
+        })();
       }, FOLLOW_MS);
       return () => {
+        stopped = true;
         controller.abort();
-        clearInterval(timer);
+        stop();
       };
     },
   );
@@ -140,8 +172,8 @@ function OneLiner(props: { open: boolean; onCalledHome: () => void }) {
     }
   };
   const copy = async (command: string) => {
-    await navigator.clipboard?.writeText(command);
-    setCopied(true);
+    if (await copyText(command)) setCopied(true);
+    else showToast({ title: strings.common.copyFailed, tone: "crit" });
   };
 
   return (
@@ -236,7 +268,7 @@ function OneLiner(props: { open: boolean; onCalledHome: () => void }) {
             </Switch>
             <ul class="flex flex-col gap-1.5 text-fg-subtle text-xs">
               <li class="flex gap-1.5">
-                <Icon icon={ShieldCheck} class="mt-0.5 size-3.5 shrink-0 text-ok" />
+                <Icon icon={ShieldCheck} class="mt-0.5 size-3.5 shrink-0 text-ok-text" />
                 {o.safety}
               </li>
               <li class="flex gap-1.5">
@@ -271,7 +303,7 @@ function Script() {
         <a
           href={api.ztp.scriptUrl(scriptRole())}
           download="99-uniwrt"
-          class="inline-flex h-8 items-center gap-2 rounded-control bg-accent-fill px-3 text-on-accent text-sm hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          class="inline-flex h-8 items-center gap-2 rounded-control bg-accent-fill px-3 text-on-accent text-sm hover:brightness-110 focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2"
         >
           <Icon icon={Download} class="size-4" />
           {t.script.download}

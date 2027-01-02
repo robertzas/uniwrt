@@ -83,7 +83,7 @@ const columns: Column<NodeSummary>[] = [
 ];
 
 /** The wizard's place in the URL (`?adopt=1&host=…`), so ⌘K and links can open it. */
-type AdoptParams = { adopt?: string; host?: string };
+type AdoptParams = { adopt?: string; host?: string; reboot?: string };
 
 /**
  * Every adopted node with its live status and headline numbers; a row opens the node. Below them,
@@ -119,6 +119,14 @@ export function DevicesPage() {
   );
   const [rebooting, setRebooting] = createSignal(false);
   createEffect(
+    () => params.reboot === "1" && admin(),
+    (wanted) => {
+      if (!wanted) return;
+      setParams({ reboot: undefined }, { replace: true });
+      setRebooting(true);
+    },
+  );
+  createEffect(
     () => strings.devices.title,
     (title) => {
       document.title = `${title} · ${strings.appName}`;
@@ -127,6 +135,7 @@ export function DevicesPage() {
 
   return (
     <>
+      <h1 class="sr-only">{strings.devices.title}</h1>
       <Show
         when={live.fleet.ready}
         fallback={
@@ -179,7 +188,7 @@ export function DevicesPage() {
               columns={columns}
               rows={live.fleet.nodes}
               rowKey={(node) => String(node.id)}
-              onRowClick={(node) => navigate(`/devices/${node.id}`)}
+              rowHref={(node) => `/devices/${node.id}`}
             />
           </Card>
           {/* Below the list, so that it appearing never moves the rows. */}
@@ -236,7 +245,7 @@ function ImportBanner(props: { onImport: () => void }) {
       aria-label={t.title}
       class="mx-auto mb-4 flex w-full max-w-7xl flex-col gap-3 rounded-card border border-info/40 bg-info/10 px-4 py-3 sm:flex-row sm:items-center"
     >
-      <Icon icon={Download} class="hidden size-5 shrink-0 text-info sm:block" />
+      <Icon icon={Download} class="hidden size-5 shrink-0 text-info-text sm:block" />
       <div class="min-w-0 flex-1 text-sm">
         <p class="font-medium text-fg">{t.title}</p>
         <p class="mt-0.5 text-fg-muted">{t.body}</p>

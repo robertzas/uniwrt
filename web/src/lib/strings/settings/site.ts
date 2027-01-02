@@ -50,6 +50,7 @@ export const users = {
     ownPassword: "Change your own password from the account menu.",
     lastAdmin: "The only administrator stays one. Make another user an administrator first.",
     cancel: "Cancel",
+    discard: "Discard this user's changes?",
     add: "Add user",
     save: "Save",
     pending: "Saving…",

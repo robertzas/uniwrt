@@ -1,5 +1,5 @@
 import { Plug, RotateCw, TriangleAlert, Unplug } from "lucide";
-import { createMemo, Match, onSettled, Show, Switch, useContext } from "solid-js";
+import { createMemo, createUniqueId, Match, onSettled, Show, Switch, useContext } from "solid-js";
 import type { Node } from "../../../api/gen/Node";
 import { LiveContext } from "../../../lib/live";
 import { SessionContext } from "../../../lib/session";
@@ -45,6 +45,7 @@ export function TerminalTab(props: { node: Node }) {
 }
 
 function Console(props: { node: Node }) {
+  const instructionsId = createUniqueId();
   const live = useContext(LiveContext);
   const terminal = createMemo(() => terminalSession(props.node.id));
   const state = () => terminal().state();
@@ -54,7 +55,7 @@ function Console(props: { node: Node }) {
     const phase = state().phase;
     return phase === "loading" || phase === "connecting" || phase === "open";
   };
-  let frame: HTMLDivElement | undefined;
+  let frame: HTMLElement | undefined;
 
   onSettled(() => {
     const session = terminal();
@@ -108,7 +109,7 @@ function Console(props: { node: Node }) {
         }
       />
       <p class="mx-4 mb-3 flex items-start gap-2 text-fg-muted text-xs" role="note">
-        <Icon icon={TriangleAlert} class="mt-px size-3.5 shrink-0 text-warn" />
+        <Icon icon={TriangleAlert} class="mt-px size-3.5 shrink-0 text-warn-text" />
         {t.drift}
       </p>
       <Switch>
@@ -117,14 +118,22 @@ function Console(props: { node: Node }) {
         </Match>
         <Match when={state().phase === "failed" && state()}>
           {(failed) => (
-            <p role="alert" class="mx-4 mb-3 text-crit text-sm">
+            <p role="alert" class="mx-4 mb-3 text-crit-text text-sm">
               {t.failed((failed() as { error: string }).error)}
             </p>
           )}
         </Match>
       </Switch>
+      <p id={instructionsId} class="sr-only">
+        {t.instructions}
+      </p>
       <div class="relative mx-4 mb-4 overflow-hidden rounded-lg border border-edge bg-[#0d1117] p-2">
-        <div ref={frame} class="h-[60vh] min-h-72" />
+        <section
+          ref={frame}
+          aria-label={t.region(props.node.name)}
+          aria-describedby={instructionsId}
+          class="h-[60vh] min-h-72"
+        />
         <Show when={state().phase === "idle"}>
           <p class="absolute inset-0 grid place-items-center px-6 text-center text-[#8b949e] text-sm">
             {t.idle}

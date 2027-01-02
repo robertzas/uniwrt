@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { createRoot, createSignal, flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FirmwareOffer } from "../api/gen/FirmwareOffer";
 import type { FirmwareUpload } from "../api/gen/FirmwareUpload";
 import type { GitHubRelease } from "../api/gen/GitHubRelease";
@@ -8,8 +9,10 @@ import type { NodeSummary } from "../api/gen/NodeSummary";
 import {
   choiceKey,
   defaultOffer,
+  FOLLOW_MS,
   firmwareRows,
   firmwareState,
+  followBuild,
   inferredRelease,
   installBody,
   openwrtSource,
@@ -212,6 +215,87 @@ describe("inferredRelease", () => {
     expect(inferredRelease("6.1.120")).toBe("23.05");
     expect(inferredRelease("4.9.0")).toBeUndefined();
     expect(inferredRelease("")).toBeUndefined();
+  });
+});
+
+describe("followBuild", () => {
+  const setHidden = (hidden: boolean) =>
+    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setHidden(false);
+  });
+  afterEach(() => {
+    setHidden(false);
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const build = (state: ImageBuild["state"], hash = "h"): ImageBuild => ({
+    hash,
+    state,
+    queue_position: null,
+    step: null,
+    error: null,
+    images: [],
+    release: null,
+  });
+
+  it("keeps one read in flight across a visibility wake and ignores a late answer", async () => {
+    const [current, setCurrent] = createSignal<ImageBuild | undefined>(build("building"));
+    const resolvers: ((value: ImageBuild) => void)[] = [];
+    const fetch = vi.fn(
+      (_hash: string, _signal: AbortSignal) =>
+        new Promise<ImageBuild>((resolve) => resolvers.push(resolve)),
+    );
+    const onBuild = vi.fn();
+    const onError = vi.fn();
+    const dispose = createRoot((stop) => {
+      followBuild({
+        build: () => current(),
+        active: () => true,
+        fetch,
+        onBuild,
+        onError: (text) => {
+          onError(text);
+          if (text === undefined) setCurrent(undefined);
+        },
+      });
+      return stop;
+    });
+    flush();
+    await vi.advanceTimersByTimeAsync(FOLLOW_MS);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    // Becoming visible runs the poll at once; the in-flight read must not be doubled.
+    setHidden(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    setHidden(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(FOLLOW_MS);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    const done = build("done");
+    resolvers[0]?.(done);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onBuild).toHaveBeenCalledWith(done);
+    setCurrent(undefined);
+    await vi.advanceTimersByTimeAsync(FOLLOW_MS);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    // A new build starts the poll again; unmount ignores its answer when it lands late.
+    setCurrent(build("queued", "h2"));
+    flush();
+    await vi.advanceTimersByTimeAsync(FOLLOW_MS);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    dispose();
+    resolvers[1]?.(build("done", "h2"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onBuild).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,8 +8,7 @@ import type { SiteSave } from "../../api/gen/SiteSave";
 import { createAppRouter } from "../../app/routes";
 import { Shell } from "../../app/Shell";
 import { blocklistsView } from "../../test/blocklists";
-import { client } from "../../test/clients";
-import { detail, facts, summary } from "../../test/fixtures";
+import { facts, summary } from "../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../test/providers";
 import { revisionMeta, siteView } from "../../test/site";
 
@@ -64,19 +63,19 @@ beforeEach(() => {
         return Response.json(siteView(head, (body as SiteSave).config));
       }
       if (url === "/api/v1/services/blocklists") return Response.json(blocklistsView());
-      if (url === "/api/v1/nodes/1") {
-        const gateway = detail(facts(1));
-        if (gateway.facts) {
-          gateway.facts.leases = ["192.168.1.100", "192.168.1.101", "192.168.1.20"].map((ip) => ({
+      if (url === "/api/v1/nodes/1/facts?sets=leases,services") {
+        return Response.json({
+          collected_at: 1,
+          leases: ["192.168.1.100", "192.168.1.101", "192.168.1.20"].map((ip) => ({
             ip,
             mac: null,
             hostname: null,
             client_id: null,
             device: null,
             expires_in_s: 600,
-          }));
-        }
-        return Response.json(gateway);
+          })),
+          services: facts(1).services,
+        });
       }
       if (url === "/api/v1/ipam/network?purpose=guest") return Response.json(GUEST);
       return Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" });
@@ -88,7 +87,9 @@ async function renderNetworks(role: "admin" | "viewer" = "admin") {
   const { socket, ws } = openTestSocket();
   const Router = createAppRouter(memoryHistory("/networks"));
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket} role={role}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -96,13 +97,29 @@ async function renderNetworks(role: "admin" | "viewer" = "admin") {
   ));
   sendFleet(ws, [summary(1, "gw", { role: "gateway" })]);
   ws.receive({ type: "config", topic: "config", head: revisionMeta(head), applied: [] });
-  await waitFor(() => expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["clients"]) }));
+  await waitFor(() =>
+    expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["client-summaries"]) }),
+  );
   ws.receive({
-    type: "clients_snapshot",
-    topic: "clients",
+    type: "client_summaries_snapshot",
+    topic: "client-summaries",
     clients: [
-      client("02:00:00:00:00:01", { ips: ["192.168.1.100"] }),
-      client("02:00:00:00:00:02", { ips: ["192.168.1.150"], online: false }),
+      {
+        mac: "02:00:00:00:00:01",
+        alias: null,
+        hostname: "Annas-iPhone",
+        ips: ["192.168.1.100"],
+        online: true,
+        connection: null,
+      },
+      {
+        mac: "02:00:00:00:00:02",
+        alias: null,
+        hostname: "Annas-iPhone",
+        ips: ["192.168.1.150"],
+        online: false,
+        connection: null,
+      },
     ],
   });
   await screen.findByRole("heading", { name: "Networks", level: 1 });
@@ -151,6 +168,86 @@ describe("Networks", () => {
     expect(put().config.networks[1]).toEqual(GUEST);
   });
 
+  it("guards Cancel, Escape and a click outside on a dirty new-network chooser", async () => {
+    const user = userEvent.setup();
+    await renderNetworks();
+    await user.click(await screen.findByRole("button", { name: "New network" }));
+    const chooser = await screen.findByRole("dialog", { name: "New network" });
+    await waitFor(() => expect(chooser).toContainElement(document.activeElement as HTMLElement));
+    await user.click(within(chooser).getByRole("button", { name: /Guest/ }));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(chooser).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "New network" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog", { name: "New network" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(chooser).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    confirm.mockRestore();
+  });
+
+  it("resets its choices and errors on reopen, and does not guard an untouched open", async () => {
+    const user = userEvent.setup();
+    await renderNetworks();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await user.click(await screen.findByRole("button", { name: "New network" }));
+    let chooser = await screen.findByRole("dialog", { name: "New network" });
+    await user.click(within(chooser).getByRole("button", { name: /Guest/ }));
+    await user.type(within(chooser).getByLabelText("VLAN ID (optional)"), "9999");
+    await user.click(within(chooser).getByRole("button", { name: "Continue" }));
+    expect(within(chooser).getByText("A VLAN ID is 1 to 4094")).toBeVisible();
+    await user.click(within(chooser).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    confirm.mockClear();
+    await user.click(screen.getByRole("button", { name: "New network" }));
+    chooser = await screen.findByRole("dialog", { name: "New network" });
+    expect(within(chooser).getByRole("button", { name: /IoT/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(chooser).getByRole("button", { name: /Guest/ })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(within(chooser).getByLabelText("VLAN ID (optional)")).toHaveValue("");
+    expect(within(chooser).queryByText("A VLAN ID is 1 to 4094")).toBeNull();
+    await user.click(within(chooser).getByRole("button", { name: "Cancel" }));
+    expect(confirm).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    confirm.mockRestore();
+  });
+
+  it("starts clean after choosing a network and closing its editor", async () => {
+    const user = userEvent.setup();
+    await renderNetworks();
+    await user.click(await screen.findByRole("button", { name: "New network" }));
+    const chooser = await screen.findByRole("dialog", { name: "New network" });
+    await user.click(within(chooser).getByRole("button", { name: /Guest/ }));
+    await user.click(within(chooser).getByRole("button", { name: "Continue" }));
+    const editor = await screen.findByRole("dialog", { name: "New network" });
+    await user.click(within(editor).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const confirm = vi.spyOn(window, "confirm");
+    await user.click(screen.getByRole("button", { name: "New network" }));
+    const again = await screen.findByRole("dialog", { name: "New network" });
+    expect(within(again).getByRole("button", { name: /IoT/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(again).getByLabelText("VLAN ID (optional)")).toHaveValue("");
+    await user.click(within(again).getByRole("button", { name: "Cancel" }));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    confirm.mockRestore();
+  });
+
   it("edits a network: client checks first, then the server's issues on their fields", async () => {
     const user = userEvent.setup();
     await renderNetworks();
@@ -193,6 +290,24 @@ describe("Networks", () => {
     expect(within(editor).queryByRole("button", { name: "Delete network" })).toBeNull();
   });
 
+  it("guards Cancel and Escape on a dirty draft, and blocks closing while saving", async () => {
+    const user = userEvent.setup();
+    await renderNetworks();
+    await user.click(await screen.findByRole("button", { name: "Edit Default" }));
+    const editor = await screen.findByRole("dialog", { name: "Network Default" });
+    const name = within(editor).getByLabelText("Name");
+    await user.type(name, " edited");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(editor).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Network Default" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    confirm.mockReturnValue(true);
+    await user.click(within(editor).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("edits the local DNS records", async () => {
     const user = userEvent.setup();
     await renderNetworks();
@@ -213,5 +328,25 @@ describe("Networks", () => {
     expect(put().config.services.dns_records).toEqual([
       { kind: "host", name: "nas", ip: "192.168.1.5" },
     ]);
+  });
+});
+
+describe("Networks site load error", () => {
+  it("shows one alert, not a duplicate footer error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url === "/api/v1/site"
+          ? Response.json(
+              { title: "Internal Server Error", detail: "site unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            )
+          : Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" }),
+      ),
+    );
+    await renderNetworks();
+    expect(await screen.findByText("site unavailable")).toBeInTheDocument();
+    expect(screen.getByText("This page hit a problem")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
   });
 });

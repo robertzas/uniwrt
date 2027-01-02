@@ -83,6 +83,7 @@ export const vpn = {
         "uniwrt makes the server's keys on the first save and keeps the private key sealed in its vault.",
       save: "Save",
       cancel: "Cancel",
+      discard: "Discard your unsaved changes?",
       close: "Close",
       remove: "Remove server",
       confirmRemove:
@@ -131,6 +132,7 @@ export const vpn = {
       save: "Save",
       saveShow: "Save and show configuration",
       cancel: "Cancel",
+      discard: "Discard your unsaved changes?",
       close: "Close",
       showConfig: "Show configuration",
       delete: "Delete",
@@ -278,6 +280,7 @@ export const vpn = {
         "Applying installs the tailscale package on the gateway: about 25 to 30 MB of flash.",
       save: "Save",
       cancel: "Cancel",
+      discard: "Discard your unsaved changes?",
       close: "Close",
       remove: "Remove Tailscale",
       confirmRemove:

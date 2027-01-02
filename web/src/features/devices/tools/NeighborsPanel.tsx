@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/solid-query";
 import { createMemo, createSignal } from "solid-js";
-import type { Client } from "../../../api/gen/Client";
+import type { ClientSummary } from "../../../api/gen/ClientSummary";
 import type { NeighborEntry } from "../../../api/gen/NeighborEntry";
 import type { NodeId } from "../../../api/gen/NodeId";
 import { api } from "../../../lib/api";
@@ -26,7 +26,7 @@ const n = t.neighbors;
 interface Row {
   key: string;
   entry: NeighborEntry;
-  client: Client | undefined;
+  client: ClientSummary | undefined;
 }
 
 const name = (row: Row) => (row.client ? clientName(row.client) : null);

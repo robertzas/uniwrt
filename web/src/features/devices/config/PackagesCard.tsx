@@ -1,12 +1,12 @@
-import { keepPreviousData, useQuery } from "@tanstack/solid-query";
-import { createEffect, createSignal, For, Show, useContext } from "solid-js";
+import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import type { ManagedPackage } from "../../../api/gen/ManagedPackage";
 import type { Node } from "../../../api/gen/Node";
-import { api, errorText } from "../../../lib/api";
-import { LiveContext } from "../../../lib/live";
+import { errorText } from "../../../lib/api";
+import { saveSite, useSite } from "../../../lib/site";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Checkbox } from "../../../ui/Checkbox";
+import { QueryError } from "../../../ui/QueryError";
 import { showToast } from "../../../ui/Toast";
 import * as strings from "../strings";
 import { changeOf, GATEWAY_ONLY, managedOf, PACKAGES, RENDERED, withManaged } from "./packages";
@@ -18,19 +18,21 @@ const p = strings.device.packages;
  * is read again whenever the latest revision changes.
  */
 export function PackagesCard(props: { node: Node; admin: boolean }) {
-  const live = useContext(LiveContext);
-  const site = useQuery(() => ({
-    queryKey: ["site", live.config.head?.id],
-    queryFn: ({ signal }) => api.site.get(signal),
-    // The previous revision's choice stays while the next one loads.
-    placeholderData: keepPreviousData,
-  }));
+  const site = useSite();
   const saved = () => (site.isSuccess ? managedOf(site.data.config, props.node.id) : []);
   const [chosen, setChosen] = createSignal<readonly ManagedPackage[]>([]);
   const [saving, setSaving] = createSignal(false);
-  createEffect(saved, (packages) => {
-    setChosen(packages);
-  });
+  // Only a real change of the stored managed list resets the checkboxes; a site refetch that
+  // carries the same list leaves unsaved edits alone.
+  let lastKey: string | undefined;
+  createEffect(
+    () => `${props.node.id}:${JSON.stringify(saved())}`,
+    (key) => {
+      if (key === lastKey) return;
+      lastKey = key;
+      setChosen(untrack(saved));
+    },
+  );
   const change = () => changeOf(saved(), chosen());
   const changed = () => change().added.length > 0 || change().removed.length > 0;
 
@@ -48,14 +50,12 @@ export function PackagesCard(props: { node: Node; admin: boolean }) {
   const save = async () => {
     setSaving(true);
     try {
-      // The latest document, so that the save is based on what another tab may have saved.
-      const latest = await api.site.get();
-      const { added, removed } = changeOf(managedOf(latest.config, props.node.id), chosen());
-      const view = await api.site.save({
-        base: latest.revision.id,
-        message: p.message(props.node.name, added, removed),
-        config: withManaged(latest.config, props.node.id, chosen()),
-      });
+      const { added, removed } = change();
+      // saveSite reads the latest document (and retries once after a 409) before editing.
+      const view = await saveSite(
+        (config) => withManaged(config, props.node.id, chosen()),
+        p.message(props.node.name, added, removed),
+      );
       showToast({ title: p.saved(view.revision.id), description: p.savedHint, tone: "ok" });
     } catch (err) {
       showToast({ title: p.failed, description: errorText(err), tone: "crit" });
@@ -70,9 +70,20 @@ export function PackagesCard(props: { node: Node; admin: boolean }) {
       <Show
         when={site.isSuccess}
         fallback={
-          <p role="status" class="px-4 pb-4 text-fg-subtle text-sm">
-            {site.isError ? errorText(site.error) : `${p.loading}…`}
-          </p>
+          <Show
+            when={!site.isError}
+            fallback={
+              <QueryError
+                compact
+                description={errorText(site.error)}
+                onRetry={() => void site.refetch()}
+              />
+            }
+          >
+            <p role="status" class="px-4 pb-4 text-fg-subtle text-sm">
+              {p.loading}…
+            </p>
+          </Show>
         }
       >
         <div class="flex flex-col gap-3 px-4 pb-4">

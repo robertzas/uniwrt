@@ -33,12 +33,12 @@ export function WeeklyTimeField(props: {
             value={props.value.at}
             disabled={props.disabled}
             onInput={(event) => props.onChange({ ...props.value, at: event.currentTarget.value })}
-            class={[INPUT, "h-8 w-28 border-edge"]}
+            class={[INPUT, "h-8 w-28"]}
           />
         </label>
       </div>
       <Show when={props.error}>
-        <p class="text-crit text-xs" role="alert">
+        <p class="text-crit-text text-xs" role="alert">
           {props.error}
         </p>
       </Show>

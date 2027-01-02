@@ -6,6 +6,7 @@ import { categoryIcons, type Described, levelTones, logsAround } from "../../lib
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
+import { CONTROL_BORDER } from "../../ui/tokens";
 
 const t = strings.events;
 
@@ -14,9 +15,9 @@ const full = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle
 
 /** The tile behind a category's icon, tinted by the level. */
 const TILES = {
-  crit: "border-crit/30 bg-crit/10 text-crit",
-  warn: "border-warn/30 bg-warn/10 text-warn",
-  info: "border-info/30 bg-info/10 text-info",
+  crit: "border-crit/30 bg-crit/10 text-crit-text",
+  warn: "border-warn/30 bg-warn/10 text-warn-text",
+  info: "border-info/30 bg-info/10 text-info-text",
   neutral: "border-edge bg-raised text-fg-subtle",
 } as const;
 
@@ -32,6 +33,7 @@ export interface EventRowProps {
   onToggle: () => void;
   onOnlyDevice: () => void;
   onOnlyCategory: () => void;
+  ref?: (el: HTMLLIElement) => void;
 }
 
 /** One event: a line with its icon, title and time, which expands into details and actions. */
@@ -39,7 +41,10 @@ export function EventRow(props: EventRowProps) {
   const e = () => props.event;
   const tone = () => levelTones[e().level];
   return (
-    <li class={["border-edge/60 border-b", props.expanded ? "bg-raised/60" : "hover:bg-raised/40"]}>
+    <li
+      ref={props.ref}
+      class={["border-edge/60 border-b", props.expanded ? "bg-raised/60" : "hover:bg-raised/40"]}
+    >
       <button
         type="button"
         aria-expanded={props.expanded ? "true" : "false"}
@@ -153,7 +158,10 @@ function Details(props: EventRowProps) {
       <div class="flex flex-wrap gap-2">
         <a
           href={logsAround(e())}
-          class="inline-flex h-7 items-center gap-1.5 rounded-control border border-edge bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised"
+          class={[
+            "inline-flex h-7 items-center gap-1.5 rounded-control border bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised",
+            CONTROL_BORDER,
+          ]}
         >
           <Icon icon={ScrollText} class="size-3.5 text-fg-subtle" />
           {t.actions.logs}
@@ -162,7 +170,10 @@ function Details(props: EventRowProps) {
           {(device) => (
             <a
               href={device().href}
-              class="inline-flex h-7 items-center gap-1.5 rounded-control border border-edge bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised"
+              class={[
+                "inline-flex h-7 items-center gap-1.5 rounded-control border bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised",
+                CONTROL_BORDER,
+              ]}
             >
               <Icon icon={ArrowUpRight} class="size-3.5 text-fg-subtle" />
               {t.actions.device}
@@ -173,7 +184,10 @@ function Details(props: EventRowProps) {
           {(client) => (
             <a
               href={client().href}
-              class="inline-flex h-7 items-center gap-1.5 rounded-control border border-edge bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised"
+              class={[
+                "inline-flex h-7 items-center gap-1.5 rounded-control border bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised",
+                CONTROL_BORDER,
+              ]}
             >
               <Icon icon={ArrowUpRight} class="size-3.5 text-fg-subtle" />
               {t.actions.client}

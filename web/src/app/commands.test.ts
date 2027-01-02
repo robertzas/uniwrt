@@ -134,6 +134,73 @@ describe("commands", () => {
     expect(ids).not.toContain("help:get-started");
   });
 
+  it("offers admin commands for common actions and hides them from viewers", () => {
+    const navigate = vi.fn();
+    const admin = appCommands({ navigate, admin: true });
+    for (const [query, url] of [
+      ["restart", "/devices?reboot=1"],
+      ["add a wi-fi network", "/wifi?new=1"],
+      ["add a network", "/networks?new=1"],
+      ["speed test", "/internet?run=speed"],
+      ["apply pending changes", "/changes"],
+    ] as const) {
+      const command = filterCommands(admin, query)[0];
+      expect(command, query).toBeDefined();
+      command?.run();
+      expect(navigate).toHaveBeenLastCalledWith(url);
+    }
+    const viewer = appCommands({ navigate, admin: false }).map((command) => command.id);
+    for (const id of ["devices:restart", "wifi:add", "networks:add", "internet:speed"]) {
+      expect(viewer).not.toContain(id);
+    }
+  });
+
+  it("has one review/apply command, in sensible admin groups", () => {
+    const navigate = vi.fn();
+    const admin = appCommands({ navigate, admin: true });
+    const byId = new Map(admin.map((command) => [command.id, command]));
+    expect(byId.has("changes:review")).toBe(true);
+    expect(byId.has("changes:apply")).toBe(false);
+    const matches = filterCommands(admin, "apply pending changes");
+    expect(matches.map((command) => command.id)).toEqual(["changes:review"]);
+    expect(matches[0]?.group).toBe("Controller");
+    expect(byId.get("devices:adopt")?.group).toBe("Devices");
+    expect(byId.get("wifi:add")?.group).toBe("Network");
+    expect(byId.get("networks:add")?.group).toBe("Network");
+    expect(byId.get("internet:speed")?.group).toBe("Network");
+    expect(byId.get("controller:backup")?.group).toBe("Controller");
+    expect(byId.get("support:bundle")?.group).toBe("Controller");
+  });
+
+  it("backs up the controller and downloads the support bundle from the palette", async () => {
+    const fetch = vi.fn(
+      async () =>
+        new Response("tar.gz", {
+          status: 200,
+          headers: {
+            "content-type": "application/gzip",
+            "content-disposition": 'attachment; filename="support.tar.gz"',
+          },
+        }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const createObjectURL = vi.fn(() => "blob:support");
+    vi.stubGlobal("URL", { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
+    const all = appCommands({ navigate: vi.fn(), admin: true });
+    filterCommands(all, "back up")[0]?.run();
+    await vi.waitFor(() =>
+      expect(fetch).toHaveBeenCalledWith(
+        "/api/v1/controller/backups",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    filterCommands(all, "support bundle")[0]?.run();
+    await vi.waitFor(() =>
+      expect(fetch).toHaveBeenCalledWith("/api/v1/support/bundle", expect.anything()),
+    );
+    await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalled());
+  });
+
   it("signs out when the app gives a way to", () => {
     const signOut = vi.fn();
     expect(appCommands({ navigate: vi.fn() }).map((c) => c.id)).not.toContain("account:sign-out");

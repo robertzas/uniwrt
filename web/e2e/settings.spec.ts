@@ -55,11 +55,10 @@ test("schedules the LEDs off", async ({ page }, info) => {
   const leds = region(page, "LEDs off");
   await leds.getByRole("checkbox", { name: "Turn the LEDs off at certain times" }).check();
   await leds.getByRole("textbox", { name: "From" }).fill(from);
-  await leds.getByRole("button", { name: "Saturday" }).click();
-  await expect(leds.getByRole("button", { name: "Saturday" })).toHaveAttribute(
-    "aria-pressed",
-    "false",
-  );
+  // A retry meets the first attempt's save: Saturday may already be off.
+  const saturday = leds.getByRole("button", { name: "Saturday" });
+  if ((await saturday.getAttribute("aria-pressed")) !== "false") await saturday.click();
+  await expect(saturday).toHaveAttribute("aria-pressed", "false");
   const schedules = region(page, "Schedules");
   await schedules.getByRole("button", { name: "Save" }).click();
   await expect(schedules.getByRole("button", { name: "Save" })).toBeHidden();
@@ -122,10 +121,16 @@ test("sets the backups' passphrase and backs up now", async ({ page }) => {
     await expect(change).toBeVisible();
   }
   const backups = region(page, "Controller backups");
+  const backUp = backups.getByRole("button", { name: "Back up now" });
+  await expect(backUp).toBeVisible();
   await expect(backups.getByRole("alert")).toBeHidden();
-  await backups.getByRole("button", { name: "Back up now" }).click();
-  await expect(backups.getByText("No backups yet.")).toBeHidden({ timeout: 90_000 });
-  await expect(backups.getByRole("button", { name: "Back up now" })).toBeEnabled();
+  // A retry meets the backup its first attempt took: wait for a new row, not just for the
+  // empty-state line to hide.
+  const rows = backups.getByRole("listitem");
+  const before = await rows.count();
+  await backUp.click();
+  await expect(rows).toHaveCount(before + 1, { timeout: 90_000 });
+  await expect(backUp).toBeEnabled();
   expect(errors).toEqual([]);
 });
 

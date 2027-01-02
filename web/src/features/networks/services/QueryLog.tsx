@@ -14,6 +14,7 @@ import { Dialog, DialogFooter } from "../../../ui/Dialog";
 import { FormField, INPUT, SELECT } from "../../../ui/FormField";
 import { RequestError } from "../../../ui/JobOutcome";
 import { type Column, Table } from "../../../ui/Table";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import { DomainAction, type Listing } from "./DomainAction";
 import { OUTCOME_TONE } from "./dnsStats";
 
@@ -196,7 +197,7 @@ export function QueryLog(props: {
             <input
               id={`${id}-domain`}
               type="search"
-              class={[INPUT, "border-edge"]}
+              class={[INPUT, CONTROL_BORDER]}
               placeholder={v.domainPlaceholder}
               value={typed()}
               onInput={(event) => type(event.currentTarget.value)}

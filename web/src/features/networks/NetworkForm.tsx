@@ -6,6 +6,7 @@ import * as strings from "../../lib/strings";
 import { Checkbox } from "../../ui/Checkbox";
 import { FormField, INPUT } from "../../ui/FormField";
 import { TextField } from "../../ui/TextField";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import type { DraftErrors, NetworkDraft } from "./draft";
 import { Ipv4Fields } from "./Ipv4Fields";
 import { ReservationsField } from "./ReservationsField";
@@ -63,7 +64,7 @@ export function NetworkForm(props: {
             <FormField label={t.purpose} for={`${id}-purpose`}>
               <select
                 id={`${id}-purpose`}
-                class={[INPUT, "border-edge"]}
+                class={[INPUT, CONTROL_BORDER]}
                 value={props.draft.purpose}
                 onChange={(event) =>
                   props.change({ purpose: event.currentTarget.value as Purpose })
@@ -104,7 +105,7 @@ export function NetworkForm(props: {
           >
             <select
               id={`${id}-ipv6`}
-              class={[INPUT, "border-edge"]}
+              class={[INPUT, CONTROL_BORDER]}
               value={props.draft.ipv6}
               onChange={(event) =>
                 props.change({ ipv6: event.currentTarget.value as NetworkDraft["ipv6"] })
@@ -134,7 +135,7 @@ export function NetworkForm(props: {
             >
               <select
                 id={`${id}-ipv6-clients`}
-                class={[INPUT, "border-edge"]}
+                class={[INPUT, CONTROL_BORDER]}
                 value={props.draft.ipv6Clients}
                 onChange={(event) =>
                   props.change({

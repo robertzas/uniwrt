@@ -109,7 +109,7 @@ export function checkTemplate(
   for (const values of [sampleAlert(null, at), sampleTest(null, at)]) {
     const rendered = renderTemplate(template, placeholders, values);
     if ("error" in rendered) {
-      return values.event === "test" ? t.forTest(rendered.error) : rendered.error;
+      return values.event === "test" ? t.forTest(rendered.error) : t.problem(rendered.error);
     }
   }
   return undefined;

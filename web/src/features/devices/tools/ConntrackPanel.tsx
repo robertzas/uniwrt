@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/solid-query";
 import { createMemo, createSignal, Show } from "solid-js";
-import type { Client } from "../../../api/gen/Client";
+import type { ClientSummary } from "../../../api/gen/ClientSummary";
 import type { ConntrackTable } from "../../../api/gen/ConntrackTable";
 import type { NodeId } from "../../../api/gen/NodeId";
 import type { TrackedConnection } from "../../../api/gen/TrackedConnection";
@@ -30,13 +30,17 @@ const c = t.conntrack;
 interface Row {
   key: string;
   connection: TrackedConnection;
-  source: Client | undefined;
-  destination: Client | undefined;
+  source: ClientSummary | undefined;
+  destination: ClientSummary | undefined;
   nat: { dnat?: string; snat?: string };
   traffic: number | null;
 }
 
-function Endpoint(props: { address: string; port: number | null; client: Client | undefined }) {
+function Endpoint(props: {
+  address: string;
+  port: number | null;
+  client: ClientSummary | undefined;
+}) {
   return (
     <span class="inline-flex items-center gap-2">
       <Mono>{endpoint(props.address, props.port)}</Mono>

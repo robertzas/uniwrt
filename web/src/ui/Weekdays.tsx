@@ -1,5 +1,6 @@
 import { For } from "solid-js";
 import * as strings from "../lib/strings";
+import { CONTROL_BORDER } from "./tokens";
 
 const t = strings.schedule;
 
@@ -11,7 +12,7 @@ export type Day = (typeof WEEK)[number];
 export const TOGGLE =
   "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-control border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-60";
 export const toggled = (on: boolean) =>
-  on ? "border-accent bg-accent/15 text-fg" : "border-edge text-fg-muted hover:bg-raised";
+  on ? "border-accent bg-accent/15 text-fg" : `${CONTROL_BORDER} text-fg-muted hover:bg-raised`;
 
 /** The days of the week as toggles, Monday first; each is named in full for screen readers. */
 export function Weekdays(props: {

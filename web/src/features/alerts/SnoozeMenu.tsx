@@ -6,6 +6,7 @@ import { formatDuration } from "../../lib/format";
 import * as strings from "../../lib/strings";
 import { Icon } from "../../ui/Icon";
 import { showToast } from "../../ui/Toast";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { SNOOZES, snooze } from "./maintenance";
 import { clock } from "./shared";
 
@@ -46,7 +47,7 @@ export function SnoozeMenu(props: {
     <Popover.Root open={open()} onOpenChange={setOpen} placement="bottom-start" gutter={6}>
       <Popover.Trigger
         class={[
-          "inline-flex items-center gap-1.5 rounded-control border border-edge bg-surface font-medium text-fg hover:bg-raised data-expanded:bg-raised",
+          `inline-flex items-center gap-1.5 rounded-control border ${CONTROL_BORDER} bg-surface font-medium text-fg hover:bg-raised data-expanded:bg-raised`,
           props.size === "md" ? "h-9 px-3 text-sm" : "h-7 px-2.5 text-xs",
         ]}
       >
@@ -70,7 +71,10 @@ export function SnoozeMenu(props: {
                         disabled={busy()}
                         onClick={() => choose(ms, scope.node)}
                         aria-label={`${scope.label}: ${t.snoozeFor(formatDuration(ms / 1000))}`}
-                        class="h-8 rounded-control border border-edge font-medium text-xs tabular-nums hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
+                        class={[
+                          "h-8 rounded-control border font-medium text-xs tabular-nums hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50",
+                          CONTROL_BORDER,
+                        ]}
                       >
                         {formatDuration(ms / 1000)}
                       </button>

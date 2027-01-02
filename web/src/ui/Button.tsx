@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { omit, Show } from "solid-js";
 import { Icon, type IconNode } from "./Icon";
+import { CONTROL_BORDER } from "./tokens";
 
 export type ButtonVariant = "primary" | "secondary" | "ghost";
 export type ButtonSize = "sm" | "md";
@@ -18,7 +19,7 @@ export interface ButtonProps extends JSX.ButtonHTMLAttributes<HTMLButtonElement>
 const variants: Record<ButtonVariant, string> = {
   primary:
     "bg-accent-fill text-on-accent hover:brightness-110 glass:shadow-[0_0_20px_-6px_var(--color-accent-fill)]",
-  secondary: "border border-edge bg-surface text-fg hover:bg-raised",
+  secondary: `border ${CONTROL_BORDER} bg-surface text-fg hover:bg-raised`,
   ghost: "text-fg-muted hover:bg-raised hover:text-fg",
 };
 

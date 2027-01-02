@@ -1,14 +1,5 @@
 import { RotateCw, Router, Undo2, Upload } from "lucide";
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  onSettled,
-  Show,
-  untrack,
-  useContext,
-} from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
 import type { ApplyPlan } from "../../api/gen/ApplyPlan";
 import type { Job } from "../../api/gen/Job";
 import type { JobId } from "../../api/gen/JobId";
@@ -43,6 +34,12 @@ const t = strings.changes;
  */
 export function ChangesPage() {
   const session = useContext(SessionContext);
+  createEffect(
+    () => t.title,
+    (title) => {
+      document.title = `${title} · ${strings.appName}`;
+    },
+  );
   return (
     <div class="mx-auto flex max-w-5xl flex-col gap-4">
       <header>
@@ -67,6 +64,7 @@ function Review() {
   const [shown, setShown] = createSignal<JobId>();
   const [discarding, setDiscarding] = createSignal(false);
   const [asking, setAsking] = createSignal(false);
+  const [applyError, setApplyError] = createSignal<string>();
 
   let controller: AbortController | undefined;
   /** Plans again, keeping the plan shown until the new one arrives. */
@@ -97,11 +95,19 @@ function Review() {
   const running = createMemo(() =>
     Object.values(jobs.byId).find((job) => job.kind === "apply" && job.state === "running"),
   );
-  // An apply started elsewhere stays shown once it ends, until "Review again".
+  // An apply started elsewhere stays shown once it ends, until "Review again"; a new one takes
+  // over once the shown apply is no longer running.
   createEffect(
-    () => running()?.id,
-    (id) => {
-      if (id !== undefined && untrack(shown) === undefined) setShown(id);
+    () => {
+      const active = running()?.id;
+      const current = shown();
+      const state = current === undefined ? undefined : jobs.byId[current]?.state;
+      return { active, current, state };
+    },
+    ({ active, current, state }) => {
+      if (active !== undefined && (current === undefined || state !== "running")) {
+        setShown(active);
+      }
     },
   );
   const job = createMemo((): Job | undefined => {
@@ -131,12 +137,13 @@ function Review() {
     const current = plan();
     if (!current) return;
     setApplying(true);
+    setApplyError(undefined);
     try {
       const started = await api.apply.start(current.revision);
       addJobs([started]);
       setShown(started.id);
     } catch (err) {
-      showToast({ title: t.applyFailed, description: errorText(err), tone: "crit" });
+      setApplyError(errorText(err) ?? t.failed);
       if (err instanceof ApiError && err.status === 409) load();
     } finally {
       setApplying(false);
@@ -283,6 +290,31 @@ function Review() {
                     <div class="px-4 pb-4">
                       <RequestError text={`${t.failed}: ${planError()}`} />
                     </div>
+                  </Show>
+                  <Show when={applyError()}>
+                    {(message) => (
+                      <div class="flex flex-col gap-2 px-4 pb-4">
+                        <RequestError text={`${t.applyFailed}: ${message()}`} />
+                        <div class="flex justify-end gap-2">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setApplyError(undefined)}
+                          >
+                            {strings.common.dismiss}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            icon={RotateCw}
+                            disabled={!canApply()}
+                            onClick={() => void apply()}
+                          >
+                            {t.retry}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                   </Show>
                 </Card>
                 <Show when={managed() === 0}>

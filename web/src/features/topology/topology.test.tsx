@@ -65,6 +65,11 @@ async function renderAt(
   return { ws, history };
 }
 
+async function openList(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "Devices and clients on the map" }));
+  return screen.getByRole("list", { name: "Devices and clients on the map" });
+}
+
 describe("the topology page", () => {
   beforeEach(stubApi);
 
@@ -74,9 +79,12 @@ describe("the topology page", () => {
     expect(
       await screen.findByRole("img", { name: "Network map: 2 devices and 3 clients" }),
     ).toBeInTheDocument();
-    const list = screen.getByRole("list", { name: "Devices and clients on the map" });
+    const list = await openList(user);
     await user.click(within(list).getByRole("button", { name: "Living room, Access point" }));
     const details = screen.getByRole("region", { name: "Details" });
+    await waitFor(() =>
+      expect(within(details).getByRole("heading", { name: "Living room" })).toHaveFocus(),
+    );
     expect(within(details).getByText("Degraded")).toBeInTheDocument();
     expect(within(details).getByText("Gateway over Mesh 5 GHz")).toBeInTheDocument();
     expect(within(details).getByRole("link", { name: "Open device" })).toHaveAttribute(
@@ -85,7 +93,8 @@ describe("the topology page", () => {
     );
 
     // The tree groups the access point's two clients; picking one shows it.
-    await user.click(within(list).getByRole("button", { name: "2 clients, Client group" }));
+    const again = await openList(user);
+    await user.click(within(again).getByRole("button", { name: "2 clients, Client group" }));
     await user.click(
       within(screen.getByRole("region", { name: "Details" })).getByRole("button", {
         name: "phone",
@@ -103,7 +112,7 @@ describe("the topology page", () => {
   it("tells each link's health, what a node depends on and what goes with it", async () => {
     const user = userEvent.setup();
     await renderAt("/topology", chain());
-    const list = await screen.findByRole("list", { name: "Devices and clients on the map" });
+    const list = await openList(user);
 
     await user.click(within(list).getByRole("button", { name: "ap3, Access point" }));
     let details = screen.getByRole("region", { name: "Details" });
@@ -125,7 +134,8 @@ describe("the topology page", () => {
       "true",
     );
 
-    await user.click(within(list).getByRole("button", { name: "Gateway, Gateway" }));
+    const again = await openList(user);
+    await user.click(within(again).getByRole("button", { name: "Gateway, Gateway" }));
     expect(
       within(screen.getByRole("region", { name: "Details" })).queryByRole("button", {
         name: "Show what goes down",
@@ -139,13 +149,13 @@ describe("the topology page", () => {
   it("details a link's score, drops and whether it is critical", async () => {
     const user = userEvent.setup();
     await renderAt("/topology", chain());
-    const list = await screen.findByRole("list", { name: "Devices and clients on the map" });
+    const list = await openList(user);
     await user.click(
       within(list).getByRole("button", { name: "Gateway to Living room, Mesh link" }),
     );
     const details = screen.getByRole("region", { name: "Details" });
     expect(within(details).getByText("Critical link")).toBeInTheDocument();
-    expect(within(details).getByText("55 / 100, limited by signal")).toHaveClass("text-warn");
+    expect(within(details).getByText("55 / 100, limited by signal")).toHaveClass("text-warn-text");
     expect(within(details).getByText(/^2, last at /)).toBeInTheDocument();
     // Clients' links aren't listed: their client is.
     expect(within(list).queryByRole("button", { name: /phone to|to phone/ })).toBeNull();
@@ -156,8 +166,8 @@ describe("the topology page", () => {
     const { history } = await renderAt("/topology");
     await user.click(await screen.findByRole("radio", { name: "RF / mesh" }));
     await waitFor(() => expect(history.get()).toBe("/topology?view=rf"));
-    expect(screen.getByRole("radio", { name: "RF / mesh" })).toBeChecked();
-    const list = screen.getByRole("list", { name: "Devices and clients on the map" });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "RF / mesh" })).toBeChecked());
+    const list = await openList(user);
     expect(within(list).queryByRole("button", { name: /phone/ })).not.toBeInTheDocument();
     await user.click(within(list).getByRole("button", { name: "Living room, Access point" }));
     const details = screen.getByRole("region", { name: "Details" });

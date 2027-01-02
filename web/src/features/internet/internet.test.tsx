@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -165,7 +165,9 @@ async function renderInternet(
   const { socket, ws } = openTestSocket();
   const Router = createAppRouter(memoryHistory("/internet"));
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -206,7 +208,15 @@ describe("Internet", () => {
     await user.click(await screen.findByRole("button", { name: "Set up" }));
     const dialog = await screen.findByRole("dialog", { name: "Internet connection" });
     // The site's country (US) lists its ISPs before the generic presets.
-    await user.click(within(dialog).getByRole("button", { name: /Lumen/ }));
+    const lumen = within(dialog).getByRole("button", { name: /Lumen/ });
+    expect(lumen.className).toContain("focus-visible:outline-2");
+    expect(lumen.className).toContain("focus-visible:outline-accent");
+    expect(lumen.className).not.toContain("focus-visible:outline-none");
+    await user.click(lumen);
+    await waitFor(() =>
+      expect(screen.getAllByRole("status").map((el) => el.textContent)).toContain("Settings"),
+    );
+    await waitFor(() => expect(document.activeElement).toHaveAttribute("tabindex", "-1"));
     expect(within(dialog).getByText(/tries native IPv6 first/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Test the connection" }));
     await waitFor(() => expect(calls.some((c) => c.url === "/api/v1/wan/test")).toBe(true));
@@ -377,6 +387,46 @@ describe("SQM, speed tests, failover and the timeline", () => {
     expect(within(card).getByText("Internet back on gw (eth1)")).toBeInTheDocument();
     expect(within(card).getByRole("img", { name: /^Up 5\dm/ })).toBeInTheDocument();
   });
+
+  it("shows loading and a retryable error for the timeline and outages", async () => {
+    const baseFetch = globalThis.fetch;
+    const pending: ((response: Response) => void)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.startsWith("/api/v1/events?")) {
+          return await new Promise<Response>((resolve) => {
+            pending.push(resolve);
+          });
+        }
+        return baseFetch(url, init);
+      }),
+    );
+    await renderInternet();
+    const history = await screen.findByLabelText("Connection history");
+    expect(within(history).getByRole("status")).toHaveTextContent("Loading the connection history");
+    expect(
+      within(history).queryByRole("img", { name: /Up .* without a break/ }),
+    ).not.toBeInTheDocument();
+    const monitor = await screen.findByLabelText("Connection quality");
+    expect(await within(monitor).findByText(/Loading the outages/)).toBeInTheDocument();
+    for (const resolve of pending) {
+      resolve(
+        Response.json(
+          { title: "Error", detail: "events down" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        ),
+      );
+    }
+    expect(await within(history).findByRole("alert")).toHaveTextContent("events down");
+    expect(await within(monitor).findByRole("alert")).toHaveTextContent("events down");
+    expect(
+      within(history).queryByRole("img", { name: /Up .* without a break/ }),
+    ).not.toBeInTheDocument();
+    vi.stubGlobal("fetch", baseFetch);
+    await userEvent.setup().click(within(history).getByRole("button", { name: "Try again" }));
+    expect(await within(history).findByRole("img", { name: /^Up / })).toBeInTheDocument();
+  });
 });
 
 describe("the WAN monitor", () => {
@@ -420,8 +470,12 @@ describe("the WAN monitor", () => {
     const dns = within(table).getByText("ISP DNS · 192.0.2.53").closest("tr") as HTMLElement;
     expect(within(dns).getByText("No answer")).toHaveAttribute("title", "timed out");
 
-    // Picking a row charts it: the stored series of `probe:<key>`.
-    await user.click(cloudflare);
+    // Picking a target by keyboard charts it: the stored series of `probe:<key>`.
+    const pick = within(cloudflare).getByRole("button", { name: /^Cloudflare/ });
+    expect(cloudflare).not.toHaveAttribute("tabindex");
+    expect(pick).toHaveAttribute("aria-pressed", "false");
+    pick.focus();
+    await user.keyboard("{Enter}");
     expect(within(card).getByLabelText("Target")).toHaveValue("cloudflare");
     await waitFor(() =>
       expect(calls.some((c) => c.url.includes("entity=probe%3Acloudflare"))).toBe(true),
@@ -432,6 +486,94 @@ describe("the WAN monitor", () => {
     expect(within(outages).getByText("Line, ONT or modem")).toBeInTheDocument();
     expect(within(outages).getByText(/reached 100\.64\.0\.1/)).toBeInTheDocument();
     expect(within(outages).getByText("Lasted 3m")).toBeInTheDocument();
+  });
+
+  it("ticks the WAN clock and refreshes the timeline and outages every minute", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      monitor = monitorView({
+        health: { state: "down", fault: "line" },
+        since: Date.now() - 5 * 60_000,
+      });
+      await renderInternet();
+      const card = await screen.findByLabelText("Connection quality");
+      expect(await within(card).findByText(/5m/)).toBeInTheDocument();
+      const reads = () =>
+        calls.filter(
+          (c) =>
+            c.url.startsWith("/api/v1/events?") &&
+            (c.url.includes("categories=wan") || c.url.includes("from=")),
+        ).length;
+      const before = reads();
+      await vi.advanceTimersByTimeAsync(61_000);
+      await waitFor(() => expect(within(card).getByText(/6m/)).toBeInTheDocument());
+      await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the timeline and outages on screen while their minute refresh is pending", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const now = Date.now();
+      monitor = monitorView({ health: { state: "down", fault: "line" }, since: now - 5 * 60_000 });
+      wanEvents = [
+        event(2, now - 60_000, { kind: "wan_up", device: "eth1", down_ms: 60_000 }),
+        event(1, now - 120_000, { kind: "wan_down", device: "eth1" }),
+        event(3, now - 3 * 3600_000, { kind: "wan_outage", fault: "line", last_hop: null }),
+      ];
+      await renderInternet();
+      const card = await screen.findByLabelText("Connection quality");
+      expect(await within(card).findByText("Line, ONT or modem")).toBeInTheDocument();
+      const history = await screen.findByLabelText("Connection history");
+      expect(await within(history).findByText("Internet down on gw (eth1)")).toBeInTheDocument();
+
+      const baseFetch = globalThis.fetch;
+      let pending = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          if (String(url).startsWith("/api/v1/events?")) {
+            pending += 1;
+            return await new Promise<Response>(() => {});
+          }
+          return baseFetch(url, init);
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(61_000);
+      await waitFor(() => expect(pending).toBeGreaterThan(0));
+      expect(within(history).queryByText(/Loading the connection history/)).not.toBeInTheDocument();
+      expect(within(history).getByText("Internet down on gw (eth1)")).toBeInTheDocument();
+      expect(within(card).queryByText(/Loading the outages/)).not.toBeInTheDocument();
+      expect(within(card).getByText("Line, ONT or modem")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it("guards Cancel, Escape and a click outside on dirty probe targets", async () => {
+    const user = userEvent.setup();
+    await renderInternet();
+    const card = await screen.findByLabelText("Connection quality");
+    await user.click(await within(card).findByRole("button", { name: "Targets" }));
+    const dialog = await screen.findByRole("dialog", { name: "Probe targets" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await user.click(within(dialog).getByRole("checkbox", { name: "Probe the connection" }));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Probe targets" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog", { name: "Probe targets" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    confirm.mockRestore();
   });
 
   it("lets an admin add a target, checked before it is saved", async () => {
@@ -468,5 +610,24 @@ describe("the WAN monitor", () => {
       kind: "http",
       url: "http://nas.lan:5000/",
     });
+  });
+
+  it("shows one QueryError when the site fails to load", async () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        url === "/api/v1/site"
+          ? Response.json(
+              { title: "Internal Server Error", detail: "site unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            )
+          : base(url, init),
+      ),
+    );
+    await renderInternet();
+    expect(await screen.findByText("site unavailable")).toBeInTheDocument();
+    expect(screen.getByText("This page hit a problem")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
   });
 });

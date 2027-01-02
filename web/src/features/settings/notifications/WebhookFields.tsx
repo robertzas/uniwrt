@@ -5,6 +5,7 @@ import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { FormField, INPUT, SELECT } from "../../../ui/FormField";
 import { Icon } from "../../../ui/Icon";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import { type Draft, type DraftErrors, FORMATS, MAX_HEADERS, newHeader, withFormat } from "./draft";
 import { SecretField } from "./SecretField";
 import { TemplateEditor } from "./TemplateEditor";
@@ -12,7 +13,7 @@ import { TemplateEditor } from "./TemplateEditor";
 const t = strings.settings.notifications.editor;
 const formats = strings.settings.notifications.formats;
 /** A header's name: a full row on phones, a fixed column beside its value from `sm`. */
-const NAME_INPUT = `${INPUT.replace("w-full", "")} w-full border-edge font-mono sm:w-40 sm:shrink-0`;
+const NAME_INPUT = `${INPUT.replace("w-full", "")} w-full font-mono sm:w-40 sm:shrink-0`;
 
 /**
  * A webhook: its format (a preset or a custom template), its URL and headers, which are secrets
@@ -28,6 +29,7 @@ export function WebhookFields(props: {
   onChange: (change: Partial<Draft>) => void;
 }) {
   const id = createUniqueId();
+  const headersErrorId = `${id}-headers-error`;
   const d = () => props.draft;
   const header = (key: number, change: Partial<Draft["headers"][number]>) =>
     props.onChange({
@@ -77,6 +79,8 @@ export function WebhookFields(props: {
                 onInput={(event) => header(h.key, { name: event.currentTarget.value })}
                 placeholder={t.headerName}
                 aria-label={t.headerName}
+                aria-invalid={props.errors.headers ? "true" : undefined}
+                aria-describedby={props.errors.headers ? headersErrorId : undefined}
                 autocomplete="off"
                 spellcheck={false}
                 class={[NAME_INPUT, { "bg-raised": h.stored }]}
@@ -107,9 +111,11 @@ export function WebhookFields(props: {
                   onInput={(event) => header(h.key, { value: event.currentTarget.value })}
                   placeholder={t.headerValue}
                   aria-label={t.headerValueOf(h.name)}
+                  aria-invalid={props.errors.headers ? "true" : undefined}
+                  aria-describedby={props.errors.headers ? headersErrorId : undefined}
                   autocomplete="new-password"
                   spellcheck={false}
-                  class={[INPUT, "min-w-0 flex-1 basis-40 border-edge font-mono"]}
+                  class={[INPUT, `min-w-0 flex-1 basis-40 ${CONTROL_BORDER} font-mono`]}
                 />
               </Show>
               <Button
@@ -125,7 +131,12 @@ export function WebhookFields(props: {
             </div>
           )}
         </For>
-        <p class="text-crit text-xs" hidden={!props.errors.headers}>
+        <p
+          id={headersErrorId}
+          role={props.errors.headers ? "alert" : undefined}
+          class="text-crit-text text-xs"
+          hidden={!props.errors.headers}
+        >
           {props.errors.headers}
         </p>
         <Button

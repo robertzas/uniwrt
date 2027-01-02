@@ -117,7 +117,7 @@ export function UpstreamCard(props: {
           )}
         </Show>
         <RequestError text={failure()} />
-        <For each={other()}>{(message) => <p class="text-crit text-xs">{message}</p>}</For>
+        <For each={other()}>{(message) => <p class="text-crit-text text-xs">{message}</p>}</For>
         <Show when={saved()}>{(revision) => <SavedRevision revision={revision()} />}</Show>
       </div>
     </Card>

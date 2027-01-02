@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { region, signIn, watchErrors } from "./support";
+import { region, signIn, vertexPoint, watchErrors } from "./support";
 
 /*
  * The phone-width sweep (D-148; the project `phone` runs at 390 × 844 with touch): the drawer
@@ -58,8 +58,9 @@ function overflow(page: Page, scope = "main"): Promise<string[]> {
       found.push(`the page scrolls to ${root.scrollWidth} px`);
     const container = document.querySelector(scope);
     for (const element of container?.querySelectorAll("*") ?? []) {
-      // A tab strip, or a chart too dense to shrink, scrolls sideways on purpose.
-      if (element.closest('[role="tablist"], [data-scrolls-sideways]')) continue;
+      // A tab strip, a chart too dense to shrink, or screen-reader-only content (chart summaries,
+      // status text), which is clipped rather than shown.
+      if (element.closest('[role="tablist"], [data-scrolls-sideways], .sr-only')) continue;
       const box = element.getBoundingClientRect();
       if (box.width === 0 || box.height === 0 || box.right <= width + 1) continue;
       // Name the outermost element only: its children are past the edge with it.
@@ -179,19 +180,8 @@ test("the topology takes a tap and shows the details in a bottom sheet", async (
   await signIn(page);
   await visit(page, "/topology");
   const canvas = page.getByRole("img", { name: /^Network map/ });
-  const box = await canvas.boundingBox();
-  if (!box) throw new Error("no canvas");
-  // Find something on the map with the mouse, which the cursor shows, then tap it.
-  let found: { x: number; y: number } | undefined;
-  for (let row = 1; row < 24 && !found; row++) {
-    for (let column = 1; column < 12 && !found; column++) {
-      const at = { x: box.x + (box.width * column) / 12, y: box.y + (box.height * row) / 24 };
-      await page.mouse.move(at.x, at.y);
-      if ((await canvas.evaluate((element) => element.style.cursor)) === "pointer") found = at;
-    }
-  }
-  if (!found) throw new Error("nothing found on the canvas");
-  await page.touchscreen.tap(found.x, found.y);
+  const target = await vertexPoint(canvas);
+  await page.touchscreen.tap(target.x, target.y);
 
   const sheet = region(page, "Details");
   await expectSheet(

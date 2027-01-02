@@ -1,16 +1,15 @@
-import { useQuery } from "@tanstack/solid-query";
-import { createSignal, Show, useContext } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import type { Node } from "../../../api/gen/Node";
 import type { NodeFacts } from "../../../api/gen/NodeFacts";
 import type { SiteView } from "../../../api/gen/SiteView";
 import type { SshHardening } from "../../../api/gen/SshHardening";
-import { api, errorText } from "../../../lib/api";
-import { LiveContext } from "../../../lib/live";
-import { saveSite } from "../../../lib/site";
+import { errorText } from "../../../lib/api";
+import { saveSite, useSite } from "../../../lib/site";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Checkbox } from "../../../ui/Checkbox";
 import { RequestError } from "../../../ui/JobOutcome";
+import { QueryError } from "../../../ui/QueryError";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { useHeldEdit } from "../../../ui/staging";
 import * as strings from "../strings";
@@ -25,20 +24,28 @@ const t = strings.device.ssh;
  * like any change, whose verify logs in anew before it confirms.
  */
 export function SshCard(props: { node: Node; facts: NodeFacts | null; admin: boolean }) {
-  const live = useContext(LiveContext);
-  const site = useQuery(() => ({
-    queryKey: ["site", live.config.head?.id],
-    queryFn: ({ signal }) => api.site.get(signal),
-  }));
+  const site = useSite();
+  const siteView = () => (site.isSuccess ? site.data : undefined);
   return (
     <Card aria-label={t.title}>
       <CardHeader title={t.title} description={t.description} />
       <Show
-        when={site.data}
+        when={siteView()}
         fallback={
-          <div class="px-4 pb-4">
-            <RequestError text={site.error?.message} />
-          </div>
+          <Show
+            when={site.isError}
+            fallback={
+              <p role="status" class="px-4 pb-4 text-fg-subtle text-sm">
+                {strings.device.loading}…
+              </p>
+            }
+          >
+            <QueryError
+              compact
+              description={errorText(site.error)}
+              onRetry={() => void site.refetch()}
+            />
+          </Show>
         }
       >
         {(view) => (
@@ -118,7 +125,7 @@ function SshForm(props: { view: SiteView; node: Node; facts: NodeFacts | null; a
       <Show
         when={(stored().key_only || stored().management_only) && !managed().includes("dropbear")}
       >
-        <p class="text-warn text-xs">{t.unmanaged}</p>
+        <p class="text-warn-text text-xs">{t.unmanaged}</p>
       </Show>
       <Show when={now()}>
         {(state) => (

@@ -31,7 +31,7 @@ const t = strings.wifi.mesh;
 /** A line of the card's notes: information, or a warning. */
 function Note(props: { warn?: boolean; text: string }) {
   return (
-    <p class={["flex items-start gap-2 text-xs", props.warn ? "text-warn" : "text-fg-muted"]}>
+    <p class={["flex items-start gap-2 text-xs", props.warn ? "text-warn-text" : "text-fg-muted"]}>
       <Icon icon={props.warn ? TriangleAlert : Info} class="mt-px size-3.5 shrink-0" />
       {props.text}
     </p>

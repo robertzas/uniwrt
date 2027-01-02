@@ -1,6 +1,8 @@
 /// <reference types="node" />
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
+import { CONTROL_BORDER, STATUS_BADGE } from "./tokens";
 
 /*
  * Checks the contrast promises in tokens.css for every skin and theme. Translucent layers (glass)
@@ -10,6 +12,76 @@ import { describe, expect, it } from "vitest";
 
 // Read from disk: Vitest blanks CSS imports, `?raw` included.
 const css = readFileSync(`${import.meta.dirname}/tokens.css`, "utf8");
+
+/** Every non-test TSX file under web/src, for checking the classes components actually use. */
+function tsxFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...tsxFiles(path));
+    else if (entry.name.endsWith(".tsx") && !entry.name.endsWith(".test.tsx")) out.push(path);
+  }
+  return out;
+}
+
+/** The end of a JSX opening tag, skipping braces, quotes and arrow expressions. */
+function tagEnd(source: string, start: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i];
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+    else if (ch === "{") depth++;
+    else if (ch === "}") depth--;
+    else if (ch === ">" && depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+/** Every `class` value in a JSX tag: its string literal or its `{…}` expression. */
+function classValues(tag: string): string[] {
+  const out: string[] = [];
+  let at = tag.indexOf("class=");
+  while (at !== -1) {
+    const start = at + "class=".length;
+    if (tag[start] === '"') {
+      const end = tag.indexOf('"', start + 1);
+      if (end === -1) break;
+      out.push(tag.slice(start + 1, end));
+      at = tag.indexOf("class=", end + 1);
+    } else if (tag[start] === "{") {
+      let depth = 0;
+      let quote: string | null = null;
+      let end = start;
+      for (; end < tag.length; end++) {
+        const ch = tag[end];
+        if (quote) {
+          if (ch === "\\") end++;
+          else if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+        else if (ch === "{") depth++;
+        else if (ch === "}" && --depth === 0) break;
+      }
+      if (end >= tag.length) break;
+      out.push(tag.slice(start + 1, end));
+      at = tag.indexOf("class=", end + 1);
+    } else {
+      at = tag.indexOf("class=", start);
+    }
+  }
+  return out;
+}
+
+const INTERACTIVE =
+  /^(button|a|input|select|textarea|summary|details|label|Popover\.Trigger|RadioGroup\.ItemLabel)$/;
+const BARE_EDGE = /(?<![\w-])border-edge(?![\w/-])/;
 
 type Rgba = [number, number, number, number];
 type Theme = "light" | "dark";
@@ -152,12 +224,67 @@ function grounds(tokens: Map<string, string>, theme: Theme): Map<string, Rgba> {
 }
 
 const text = ["fg", "fg-muted", "fg-subtle", "accent"];
+const statusText = ["ok-text", "warn-text", "crit-text", "info-text"];
 const indicators = [
   "edge-strong",
   ...["ok", "warn", "crit", "info"],
   ...["band-2g", "band-5g", "band-6g"],
   ...["link-1", "link-2", "link-3", "link-4", "link-5"],
 ];
+
+/** Every surface a status-colored text sits on: the base grounds plus tinted status boxes. */
+function statusGrounds(tokens: Map<string, string>, theme: Theme): Map<string, Rgba> {
+  const out = new Map(grounds(tokens, theme));
+  const color = (name: string) => parse(resolve(tokens, token(tokens, `color-${name}`), theme));
+  for (const [name, bg] of [...out]) {
+    for (const tone of ["ok", "warn", "crit", "info"]) {
+      const [r, g, b] = color(tone);
+      for (const alpha of [0.05, 0.08, 0.1, 0.15, 0.25]) {
+        out.set(`${tone}/${alpha} on ${name}`, over([r, g, b, alpha], bg));
+      }
+    }
+  }
+  return out;
+}
+
+describe("the shared control tokens", () => {
+  it("name the strong edge and status fill utilities", () => {
+    expect(CONTROL_BORDER).toBe("border-edge-strong");
+    expect(STATUS_BADGE).toEqual({
+      crit: "bg-crit text-on-crit",
+      warn: "bg-warn text-on-warn",
+      info: "bg-info text-on-info",
+      neutral: "bg-fg-subtle text-canvas",
+    });
+    expect(css).toMatch(/--color-edge-strong:/);
+  });
+
+  it("are what interactive controls and links use instead of the weaker edge", () => {
+    const violations: string[] = [];
+    for (const file of tsxFiles(join(import.meta.dirname, ".."))) {
+      const source = readFileSync(file, "utf8");
+      for (let i = 0; i < source.length; i++) {
+        if (source[i] !== "<") continue;
+        const name = /^<([A-Za-z][\w.]*)/.exec(source.slice(i))?.[1];
+        if (!name) continue;
+        const end = tagEnd(source, i);
+        if (end === -1) continue;
+        const tag = source.slice(i, end);
+        for (const value of classValues(tag)) {
+          if (!BARE_EDGE.test(value)) continue;
+          // The input/select class constants already carry CONTROL_BORDER; overriding them with
+          // the weaker edge on any tag weakens that control.
+          if (INTERACTIVE.test(name) || /\b(?:INPUT|SELECT)\b/.test(value)) {
+            const line = source.slice(0, i).split("\n").length;
+            violations.push(`${relative(join(import.meta.dirname, ".."), file)}:${line} <${name}>`);
+          }
+        }
+        if (INTERACTIVE.test(name)) i = end - 1;
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+});
 
 describe.each(Object.entries(skins))("%s skin", (_, tokens) => {
   describe.each(["light", "dark"] as const)("%s theme", (theme) => {
@@ -177,12 +304,50 @@ describe.each(Object.entries(skins))("%s skin", (_, tokens) => {
       expect(misses(text, 4.5)).toEqual([]);
     });
 
+    it("status text reaches 4.5:1 on every ground and its own tinted boxes", () => {
+      const out: string[] = [];
+      const grounds = statusGrounds(tokens, theme);
+      for (const name of statusText) {
+        const tone = name.replace("-text", "");
+        for (const [ground, bg] of grounds) {
+          // A status text is used on plain surfaces and on tinted grounds of its own tone.
+          if (ground.includes("/") && !ground.startsWith(`${tone}/`)) continue;
+          const ratio = contrast(color(name), bg);
+          if (ratio < 4.5) out.push(`${name} on ${ground}: ${ratio.toFixed(2)}`);
+        }
+      }
+      expect(out).toEqual([]);
+    });
+
     it("indicators and control outlines reach 3:1 on every ground", () => {
       expect(misses(indicators, 3)).toEqual([]);
     });
 
     it("on-accent text reaches 4.5:1 on the accent fill", () => {
       expect(contrast(color("on-accent"), color("accent-fill"))).toBeGreaterThanOrEqual(4.5);
+    });
+
+    it("the control boundary token reaches 3:1 on every ground", () => {
+      const name = CONTROL_BORDER.match(/\bborder-([\w-]+)/)?.[1];
+      if (!name) throw new Error(`no border token in ${CONTROL_BORDER}`);
+      const out: string[] = [];
+      for (const [ground, bg] of grounds(tokens, theme)) {
+        const ratio = contrast(color(name), bg);
+        if (ratio < 3) out.push(`${name} on ${ground}: ${ratio.toFixed(2)}`);
+      }
+      expect(out).toEqual([]);
+    });
+
+    it("the status badge fill and text pairs reach 4.5:1", () => {
+      const out: string[] = [];
+      for (const [tone, classes] of Object.entries(STATUS_BADGE)) {
+        const fill = classes.match(/\bbg-([\w-]+)/)?.[1];
+        const text = classes.match(/\btext-([\w-]+)/)?.[1];
+        if (!fill || !text) throw new Error(`bad badge classes ${classes}`);
+        const ratio = contrast(color(text), color(fill));
+        if (ratio < 4.5) out.push(`${tone}: ${text} on ${fill}: ${ratio.toFixed(2)}`);
+      }
+      expect(out).toEqual([]);
     });
 
     it("the current page stays readable in the navigation", () => {

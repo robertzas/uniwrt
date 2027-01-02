@@ -68,8 +68,25 @@ export function LogsPage() {
   let scroll: { toTop: () => void } | undefined;
   const terms = createMemo(() => (filter().text === null ? [] : parseText(filter().text ?? "")));
 
+  const [zooms, setZooms] = createSignal<LogRange[]>([]);
   const setFilter = (next: Filter) => setParams(filterParams(next));
   const setRange = (range: LogRange) => setParams(rangeParams(range));
+  const chooseRange = (range: LogRange) => {
+    setZooms([]);
+    setRange(range);
+  };
+  const zoomTo = (from: number, to: number) => {
+    const previous = query().range;
+    setZooms((stack) => [...stack.slice(-19), previous]);
+    setRange({ from, to });
+  };
+  const zoomOut = () => {
+    const stack = zooms();
+    const previous = stack.at(-1);
+    if (!previous) return;
+    setZooms(stack.slice(0, -1));
+    setRange(previous);
+  };
   const sourceOf = (record: LogRecord): SourceLabel => {
     if (record.node !== null) {
       const node = live.fleet.nodes.find((n) => n.id === record.node);
@@ -146,14 +163,15 @@ export function LogsPage() {
           sourceGroups={sourceGroups()}
           programs={sources()?.programs ?? []}
           onFilter={setFilter}
-          onRange={setRange}
+          onRange={chooseRange}
           onSources={readSources}
         />
         <Histogram
           data={histogram.data()}
           failed={histogram.failed()}
           onWidth={(width) => setBars(barsFor(width))}
-          onZoom={(from, to) => setRange({ from, to })}
+          onZoom={zoomTo}
+          onZoomOut={zoomOut}
         />
       </Card>
       <Card class="overflow-hidden" aria-label={t.list}>
@@ -182,6 +200,17 @@ export function LogsPage() {
             </Show>
           </div>
         </div>
+        <Show when={tail.stale()}>
+          <div
+            role="alert"
+            class="flex flex-wrap items-center gap-2 border-edge border-b bg-warn/10 px-4 py-2 text-sm"
+          >
+            <span class="min-w-0 flex-1 text-warn-text">{t.stale}</span>
+            <Button size="sm" variant="secondary" onClick={() => tail.retry()}>
+              {t.retry}
+            </Button>
+          </div>
+        </Show>
         <LogList
           records={tail.records()}
           row={row}

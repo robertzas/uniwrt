@@ -4,6 +4,7 @@ import type { NodeSummary } from "../../../api/gen/NodeSummary";
 import type { NotifierList } from "../../../api/gen/NotifierList";
 import type { NotifierView } from "../../../api/gen/NotifierView";
 import { api, errorText } from "../../../lib/api";
+import { visibleInterval } from "../../../lib/poll";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card } from "../../../ui/Card";
@@ -32,24 +33,38 @@ export function NotificationsTab(props: { nodes: readonly NodeSummary[]; admin: 
   const [busy, setBusy] = createSignal<ReadonlySet<number>>(new Set());
   const [now, setNow] = createSignal(Date.now());
 
-  const load = (signal?: AbortSignal) =>
-    api.notifiers
+  // A read answers only if no local change (a save, toggle, removal or settings update) happened
+  // since it started, so a slow poll never overwrites newer state.
+  let revision = 0;
+  let reads = 0;
+  const updateList = (change: (now: NotifierList | undefined) => NotifierList | undefined) => {
+    revision += 1;
+    setList(change);
+  };
+  const load = (signal?: AbortSignal) => {
+    const at = revision;
+    const seq = ++reads;
+    return api.notifiers
       .list(signal)
       .then((answer) => {
         if (!Array.isArray(answer?.notifiers)) throw new Error("not a notifier list");
+        if (signal?.aborted || at !== revision || seq !== reads) return;
         setList(answer);
         setFailed(false);
         setNow(Date.now());
       })
       .catch(() => {
-        if (!signal?.aborted && list() === undefined) setFailed(true);
+        if (!signal?.aborted && at === revision && seq === reads && list() === undefined) {
+          setFailed(true);
+        }
       });
+  };
   onSettled(() => {
     const controller = new AbortController();
     load(controller.signal);
-    const timer = setInterval(() => load(controller.signal), POLL_MS);
+    const stop = visibleInterval(() => void load(controller.signal), POLL_MS);
     return () => {
-      clearInterval(timer);
+      stop();
       controller.abort();
     };
   });
@@ -58,7 +73,7 @@ export function NotificationsTab(props: { nodes: readonly NodeSummary[]; admin: 
   const notifiers = () => list()?.notifiers ?? [];
   const full = () => notifiers().length >= MAX_NOTIFIERS;
   const replace = (saved: NotifierView) =>
-    setList((now) => {
+    updateList((now) => {
       if (now === undefined) return now;
       const known = now.notifiers.some((n) => n.id === saved.id);
       return {
@@ -74,7 +89,7 @@ export function NotificationsTab(props: { nodes: readonly NodeSummary[]; admin: 
       .then((saved) => {
         if (saved) replace(saved);
         else
-          setList(
+          updateList(
             (now) =>
               now && { ...now, notifiers: now.notifiers.filter((n) => n.id !== notifier.id) },
           );
@@ -187,7 +202,7 @@ export function NotificationsTab(props: { nodes: readonly NodeSummary[]; admin: 
             <LinkAddress
               settings={loaded().settings}
               admin={props.admin}
-              onSaved={(settings) => setList((now) => now && { ...now, settings })}
+              onSaved={(settings) => updateList((now) => now && { ...now, settings })}
             />
           </>
         )}

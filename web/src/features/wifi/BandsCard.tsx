@@ -66,18 +66,23 @@ export function BandsCard(props: { view: SiteView; admin: boolean }) {
         title={t.title}
         description={t.description}
         actions={
-          <Show when={props.admin && !drafts()}>
-            <Button
-              size="sm"
-              onClick={() => {
-                setDrafts(bandDrafts(props.view.config));
-                setSaved(undefined);
-                setFailure(undefined);
-              }}
-            >
-              {t.edit}
-            </Button>
-          </Show>
+          <>
+            <a href="/insights/rf" class="font-medium text-accent hover:underline">
+              {strings.device.radios.planner}
+            </a>
+            <Show when={props.admin && !drafts()}>
+              <Button
+                size="sm"
+                onClick={() => {
+                  setDrafts(bandDrafts(props.view.config));
+                  setSaved(undefined);
+                  setFailure(undefined);
+                }}
+              >
+                {t.edit}
+              </Button>
+            </Show>
+          </>
         }
       />
       <div class="flex flex-col gap-3 px-4 pb-4">
@@ -165,7 +170,7 @@ export function BandsCard(props: { view: SiteView; admin: boolean }) {
         </div>
         <p class="text-fg-muted text-xs">{t.widthHint}</p>
         <Show when={drafts() && fixesChannel()}>
-          <p class="text-warn text-xs">{t.channelHint}</p>
+          <p class="text-warn-text text-xs">{t.channelHint}</p>
         </Show>
         <Show when={drafts()}>
           <div class="flex flex-wrap justify-end gap-2">

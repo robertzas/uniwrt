@@ -1,4 +1,5 @@
 import { createUniqueId, For } from "solid-js";
+import { CONTROL_BORDER } from "./tokens";
 
 export interface RadioCardOption<T extends string> {
   value: T;
@@ -32,8 +33,8 @@ export function RadioCards<T extends string>(props: {
               for={id}
               class={[
                 "flex items-start gap-2.5 rounded-control border px-3 py-2.5 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent",
-                chosen() ? "border-accent bg-accent/10" : "border-edge",
-                props.disabled ? "opacity-60" : "cursor-pointer hover:border-edge-strong",
+                chosen() ? "border-accent bg-accent/10" : CONTROL_BORDER,
+                props.disabled ? "opacity-60" : "cursor-pointer hover:border-accent",
               ]}
             >
               <input

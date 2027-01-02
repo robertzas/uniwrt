@@ -237,6 +237,7 @@ export const wifi = {
     delete: "Delete",
     confirmDelete: (ssid: string) =>
       `Delete ${ssid}? Its clients lose their connection at the next apply.`,
+    discard: "Discard your unsaved changes?",
     cancel: "Cancel",
     save: "Save",
     close: "Close",

@@ -16,6 +16,7 @@ import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
 import { JobSteps } from "../../../ui/JobSteps";
 import { showToast } from "../../../ui/Toast";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import * as strings from "../strings";
 import { backupDetail, concerns, endedCount } from "./backups";
 
@@ -144,7 +145,10 @@ export function BackupsCard(props: { node: Node; admin: boolean }) {
                           href={api.nodes.backups.archiveUrl(props.node.id, backup.id)}
                           download
                           aria-label={b.downloadLabel(when())}
-                          class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-control border border-edge bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                          class={[
+                            "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-control border bg-surface px-2.5 font-medium text-fg text-xs hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2",
+                            CONTROL_BORDER,
+                          ]}
                         >
                           <Icon icon={Download} class="size-3.5" />
                           {b.download}
@@ -156,7 +160,10 @@ export function BackupsCard(props: { node: Node; admin: boolean }) {
                             icon={ArchiveRestore}
                             aria-label={b.restoreLabel(when())}
                             disabled={running()}
-                            onClick={() => setRestoring(backup)}
+                            onClick={() => {
+                              setError(undefined);
+                              setRestoring(backup);
+                            }}
                           >
                             {b.restore}
                           </Button>
@@ -179,7 +186,10 @@ export function BackupsCard(props: { node: Node; admin: boolean }) {
       <Dialog
         open={restoring() !== undefined}
         onOpenChange={(open) => {
-          if (!open) setRestoring(undefined);
+          if (!open) {
+            setRestoring(undefined);
+            setError(undefined);
+          }
         }}
         title={b.confirm.title(props.node.name)}
         description={b.confirm.body(formatDateTime(restoring()?.taken_at ?? 0))}
@@ -187,9 +197,17 @@ export function BackupsCard(props: { node: Node; admin: boolean }) {
         <div class="flex flex-col gap-2 px-5 text-fg-muted text-sm">
           <p>{b.confirm.rest}</p>
           <p>{b.confirm.drift}</p>
+          <RequestError text={error()} />
         </div>
         <DialogFooter class="px-5 pt-4 pb-5">
-          <Button variant="ghost" onClick={() => setRestoring(undefined)}>
+          <Button
+            variant="ghost"
+            disabled={sending()}
+            onClick={() => {
+              setRestoring(undefined);
+              setError(undefined);
+            }}
+          >
             {b.cancel}
           </Button>
           <Button
@@ -200,7 +218,7 @@ export function BackupsCard(props: { node: Node; admin: boolean }) {
               if (backup) void restore(backup);
             }}
           >
-            {b.confirm.action}
+            {sending() ? b.confirm.starting : b.confirm.action}
           </Button>
         </DialogFooter>
       </Dialog>

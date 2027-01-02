@@ -157,7 +157,7 @@ export function ControllerRestore(props: ControllerRestoreProps) {
                 type="file"
                 accept=".age"
                 disabled={busy()}
-                class="text-sm file:mr-3 file:h-9 file:cursor-pointer file:rounded-control file:border file:border-edge file:bg-surface file:px-3 file:font-medium file:text-fg file:text-sm hover:file:bg-raised"
+                class="text-sm file:mr-3 file:h-9 file:cursor-pointer file:rounded-control file:border file:border-edge-strong file:bg-surface file:px-3 file:font-medium file:text-fg file:text-sm hover:file:bg-raised"
                 onChange={(event) => setFile(event.currentTarget.files?.[0])}
               />
             </FormField>
@@ -219,7 +219,7 @@ export function ControllerRestore(props: ControllerRestoreProps) {
                   <dd class="tabular-nums">{found().schema}</dd>
                 </dl>
                 <p class="flex items-start gap-2 rounded-control border border-warn/40 bg-warn/10 px-3 py-2 text-fg text-sm">
-                  <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-warn" />
+                  <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-warn-text" />
                   <span>{props.firstRun ? t.firstRun : `${t.replaces} ${t.signInAfter}`}</span>
                 </p>
                 <DialogFooter>
@@ -246,7 +246,7 @@ export function SetupRestore() {
     <>
       <button
         type="button"
-        class="mt-4 w-full text-center text-accent text-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+        class="mt-4 w-full text-center text-accent text-sm hover:underline focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2"
         onClick={() => setOpen(true)}
       >
         {t.firstRunLink}

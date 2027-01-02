@@ -65,6 +65,7 @@ export const adopt = {
     description:
       "Compare each fingerprint with the device's own key, then give the root password they share.",
     passwordHint: "The same for every device. Leave it empty if they trust uniwrt's key already.",
+    progressTitle: "Adoption progress",
     submit: (count: number) => `Adopt ${count} ${count === 1 ? "device" : "devices"}`,
     refused: "Not started",
     done: (ok: number, total: number) => `${ok} of ${total} adopted`,
@@ -146,4 +147,9 @@ export const ports = {
   save: "Save",
   adminOnly: "Only admins can change the ports.",
   message: (node: string) => `Ports of ${node}`,
+} as const;
+
+/** Strings only the radio dialog uses. */
+export const radioDialog = {
+  discard: "Discard your unsaved changes?",
 } as const;

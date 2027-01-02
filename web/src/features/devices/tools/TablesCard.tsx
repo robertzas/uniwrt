@@ -1,6 +1,6 @@
 import { createMemo, createSignal, useContext } from "solid-js";
 import type { NodeId } from "../../../api/gen/NodeId";
-import { createClientsView } from "../../../lib/clientList";
+import { createClientSummariesView } from "../../../lib/clientSummaries";
 import { LiveContext } from "../../../lib/live";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Tab, TabList, TabPanel, Tabs } from "../../../ui/Tabs";
@@ -20,7 +20,7 @@ type Kind = keyof typeof t.tabs;
  */
 export function TablesCard(props: { node: NodeId }) {
   const live = useContext(LiveContext);
-  const clients = createClientsView(live);
+  const clients = createClientSummariesView(live);
   const index = createMemo(() => indexClients(clients.clients));
   const [tab, setTab] = createSignal<Kind>("neighbors");
   return (

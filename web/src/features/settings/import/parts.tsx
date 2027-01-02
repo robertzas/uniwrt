@@ -58,7 +58,7 @@ export function ImportDone(props: { id: number; base: number; label: string; bod
   return (
     <Card aria-label={props.label}>
       <div role="status" class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-start">
-        <Icon icon={CircleCheck} class="mt-0.5 size-5 shrink-0 text-ok" />
+        <Icon icon={CircleCheck} class="mt-0.5 size-5 shrink-0 text-ok-text" />
         <div class="min-w-0 flex-1">
           <p class="font-medium text-fg">
             {props.id === props.base ? t.done.none : t.done.title(props.id)}

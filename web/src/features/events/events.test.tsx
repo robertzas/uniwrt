@@ -166,4 +166,36 @@ describe("the events page", () => {
     await renderAt("/insights/events?range=1h");
     expect(await screen.findByText("No events")).toBeVisible();
   });
+
+  it("shows a stale warning with Retry when a reconnect read fails", async () => {
+    const user = userEvent.setup();
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const path = url.split("?")[0];
+        if (path === "/api/v1/events") {
+          reads += 1;
+          if (reads === 2) {
+            return Response.json(
+              { title: "Internal Server Error", detail: "events unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            );
+          }
+          return Response.json({ events: stored, next: null });
+        }
+        if (path === "/api/v1/logs/patterns") return Response.json({ patterns: [] });
+        return Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" });
+      }),
+    );
+    const { ws } = await renderAt("/insights/events");
+    expect(await screen.findByText("Internet down on Gateway (eth1)")).toBeVisible();
+    ws.receive({ type: "events_snapshot", topic: "events", events: [] });
+    ws.receive({ type: "events_snapshot", topic: "events", events: [] });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Live events could not be refreshed");
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(reads).toBeGreaterThanOrEqual(3);
+  });
 });

@@ -6,6 +6,7 @@ import { formatDuration } from "../../lib/format";
 import * as strings from "../../lib/strings";
 import { Checkbox } from "../../ui/Checkbox";
 import { FormField, INPUT, SELECT } from "../../ui/FormField";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { type Draft, type DraftErrors, KIND_GROUPS, WINDOW_CHOICES, withChoice } from "./rules";
 
 const t = strings.alerts.editor;
@@ -20,12 +21,19 @@ function Group(props: {
   label: string;
   hint?: string | undefined;
   error?: string | undefined;
+  /** The error note's id, for the group and its checkboxes. */
+  errorId: string;
   children: JSX.Element;
   /** Grows with its content instead of scrolling. */
   full?: boolean;
 }) {
   return (
-    <fieldset class="flex min-w-0 flex-col gap-1.5">
+    <fieldset
+      class="flex min-w-0 flex-col gap-1.5"
+      aria-invalid={props.error ? "true" : undefined}
+      aria-describedby={props.error ? props.errorId : undefined}
+      tabindex={props.error ? -1 : undefined}
+    >
       <legend class="mb-1.5 font-medium text-fg text-sm">{props.label}</legend>
       <div
         class={[
@@ -36,7 +44,9 @@ function Group(props: {
         {props.children}
       </div>
       <p
-        class={["text-xs", props.error ? "text-crit" : "text-fg-subtle"]}
+        id={props.errorId}
+        role={props.error ? "alert" : undefined}
+        class={["text-xs", props.error ? "text-crit-text" : "text-fg-subtle"]}
         hidden={!props.error && !props.hint}
       >
         {props.error ?? props.hint}
@@ -54,12 +64,21 @@ export function EventFields(props: {
   onChange: (change: Partial<Draft>) => void;
 }) {
   const id = createUniqueId();
+  const kindsErrorId = `${id}-kinds-error`;
+  const patternsErrorId = `${id}-patterns-error`;
+  const nodesErrorId = `${id}-nodes-error`;
   const d = () => props.draft;
   const logs = () => d().kinds.length === 0 || d().kinds.includes("log_pattern");
 
   return (
     <div class="flex flex-col gap-4">
-      <Group full label={t.kinds} hint={t.kindsHint} error={props.errors.kinds}>
+      <Group
+        full
+        label={t.kinds}
+        hint={t.kindsHint}
+        error={props.errors.kinds}
+        errorId={kindsErrorId}
+      >
         <div class="gap-x-4 sm:columns-2">
           <For each={KIND_GROUPS}>
             {(group) => (
@@ -73,6 +92,8 @@ export function EventFields(props: {
                       label={strings.alerts.kinds[kind]}
                       checked={d().kinds.includes(kind)}
                       onChange={(on) => props.onChange({ kinds: toggled(d().kinds, kind, on) })}
+                      invalid={props.errors.kinds !== undefined}
+                      describedby={props.errors.kinds ? kindsErrorId : undefined}
                     />
                   )}
                 </For>
@@ -82,7 +103,12 @@ export function EventFields(props: {
         </div>
       </Group>
       <Show when={logs() && props.patterns.length > 0}>
-        <Group label={t.patterns} hint={t.patternsHint} error={props.errors.patterns}>
+        <Group
+          label={t.patterns}
+          hint={t.patternsHint}
+          error={props.errors.patterns}
+          errorId={patternsErrorId}
+        >
           <div class="flex flex-col gap-1.5">
             <For each={props.patterns}>
               {(pattern) => (
@@ -93,6 +119,8 @@ export function EventFields(props: {
                   onChange={(on) =>
                     props.onChange({ patterns: toggled(d().patterns, pattern.id, on) })
                   }
+                  invalid={props.errors.patterns !== undefined}
+                  describedby={props.errors.patterns ? patternsErrorId : undefined}
                 />
               )}
             </For>
@@ -116,7 +144,7 @@ export function EventFields(props: {
                     "h-7 rounded-full border px-2.5 font-medium text-xs transition-colors focus-visible:outline-2 focus-visible:outline-accent",
                     on()
                       ? "border-accent/50 bg-accent/10 text-fg"
-                      : "border-edge text-fg-subtle hover:text-fg",
+                      : `${CONTROL_BORDER} text-fg-subtle hover:text-fg`,
                   ]}
                 >
                   {strings.events.category[category]}
@@ -152,7 +180,7 @@ export function EventFields(props: {
             <input
               id={`${id}-count`}
               inputmode="numeric"
-              class={[INPUT, "tabular-nums", props.errors.count ? "border-crit" : "border-edge"]}
+              class={[INPUT, "tabular-nums", props.errors.count ? "border-crit" : CONTROL_BORDER]}
               value={d().count}
               onInput={(event) => props.onChange({ count: event.currentTarget.value })}
             />
@@ -173,7 +201,7 @@ export function EventFields(props: {
         <p class="text-fg-subtle text-xs sm:col-span-2">{t.countHint}</p>
       </div>
       <Show when={props.nodes.length > 0}>
-        <Group label={t.nodes} hint={t.nodesHint} error={props.errors.nodes}>
+        <Group label={t.nodes} hint={t.nodesHint} error={props.errors.nodes} errorId={nodesErrorId}>
           <div class="grid gap-1.5 sm:grid-cols-2">
             <For each={props.nodes}>
               {(node) => (
@@ -181,6 +209,8 @@ export function EventFields(props: {
                   label={node.name}
                   checked={d().nodes.includes(node.id)}
                   onChange={(on) => props.onChange({ nodes: toggled(d().nodes, node.id, on) })}
+                  invalid={props.errors.nodes !== undefined}
+                  describedby={props.errors.nodes ? nodesErrorId : undefined}
                 />
               )}
             </For>

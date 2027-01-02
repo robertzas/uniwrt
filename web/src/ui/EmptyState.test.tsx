@@ -32,5 +32,13 @@ describe("EmptyState", () => {
     render(() => <EmptyState icon={Inbox} title="Nothing yet" description="Wait." actions={[]} />);
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Nothing yet" })).toBeInTheDocument();
+  });
+
+  it("uses the heading level a page asks for", () => {
+    render(() => (
+      <EmptyState icon={Inbox} title="Nothing yet" description="Wait." headingLevel={1} />
+    ));
+    expect(screen.getByRole("heading", { level: 1, name: "Nothing yet" })).toBeInTheDocument();
   });
 });

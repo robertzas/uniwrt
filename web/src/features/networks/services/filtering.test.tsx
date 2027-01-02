@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +9,7 @@ import type { SiteSave } from "../../../api/gen/SiteSave";
 import { createAppRouter } from "../../../app/routes";
 import { Shell } from "../../../app/Shell";
 import { blocklistsView, dnsStats } from "../../../test/blocklists";
-import { detail, facts, summary } from "../../../test/fixtures";
+import { facts, summary } from "../../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../../test/providers";
 import { revisionMeta, siteConfig, siteView } from "../../../test/site";
 
@@ -79,7 +79,14 @@ beforeEach(() => {
         return Response.json(lists, { status: 202 });
       }
       if (url.startsWith("/api/v1/services/dns/stats")) return Response.json(dnsStats());
-      if (url === "/api/v1/nodes/1") return Response.json(detail(facts(1)));
+      if (url === "/api/v1/nodes/1/facts?sets=leases,services") {
+        const f = facts(1);
+        return Response.json({
+          collected_at: f.collected_at,
+          leases: f.leases,
+          services: f.services,
+        });
+      }
       return Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" });
     }),
   );
@@ -175,6 +182,28 @@ describe("DNS filtering", () => {
     refusal = { path: "services/blocking/allow/0", message: "Allowed by the server? No." };
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(await within(dialog).findByText("Allowed by the server? No.")).toBeInTheDocument();
+  });
+
+  it("guards Cancel, Escape and a click outside on dirty filtering settings", async () => {
+    const user = userEvent.setup();
+    const card = await renderFiltering();
+    await user.click(await within(card).findByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog", { name: "DNS filtering" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await user.click(within(dialog).getByRole("checkbox", { name: "Filter DNS on every network" }));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "DNS filtering" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog", { name: "DNS filtering" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    confirm.mockRestore();
   });
 
   it("downloads the lists again on demand", async () => {

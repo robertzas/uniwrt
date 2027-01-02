@@ -100,7 +100,7 @@ export function RawOverrides(props: { raw: readonly RawSection[] }) {
                     {(name) => (
                       <li class="py-0.5 pr-3 pl-8">
                         <span class="text-fg-subtle">{t.deleted}</span>{" "}
-                        <span class="text-crit line-through">{name}</span>
+                        <span class="text-crit-text line-through">{name}</span>
                       </li>
                     )}
                   </For>

@@ -1,6 +1,7 @@
 import { createEffect, createStore, reconcile } from "solid-js";
 import type { Client } from "../../api/gen/Client";
 import type { ClientDetail } from "../../api/gen/ClientDetail";
+import type { ClientSample } from "../../api/gen/ClientSample";
 import type { ClientSession } from "../../api/gen/ClientSession";
 import type { ServerMessage } from "../../api/gen/ServerMessage";
 import type { Live } from "../../lib/live";
@@ -22,42 +23,81 @@ const SAMPLES_MS = 3_600_000;
 
 /** Replaces each session with the same start, or adds it; oldest first. */
 export function mergeSessions(sessions: ClientSession[], changed: readonly ClientSession[]) {
+  if (changed.length === 0) {
+    sessions.sort((a, b) => a.start - b.start);
+    return;
+  }
+  const byStart = new Map<number, number>();
+  for (let i = 0; i < sessions.length; i++) byStart.set((sessions[i] as ClientSession).start, i);
   for (const session of changed) {
-    const index = sessions.findIndex((known) => known.start === session.start);
-    if (index >= 0) sessions[index] = session;
-    else sessions.push(session);
+    const index = byStart.get(session.start);
+    if (index !== undefined) sessions[index] = session;
+    else {
+      byStart.set(session.start, sessions.length);
+      sessions.push(session);
+    }
   }
   sessions.sort((a, b) => a.start - b.start);
 }
 
-/** Applies a `client:<mac>` message to the state (a store draft or a plain object). */
-export function applyClient(state: ClientViewState, message: ServerMessage) {
+/**
+ * Applies a `client:<mac>` message to the state (a store draft or a plain object). Returns false
+ * when a delta carries only telemetry for a detail this state no longer has: the caller asks the
+ * hub for a fresh snapshot.
+ */
+export function applyClient(state: ClientViewState, message: ServerMessage): boolean {
   switch (message.type) {
     case "client_snapshot":
       state.detail = message.client;
       state.ready = true;
       state.missing = false;
-      break;
+      return true;
     case "error":
       state.ready = true;
       state.missing = true;
-      break;
+      state.detail = null;
+      return true;
     case "client_delta": {
-      if (message.removed) state.missing = true;
+      // A removal always wins: a forgotten client must never remain visible, even if a delta
+      // somehow carries both a view and `removed`.
+      if (message.removed) {
+        state.missing = true;
+        state.detail = null;
+        state.ready = true;
+        return true;
+      }
+      const incoming = message.client;
+      if (!state.detail) {
+        if (!incoming) return false;
+        // A client that reappears after missing rebuilds the detail from the client it carries;
+        // a later snapshot replaces the telemetry it lacks.
+        state.detail = { client: incoming, samples: [], sessions: [] };
+        state.ready = true;
+        state.missing = false;
+      } else if (incoming) {
+        reconcile(incoming)(state.detail.client);
+        state.missing = false;
+      }
       const detail = state.detail;
-      if (!detail) break;
-      if (message.client) reconcile(message.client)(detail.client);
+      if (!detail) return true;
       if (message.samples.length > 0) {
         detail.samples.push(...message.samples);
         const newest = detail.samples[detail.samples.length - 1]?.at ?? 0;
-        const first = detail.samples.findIndex((sample) => sample.at >= newest - SAMPLES_MS);
-        if (first > 0) detail.samples.splice(0, first);
+        const cutoff = newest - SAMPLES_MS;
+        let low = 0;
+        let high = detail.samples.length;
+        while (low < high) {
+          const mid = (low + high) >>> 1;
+          if ((detail.samples[mid] as ClientSample).at < cutoff) low = mid + 1;
+          else high = mid;
+        }
+        if (low > 0) detail.samples.splice(0, low);
       }
       if (message.sessions.length > 0) mergeSessions(detail.sessions, message.sessions);
-      break;
+      return true;
     }
     default:
-      break;
+      return true;
   }
 }
 
@@ -68,9 +108,14 @@ export function applyClient(state: ClientViewState, message: ServerMessage) {
 export function createClientView(live: Live, mac: () => string): ClientViewState {
   const [view, setView] = createStore<ClientViewState>(emptyClientView());
   createEffect(mac, (address) => {
+    const topic = `client:${address}`;
     setView(() => emptyClientView());
-    return live.socket.subscribe(`client:${address}`, (message) => {
-      setView((draft) => applyClient(draft, message));
+    return live.socket.subscribe(topic, (message) => {
+      let applied = true;
+      setView((draft) => {
+        applied = applyClient(draft, message);
+      });
+      if (!applied) live.socket.resync(topic);
     });
   });
   return view;
@@ -89,16 +134,35 @@ export interface ClientRow {
 export function groupClients(clients: readonly Client[]): ClientRow[] {
   const groups = new Map<string, Client[]>();
   for (const client of clients) {
-    if (client.group) groups.set(client.group, [...(groups.get(client.group) ?? []), client]);
+    if (!client.group) continue;
+    const members = groups.get(client.group);
+    if (members) members.push(client);
+    else groups.set(client.group, [client]);
   }
   const better = (c: Client, best: Client) =>
     c.online !== best.online ? c.online : c.last_seen > best.last_seen;
-  const leader = (members: Client[]) => members.reduce((best, c) => (better(c, best) ? c : best));
+  // Each group's leader is picked once, then each client only checks whether it leads.
+  const leaders = new Map<string, Client>();
+  for (const [group, members] of groups) {
+    let best = members[0] as Client;
+    for (let i = 1; i < members.length; i++) {
+      const member = members[i] as Client;
+      if (better(member, best)) best = member;
+    }
+    leaders.set(group, best);
+  }
   const rows: ClientRow[] = [];
   for (const client of clients) {
-    const members = client.group ? (groups.get(client.group) ?? [client]) : [client];
-    if (leader(members) !== client) continue;
-    rows.push({ client, others: members.filter((member) => member !== client) });
+    if (!client.group) {
+      rows.push({ client, others: [] });
+      continue;
+    }
+    if (leaders.get(client.group) !== client) continue;
+    const others: Client[] = [];
+    for (const member of groups.get(client.group) ?? [client]) {
+      if (member !== client) others.push(member);
+    }
+    rows.push({ client, others });
   }
   return rows;
 }

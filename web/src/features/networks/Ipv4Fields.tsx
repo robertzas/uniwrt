@@ -3,6 +3,7 @@ import * as strings from "../../lib/strings";
 import { Checkbox } from "../../ui/Checkbox";
 import { FormField, INPUT } from "../../ui/FormField";
 import { TextField } from "../../ui/TextField";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { type DraftErrors, LEASES, type NetworkDraft } from "./draft";
 
 const t = strings.networks.editor;
@@ -55,7 +56,7 @@ export function Ipv4Fields(props: {
             <FormField label={t.lease} for={`${id}-lease`} error={props.errors.lease}>
               <select
                 id={`${id}-lease`}
-                class={[INPUT, "border-edge"]}
+                class={[INPUT, CONTROL_BORDER]}
                 value={d().lease}
                 onChange={(event) => props.change({ lease: event.currentTarget.value })}
               >
@@ -107,7 +108,7 @@ export function Ipv4Fields(props: {
               class={[
                 INPUT,
                 "h-auto py-2 font-mono",
-                props.errors.custom ? "border-crit" : "border-edge",
+                props.errors.custom ? "border-crit" : CONTROL_BORDER,
               ]}
               value={d().custom}
               onInput={(event) => props.change({ custom: event.currentTarget.value })}

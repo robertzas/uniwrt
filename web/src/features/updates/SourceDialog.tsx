@@ -3,7 +3,7 @@ import type { NodeSource } from "../../api/gen/NodeSource";
 import { api, errorText } from "../../lib/api";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
 import { RequestError } from "../../ui/JobOutcome";
 import { RadioCards } from "../../ui/RadioCards";
 import { TextField } from "../../ui/TextField";
@@ -40,12 +40,17 @@ export function SourceDialog(props: {
   siteRepo: string | null;
   onSaved: () => void;
 }) {
-  const [kind, setKind] = createSignal<Kind>(untrack(() => props.source.kind));
-  const [repo, setRepo] = createSignal(
-    untrack(() => (props.source.kind === "github" ? props.source.repo : "")),
-  );
+  const initial = untrack(() => ({
+    kind: props.source.kind,
+    repo: props.source.kind === "github" ? props.source.repo : "",
+  }));
+  const [kind, setKind] = createSignal<Kind>(initial.kind);
+  const [repo, setRepo] = createSignal(initial.repo);
+  const dirty = () => kind() !== initial.kind || repo() !== initial.repo;
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string>();
+  const canClose = () =>
+    confirmDiscard({ busy: saving(), dirty: dirty(), message: strings.common.discard });
   const body = (): NodeSource =>
     kind() === "github"
       ? { kind: "github", repo: repo().trim() }
@@ -69,6 +74,7 @@ export function SourceDialog(props: {
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
+      confirmClose={canClose}
       title={t.title(props.name)}
       description={t.description}
     >
@@ -96,7 +102,13 @@ export function SourceDialog(props: {
         </Show>
         <RequestError text={error()} />
         <DialogFooter>
-          <Button size="sm" onClick={() => props.onOpenChange(false)}>
+          <Button
+            size="sm"
+            disabled={saving()}
+            onClick={() => {
+              if (canClose()) props.onOpenChange(false);
+            }}
+          >
             {t.cancel}
           </Button>
           <Button

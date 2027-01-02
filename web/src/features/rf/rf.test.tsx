@@ -40,6 +40,33 @@ beforeEach(() => {
       if (method === "POST" && url === "/api/v1/rf/scans") {
         return Response.json({ queued: [rfView().radios[1]] }, { status: 202 });
       }
+      if (method === "GET" && url.startsWith("/api/v1/rf/scans/")) {
+        return Response.json({
+          id: 7,
+          node: 1,
+          radio: "radio1",
+          band: "5g",
+          at: Date.now() - 3_600_000,
+          trigger: "scheduled",
+          duration_ms: 4_800,
+          bsss: [rfView().report.bands[1]?.networks[0]?.bss],
+          channels: [],
+        });
+      }
+      if (method === "GET" && url.startsWith("/api/v1/rf/scans?")) {
+        return Response.json([
+          {
+            id: 7,
+            node: 1,
+            radio: "radio1",
+            band: "5g",
+            at: Date.now() - 3_600_000,
+            trigger: "scheduled",
+            duration_ms: 4_800,
+            networks: 3,
+          },
+        ]);
+      }
       if (method === "PUT" && url === "/api/v1/rf/settings") return Response.json(body);
       if (url === "/api/v1/rf/plan") return Response.json(plan);
       if (url === "/api/v1/site" && method === "PUT") {
@@ -77,10 +104,25 @@ describe("the RF page", () => {
     view.report.bands[1]?.channels.push(channel(165));
     await renderAt("/insights/rf", view);
     const spectrum = await region("Spectrum");
-    expect(within(spectrum).getByRole("img", { name: /Networks heard on 5 GHz/ })).toBeVisible();
-    expect(
-      within(spectrum).getByRole("button", { name: "Neighbor-5G · 36 · -58 dBm" }),
-    ).toBeVisible();
+    // The chart is decorative to assistive tech; the visible network/DFS lists carry the controls.
+    expect(within(spectrum).queryByRole("img")).toBeNull();
+    const networksList = within(spectrum).getByRole("list", { name: "Networks heard" });
+    expect(networksList).toBeVisible();
+    const neighborHill = within(networksList).getByRole("button", {
+      name: "Neighbor-5G · 36 · -58 dBm",
+    });
+    expect(neighborHill).toBeVisible();
+    expect(neighborHill).toHaveAttribute("aria-pressed", "false");
+    const user = userEvent.setup();
+    neighborHill.focus();
+    expect(neighborHill).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(neighborHill).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(spectrum).toHaveTextContent(/Neighbor-5G · Channel 36/));
+    const dfs = within(spectrum).getByRole("list", { name: "DFS channels" });
+    expect(within(dfs).getByRole("listitem")).toHaveTextContent(
+      "DFS 52: Radar seen · Radar seen (2)",
+    );
 
     const radios = await region("Your radios");
     const cards = within(radios)
@@ -114,6 +156,18 @@ describe("the RF page", () => {
     expect(within(networks).getByText("Netgear")).toBeVisible();
     expect(within(networks).getByText("Looks like yours")).toBeVisible();
     expect(within(networks).getByText("Attic AP")).toBeVisible();
+    const networkTable = within(networks).getByRole("table", { name: "Networks heard" });
+    const networkRow = within(networkTable).getByText("Home").closest("tr") as HTMLElement;
+    const networkButton = within(networkRow).getByRole("button", { name: /^Home/ });
+    expect(networkRow).not.toHaveAttribute("tabindex");
+    expect(networkButton).toHaveAttribute("aria-pressed", "false");
+    networkButton.focus();
+    await user.keyboard("{Enter}");
+    expect(networkButton).toHaveAttribute("aria-pressed", "true");
+    expect(within(networkTable).getByRole("button", { name: /^Neighbor-5G/ })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
     await userEvent.setup().click(within(networks).getByRole("button", { name: "Neighbors" }));
     await waitFor(() => expect(within(networks).queryByText("Attic AP")).toBeNull());
   });
@@ -126,6 +180,18 @@ describe("the RF page", () => {
     await waitFor(() => expect(history.get()).toBe("/insights/rf?band=2g"));
     expect(await screen.findByRole("button", { name: "Cafe · 6 · -72 dBm" })).toBeInTheDocument();
     expect(screen.queryByText("Neighbor-5G")).toBeNull();
+  });
+
+  it("shows the stored scans and what one heard", async () => {
+    const user = userEvent.setup();
+    await renderAt("/insights/rf");
+    await user.click(await screen.findByRole("button", { name: "Scan history" }));
+    const dialog = await screen.findByRole("dialog", { name: "Stored scans" });
+    const scan = await within(dialog).findByRole("button", { name: /Gateway · radio1/ });
+    expect(scan).toHaveTextContent("3 networks heard");
+    await user.click(scan);
+    expect(await within(dialog).findByText("Neighbor-5G")).toBeVisible();
+    expect(within(dialog).getByText(/36 · -58 dBm/)).toBeVisible();
   });
 
   it("lets admins scan a radio or all, and set the background schedule", async () => {

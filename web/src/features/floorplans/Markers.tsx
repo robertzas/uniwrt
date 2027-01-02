@@ -77,10 +77,10 @@ export function Markers(props: {
           {(marker) => {
             const at = () => props.frame.project(marker().at);
             return (
-              // biome-ignore lint/a11y/useSemanticElements: an SVG group can't be a <button>.
+              // biome-ignore lint/a11y/noStaticElementInteractions: SVG markers are buttons only when editable, else labelled images.
               <g
-                role="button"
-                tabindex={props.editable ? 0 : -1}
+                role={props.editable ? "button" : "img"}
+                tabindex={props.editable ? 0 : undefined}
                 aria-label={props.editable ? t.marker(marker().name) : marker().name}
                 transform={`translate(${at().x} ${at().y})`}
                 class={[

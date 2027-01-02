@@ -12,7 +12,7 @@ import { client, detail, NOW, session, steered } from "../../test/clients";
 import { summary } from "../../test/fixtures";
 import { metricsAnswer } from "../../test/metrics";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../test/providers";
-import { Toaster } from "../../ui/Toast";
+import { revisionMeta, siteConfig, siteView } from "../../test/site";
 import { kickToast } from "./ClientActions";
 
 const MAC = "f0:18:98:00:00:01";
@@ -33,10 +33,12 @@ function healthy(): Diagnosis {
 
 /** How `POST …/wake` answers: sent, or refused as the gateway in observe mode is. */
 let wakeRefused = false;
+let siteWlans = 1;
 
 function stubApi() {
   calls = [];
   wakeRefused = false;
+  siteWlans = 1;
   diagnosis = healthy();
   vi.stubGlobal(
     "fetch",
@@ -68,6 +70,11 @@ function stubApi() {
         return Response.json([
           session(NOW - 5 * 86_400_000, { end: NOW - 4 * 86_400_000, ended_by: "left" }),
         ]);
+      if (key === "GET /api/v1/site") {
+        const config = siteConfig();
+        config.wlans = config.wlans.slice(0, siteWlans);
+        return Response.json(siteView(1, config));
+      }
       if (key.startsWith("GET /api/v1/metrics?")) return Response.json(metricsAnswer(url));
       if (key.startsWith("GET /api/v1/events?"))
         return Response.json({
@@ -101,7 +108,6 @@ async function renderAt(path: string, topic: string, message: Record<string, unk
     <QueryClientProvider client={new QueryClient()}>
       <SignedInProviders socket={socket}>
         <Router />
-        <Toaster />
       </SignedInProviders>
     </QueryClientProvider>
   ));
@@ -147,8 +153,42 @@ function clients(): Client[] {
   ];
 }
 
+async function renderEmptyClients(wlans: number) {
+  siteWlans = wlans;
+  const { socket, ws } = openTestSocket();
+  const Router = createAppRouter(memoryHistory("/clients"));
+  render(() => (
+    <QueryClientProvider client={new QueryClient()}>
+      <SignedInProviders socket={socket}>
+        <Router />
+      </SignedInProviders>
+    </QueryClientProvider>
+  ));
+  sendFleet(ws, [summary(1, "Gateway", { role: "gateway" })]);
+  ws.receive({ type: "config", topic: "config", head: revisionMeta(1), applied: [] });
+  await waitFor(() => expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["clients"]) }));
+  ws.receive({ type: "clients_snapshot", topic: "clients", clients: [] });
+  return screen.findByRole("heading", { level: 1, name: "No clients yet" });
+}
+
 describe("the clients page", () => {
   beforeEach(stubApi);
+
+  it("offers Set up Wi-Fi only when the site has no WLAN", async () => {
+    stubApi();
+    const heading = await renderEmptyClients(0);
+    expect(heading).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Set up Wi-Fi" })).toHaveAttribute(
+      "href",
+      "/wifi",
+    );
+  });
+
+  it("does not offer Set up Wi-Fi when the site already has a WLAN", async () => {
+    stubApi();
+    await renderEmptyClients(1);
+    expect(screen.queryByRole("link", { name: "Set up Wi-Fi" })).toBeNull();
+  });
 
   it("lists every client, groups a device's private addresses, and filters", async () => {
     const user = userEvent.setup();
@@ -159,10 +199,12 @@ describe("the clients page", () => {
     const table = await screen.findByRole("table", { name: "Clients" });
     const rows = within(table).getAllByRole("row").slice(1);
     expect(rows.map((row) => within(row).getAllByRole("cell")[0]?.textContent)).toEqual([
-      "Annas-iPhoneApple · Phone",
-      "Toms-PixelPrivate address+1 addressPhone",
-      "raspberrypiRaspberry Pi · Server",
+      "OnlineAnnas-iPhoneApple · Phone",
+      "OnlineToms-PixelPrivate address+1 addressPhone",
+      "OfflineraspberrypiRaspberry Pi · Server",
     ]);
+    expect(within(rows[0] as HTMLElement).getByText("Online")).toHaveClass("sr-only");
+    expect(within(rows[2] as HTMLElement).getByText("Offline")).toHaveClass("sr-only");
     expect(within(rows[0] as HTMLElement).getByText("Living room · Home · 5 GHz")).toBeVisible();
     expect(within(rows[2] as HTMLElement).getByText("Gateway · lan2")).toBeVisible();
     expect(screen.getByText("Experience by access point")).toBeVisible();
@@ -248,7 +290,7 @@ describe("a client's page", () => {
     expect(screen.getByText("-58 dBm")).toBeVisible();
     expect(reads()).toHaveLength(0);
 
-    await user.click(screen.getByRole("button", { name: "Last 24 hours" }));
+    await user.click(screen.getByRole("button", { name: "24h" }));
     await waitFor(() => expect(reads()).toHaveLength(1));
     expect(reads()[0]?.get("entity")).toBe(`client:${MAC}`);
     expect(reads()[0]?.get("metrics")).toBe("signal,tx_rate,rx_rate");
@@ -264,7 +306,7 @@ describe("a client's page", () => {
     // 2 Mb/s down and 100 kb/s up over the 5 s between the two samples.
     expect(screen.getByText("1.3 MB")).toBeVisible();
     expect(screen.getByText("62.5 KB")).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Last 7 days" }));
+    await user.click(screen.getByRole("button", { name: "7d" }));
     await waitFor(() => expect(reads().at(-1)?.get("metrics")).toBe("down_bps,up_bps"));
   });
 
@@ -285,6 +327,25 @@ describe("a client's page", () => {
       }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("guards a changed client name on Escape", async () => {
+    const user = userEvent.setup();
+    await renderAt(`/clients/${MAC}`, `client:${MAC}`, {
+      type: "client_snapshot",
+      client: detail(),
+    });
+    await user.click(await screen.findByRole("button", { name: "Rename" }));
+    const dialog = await screen.findByRole("dialog", { name: "Rename client" });
+    await user.type(within(dialog).getByLabelText("Name"), "New name");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Rename client" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    confirm.mockRestore();
   });
 
   it("kicks the client for a minute unless told otherwise, and blocks it after asking", async () => {
@@ -362,6 +423,42 @@ describe("a client's page", () => {
       ),
     );
     expect(await screen.findByText("Unblocked: it can connect again")).toBeVisible();
+  });
+
+  it("recovers when a client reappears after being not found", async () => {
+    const { ws } = await renderAt(`/clients/${MAC}`, `client:${MAC}`, {
+      type: "error",
+      message: "There is no client",
+    });
+    expect(await screen.findByText("Client not found")).toBeVisible();
+    ws.receive({
+      type: "client_delta",
+      topic: `client:${MAC}`,
+      client: detail().client,
+      samples: [],
+      sessions: [],
+      removed: false,
+    });
+    expect(await screen.findByRole("heading", { name: "Annas-iPhone" })).toBeVisible();
+    expect(screen.queryByText("Client not found")).not.toBeInTheDocument();
+  });
+
+  it("treats a removal as authoritative even when a delta also carries the client", async () => {
+    const { ws } = await renderAt(`/clients/${MAC}`, `client:${MAC}`, {
+      type: "client_snapshot",
+      client: detail(),
+    });
+    expect(await screen.findByRole("heading", { name: "Annas-iPhone" })).toBeVisible();
+    ws.receive({
+      type: "client_delta",
+      topic: `client:${MAC}`,
+      client: detail().client,
+      samples: [],
+      sessions: [],
+      removed: true,
+    });
+    expect(await screen.findByText("Client not found")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Annas-iPhone" })).not.toBeInTheDocument();
   });
 
   it("says so when the client is unknown", async () => {

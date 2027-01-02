@@ -17,6 +17,7 @@ import { StatusDot } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { FormField, INPUT, SELECT } from "../../../ui/FormField";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import * as strings from "../strings";
 import {
   ANY,
@@ -114,7 +115,7 @@ export function CaptureCard(props: {
         type="number"
         min={min}
         max={max}
-        class={[INPUT, error(field) ? "border-crit" : "border-edge"]}
+        class={[INPUT, error(field) ? "border-crit" : CONTROL_BORDER]}
         value={draft()[field]}
         aria-invalid={error(field) ? "true" : undefined}
         onInput={(event) => update({ [field]: event.currentTarget.value })}
@@ -148,7 +149,7 @@ export function CaptureCard(props: {
           >
             <input
               id={`${id}-filter`}
-              class={[INPUT, "font-mono", error("filter") ? "border-crit" : "border-edge"]}
+              class={[INPUT, "font-mono", error("filter") ? "border-crit" : CONTROL_BORDER]}
               value={draft().filter}
               autocapitalize="none"
               spellcheck={false}
@@ -217,7 +218,7 @@ function Progress(props: { state: CaptureState | undefined; now: number }) {
       </Match>
       <Match when={props.state?.phase === "failed"}>
         <div role="alert" class="text-sm">
-          <p class="font-medium text-crit">{t.failed}</p>
+          <p class="font-medium text-crit-text">{t.failed}</p>
           <p class="text-fg-muted">{(props.state as Phase<"failed">).error}</p>
         </div>
       </Match>
@@ -276,7 +277,7 @@ function Saved(props: { saved: Phase<"saved"> }) {
         )}
       </p>
       <Show when={props.saved.error}>
-        <p class="text-warn text-xs">{t.broke(props.saved.error ?? "")}</p>
+        <p class="text-warn-text text-xs">{t.broke(props.saved.error ?? "")}</p>
       </Show>
     </div>
   );

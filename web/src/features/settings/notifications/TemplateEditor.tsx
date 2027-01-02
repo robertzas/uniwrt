@@ -4,6 +4,7 @@ import type { Placeholder } from "../../../api/gen/Placeholder";
 import * as strings from "../../../lib/strings";
 import { Icon } from "../../../ui/Icon";
 import { Segmented } from "../../../ui/Segmented";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import { insertAt, MAX_TEMPLATE, renderTemplate, sampleAlert, sampleTest } from "./template";
 
 const t = strings.settings.notifications.template;
@@ -41,6 +42,23 @@ export function TemplateEditor(props: {
     const shown = preview();
     return "text" in shown ? shown.text : "";
   };
+  /** The field's note: only what the preview doesn't already show (too long, empty, other sample). */
+  const note = () => {
+    const error = props.error;
+    const why = problem();
+    if (error === undefined) return undefined;
+    if (why !== undefined && (error === t.problem(why) || error === t.forTest(why))) {
+      return undefined;
+    }
+    if (why !== undefined && error === t.empty) return undefined;
+    return error;
+  };
+  const describedby = () => {
+    if (props.error === undefined) return `${id}-help`;
+    if (note() !== undefined) return `${id}-help ${id}-error`;
+    if (problem() !== undefined) return `${id}-help ${id}-preview-error`;
+    return `${id}-help`;
+  };
   const bytes = createMemo(() => new TextEncoder().encode(props.value).length);
 
   const insert = (placeholder: Placeholder) => {
@@ -65,7 +83,7 @@ export function TemplateEditor(props: {
           <span
             class={[
               "font-mono text-[0.6875rem] tabular-nums",
-              bytes() > MAX_TEMPLATE ? "text-crit" : "text-fg-subtle",
+              bytes() > MAX_TEMPLATE ? "text-crit-text" : "text-fg-subtle",
             ]}
           >
             {t.size(bytes(), MAX_TEMPLATE)}
@@ -82,15 +100,27 @@ export function TemplateEditor(props: {
           spellcheck={false}
           autocapitalize="none"
           aria-invalid={props.error ? "true" : undefined}
-          aria-describedby={`${id}-help`}
+          aria-describedby={describedby()}
           class={[
-            "w-full resize-y rounded-control border bg-canvas px-2.5 py-2 font-mono text-fg text-xs leading-relaxed outline-none transition-[border-color,box-shadow] focus:border-accent focus:ring-2 focus:ring-accent/30",
-            props.error ? "border-crit" : "border-edge",
+            "w-full resize-y rounded-control border bg-canvas px-2.5 py-2 font-mono text-fg text-xs leading-relaxed transition-colors focus-visible:outline-2 focus-visible:outline-accent",
+            props.error ? "border-crit" : CONTROL_BORDER,
           ]}
         />
         <p id={`${id}-help`} class="text-fg-subtle text-xs">
           {t.hint}
         </p>
+        <Show when={note()}>
+          {(error) => (
+            <p
+              id={`${id}-error`}
+              role="alert"
+              class="flex items-start gap-1.5 text-crit-text text-sm"
+            >
+              <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-crit-text" />
+              {error()}
+            </p>
+          )}
+        </Show>
       </div>
       <fieldset class="flex flex-wrap gap-1.5" aria-label={t.placeholders}>
         <For each={props.placeholders}>
@@ -101,7 +131,7 @@ export function TemplateEditor(props: {
               onClick={() => insert(p)}
               class={[
                 "rounded-full border px-2 py-0.5 font-mono text-[0.6875rem] transition-colors hover:bg-raised",
-                p.number ? "border-info/40 text-info" : "border-edge text-fg-muted",
+                p.number ? "border-info/40 text-info-text" : `${CONTROL_BORDER} text-fg-muted`,
               ]}
             >
               {`{{${p.name}}}`}
@@ -131,8 +161,12 @@ export function TemplateEditor(props: {
           }
         >
           {(why) => (
-            <p role="alert" class="flex items-start gap-1.5 px-3 py-3 text-sm">
-              <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-crit" />
+            <p
+              id={`${id}-preview-error`}
+              role="alert"
+              class="flex items-start gap-1.5 px-3 py-3 text-sm"
+            >
+              <Icon icon={CircleAlert} class="mt-0.5 size-4 shrink-0 text-crit-text" />
               {t.problem(why())}
             </p>
           )}

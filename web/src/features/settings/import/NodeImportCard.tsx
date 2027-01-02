@@ -21,8 +21,8 @@ const STATE_TONES: Record<NodeImportState, Tone> = {
   unread: "warn",
 };
 const FATE_TONES: Record<SectionFate, string> = {
-  mapped: "text-ok",
-  raw: "text-info",
+  mapped: "text-ok-text",
+  raw: "text-info-text",
   dropped: "text-fg-subtle",
 };
 
@@ -39,7 +39,7 @@ function Notes(props: { title: string; tone: "crit" | "warn"; children: JSX.Elem
       <p class="flex items-center gap-2 font-medium text-fg">
         <Icon
           icon={props.tone === "crit" ? CircleAlert : TriangleAlert}
-          class={["size-4 shrink-0", props.tone === "crit" ? "text-crit" : "text-warn"]}
+          class={["size-4 shrink-0", props.tone === "crit" ? "text-crit-text" : "text-warn-text"]}
         />
         {props.title}
       </p>
@@ -76,7 +76,6 @@ function Sections(props: { node: NodeImportView }) {
       <button
         type="button"
         aria-expanded={open() ? "true" : "false"}
-        aria-label={t.toggle(props.node.name)}
         onClick={() => setOpen((now) => !now)}
         class="flex w-full items-center gap-2 bg-raised/50 px-3 py-1.5 text-left hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2"
       >
@@ -84,7 +83,7 @@ function Sections(props: { node: NodeImportView }) {
           icon={ChevronRight}
           class={["size-3.5 shrink-0 text-fg-subtle transition-transform", { "rotate-90": open() }]}
         />
-        <span class="font-medium text-fg text-xs">{t.sections}</span>
+        <span class="font-medium text-fg text-xs">{t.sections}</span>{" "}
         <span class="ml-auto text-fg-subtle text-xs tabular-nums">
           {t.sectionCounts(c().mapped, c().raw, c().dropped)}
         </span>

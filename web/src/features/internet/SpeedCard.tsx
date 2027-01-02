@@ -21,10 +21,10 @@ const t = strings.internet.speed;
 
 /** The grade's box, in its tone. */
 const GRADE_BOX: Record<Tone, string> = {
-  ok: "border-ok/40 bg-ok/10 text-ok",
-  warn: "border-warn/40 bg-warn/10 text-warn",
-  crit: "border-crit/40 bg-crit/10 text-crit",
-  info: "border-info/40 bg-info/10 text-info",
+  ok: "border-ok/40 bg-ok/10 text-ok-text",
+  warn: "border-warn/40 bg-warn/10 text-warn-text",
+  crit: "border-crit/40 bg-crit/10 text-crit-text",
+  info: "border-info/40 bg-info/10 text-info-text",
   neutral: "border-edge",
 };
 
@@ -80,7 +80,7 @@ function Result(props: { test: SpeedTest }) {
 function SuggestionNote(props: { suggestion: Suggestion; admin: boolean; onTake: () => void }) {
   return (
     <div class="flex flex-wrap items-center gap-3 rounded-control border border-info/40 bg-info/10 px-3 py-2.5 text-sm">
-      <Icon icon={Lightbulb} class="size-4 shrink-0 text-info" />
+      <Icon icon={Lightbulb} class="size-4 shrink-0 text-info-text" />
       <div class="min-w-0 flex-1">
         <Show when={props.suggestion.drifted}>
           <p class="font-medium">{t.drifted}</p>
@@ -112,6 +112,9 @@ export function SpeedCard(props: {
   /** Stopping SQM needs management on the gateway. */
   managed: boolean;
   sqmOn: boolean;
+  /** A command asked for a test: run a shaped test once, then clear the request. */
+  autoRun?: boolean;
+  onAutoRun?: () => void;
   onTake: (suggestion: Suggestion) => void;
   onDone: () => void;
 }) {
@@ -142,6 +145,14 @@ export function SpeedCard(props: {
       setFailure(errorText(err));
     }
   };
+  createEffect(
+    () => props.autoRun === true && props.admin,
+    (auto) => {
+      if (!auto) return;
+      props.onAutoRun?.();
+      void run(false);
+    },
+  );
   const latest = () => props.tests?.tests[0];
 
   return (

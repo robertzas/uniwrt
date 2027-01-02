@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { ExternalLink, PinOff, ShieldAlert, Undo2, Unplug, Users, X } from "lucide";
-import { createMemo, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, For, Match, Show, Switch } from "solid-js";
 import type { NodeState } from "../../api/gen/NodeState";
 import type { TopoEdge } from "../../api/gen/TopoEdge";
 import type { TopoNode } from "../../api/gen/TopoNode";
@@ -56,6 +56,8 @@ export interface DetailsProps {
   onToggleGroup: () => void;
   /** The panel's element, as it mounts: below `md` a sheet over the map's bottom. */
   ref?: (element: HTMLElement) => void;
+  /** The title heading, focused when the selection changes. */
+  headingRef?: (element: HTMLHeadingElement) => void;
 }
 
 /**
@@ -64,8 +66,19 @@ export interface DetailsProps {
  */
 export function DetailsPanel(props: DetailsProps) {
   let sheet: HTMLElement | undefined;
+  let heading: HTMLHeadingElement | undefined;
   const vertex = () => props.scene.byId.get(props.selected);
   const link = () => props.scene.links.find((l) => l.id === props.selected && l.edge !== null);
+  // Selecting a vertex or link (from the list, the map or a link) puts focus on its heading,
+  // announcing what the panel now shows; returning focus to the opener would hide it from AT.
+  createEffect(
+    () => props.selected,
+    () => {
+      queueMicrotask(() => {
+        if (heading?.isConnected) heading.focus({ preventScroll: true });
+      });
+    },
+  );
   return (
     <Show when={vertex() ?? link()}>
       <section
@@ -78,8 +91,28 @@ export function DetailsPanel(props: DetailsProps) {
       >
         <SheetHandle sheet={() => sheet} onDismiss={() => props.onClose()} />
         <Switch>
-          <Match when={vertex()}>{(v) => <VertexDetails {...props} vertex={v()} />}</Match>
-          <Match when={link()}>{(l) => <LinkDetails {...props} link={l()} />}</Match>
+          <Match when={vertex()}>
+            {(v) => (
+              <VertexDetails
+                {...props}
+                vertex={v()}
+                headingRef={(element) => {
+                  heading = element;
+                }}
+              />
+            )}
+          </Match>
+          <Match when={link()}>
+            {(l) => (
+              <LinkDetails
+                {...props}
+                link={l()}
+                headingRef={(element) => {
+                  heading = element;
+                }}
+              />
+            )}
+          </Match>
         </Switch>
       </section>
     </Show>
@@ -90,13 +123,19 @@ function Header(props: {
   kind: string;
   title: string;
   onClose: () => void;
+  headingRef?: (element: HTMLHeadingElement) => void;
   children?: JSX.Element;
 }) {
   return (
     <header class="flex items-start gap-2 border-edge border-b px-4 py-3 max-md:pt-1">
       <div class="min-w-0 flex-1">
         <p class="text-fg-subtle text-xs">{props.kind}</p>
-        <h2 class="truncate font-semibold text-base tracking-tight" title={props.title}>
+        <h2
+          ref={props.headingRef}
+          tabindex="-1"
+          class="truncate font-semibold text-base tracking-tight outline-none"
+          title={props.title}
+        >
           {props.title}
         </h2>
         <Show when={props.children}>
@@ -159,7 +198,12 @@ function VertexDetails(props: DetailsProps & { vertex: SceneVertex }) {
   });
   return (
     <>
-      <Header kind={t.kind[props.vertex.kind]} title={props.vertex.label} onClose={props.onClose}>
+      <Header
+        kind={t.kind[props.vertex.kind]}
+        title={props.vertex.label}
+        onClose={props.onClose}
+        headingRef={props.headingRef}
+      >
         <Show when={node()?.state}>
           {(state) => <Badge tone={stateTone[state()]}>{strings.devices.state[state()]}</Badge>}
         </Show>
@@ -380,6 +424,7 @@ function LinkDetails(props: DetailsProps & { link: SceneLink }) {
         kind={mediumText(edge())}
         title={`${props.labelOf(edge().a)} ↔ ${props.labelOf(edge().b)}`}
         onClose={props.onClose}
+        headingRef={props.headingRef}
       >
         <Badge tone={edge().up ? "ok" : "crit"}>{edge().up ? d.up : d.down}</Badge>
         <Show when={edge().critical}>

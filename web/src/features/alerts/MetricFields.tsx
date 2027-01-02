@@ -7,6 +7,7 @@ import { formatMetric, METRIC_UNITS, metricLabel } from "../../lib/metrics";
 import * as strings from "../../lib/strings";
 import { FormField, INPUT, SELECT } from "../../ui/FormField";
 import { Segmented } from "../../ui/Segmented";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import {
   type Draft,
   type DraftErrors,
@@ -81,7 +82,7 @@ export function MetricFields(props: {
         >
           <input
             id={`${id}-part`}
-            class={[INPUT, props.errors.part ? "border-crit" : "border-edge"]}
+            class={[INPUT, props.errors.part ? "border-crit" : CONTROL_BORDER]}
             value={target().part}
             placeholder={t.partPlaceholder[target().kind === "device" ? "device" : "radio"]}
             autocapitalize="none"
@@ -94,7 +95,7 @@ export function MetricFields(props: {
         <FormField label={t.client} for={`${id}-client`} error={props.errors.part}>
           <input
             id={`${id}-client`}
-            class={[INPUT, "font-mono", props.errors.part ? "border-crit" : "border-edge"]}
+            class={[INPUT, "font-mono", props.errors.part ? "border-crit" : CONTROL_BORDER]}
             value={target().part}
             placeholder={t.clientPlaceholder}
             autocapitalize="none"
@@ -112,7 +113,7 @@ export function MetricFields(props: {
         >
           <input
             id={`${id}-probe`}
-            class={[INPUT, "font-mono", props.errors.part ? "border-crit" : "border-edge"]}
+            class={[INPUT, "font-mono", props.errors.part ? "border-crit" : CONTROL_BORDER]}
             value={target().part}
             placeholder={t.probePlaceholder}
             autocapitalize="none"
@@ -157,7 +158,7 @@ export function MetricFields(props: {
           <input
             id={`${id}-threshold`}
             inputmode="decimal"
-            class={[INPUT, "tabular-nums", props.errors.threshold ? "border-crit" : "border-edge"]}
+            class={[INPUT, "tabular-nums", props.errors.threshold ? "border-crit" : CONTROL_BORDER]}
             value={d().threshold}
             onInput={(event) => props.onChange({ threshold: event.currentTarget.value })}
           />
@@ -176,7 +177,7 @@ export function MetricFields(props: {
           <input
             id={`${id}-clear`}
             inputmode="decimal"
-            class={[INPUT, "tabular-nums", props.errors.clear ? "border-crit" : "border-edge"]}
+            class={[INPUT, "tabular-nums", props.errors.clear ? "border-crit" : CONTROL_BORDER]}
             value={d().clear}
             onInput={(event) => props.onChange({ clear: event.currentTarget.value })}
           />

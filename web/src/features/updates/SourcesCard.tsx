@@ -108,7 +108,7 @@ export function SourcesCard(props: { sources: SiteSources; admin: boolean; onCha
                       <Button
                         size="sm"
                         variant="ghost"
-                        class="text-crit"
+                        class="text-crit-text"
                         onClick={() => setMode("clear")}
                       >
                         {t.remove}

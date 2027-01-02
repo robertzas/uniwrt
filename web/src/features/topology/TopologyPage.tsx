@@ -2,6 +2,7 @@ import { useSearchParams } from "@solidjs/router";
 import {
   History,
   Info,
+  List,
   Maximize,
   Network,
   PinOff,
@@ -17,6 +18,7 @@ import { useNextSteps } from "../../lib/nextStep";
 import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
+import { Dialog } from "../../ui/Dialog";
 import { EmptyState } from "../../ui/EmptyState";
 import { showToast } from "../../ui/Toast";
 import { createLiveGraph } from "../../viz/topology/graph";
@@ -73,6 +75,7 @@ export function TopologyPage() {
   });
   const [pins, setPins] = createSignal<Record<string, Point>>({});
   const [legend, setLegend] = createSignal(false);
+  const [listOpen, setListOpen] = createSignal(false);
   /** Whether the single points of failure are stressed. */
   const [weak, setWeak] = createSignal(false);
   /** The vertex whose loss the map shows, while it stays selected. */
@@ -209,6 +212,15 @@ export function TopologyPage() {
           </Show>
         </Show>
         <div class="ms-auto flex flex-wrap items-center gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={List}
+            aria-label={t.list}
+            title={t.list}
+            aria-expanded={listOpen() ? "true" : "false"}
+            onClick={() => setListOpen(true)}
+          />
           <ViewSwitch
             value={view()}
             onChange={(next) => setParams({ view: next }, { replace: true })}
@@ -290,38 +302,6 @@ export function TopologyPage() {
                 </div>
               }
             >
-              <ul class="sr-only" aria-label={t.list}>
-                <For each={current().vertices}>
-                  {(vertex) => (
-                    <li>
-                      <button
-                        type="button"
-                        onFocus={() => setSelected(vertex.id)}
-                        onClick={() => setSelected(vertex.id)}
-                      >
-                        {vertex.label}, {t.kind[vertex.kind]}
-                      </button>
-                    </li>
-                  )}
-                </For>
-                <For each={current().links.filter((link) => backhaul(current(), link))}>
-                  {(link) => (
-                    <li>
-                      <button
-                        type="button"
-                        onFocus={() => setSelected(link.id)}
-                        onClick={() => setSelected(link.id)}
-                      >
-                        {t.linkItem(
-                          labelOf(link.source),
-                          labelOf(link.target),
-                          t.medium[link.medium],
-                        )}
-                      </button>
-                    </li>
-                  )}
-                </For>
-              </ul>
               <TopologyCanvas
                 scene={current()}
                 pins={pins()}
@@ -387,6 +367,56 @@ export function TopologyPage() {
           )}
         </Show>
       </div>
+      <Dialog
+        open={listOpen()}
+        onOpenChange={setListOpen}
+        title={t.list}
+        size="md"
+        class="max-h-[min(36rem,80vh)]"
+      >
+        <Show when={scene()}>
+          {(current) => (
+            <ul aria-label={t.list} class="flex flex-col gap-1 divide-y divide-edge px-4 pb-4">
+              <For each={current().vertices}>
+                {(vertex) => (
+                  <li>
+                    <button
+                      type="button"
+                      class="w-full rounded-control px-2 py-2 text-left text-sm hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent"
+                      onClick={() => {
+                        setSelected(vertex.id);
+                        setListOpen(false);
+                      }}
+                    >
+                      {vertex.label}, {t.kind[vertex.kind]}
+                    </button>
+                  </li>
+                )}
+              </For>
+              <For each={current().links.filter((link) => backhaul(current(), link))}>
+                {(link) => (
+                  <li>
+                    <button
+                      type="button"
+                      class="w-full rounded-control px-2 py-2 text-left text-sm hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent"
+                      onClick={() => {
+                        setSelected(link.id);
+                        setListOpen(false);
+                      }}
+                    >
+                      {t.linkItem(
+                        labelOf(link.source),
+                        labelOf(link.target),
+                        t.medium[link.medium],
+                      )}
+                    </button>
+                  </li>
+                )}
+              </For>
+            </ul>
+          )}
+        </Show>
+      </Dialog>
     </div>
   );
 }

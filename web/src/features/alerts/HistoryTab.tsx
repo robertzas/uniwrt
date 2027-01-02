@@ -9,8 +9,15 @@ import { Button } from "../../ui/Button";
 import { Card } from "../../ui/Card";
 import { EmptyState } from "../../ui/EmptyState";
 import { Segmented } from "../../ui/Segmented";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { AlertRow } from "./AlertRow";
-import { createAlertHistory, type HistoryQuery, type HistoryRange, RANGES } from "./history";
+import {
+  createAlertHistory,
+  type HistoryQuery,
+  type HistoryRange,
+  MAX_ALERTS,
+  RANGES,
+} from "./history";
 
 const t = strings.alerts.history;
 
@@ -50,7 +57,7 @@ export function HistoryTab(props: {
           }}
           class={[
             TOOL_SELECT,
-            props.query.min ? "border-accent/50 text-fg" : "border-edge text-fg-muted",
+            props.query.min ? "border-accent/50 text-fg" : `${CONTROL_BORDER} text-fg-muted`,
           ]}
         >
           <option value="">{t.anyLevel}</option>
@@ -74,7 +81,7 @@ export function HistoryTab(props: {
           }}
           class={[
             TOOL_SELECT,
-            props.query.node ? "border-accent/50 text-fg" : "border-edge text-fg-muted",
+            props.query.node ? "border-accent/50 text-fg" : `${CONTROL_BORDER} text-fg-muted`,
           ]}
         >
           <option value="">{t.anyDevice}</option>
@@ -93,6 +100,17 @@ export function HistoryTab(props: {
           onChange={(range: HistoryRange) => set({ range })}
         />
       </div>
+      <Show when={history.stale()}>
+        <div
+          role="alert"
+          class="flex flex-wrap items-center gap-2 border-edge border-b bg-warn/10 px-4 py-2 text-sm"
+        >
+          <span class="min-w-0 flex-1 text-warn-text">{t.stale}</span>
+          <Button size="sm" variant="secondary" onClick={() => history.retry()}>
+            {t.retry}
+          </Button>
+        </div>
+      </Show>
       <Show
         when={history.alerts().length > 0}
         fallback={
@@ -152,7 +170,10 @@ export function HistoryTab(props: {
             when={history.olderStatus() !== "loading"}
             fallback={<span role="status">{t.loadingOlder}…</span>}
           >
-            <Show when={history.hasOlder()} fallback={<span>{t.end}</span>}>
+            <Show
+              when={history.hasOlder()}
+              fallback={<span>{history.capped() ? t.capped(MAX_ALERTS) : t.end}</span>}
+            >
               <div class="flex items-center gap-2">
                 <Show when={history.olderStatus() === "failed"}>
                   <span role="alert">{t.olderFailed}</span>

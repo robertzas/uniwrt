@@ -1,4 +1,4 @@
-import type { Client } from "../../api/gen/Client";
+import type { ClientSummary } from "../../api/gen/ClientSummary";
 import type { Issue } from "../../api/gen/Issue";
 import type { LeaseFacts } from "../../api/gen/LeaseFacts";
 import type { Network } from "../../api/gen/Network";
@@ -20,7 +20,7 @@ export interface NetworkUse {
 export function useOf(
   network: Network,
   leases: readonly LeaseFacts[],
-  clients: readonly Client[],
+  clients: readonly ClientSummary[],
 ): NetworkUse {
   const v4 = network.ipv4;
   const subnet = v4 ? cidr(v4.address) : undefined;

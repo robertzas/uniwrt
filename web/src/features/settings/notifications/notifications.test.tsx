@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -126,6 +126,9 @@ describe("Settings › Notifications", () => {
       filter: phone.filter,
       secrets: {},
     });
+    const phoneRow = within(list).getAllByRole("listitem")[0] as HTMLElement;
+    expect(await within(phoneRow).findByText("Off")).toBeVisible();
+    expect(phoneRow.querySelector(".opacity-60")).toBeNull();
     await user.click(within(list).getByRole("button", { name: "Remove: Discord #net" }));
     const dialog = await screen.findByRole("dialog", { name: "Remove Discord #net?" });
     await user.click(within(dialog).getByRole("button", { name: "Remove" }));
@@ -140,6 +143,7 @@ describe("Settings › Notifications", () => {
     const dialog = await screen.findByRole("dialog", { name: "Add a notifier" });
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(await within(dialog).findByText(/A name has 1 to 60 characters/)).toBeVisible();
+    await waitFor(() => expect(within(dialog).getByLabelText("Name")).toHaveFocus());
     expect(sent("/api/v1/notifiers")).toHaveLength(0);
 
     await user.type(within(dialog).getByLabelText("Name"), "My phone");
@@ -161,6 +165,88 @@ describe("Settings › Notifications", () => {
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(await within(list).findByText("My phone")).toBeVisible();
+  });
+
+  it("shows and focuses a device-filter error on the checkboxes", async () => {
+    const user = userEvent.setup();
+    const list = await renderAt("/settings?tab=notifications");
+    await user.click(within(list).getByRole("button", { name: "Add notifier" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a notifier" });
+    await user.type(within(dialog).getByLabelText("Name"), "My phone");
+    const topic = within(dialog).getByLabelText("Topic");
+    await user.clear(topic);
+    await user.type(topic, "home-alerts");
+    await user.click(within(dialog).getByRole("button", { name: "Some devices" }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Pick a device, or every device",
+    );
+    const box = within(dialog).getByRole("checkbox", { name: "Gateway" });
+    expect(box).toHaveAttribute("aria-invalid", "true");
+    expect(box).toHaveAccessibleDescription(/Pick a device, or every device/);
+    await waitFor(() => expect(box).toHaveFocus());
+    expect(sent("/api/v1/notifiers")).toHaveLength(0);
+  });
+
+  it("shows and describes a template that is too large when saving", async () => {
+    const user = userEvent.setup();
+    const list = await renderAt("/settings?tab=notifications");
+    await user.click(await within(list).findByRole("button", { name: "Edit: Discord #net" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Discord #net" });
+    await user.selectOptions(within(dialog).getByLabelText("Format"), "custom");
+    const area = within(dialog).getByLabelText("Body template") as HTMLTextAreaElement;
+    const tooLong = JSON.stringify({ text: "x".repeat(9000) });
+    fireEvent.input(area, { target: { value: tooLong } });
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("The template is longer than 8,192 bytes");
+    expect(area).toHaveAttribute("aria-invalid", "true");
+    expect(area).toHaveAccessibleDescription(
+      /JSON with placeholders.*The template is longer than 8,192 bytes/,
+    );
+    await waitFor(() => expect(area).toHaveFocus());
+  });
+
+  it("focuses the first invalid field when a test finds the draft invalid", async () => {
+    const user = userEvent.setup();
+    const list = await renderAt("/settings?tab=notifications");
+    await user.click(within(list).getByRole("button", { name: "Add notifier" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a notifier" });
+    await user.type(within(dialog).getByLabelText("Name"), "My phone");
+    const topic = within(dialog).getByLabelText("Topic");
+    await user.clear(topic);
+    await user.click(within(dialog).getByRole("button", { name: "Send a test" }));
+    expect(await within(dialog).findByText("1 to 64 letters, digits, - or _")).toBeVisible();
+    await waitFor(() => expect(within(dialog).getByLabelText("Topic")).toHaveFocus());
+    expect(sent("/api/v1/notifiers/test")).toHaveLength(0);
+  });
+
+  it("focuses the refused field when the server answers 422", async () => {
+    const user = userEvent.setup();
+    const list = await renderAt("/settings?tab=notifications");
+    await user.click(within(list).getByRole("button", { name: "Add notifier" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a notifier" });
+    await user.type(within(dialog).getByLabelText("Name"), "My phone");
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "/api/v1/notifiers" && init?.method === "POST") {
+          return Response.json(
+            {
+              title: "Unprocessable",
+              detail: "The document has errors",
+              issues: [{ path: "name", severity: "error", message: "That name is taken" }],
+            },
+            { status: 422, headers: { "content-type": "application/problem+json" } },
+          );
+        }
+        return base(url, init);
+      }),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByText("That name is taken")).toBeVisible();
+    await waitFor(() => expect(within(dialog).getByLabelText("Name")).toHaveFocus());
   });
 
   it("edits a webhook: stored secrets shown as set, a test with them, the server's why", async () => {
@@ -198,6 +284,36 @@ describe("Settings › Notifications", () => {
     expect(sent("/api/v1/notifiers/2")[0]?.body).toMatchObject({
       secrets: { url: "https://discord.com/api/webhooks/2/x", headers: [] },
     });
+  });
+
+  it("shows a template problem once, in full sentences, and clears it on edit", async () => {
+    const user = userEvent.setup();
+    const list = await renderAt("/settings?tab=notifications");
+    await user.click(await within(list).findByRole("button", { name: "Edit: Discord #net" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Discord #net" });
+    await user.selectOptions(within(dialog).getByLabelText("Format"), "custom");
+    const area = within(dialog).getByLabelText("Body template") as HTMLTextAreaElement;
+    fireEvent.input(area, { target: { value: '{"n": {{title}}}' } });
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(within(dialog).getAllByRole("alert")).toEqual([
+        expect.objectContaining({
+          textContent: expect.stringMatching(/^The template does not make JSON/),
+        }),
+      ]),
+    );
+    expect(area).toHaveAttribute("aria-invalid", "true");
+    expect(area).toHaveAccessibleDescription(/The template does not make JSON/);
+    // Correcting the draft clears the refused state at once.
+    fireEvent.input(area, { target: { value: '{"n": {{node}}}' } });
+    await waitFor(() => expect(within(dialog).queryByRole("alert")).toBeNull());
+    expect(area).not.toHaveAttribute("aria-invalid");
+    expect(area).toHaveAccessibleDescription(/JSON with placeholders/);
+    fireEvent.input(area, { target: { value: '{"n": "{{nope}}"}' } });
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    const alerts = await within(dialog).findAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent("The template has no placeholder {{nope}}");
   });
 
   it("writes a custom template with placeholders and a preview", async () => {
@@ -258,5 +374,36 @@ describe("Settings › Notifications", () => {
     const card = screen.getByRole("region", { name: "Links in messages" });
     expect(within(card).getByLabelText("This controller's address")).toHaveAttribute("readonly");
     expect(within(card).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("ignores a slow poll that answers after a toggle", async () => {
+    const user = userEvent.setup();
+    const list = await renderAt("/settings?tab=notifications");
+    await within(list).findAllByRole("listitem");
+    const base = globalThis.fetch;
+    let deferred = false;
+    let release: ((response: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (deferred && url === "/api/v1/notifiers" && (init?.method ?? "GET") === "GET") {
+          return new Promise<Response>((resolve) => {
+            release = resolve;
+          });
+        }
+        return base(url, init);
+      }),
+    );
+    deferred = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => expect(release).toBeDefined());
+
+    await user.click(within(list).getByRole("checkbox", { name: "Turn off Phone" }));
+    await waitFor(() => expect(within(list).getByText("2 · 1 on")).toBeVisible());
+
+    release?.(Response.json({ notifiers: [phone, discord], settings, placeholders: PLACEHOLDERS }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(within(list).getByText("2 · 1 on")).toBeVisible();
+    expect(within(list).getByText("Phone")).toBeVisible();
   });
 });

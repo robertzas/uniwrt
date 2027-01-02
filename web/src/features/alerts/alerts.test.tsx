@@ -165,6 +165,10 @@ describe("the alerts page", () => {
     const list = await screen.findByRole("region", { name: "Active alerts" });
     await within(list).findByText("2 firing");
     expect(within(list).getByText(/1 needs attention/)).toBeVisible();
+    // Acknowledged and silenced alerts keep their text at full contrast.
+    const silenced = document.getElementById("alert-2") as HTMLElement;
+    expect(silenced).toHaveTextContent("Silenced");
+    expect(silenced.querySelector(".opacity-60, .opacity-70")).toBeNull();
     // The bell's alert is open: its details and actions show.
     expect(within(list).getByRole("link", { name: "Open device" })).toHaveAttribute(
       "href",
@@ -221,12 +225,19 @@ describe("the alerts page", () => {
       name: "Device CPU busy",
     });
     expect(await within(builtIn).findByText("Modified")).toBeVisible();
+    const disabledRule = document.getElementById("rule-6") as HTMLElement;
+    expect(within(disabledRule).getByText("Off")).toBeVisible();
+    expect(disabledRule.querySelector(".opacity-60")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "New rule" }));
     const dialog = await screen.findByRole("dialog", { name: "New alert rule" });
     await user.click(within(dialog).getByRole("button", { name: "Save rule" }));
     expect(within(dialog).getByText("Give the rule a name (at most 80 characters).")).toBeVisible();
-    await user.type(within(dialog).getByLabelText("Name"), "Radios busy");
+    const name = within(dialog).getByLabelText("Name");
+    await waitFor(() => expect(name).toHaveFocus());
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    expect(name).toHaveAccessibleDescription("Give the rule a name (at most 80 characters).");
+    await user.type(name, "Radios busy");
     await user.selectOptions(within(dialog).getByLabelText("Watch"), "radio");
     await user.clear(within(dialog).getByLabelText("Threshold"));
     await user.type(within(dialog).getByLabelText("Threshold"), "70");
@@ -269,7 +280,12 @@ describe("the alerts page", () => {
     await user.click(within(form).getByRole("button", { name: "Some devices" }));
     await user.click(within(form).getByRole("button", { name: "Schedule" }));
     expect(within(form).getByText("Pick at least one device.")).toBeVisible();
-    await user.click(within(form).getByRole("checkbox", { name: "Gateway" }));
+    expect(within(form).getByRole("alert")).toHaveTextContent("Pick at least one device.");
+    const box = within(form).getByRole("checkbox", { name: "Gateway" });
+    expect(box).toHaveAttribute("aria-invalid", "true");
+    expect(box).toHaveAccessibleDescription(/Pick at least one device\./);
+    await waitFor(() => expect(box).toHaveFocus());
+    await user.click(box);
     await user.type(within(form).getByLabelText("Note"), "Firmware");
     await user.click(within(form).getByRole("button", { name: "Schedule" }));
     await waitFor(() => expect(posted("/api/v1/maintenance")).toHaveLength(1));
@@ -298,6 +314,19 @@ describe("the alerts page", () => {
     await waitFor(() => expect(posted("/api/v1/maintenance/1")).toHaveLength(1));
   });
 
+  it("focuses a viewer's matching rule and marks it current", async () => {
+    const { ws } = await renderAt("/insights/alerts?tab=rules&rule=40", "viewer");
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
+    const row = await waitFor(() => {
+      const found = document.getElementById("rule-40");
+      if (!found) throw new Error("rule row not shown yet");
+      return found;
+    });
+    await waitFor(() => expect(row).toHaveFocus());
+    expect(row).toHaveAttribute("tabindex", "-1");
+    expect(row).toHaveAttribute("aria-current", "true");
+  });
+
   it("lets viewers read but not change", async () => {
     const { ws } = await renderAt("/insights/alerts", "viewer");
     ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [alertRecord(1)] });
@@ -316,5 +345,47 @@ describe("the alerts page", () => {
     const { ws } = await renderAt("/insights/alerts");
     ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
     expect(await screen.findByText("All quiet")).toBeVisible();
+  });
+
+  it("shows a stale warning with Retry when a history refresh fails", async () => {
+    const user = userEvent.setup();
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const path = url.split("?")[0] ?? "";
+        if (path === "/api/v1/alerts") {
+          reads += 1;
+          if (reads === 2) {
+            return Response.json(
+              { title: "Internal Server Error", detail: "alerts unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            );
+          }
+          return Response.json({
+            alerts: [
+              alertRecord(9, {
+                started_at: NOW - 3_600_000,
+                resolved_at: NOW - 1_800_000,
+                resolution: "cleared",
+                name: "Internet down",
+              }),
+            ],
+            next: null,
+          });
+        }
+        return Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" });
+      }),
+    );
+    const { ws } = await renderAt("/insights/alerts?tab=history&range=30d");
+    const region = await screen.findByRole("region", { name: "Alert history" });
+    expect(await within(region).findByText("Internet down")).toBeVisible();
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
+    ws.receive({ type: "alerts_snapshot", topic: "alerts", alerts: [] });
+    const alert = await within(region).findByRole("alert");
+    expect(alert).toHaveTextContent("New alerts could not be read");
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(within(region).queryByRole("alert")).not.toBeInTheDocument());
+    expect(reads).toBeGreaterThanOrEqual(3);
   });
 });

@@ -3,6 +3,7 @@ import { For, Show } from "solid-js";
 import * as strings from "../../lib/strings";
 import { Card } from "../../ui/Card";
 import { Icon } from "../../ui/Icon";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import type { EntityGroup } from "./entities";
 
 const m = strings.metrics;
@@ -29,7 +30,10 @@ export function EntityList(props: {
             value={props.filter}
             onInput={(event) => props.onFilter(event.currentTarget.value)}
             placeholder={m.filterPlaceholder}
-            class="h-8 w-full rounded-control border border-edge bg-canvas pr-3 pl-8 text-sm outline-none placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30"
+            class={[
+              "h-8 w-full rounded-control border bg-canvas pr-3 pl-8 text-sm placeholder:text-fg-subtle focus-visible:outline-2 focus-visible:outline-accent",
+              CONTROL_BORDER,
+            ]}
           />
         </label>
       </div>
@@ -41,9 +45,9 @@ export function EntityList(props: {
           <For each={props.groups}>
             {(group) => (
               <section class="mb-2 last:mb-0">
-                <h3 class="px-2 pt-2 pb-1 font-medium text-fg-subtle text-xs uppercase tracking-wide">
+                <h2 class="px-2 pt-2 pb-1 font-medium text-fg-subtle text-xs uppercase tracking-wide">
                   {m.kind[group.kind]}
-                </h3>
+                </h2>
                 <ul>
                   <For each={group.rows}>
                     {(row) => (

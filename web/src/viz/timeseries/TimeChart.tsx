@@ -1,6 +1,14 @@
 import "uplot/dist/uPlot.min.css";
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onSettled,
+  Show,
+} from "solid-js";
 import type uPlot from "uplot";
 import { formatDateTime } from "../../lib/format";
 import * as strings from "../../lib/strings";
@@ -12,6 +20,7 @@ import {
   type Line,
   latest,
   type ScaleHints,
+  SERIES_DASHES,
   valueAt,
   valueRange,
 } from "./data";
@@ -61,6 +70,7 @@ const WHOLE_STEPS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 50
  * The canvas follows the skin and theme. Without a canvas (tests), only the legend renders.
  */
 export function TimeChart(props: TimeChartProps) {
+  const statusId = createUniqueId();
   const [hover, setHover] = createSignal<number | null>(null);
   const aligned = createMemo(() => align(props.lines));
   const empty = () => !hasData(aligned());
@@ -142,6 +152,43 @@ export function TimeChart(props: TimeChartProps) {
     const value = at === null ? latest(column) : valueAt(column, at);
     return value === null ? "—" : props.format(value);
   };
+  const summaries = createMemo(() =>
+    props.lines.map((line, index) => {
+      const column = aligned().values[index] ?? [];
+      const numbers = column.filter((value): value is number => typeof value === "number");
+      const min = numbers.length > 0 ? Math.min(...numbers) : null;
+      const max = numbers.length > 0 ? Math.max(...numbers) : null;
+      const last = latest(column);
+      return {
+        label: line.label,
+        dash: SERIES_DASHES[index % SERIES_DASHES.length] ?? [],
+        color: line.color,
+        latest: last === null ? "—" : props.format(last),
+        min: min === null ? "—" : props.format(min),
+        max: max === null ? "—" : props.format(max),
+      };
+    }),
+  );
+  const zoomByKeyboard = (factor: number) => {
+    if (!props.onZoom) return;
+    const times = aligned().times;
+    const first = props.from ?? times[0];
+    const last = props.to ?? times.at(-1);
+    if (first === undefined || last === undefined || last <= first) return;
+    const center = (first + last) / 2;
+    const half = Math.max(30_000, ((last - first) * factor) / 2);
+    props.onZoom(center - half, center + half);
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (!props.onZoom || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "+" || event.key === "=") {
+      event.preventDefault();
+      zoomByKeyboard(0.5);
+    } else if (event.key === "-" || event.key === "_") {
+      event.preventDefault();
+      zoomByKeyboard(2);
+    }
+  };
 
   return (
     <figure class="flex min-w-0 flex-col gap-2">
@@ -161,8 +208,16 @@ export function TimeChart(props: TimeChartProps) {
               <span class="inline-flex items-center gap-1.5">
                 <span
                   aria-hidden="true"
-                  class="size-2 rounded-full"
-                  style={{ background: token(line.color) }}
+                  class="inline-block h-0 w-4 border-t-2"
+                  style={{
+                    "border-color": token(line.color),
+                    "border-style":
+                      (SERIES_DASHES[index() % SERIES_DASHES.length]?.length ?? 0) > 0
+                        ? index() % 2 === 1
+                          ? "dashed"
+                          : "dotted"
+                        : "solid",
+                  }}
                 />
                 <span class="text-fg-subtle">{line.label}</span>
                 <span class="font-medium tabular-nums">{shown(index())}</span>
@@ -171,27 +226,59 @@ export function TimeChart(props: TimeChartProps) {
           </For>
         </span>
       </figcaption>
-      <div
-        ref={(el) => {
-          host = el;
-        }}
-        role="img"
-        aria-label={props.title}
-        class={[
-          "relative min-w-0 touch-pan-y select-none [&_.u-select]:bg-accent/15",
-          // Without data an axis says nothing: only the message shows.
-          empty() && "[&_.uplot]:invisible",
-        ]}
-        style={{ height: `${props.height ?? 160}px` }}
-      >
+      <div class="relative min-w-0" style={{ height: `${props.height ?? 160}px` }}>
+        <div
+          ref={(el) => {
+            host = el;
+          }}
+          role="img"
+          aria-label={props.title}
+          aria-describedby={empty() ? statusId : undefined}
+          aria-keyshortcuts={props.onZoom ? "+ -" : undefined}
+          tabindex={props.onZoom ? 0 : undefined}
+          onKeyDown={onKeyDown}
+          class={[
+            "relative size-full touch-pan-y select-none [&_.u-select]:bg-accent/15",
+            props.onZoom &&
+              "rounded-control focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+            // Without data an axis says nothing: only the message shows.
+            empty() && "[&_.uplot]:invisible",
+          ]}
+        />
         <Show when={empty()}>
           <p
+            id={statusId}
             role="status"
             class="pointer-events-none absolute inset-0 z-10 grid place-items-center text-fg-subtle text-sm"
           >
             {props.loading ? `${strings.chart.loading}…` : (props.empty ?? strings.chart.empty)}
           </p>
         </Show>
+      </div>
+      <div class="sr-only">
+        <table aria-label={strings.chart.summary(props.title)}>
+          <caption>{strings.chart.summary(props.title)}</caption>
+          <thead>
+            <tr>
+              <th scope="col">{strings.chart.series}</th>
+              <th scope="col">{strings.chart.latestValue}</th>
+              <th scope="col">{strings.chart.minimum}</th>
+              <th scope="col">{strings.chart.maximum}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <For each={summaries()}>
+              {(row) => (
+                <tr>
+                  <th scope="row">{`${strings.chart.series}: ${row.label}`}</th>
+                  <td>{`${strings.chart.latestValue}: ${row.latest}`}</td>
+                  <td>{`${strings.chart.minimum}: ${row.min}`}</td>
+                  <td>{`${strings.chart.maximum}: ${row.max}`}</td>
+                </tr>
+              )}
+            </For>
+          </tbody>
+        </table>
       </div>
     </figure>
   );
@@ -234,6 +321,9 @@ function options(
       label: line.label,
       stroke: colors[`line${i}`] ?? "currentColor",
       width: 1.75,
+      ...(SERIES_DASHES[i % SERIES_DASHES.length]?.length
+        ? { dash: [...(SERIES_DASHES[i % SERIES_DASHES.length] ?? [])] }
+        : {}),
       ...(line.area && { fill: colors[`tint${i}`] }),
       // uPlot shows the points only where they have room: sparse data stays visible.
       points: { size: 5, fill: colors.surface },

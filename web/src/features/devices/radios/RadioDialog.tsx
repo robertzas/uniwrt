@@ -8,7 +8,7 @@ import { fixedChannel, fixedPower } from "../../../lib/radio";
 import { saveSite } from "../../../lib/site";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../../ui/Dialog";
 import { FormField, SELECT } from "../../../ui/FormField";
 import { RequestError } from "../../../ui/JobOutcome";
 import * as strings from "../strings";
@@ -44,7 +44,9 @@ export function RadioDialog(props: {
 }) {
   const ids = { channel: createUniqueId(), width: createUniqueId(), power: createUniqueId() };
   const stored = () => overrideOf(props.config, props.node.id, props.radio.name);
-  const [draft, setDraft] = createSignal<RadioDraft>(untrack(() => radioDraft(stored())));
+  const initial = untrack(() => radioDraft(stored()));
+  const [draft, setDraft] = createSignal<RadioDraft>(initial);
+  const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const phy = () => phyBandOf(props.facts, props.radio);
@@ -92,10 +94,16 @@ export function RadioDialog(props: {
     }
   };
 
+  const canClose = () =>
+    confirmDiscard({ busy: busy(), dirty: dirty(), message: strings.radioDialog.discard });
+
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && props.onClose()}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      confirmClose={canClose}
       title={t.title(strings.bands[props.radio.band], props.radio.name)}
       description={t.description}
     >
@@ -110,7 +118,7 @@ export function RadioDialog(props: {
           <p class="text-fg-muted text-sm">{t.observed}</p>
         </Show>
         <Show when={props.node.mode === "managed" && !managed()}>
-          <p class="text-warn text-sm">{t.unmanaged}</p>
+          <p class="text-warn-text text-sm">{t.unmanaged}</p>
         </Show>
         <Checkbox
           label={t.enabled}
@@ -188,7 +196,13 @@ export function RadioDialog(props: {
         </Show>
         <RequestError text={failure()} />
         <DialogFooter>
-          <Button variant="ghost" onClick={props.onClose} disabled={busy()}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              if (canClose()) props.onClose();
+            }}
+            disabled={busy()}
+          >
             {t.cancel}
           </Button>
           <Button type="submit" variant="primary" disabled={busy()}>

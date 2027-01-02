@@ -1,7 +1,15 @@
 import type { JSX } from "@solidjs/web";
 import { Dynamic } from "@solidjs/web";
 import { Info, LockKeyhole } from "lucide";
-import { type Component, createSignal, Match, onSettled, Show, Switch } from "solid-js";
+import {
+  type Component,
+  createEffect,
+  createSignal,
+  Match,
+  onSettled,
+  Show,
+  Switch,
+} from "solid-js";
 import type { AuthState } from "../../api/gen/AuthState";
 import type { UserInfo } from "../../api/gen/UserInfo";
 import { ApiError, api } from "../../lib/api";
@@ -28,6 +36,15 @@ export interface SignInProps {
  * and the login form otherwise (security.md, D-040).
  */
 export function SignIn(props: SignInProps) {
+  const title = () =>
+    props.state.setup === "open"
+      ? strings.auth.setup.title
+      : props.state.setup === "closed"
+        ? strings.auth.closed.title
+        : strings.auth.signIn.title;
+  createEffect(title, (value) => {
+    document.title = `${value} · ${strings.appName}`;
+  });
   // Loaded once the form shows, out of the initial JS (D-149).
   const [TrustCa, setTrustCa] = createSignal<Component>();
   onSettled(() => {
@@ -108,7 +125,7 @@ function FormError(props: { text: string | undefined }) {
           role="alert"
           class="mb-4 flex items-start gap-2 rounded-control border border-crit/40 bg-crit/10 px-3 py-2 text-fg text-sm"
         >
-          <Icon icon={LockKeyhole} class="mt-0.5 size-4 shrink-0 text-crit" />
+          <Icon icon={LockKeyhole} class="mt-0.5 size-4 shrink-0 text-crit-text" />
           {text()}
         </p>
       )}
@@ -134,7 +151,7 @@ function LoginForm(props: SignInProps) {
             role="status"
             class="mb-4 flex items-start gap-2 rounded-control border border-edge bg-raised px-3 py-2 text-sm"
           >
-            <Icon icon={Info} class="mt-0.5 size-4 shrink-0 text-info" />
+            <Icon icon={Info} class="mt-0.5 size-4 shrink-0 text-info-text" />
             {notice()}
           </p>
         )}

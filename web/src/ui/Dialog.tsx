@@ -1,9 +1,10 @@
 import * as KDialog from "@kobalte/core/dialog";
 import type { JSX } from "@solidjs/web";
 import { X } from "lucide";
-import { Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import * as strings from "../lib/strings";
 import { Icon } from "./Icon";
+import { useShown } from "./staging";
 
 export interface DialogProps {
   open: boolean;
@@ -18,10 +19,50 @@ export interface DialogProps {
   /** `wide` fits lists and tables (64 rem), `lg` two-column forms (42 rem); `md` (32 rem) by default. */
   size?: "md" | "lg" | "wide";
   class?: string;
+  /**
+   * Called when the dialog is asked to close (Escape, the close button, a click outside). Return
+   * false to keep it open, e.g. while a form has unsaved edits; retrying asks again.
+   */
+  confirmClose?: () => boolean;
+  /** Whether closing returns focus to what had focus when it opened (default true). */
+  returnFocus?: boolean;
+}
+
+/**
+ * Whether a dialog with a local draft may close: never while it is busy saving; otherwise ask
+ * before discarding edits.
+ */
+export function confirmDiscard(options: {
+  busy?: boolean;
+  dirty: boolean;
+  message: string;
+}): boolean {
+  if (options.busy) return false;
+  return !options.dirty || window.confirm(options.message);
 }
 
 const overlay =
   "fixed inset-0 z-40 bg-canvas/70 backdrop-blur-sm data-expanded:animate-fade-in data-closed:animate-fade-out";
+
+let dialogSeq = 0;
+const [openDialogs, setOpenDialogs] = createSignal<number[]>([], { ownedWrite: true });
+
+/**
+ * Tracks which modal dialog is on top of the stack, so only the topmost one claims
+ * `aria-modal="true"` while a nested dialog covers the one below it.
+ */
+function useTopModal(isOpen: () => boolean) {
+  const id = ++dialogSeq;
+  createEffect(isOpen, (open) => {
+    if (open) {
+      setOpenDialogs((stack) => (stack.includes(id) ? stack : [...stack, id]));
+    } else {
+      setOpenDialogs((stack) => stack.filter((other) => other !== id));
+    }
+  });
+  onCleanup(() => setOpenDialogs((stack) => stack.filter((other) => other !== id)));
+  return () => openDialogs().at(-1) === id;
+}
 
 /**
  * A modal dialog: focus is trapped inside, and Escape or a click outside closes it. Below `md` it
@@ -30,29 +71,47 @@ const overlay =
  * stays on top, and a `DialogFooter` keeps the actions at the bottom, in reach of a thumb.
  */
 export function Dialog(props: DialogProps) {
-  const focus = createFocusReturn();
+  const shown = useShown();
+  const open = () => props.open && shown();
+  // A dialog in a kept-but-hidden step must not stay portalled or hold the scroll lock when
+  // history hides the step: close its owning state too.
+  createEffect(
+    () => props.open && !shown(),
+    (hide) => {
+      if (hide) props.onOpenChange(false);
+    },
+  );
+  const top = useTopModal(open);
+  const focus = createFocusReturn(() => props.returnFocus !== false, open);
+  const requestChange = (open: boolean) => {
+    if (!open && props.confirmClose && !props.confirmClose()) return;
+    props.onOpenChange(open);
+  };
   return (
-    <KDialog.Root open={props.open} onOpenChange={props.onOpenChange}>
-      <KDialog.Portal>
-        <KDialog.Overlay class={overlay} />
-        <div class="fixed inset-0 z-50 flex items-start justify-center overflow-hidden px-4 pt-[12vh] pb-[6vh] max-md:items-end max-md:px-0 max-md:pt-3 max-md:pb-0">
-          <KDialog.Content
-            onOpenAutoFocus={(event) => focus.open(event, props.initialFocus)}
-            onCloseAutoFocus={focus.close}
-            class={[
-              "relative max-h-full w-full overflow-y-auto overscroll-contain rounded-card border border-edge bg-surface shadow-overlay outline-none glass:backdrop-blur-panel data-expanded:animate-pop-in data-closed:animate-pop-out",
-              { wide: "max-w-5xl", lg: "max-w-2xl", md: "max-w-lg" }[props.size ?? "md"],
-              // Below md, a sheet from the bottom edge as wide as the screen.
-              "max-md:max-w-none max-md:rounded-b-none max-md:border-x-0 max-md:border-b-0 max-md:pb-[env(safe-area-inset-bottom)] max-md:data-expanded:animate-sheet-in max-md:data-closed:animate-sheet-out",
-              props.class,
-            ]}
-          >
-            <Header {...props} />
-            {props.children}
-          </KDialog.Content>
-        </div>
-      </KDialog.Portal>
-    </KDialog.Root>
+    <Show when={shown()}>
+      <KDialog.Root open={open()} onOpenChange={requestChange}>
+        <KDialog.Portal>
+          <KDialog.Overlay class={overlay} />
+          <div class="fixed inset-0 z-50 flex items-start justify-center overflow-hidden px-4 pt-[12vh] pb-[6vh] max-md:items-end max-md:px-0 max-md:pt-3 max-md:pb-0">
+            <KDialog.Content
+              aria-modal={top() ? "true" : undefined}
+              onOpenAutoFocus={(event) => focus.open(event, props.initialFocus)}
+              onCloseAutoFocus={focus.close}
+              class={[
+                "relative max-h-full w-full overflow-y-auto overscroll-contain rounded-card border border-edge bg-surface shadow-overlay outline-none glass:backdrop-blur-panel data-expanded:animate-pop-in data-closed:animate-pop-out",
+                { wide: "max-w-5xl", lg: "max-w-2xl", md: "max-w-lg" }[props.size ?? "md"],
+                // Below md, a sheet from the bottom edge as wide as the screen.
+                "max-md:max-w-none max-md:rounded-b-none max-md:border-x-0 max-md:border-b-0 max-md:pb-[env(safe-area-inset-bottom)] max-md:data-expanded:animate-sheet-in max-md:data-closed:animate-sheet-out",
+                props.class,
+              ]}
+            >
+              <Header {...props} />
+              {props.children}
+            </KDialog.Content>
+          </div>
+        </KDialog.Portal>
+      </KDialog.Root>
+    </Show>
   );
 }
 
@@ -62,28 +121,44 @@ export interface DrawerProps extends DialogProps {
 
 /** A modal panel that slides in from a side of the screen. */
 export function Drawer(props: DrawerProps) {
+  const shown = useShown();
+  const open = () => props.open && shown();
+  createEffect(
+    () => props.open && !shown(),
+    (hide) => {
+      if (hide) props.onOpenChange(false);
+    },
+  );
+  const top = useTopModal(open);
   const left = () => props.side === "left";
-  const focus = createFocusReturn();
+  const focus = createFocusReturn(() => props.returnFocus !== false, open);
+  const requestChange = (open: boolean) => {
+    if (!open && props.confirmClose && !props.confirmClose()) return;
+    props.onOpenChange(open);
+  };
   return (
-    <KDialog.Root open={props.open} onOpenChange={props.onOpenChange}>
-      <KDialog.Portal>
-        <KDialog.Overlay class={overlay} />
-        <KDialog.Content
-          onOpenAutoFocus={(event) => focus.open(event, props.initialFocus)}
-          onCloseAutoFocus={focus.close}
-          class={[
-            "fixed inset-y-0 z-50 flex w-80 max-w-[85vw] flex-col border-edge bg-surface shadow-overlay outline-none glass:backdrop-blur-panel",
-            left()
-              ? "left-0 border-r data-expanded:animate-slide-in-left data-closed:animate-slide-out-left"
-              : "right-0 border-l data-expanded:animate-slide-in-right data-closed:animate-slide-out-right",
-            props.class,
-          ]}
-        >
-          <Header {...props} />
-          {props.children}
-        </KDialog.Content>
-      </KDialog.Portal>
-    </KDialog.Root>
+    <Show when={shown()}>
+      <KDialog.Root open={open()} onOpenChange={requestChange}>
+        <KDialog.Portal>
+          <KDialog.Overlay class={overlay} />
+          <KDialog.Content
+            aria-modal={top() ? "true" : undefined}
+            onOpenAutoFocus={(event) => focus.open(event, props.initialFocus)}
+            onCloseAutoFocus={focus.close}
+            class={[
+              "fixed inset-y-0 z-50 flex w-80 max-w-[85vw] flex-col border-edge bg-surface shadow-overlay outline-none glass:backdrop-blur-panel",
+              left()
+                ? "left-0 border-r data-expanded:animate-slide-in-left data-closed:animate-slide-out-left"
+                : "right-0 border-l data-expanded:animate-slide-in-right data-closed:animate-slide-out-right",
+              props.class,
+            ]}
+          >
+            <Header {...props} />
+            {props.children}
+          </KDialog.Content>
+        </KDialog.Portal>
+      </KDialog.Root>
+    </Show>
   );
 }
 
@@ -92,19 +167,52 @@ export function Drawer(props: DrawerProps) {
  * none: this remembers what had focus when the dialog opened and returns focus there, if it is
  * still in the page (an opener that unmounted, such as the ⌘K palette, leaves focus to the body).
  */
-function createFocusReturn() {
+function createFocusReturn(
+  shouldReturn: () => boolean = () => true,
+  isOpen: () => boolean = () => true,
+) {
   let opener: HTMLElement | undefined;
+  // Remember what opened the dialog now, not only when the trap's after-paint focus runs: a
+  // dialog closed before that tick still returns focus to its opener.
+  createEffect(
+    () => isOpen(),
+    (open) => {
+      if (!open) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body) opener = active;
+    },
+  );
   return {
     open(event: Event, target: DialogProps["initialFocus"]) {
-      const active = document.activeElement;
+      // A fast open-then-close can run this after-paint initial focus as the dialog closes:
+      // never pull focus into a dialog that is going away.
       const content = event.currentTarget instanceof Element ? event.currentTarget : null;
+      if (!isOpen() || !content?.isConnected) {
+        event.preventDefault();
+        return;
+      }
+      const active = document.activeElement;
       if (active instanceof HTMLElement && active !== document.body && !content?.contains(active)) {
         opener = active;
       }
       focusInitial(event, target);
     },
-    close() {
-      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    close(event: Event) {
+      // Always keep focus under the app's control: the focus trap would otherwise restore focus
+      // to what was focused before the dialog opened, undoing a route change's focus or
+      // returning focus when the dialog asked not to.
+      event.preventDefault();
+      // A command run from a dialog (a route change, the help panel) may have moved focus to the
+      // page already: restore the opener only when focus is still on the dialog or on the body.
+      const active = document.activeElement;
+      const content = event.currentTarget instanceof Element ? event.currentTarget : null;
+      const movedElsewhere =
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        !(content?.contains(active) ?? false);
+      if (shouldReturn() && !movedElsewhere && opener?.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
       opener = undefined;
     },
   };

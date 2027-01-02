@@ -13,11 +13,10 @@ test("scans the radios and previews a channel plan", async ({ page }) => {
   await page.goto("/insights/rf");
   await page.getByRole("button", { name: "Scan now" }).click();
   const spectrum = region(page, "Spectrum");
-  const chart = spectrum.getByRole("img", {
-    name: "Networks heard on 5 GHz, by channel and signal",
-  });
-  await expect(chart).toBeVisible({ timeout: 45_000 });
-  await expect(chart.getByRole("button", { name: /^HOME-4F21 · 44 · / })).toBeVisible();
+  const heardList = spectrum.getByRole("list", { name: "Networks heard" });
+  const home5g = heardList.getByRole("button", { name: /^HOME-4F21 · 44 · / });
+  await expect(heardList).toBeVisible({ timeout: 45_000 });
+  await expect(home5g).toBeVisible();
 
   // The gateway's radio lists who shares its channel; a busy radio waits its turn (2 min).
   const radios = region(page, "Your radios");
@@ -33,12 +32,12 @@ test("scans the radios and previews a channel plan", async ({ page }) => {
   const heard = networks.getByRole("table", { name: "Networks heard" });
   await expect(heard.getByRole("row", { name: /^HOME-4F21 / })).toBeVisible();
 
-  // The other band has a chart of its own.
+  // The other band has a list of its own.
   await page.getByRole("group", { name: "Band" }).getByRole("button", { name: "2.4 GHz" }).click();
-  await expect(
-    spectrum.getByRole("img", { name: "Networks heard on 2.4 GHz, by channel and signal" }),
-  ).toBeVisible();
+  await expect(heardList.getByRole("button", { name: /^HOME-4F21 · 6 · / })).toBeVisible();
+  await expect(home5g).toBeHidden();
   await page.getByRole("group", { name: "Band" }).getByRole("button", { name: "5 GHz" }).click();
+  await expect(home5g).toBeVisible();
 
   // The plan's preview: observed radios are kept as they run.
   const plan = region(page, "Channel plan");
@@ -61,15 +60,12 @@ test("saves the scan interval and the nightly start", async ({ page }) => {
   await expect(page.getByRole("status").filter({ hasText: /saved/i }).first()).toBeVisible();
   const plan = region(page, "Channel plan");
   await plan.getByRole("combobox", { name: "Starts at" }).selectOption("02:00");
-  await plan
+  // A retry meets the first attempt's save: "No weather radar" may already be pressed.
+  const noRadar = plan
     .getByRole("group", { name: "DFS channels" })
-    .getByRole("button", { name: "No weather radar" })
-    .click();
-  await expect(
-    plan
-      .getByRole("group", { name: "DFS channels" })
-      .getByRole("button", { name: "No weather radar" }),
-  ).toHaveAttribute("aria-pressed", "true");
+    .getByRole("button", { name: "No weather radar" });
+  if ((await noRadar.getAttribute("aria-pressed")) !== "true") await noRadar.click();
+  await expect(noRadar).toHaveAttribute("aria-pressed", "true");
   await page.reload();
   await expect(page.getByRole("combobox", { name: "Interval" })).toHaveValue("8");
   const reloaded = region(page, "Channel plan");

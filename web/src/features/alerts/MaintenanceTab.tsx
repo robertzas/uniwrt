@@ -9,9 +9,10 @@ import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
 import { Checkbox } from "../../ui/Checkbox";
 import { EmptyState } from "../../ui/EmptyState";
-import { FormField, INPUT } from "../../ui/FormField";
+import { FormField, focusFirstInvalid, INPUT } from "../../ui/FormField";
 import { Segmented } from "../../ui/Segmented";
 import { showToast } from "../../ui/Toast";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import {
   checkWindow,
   emptyDraft,
@@ -165,15 +166,18 @@ function ScheduleForm(props: {
   onAdded: (window: MaintenanceWindow) => void;
 }) {
   const id = createUniqueId();
+  const nodesErrorId = `${id}-nodes-error`;
   const [draft, setDraft] = createSignal<WindowDraft>(emptyDraft());
   const [errors, setErrors] = createSignal<WindowErrors>({});
   const [saving, setSaving] = createSignal(false);
+  let form: HTMLFormElement | undefined;
   const change = (next: Partial<WindowDraft>) => setDraft((now) => ({ ...now, ...next }));
   const submit = (event: SubmitEvent) => {
     event.preventDefault();
     const checked = checkWindow(draft());
     if ("errors" in checked) {
       setErrors(checked.errors);
+      focusFirstInvalid(form);
       return;
     }
     setErrors({});
@@ -194,12 +198,19 @@ function ScheduleForm(props: {
   return (
     <Card aria-label={t.schedule}>
       <CardHeader title={t.schedule} />
-      <form onSubmit={submit} novalidate class="flex flex-col gap-4 px-4 pb-4">
+      <form
+        ref={(el) => {
+          form = el;
+        }}
+        onSubmit={submit}
+        novalidate
+        class="flex flex-col gap-4 px-4 pb-4"
+      >
         <FormField label={t.starts} for={`${id}-starts`} error={errors().starts}>
           <input
             id={`${id}-starts`}
             type="datetime-local"
-            class={[INPUT, errors().starts ? "border-crit" : "border-edge"]}
+            class={[INPUT, errors().starts ? "border-crit" : CONTROL_BORDER]}
             value={draft().starts}
             onInput={(event) => change({ starts: event.currentTarget.value })}
           />
@@ -208,7 +219,7 @@ function ScheduleForm(props: {
           <input
             id={`${id}-ends`}
             type="datetime-local"
-            class={[INPUT, errors().ends ? "border-crit" : "border-edge"]}
+            class={[INPUT, errors().ends ? "border-crit" : CONTROL_BORDER]}
             value={draft().ends}
             onInput={(event) => change({ ends: event.currentTarget.value })}
           />
@@ -239,19 +250,25 @@ function ScheduleForm(props: {
                           : draft().nodes.filter((n) => n !== node.id),
                       })
                     }
+                    invalid={errors().nodes !== undefined}
+                    describedby={errors().nodes ? nodesErrorId : undefined}
                   />
                 )}
               </For>
             </div>
             <Show when={errors().nodes}>
-              {(message) => <p class="text-crit text-xs">{message()}</p>}
+              {(message) => (
+                <p id={nodesErrorId} role="alert" class="text-crit-text text-xs">
+                  {message()}
+                </p>
+              )}
             </Show>
           </Show>
         </div>
         <FormField label={t.note} for={`${id}-note`}>
           <input
             id={`${id}-note`}
-            class={[INPUT, "border-edge"]}
+            class={[INPUT, CONTROL_BORDER]}
             maxlength={200}
             value={draft().note}
             placeholder={t.notePlaceholder}

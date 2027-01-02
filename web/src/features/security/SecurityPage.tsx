@@ -3,14 +3,15 @@ import { useQuery } from "@tanstack/solid-query";
 import { ShieldCheck, TriangleAlert } from "lucide";
 import { createEffect, createMemo, Show, useContext } from "solid-js";
 import { api } from "../../lib/api";
-import { createClientsView } from "../../lib/clientList";
+import { createClientSummariesView } from "../../lib/clientSummaries";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
 import { SessionContext } from "../../lib/session";
+import { useSite } from "../../lib/site";
 import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
 import { Icon } from "../../ui/Icon";
-import { RequestError } from "../../ui/JobOutcome";
+import { QueryError } from "../../ui/QueryError";
 import type { HostChoice } from "./ForwardDialog";
 import { ForwardsCard } from "./ForwardsCard";
 import { hostChoices } from "./forwards";
@@ -31,22 +32,25 @@ export function SecurityPage() {
   const next = useNextSteps();
   const navigate = useNavigate();
   const admin = () => session.user.role === "admin";
-  const clients = createClientsView(live);
-  const site = useQuery(() => ({
-    queryKey: ["site", live.config.head?.id],
-    queryFn: ({ signal }) => api.site.get(signal),
-  }));
+  const clients = createClientSummariesView(live);
+  const site = useSite();
+  /** The site document once it has loaded; reading `site.data` before a failure would throw. */
+  const view = () => (site.isSuccess ? site.data : undefined);
   const gateway = () => live.fleet.nodes.find((node) => node.role === "gateway");
-  // The same query as the device and networks pages', so they share the gateway's facts.
-  const gatewayDetail = useQuery(() => ({
-    queryKey: ["node", gateway()?.id] as const,
-    queryFn: ({ queryKey, signal }) => api.nodes.get(queryKey[1] ?? 0, signal),
-    enabled: gateway() !== undefined,
-    refetchInterval: 60_000,
-  }));
+  // The gateway's UPnP mappings, in a light slice (the full node detail is not polled).
+  const gatewayFacts = useQuery(() => {
+    const id = gateway()?.id;
+    return {
+      queryKey: ["node-facts", id, "port_mappings"] as const,
+      queryFn: ({ queryKey, signal }) =>
+        api.nodes.facts(queryKey[1] ?? 0, ["port_mappings"], signal),
+      enabled: id !== undefined,
+      refetchInterval: 60_000,
+    };
+  });
   const managed = () => {
     const node = gateway();
-    return site.data?.config.nodes.find((config) => config.node === node?.id)?.managed;
+    return view()?.config.nodes.find((config) => config.node === node?.id)?.managed;
   };
   /** The gateway, when applies leave its firewall alone. */
   const unmanaged = () => {
@@ -82,7 +86,7 @@ export function SecurityPage() {
       <Show when={unmanaged()}>
         {(node) => (
           <div class="flex flex-wrap items-center gap-3 rounded-control border border-warn/40 bg-warn/10 px-3 py-2.5 text-sm">
-            <Icon icon={TriangleAlert} class="size-4 shrink-0 text-warn" />
+            <Icon icon={TriangleAlert} class="size-4 shrink-0 text-warn-text" />
             <p class="min-w-0 flex-1">{t.unmanaged(node().name)}</p>
             <Button
               size="sm"
@@ -95,21 +99,32 @@ export function SecurityPage() {
         )}
       </Show>
       <Show
-        when={site.data}
+        when={view()}
         fallback={
-          <p role="status" class="text-fg-muted text-sm">
-            {site.isError ? "" : `${t.loading}…`}
-          </p>
+          <Show
+            when={!site.isError}
+            fallback={
+              <QueryError
+                compact
+                description={site.error?.message}
+                onRetry={() => void site.refetch()}
+              />
+            }
+          >
+            <p role="status" class="text-fg-muted text-sm">
+              {t.loading}…
+            </p>
+          </Show>
         }
       >
-        {(view) => (
+        {(v) => (
           <>
-            <MatrixCard view={view()} admin={admin()} />
-            <ForwardsCard view={view()} admin={admin()} hosts={hosts()} />
+            <MatrixCard view={v()} admin={admin()} />
+            <ForwardsCard view={v()} admin={admin()} hosts={hosts()} />
             <UpnpCard
-              view={view()}
+              view={v()}
               admin={admin()}
-              mappings={gatewayDetail.data?.facts?.port_mappings ?? []}
+              mappings={gatewayFacts.data?.port_mappings ?? []}
               unmanaged={
                 gateway() && managed() && !managed()?.includes("upnpd")
                   ? gateway()?.name
@@ -123,7 +138,6 @@ export function SecurityPage() {
           </>
         )}
       </Show>
-      <RequestError text={site.error?.message} />
     </div>
   );
 }
