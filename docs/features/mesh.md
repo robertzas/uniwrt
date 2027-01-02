@@ -103,7 +103,7 @@ config interface 'bat0'
 
 `bat0` and the LAN ports join `br-lan` as trunks. Exact option names are verified against each target OpenWrt version in the system harness (M3.3b).
 
-What M3.3 renders (`crates/render`, D-067): `bat0` as above (`gw_mode server` on the gateway, `off` on APs; `ap_isolation` when the untagged network isolates), the `uw_mesh` hard interface (MTU 1532), and the `uw_mesh` mesh point on the mesh radio, which needs batman-adv and hostapd's 802.11s (`mesh`) on the node. The mesh's band is the configured one, else 5 GHz; a node with two radios of that band gives the mesh the one that reaches the highest channel and keeps its WLANs off it. Every peer needs one channel, so the mesh radio takes the band's fixed channel, else a default (1, 36 or 37) with a warning; a radio override can't move it. Wired links stay plain trunks with Bridge Loop Avoidance unless the apply stages them as a wired backhaul (above, M5.3); backhaul radio selection and key rotation are not rendered yet.
+What M3.3 renders (`crates/render`, D-067): `bat0` as above (`gw_mode server` on the gateway, `off` on APs; `ap_isolation` when the untagged network isolates), the `uw_mesh` hard interface (MTU 1532), and the `uw_mesh` mesh point on the mesh radio, which needs batman-adv and hostapd's 802.11s (`mesh`) on the node. The mesh's band is the configured one, else 5 GHz; a node with two radios of that band gives the mesh the one that reaches the highest channel and keeps its WLANs off it. A radio the node currently reports disabled is still chosen (fresh OpenWrt, adoption-port staging and first boot leave radios off; render turns the mesh's radio on), while a node override can turn a radio off. Every peer needs one channel, so the mesh radio takes the band's fixed channel, else a default (1, 36 or 37) with a warning; a radio override can't move it. Wired links stay plain trunks with Bridge Loop Avoidance unless the apply stages them as a wired backhaul (above, M5.3). The mesh's band is rendered from the Mesh backhaul card (M5.5); the two-phase credential rotation job below is not built yet.
 
 ## Mesh settings (M5.5, D-109)
 
@@ -116,7 +116,7 @@ What M3.3 renders (`crates/render`, D-067): `bat0` as above (`gw_mode server` on
 ## Mesh lifecycle operations
 
 - **Join:** a new node receives mesh credentials during adoption on the bench, then can be placed wirelessly.
-- **Credential rotation (job):** two phases. First, add a second mesh interface with the new key on every node and wait for links on it. Then remove the old one.
+- **Credential rotation (job, planned):** two phases. First, add a second mesh interface with the new key on every node and wait for links on it. Then remove the old one.
 - **Channel change:** synchronized cutover (see wifi.md).
 - **Node removal:** drain, then remove; batman purges the originator.
 
