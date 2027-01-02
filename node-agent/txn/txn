@@ -223,10 +223,10 @@ finish_confirmed() {
 # Finishes an open transaction that is already confirmed (terminal), left by a power cut or a
 # full flash, so its outcome and cleanup never block the next operation. The lock is held.
 finish_confirmed_open() {
-	id=$(open_id)
-	[ -n "$id" ] && [ "$(state_of "$id")" = confirmed ] || return 0
-	finish_confirmed "$id" ||
-		fail failed "cannot finish the confirmed transaction $id (is the flash full?)"
+	cid=$(open_id)
+	[ -n "$cid" ] && [ "$(state_of "$cid")" = confirmed ] || return 0
+	finish_confirmed "$cid" ||
+		fail failed "cannot finish the confirmed transaction $cid (is the flash full?)"
 }
 
 reload_all() {
