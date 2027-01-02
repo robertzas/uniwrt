@@ -30,6 +30,8 @@ pub struct HistoryConfig {
     pub keyframe_every: Duration,
     /// How far back the history goes.
     pub keep: Duration,
+    /// Pruning is skipped while the controller's clock is outside this window.
+    pub clock_guard: crate::ClockGuard,
 }
 
 impl Default for HistoryConfig {
@@ -38,6 +40,7 @@ impl Default for HistoryConfig {
             min_interval: Duration::from_secs(30),
             keyframe_every: Duration::from_hours(1),
             keep: Duration::from_hours(24),
+            clock_guard: crate::ClockGuard::default(),
         }
     }
 }
@@ -170,13 +173,14 @@ impl<S: TopologyRepo> Writer<S> {
             return false;
         }
         self.frames.recorded(kept);
-        if keyframe
-            && let Err(err) = self
-                .repo
-                .prune_topology(at.saturating_sub(self.config.keep))
-                .await
-        {
-            warn!(%err, "cannot prune the topology's history");
+        if keyframe {
+            if let Some(before) = self.config.clock_guard.prune_before(at, self.config.keep) {
+                if let Err(err) = self.repo.prune_topology(before).await {
+                    warn!(%err, "cannot prune the topology's history");
+                }
+            } else {
+                warn!(%at, "clock is implausible; skipping the topology prune");
+            }
         }
         true
     }

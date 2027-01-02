@@ -4,7 +4,10 @@
 //! an entry one source delivered is skipped when the other delivers it within [`OVERLAP`]; when
 //! the agent starts following, its backfill is skipped through the newest entry stored.
 
-use std::{collections::VecDeque, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    time::Duration,
+};
 
 use tokio::time::Instant;
 use uniwrt_model::log::{LogEntry, LogVia};
@@ -17,7 +20,7 @@ pub(super) const OVERLAP: Duration = Duration::from_secs(30);
 const RECENT: usize = 256;
 
 /// What two sources' copies of one entry share: logd's message as both send it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct Key {
     program: Option<String>,
     pid: Option<u32>,
@@ -49,7 +52,83 @@ pub(super) struct NodeLog {
     skip_through: Option<Key>,
     /// The newest entry stored.
     last: Option<Key>,
-    recent: VecDeque<(Key, LogVia, Instant)>,
+    recent: Recent,
+}
+
+/// Recent entries by key for O(1) deduplication between sources, and in arrival order for
+/// expiry and the [`RECENT`] cap.
+#[derive(Debug, Default)]
+struct Recent {
+    next_id: u64,
+    /// Each key's copies by source (`0` agent, `1` syslog), oldest first, with their time.
+    by_key: HashMap<Key, [VecDeque<(Instant, u64)>; 2]>,
+    /// Every copy by `(time, id)`, oldest first.
+    ordered: BTreeMap<(Instant, u64), (Key, usize)>,
+}
+
+impl Recent {
+    fn expire(&mut self, now: Instant) {
+        while let Some((&(at, _), _)) = self.ordered.first_key_value() {
+            if now.saturating_duration_since(at) <= OVERLAP {
+                break;
+            }
+            let Some(((_, id), (key, via))) = self.ordered.pop_first() else {
+                break;
+            };
+            self.remove_id(&key, via, id);
+        }
+    }
+
+    fn remove_id(&mut self, key: &Key, via: usize, id: u64) {
+        let Some(slots) = self.by_key.get_mut(key) else {
+            return;
+        };
+        if let Some(position) = slots[via].iter().position(|&(_, of)| of == id) {
+            slots[via].remove(position);
+        }
+        if slots[0].is_empty() && slots[1].is_empty() {
+            self.by_key.remove(key);
+        }
+    }
+
+    fn take_opposite(&mut self, key: &Key, via: usize) -> bool {
+        let Some(slots) = self.by_key.get_mut(key) else {
+            return false;
+        };
+        let Some((at, id)) = slots[1 - via].pop_front() else {
+            return false;
+        };
+        self.ordered.remove(&(at, id));
+        if slots[0].is_empty() && slots[1].is_empty() {
+            self.by_key.remove(key);
+        }
+        true
+    }
+
+    fn push(&mut self, key: Key, via: usize, now: Instant) {
+        while self.ordered.len() >= RECENT {
+            let Some(((_, id), (old_key, old_via))) = self.ordered.pop_first() else {
+                break;
+            };
+            self.remove_id(&old_key, old_via, id);
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.ordered.insert((now, id), (key.clone(), via));
+        self.by_key.entry(key).or_default()[via].push_back((now, id));
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.ordered.len()
+    }
+}
+
+fn via_index(via: LogVia) -> usize {
+    match via {
+        LogVia::Agent => 0,
+        LogVia::Syslog => 1,
+    }
 }
 
 impl NodeLog {
@@ -90,6 +169,11 @@ impl NodeLog {
 
     /// The entries of an agent batch to store.
     pub(super) fn agent_batch(&mut self, entries: &[LogEntry], now: Instant) -> Vec<LogEntry> {
+        // An empty batch says nothing about the backfill: keep skipping through the newest
+        // stored entry until a batch actually arrives.
+        if entries.is_empty() {
+            return Vec::new();
+        }
         let mut entries = entries;
         if let Some(key) = self.skip_through.take()
             && let Some(repeated) = entries.iter().rposition(|entry| key.matches(entry))
@@ -105,28 +189,14 @@ impl NodeLog {
 
     /// Whether to store an entry `via` delivered at `now`.
     pub(super) fn keep(&mut self, entry: &LogEntry, via: LogVia, now: Instant) -> bool {
-        while self
-            .recent
-            .front()
-            .is_some_and(|(_, _, at)| now.duration_since(*at) > OVERLAP)
-        {
-            self.recent.pop_front();
-        }
-        let copy = self
-            .recent
-            .iter()
-            .position(|(key, from, _)| *from != via && key.matches(entry));
-        if let Some(copy) = copy {
+        self.recent.expire(now);
+        let key = Key::of(entry);
+        if self.recent.take_opposite(&key, via_index(via)) {
             // Each copy pairs with one entry: a message logged twice is kept twice.
-            self.recent.remove(copy);
             return false;
         }
-        let key = Key::of(entry);
         self.last = Some(key.clone());
-        if self.recent.len() == RECENT {
-            self.recent.pop_front();
-        }
-        self.recent.push_back((key, via, now));
+        self.recent.push(key, via_index(via), now);
         true
     }
 }
@@ -220,5 +290,29 @@ mod tests {
         log.syslog_arrived(later, false);
         assert!(log.syslog_tcp());
         assert!(!log.syslog_quiet(later + quiet * 10, quiet));
+    }
+
+    #[test]
+    fn an_empty_agent_batch_does_not_consume_the_skip_through() {
+        let now = Instant::now();
+        let mut log = NodeLog::new(Some(Key::of(&entry("b", 0))));
+        log.follow(None);
+        assert_eq!(log.agent_batch(&[], now), []);
+        // The first non-empty batch still skips through b.
+        let batch = [entry("a", 1), entry("b", 2), entry("c", 3)];
+        assert_eq!(texts(&log.agent_batch(&batch, now)), ["c"]);
+    }
+
+    #[test]
+    fn the_recent_index_is_bounded_and_evicts_the_oldest_copies() {
+        let now = Instant::now();
+        let mut log = NodeLog::new(None);
+        for serial in 0..(super::RECENT as u64 + 10) {
+            assert!(log.keep(&entry(&format!("m{serial}"), serial), LogVia::Agent, now));
+        }
+        assert_eq!(log.recent.len(), super::RECENT);
+        // The oldest copy was evicted, so syslog's copy is kept; the newest pairs and is skipped.
+        assert!(log.keep(&entry("m0", 0), LogVia::Syslog, now));
+        assert!(!log.keep(&entry("m265", 0), LogVia::Syslog, now));
     }
 }

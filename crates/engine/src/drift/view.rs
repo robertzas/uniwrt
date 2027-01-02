@@ -7,8 +7,9 @@ use uniwrt_core::NodeId;
 use uniwrt_model::{
     apply::mask,
     drift::{Confirmed, Drift, DriftRecord},
+    site::blocking::{CONF_DIR_OPTION, LEGACY_CONF_DIRS},
 };
-use uniwrt_uci::Package;
+use uniwrt_uci::{Package, Value};
 
 pub(super) type Key = (NodeId, String);
 
@@ -31,25 +32,54 @@ pub(super) fn sha256(text: &str) -> String {
         })
 }
 
+/// Treats the blocklist push's own `confdir` migration as equal in both texts: dnsmasq's
+/// `confdir` moved from the legacy directories to [`CONF_DIR_OPTION`] without an apply, so a
+/// firewall diff stays a drift of its own rather than reporting the controller's change.
+fn normalized(package: &str, mut parsed: Package) -> Package {
+    if package == "dhcp"
+        && let Some(section) = parsed
+            .sections
+            .iter_mut()
+            .find(|section| section.kind == "dnsmasq")
+        && let Some(entry) = section
+            .options
+            .iter_mut()
+            .find(|entry| entry.name == "confdir")
+        && let Value::Single(value) = &entry.value
+    {
+        let legacy = LEGACY_CONF_DIRS
+            .iter()
+            .any(|dir| value == dir || *value == format!("{dir},*.conf"));
+        if legacy {
+            entry.value = Value::Single(CONF_DIR_OPTION.to_owned());
+        }
+    }
+    parsed
+}
+
 /// Both texts parse and mean the same.
 pub(super) fn same(package: &str, confirmed: &str, now: &str) -> bool {
     match (
         uniwrt_uci::parse(package, confirmed),
         uniwrt_uci::parse(package, now),
     ) {
-        (Ok(a), Ok(b)) => uniwrt_uci::diff(&a, &b).is_empty(),
+        (Ok(a), Ok(b)) => {
+            uniwrt_uci::diff(&normalized(package, a), &normalized(package, b)).is_empty()
+        }
         _ => false,
     }
 }
 
 pub(super) fn view(confirmed: &Confirmed, record: &DriftRecord) -> Drift {
     let package = &record.package;
-    let before =
-        uniwrt_uci::parse(package, &confirmed.text).unwrap_or_else(|_| Package::new(package));
+    let before = uniwrt_uci::parse(package, &confirmed.text).map_or_else(
+        |_| Package::new(package),
+        |parsed| normalized(package, parsed),
+    );
     let (after, error) = match &record.text {
         None => (Some(Package::new(package)), None),
         Some(text) => match uniwrt_uci::parse(package, text) {
-            Ok(after) => (Some(after), None),
+            Ok(after) => (Some(normalized(package, after)), None),
             Err(err) => (None, Some(format!("The node's file doesn't parse: {err}"))),
         },
     };

@@ -43,9 +43,23 @@ fn syslog(peer: [u8; 4], hostname: Option<&str>, tcp: bool, text: &str) -> Recei
         peer: IpAddr::from(peer),
         at: START,
         tcp,
-        connection: None,
+        connection: tcp.then_some(1),
         message: Message {
             hostname: hostname.map(str::to_owned),
+            timed: false,
+            entry: entry(text),
+        },
+    }
+}
+
+fn syslog_on(peer: [u8; 4], connection: u64, text: &str) -> Received {
+    Received::Message {
+        peer: IpAddr::from(peer),
+        at: START,
+        tcp: true,
+        connection: Some(connection),
+        message: Message {
+            hostname: None,
             timed: false,
             entry: entry(text),
         },
@@ -222,7 +236,7 @@ async fn syslog_takes_over_from_the_agent_and_hands_back() {
     h.syslog
         .send(Received::Closed {
             peer: IpAddr::from(GATEWAY),
-            connection: 0,
+            connection: 1,
         })
         .await
         .unwrap();
@@ -318,8 +332,8 @@ async fn dnsmasq_s_query_log_goes_to_the_statistics_not_the_logs() {
             peer,
             at,
             tcp,
+            connection,
             message,
-            connection: _,
         } = syslog(GATEWAY, None, false, text)
         else {
             unreachable!()
@@ -333,7 +347,7 @@ async fn dnsmasq_s_query_log_goes_to_the_statistics_not_the_logs() {
                 peer,
                 at,
                 tcp,
-                connection: None,
+                connection,
                 message,
             })
             .await
@@ -380,4 +394,170 @@ async fn dnsmasq_s_query_log_goes_to_the_statistics_not_the_logs() {
         .collect();
     assert_eq!(counts, [("192.168.1.20", 1, 1), ("fd00::20", 1, 0)]);
     h.recorder.stop().await;
+}
+
+#[tokio::test]
+async fn another_tcp_connection_keeps_the_agent_from_following_after_one_closes() {
+    let mut h = Harness::start(&[]).await;
+    h.agent_follows(true).await;
+    h.syslog.send(syslog_on(GATEWAY, 1, "one")).await.unwrap();
+    h.logged().await;
+    h.agent_follows(false).await;
+    h.syslog.send(syslog_on(GATEWAY, 2, "two")).await.unwrap();
+    h.logged().await;
+    h.syslog
+        .send(Received::Closed {
+            peer: IpAddr::from(GATEWAY),
+            connection: 1,
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(h.engine.interests(NODE).unwrap().logs, 0);
+    h.syslog
+        .send(Received::Closed {
+            peer: IpAddr::from(GATEWAY),
+            connection: 2,
+        })
+        .await
+        .unwrap();
+    h.agent_follows(true).await;
+    h.recorder.stop().await;
+}
+
+#[tokio::test]
+async fn an_implausible_clock_skips_the_log_prune() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(Timestamp::from_unix_secs(7_258_118_400)));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    store
+        .record_logs(vec![NewLog {
+            received: START,
+            node: Some(NODE),
+            host: None,
+            via: LogVia::Agent,
+            entry: entry("kept"),
+            pattern: None,
+        }])
+        .await
+        .unwrap();
+    let engine = Engine::<SharedLink>::new(EngineConfig::default(), clock);
+    let recorder = LogRecorder::start(
+        &engine,
+        store.clone(),
+        None,
+        LogsConfig {
+            prune_every: Duration::from_millis(10),
+            ..LogsConfig::default()
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let logs = store.logs(LogFilter::default(), None, 10).await.unwrap();
+    assert_eq!(logs.len(), 1);
+    recorder.stop().await;
+}
+
+#[tokio::test]
+async fn an_implausible_clock_still_enforces_the_log_byte_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(Timestamp::from_unix_secs(7_258_118_400)));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    store
+        .record_logs(vec![NewLog {
+            received: START,
+            node: Some(NODE),
+            host: None,
+            via: LogVia::Agent,
+            entry: entry("over the cap"),
+            pattern: None,
+        }])
+        .await
+        .unwrap();
+    let engine = Engine::<SharedLink>::new(EngineConfig::default(), clock);
+    let recorder = LogRecorder::start(
+        &engine,
+        store.clone(),
+        None,
+        LogsConfig {
+            max_bytes: 1,
+            prune_every: Duration::from_millis(10),
+            ..LogsConfig::default()
+        },
+    )
+    .await;
+    let wait = async {
+        loop {
+            if store
+                .logs(LogFilter::default(), None, 10)
+                .await
+                .unwrap()
+                .is_empty()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(2), wait)
+        .await
+        .expect("the byte cap prunes even while the clock guards age retention");
+    recorder.stop().await;
+}
+
+#[tokio::test]
+async fn high_water_prune_runs_in_bounded_time_rounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(START));
+    let store = Store::open(dir.path().join("test.db"), clock.clone())
+        .await
+        .unwrap();
+    // 10 010 entries: one full store prune batch (10 000) plus a remainder.
+    let total = 10_010usize;
+    let logs: Vec<NewLog> = (0..total)
+        .map(|_| NewLog {
+            received: START,
+            node: None,
+            host: Some("switch".to_owned()),
+            via: LogVia::Syslog,
+            entry: entry("x"),
+            pattern: None,
+        })
+        .collect();
+    store.record_logs(logs).await.unwrap();
+    let count = |store: Store| async move {
+        store
+            .logs(LogFilter::default(), None, 100)
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count(store.clone()).await, 100);
+    let engine = Engine::<SharedLink>::new(EngineConfig::default(), clock);
+    let config = LogsConfig {
+        max_bytes: 1,
+        prune_budget: Duration::ZERO,
+        ..LogsConfig::default()
+    };
+    // The byte high-water triggers even though age retention is not due; the zero time budget
+    // ends the round after one bounded batch.
+    super::prune_logs_round(engine.context(), &store, config, false).await;
+    let left = count(store.clone()).await;
+    assert!(left > 0 && left < 100, "{left}");
+    // A later round with time left finishes the backlog.
+    super::prune_logs_round(
+        engine.context(),
+        &store,
+        LogsConfig {
+            prune_budget: Duration::from_secs(2),
+            ..config
+        },
+        false,
+    )
+    .await;
+    assert_eq!(count(store.clone()).await, 0);
 }

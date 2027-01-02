@@ -40,14 +40,15 @@ const BASE: [(u64, &[&str]); 4] = [
 struct Fleet {
     engine: Engine<SharedLink>,
     bus: broadcast::Receiver<Event>,
+    clock: Arc<ManualClock>,
 }
 
 impl Fleet {
     fn new() -> Self {
         let clock = Arc::new(ManualClock::new(NOW));
-        let engine = Engine::new(EngineConfig::default(), clock);
+        let engine = Engine::new(EngineConfig::default(), clock.clone());
         let bus = engine.subscribe();
-        Self { engine, bus }
+        Self { engine, bus, clock }
     }
 
     /// Adds a node whose agent runs, with an event loop or without.
@@ -206,6 +207,35 @@ async fn ticks_update_the_facts_and_only_changes_are_announced() {
     *uptime = json!(uptime.as_u64().unwrap() + 15);
     script.push_tick(&tick);
     assert_eq!(fleet.facts(NODE).await, [Set::System]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partial_refresh_does_not_make_the_system_facts_fresher() {
+    let mut fleet = Fleet::new();
+    let mut script = fleet.node(NODE, true).await;
+    set_up(&mut script).await;
+    fleet.facts(NODE).await;
+    let initial = fleet.engine.node(NODE).unwrap().facts.unwrap();
+    assert_eq!(initial.system.collected_at, Some(NOW));
+    fleet.clock.advance(Duration::from_secs(15));
+    let mut tick = collected(&[Set::Leases]);
+    let data = tick["sets"]["leases"]["dnsmasq"][0]["data"]
+        .as_str()
+        .unwrap()
+        .replace("lab-client", "lab-tablet");
+    tick["sets"]["leases"]["dnsmasq"][0]["data"] = json!(data);
+    script.push_tick(&tick);
+    assert_eq!(fleet.facts(NODE).await, [Set::Leases]);
+    let after = fleet.engine.node(NODE).unwrap().facts.unwrap();
+    assert_eq!(
+        after.collected_at,
+        NOW.saturating_add(Duration::from_secs(15))
+    );
+    assert_eq!(
+        after.system.collected_at,
+        Some(NOW),
+        "the system set's provenance stayed at its last collection"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -438,7 +468,7 @@ async fn an_agent_that_refuses_ticks_is_polled() {
         (op == "set_interval").then(|| {
             Err(Error::Remote {
                 op: op.to_owned(),
-                code: "failed".to_owned(),
+                code: "unsupported".to_owned(),
                 msg: "no timers".to_owned(),
             })
         })
@@ -450,7 +480,7 @@ async fn an_agent_that_refuses_ticks_is_polled() {
         degraded.reasons,
         [StatusReason::RequestFailed {
             op: "set_interval".to_owned(),
-            error: "agent op set_interval failed: failed: no timers".to_owned()
+            error: "agent op set_interval failed: unsupported: no timers".to_owned()
         }]
     );
     assert_eq!(sets(&script.call_of("collect").await).len(), 13);
@@ -567,4 +597,205 @@ async fn a_replaced_link_keeps_the_facts_and_the_interests() {
     assert_eq!(replacement.call().await.op, "subscribe");
     assert_eq!(replacement.call().await.op, "collect");
     assert_eq!(schedule(&mut replacement, 6).await[0].0, 2_000);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_transient_schedule_failure_is_retried_without_polling() {
+    let mut fleet = Fleet::new();
+    let (link, mut script) = testing::link();
+    let fail = Arc::new(AtomicBool::new(true));
+    let first = Arc::clone(&fail);
+    script.answer(move |op, _| {
+        (op == "set_interval").then(|| {
+            if first.swap(false, Ordering::Relaxed) {
+                Err(Error::Remote {
+                    op: op.to_owned(),
+                    code: "failed".to_owned(),
+                    msg: "busy".to_owned(),
+                })
+            } else {
+                Ok(json!({"intervals": {}}))
+            }
+        })
+    });
+    fleet.engine.add(NODE, identity(), link, None).await;
+    script.set_state(running(hello(true)));
+    assert_eq!(script.call().await.op, "subscribe");
+    assert_eq!(script.call().await.op, "collect");
+    let failed = script.call().await;
+    assert_eq!(failed.op, "set_interval");
+    // Not treated as "no ticks": it is retried after the backoff, not polled.
+    script.no_call(Duration::from_secs(1)).await;
+    assert_eq!(script.call().await.op, "set_interval");
+    assert_eq!(schedule(&mut script, 3).await, groups(&BASE[1..]));
+    fleet.status_of(NODE, NodeState::Online).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn pushes_from_a_closed_session_are_dropped() {
+    let mut fleet = Fleet::new();
+    let mut script = fleet.node(NODE, true).await;
+    set_up(&mut script).await;
+    fleet.facts(NODE).await;
+    let before = fleet.engine.node(NODE).unwrap().facts.unwrap();
+    let mut tick = collected(&[Set::System]);
+    let uptime = &mut tick["sets"]["system"]["info"]["uptime"];
+    *uptime = json!(uptime.as_u64().unwrap() + 999);
+    // A push queued just before the agent stops must not be applied.
+    script.push_tick(&tick);
+    script.set_state(LinkState::Up {
+        since: NOW,
+        agent: AgentState::Starting,
+    });
+    fleet.status_of(NODE, NodeState::Degraded).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let after = fleet.engine.node(NODE).unwrap().facts.unwrap();
+    assert_eq!(*after, *before);
+    // Pushes after the session ended are dropped too.
+    script.push_tick(&tick);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let after = fleet.engine.node(NODE).unwrap().facts.unwrap();
+    assert_eq!(*after, *before);
+    // A push queued while the link moved through a restart is dropped as well.
+    script.set_state(LinkState::Up {
+        since: NOW,
+        agent: AgentState::Starting,
+    });
+    script.push_tick(&tick);
+    script.set_state(running(hello(true)));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let after = fleet.engine.node(NODE).unwrap().facts.unwrap();
+    assert_eq!(*after, *before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_poller_resubscribes_when_telemetry_goes_stale() {
+    let fleet = Fleet::new();
+    let (link, mut script) = testing::link();
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    script.answer(move |op, args| {
+        if op == "set_interval" {
+            return Some(Err(Error::Remote {
+                op: op.to_owned(),
+                code: "unsupported".to_owned(),
+                msg: "no timers".to_owned(),
+            }));
+        }
+        (op == "collect").then(|| {
+            let call = count.fetch_add(1, Ordering::Relaxed);
+            if call == 0 {
+                let sets: Vec<Set> = serde_json::from_value(args["sets"].clone()).unwrap();
+                Ok(collected(&sets))
+            } else {
+                Err(Error::Remote {
+                    op: op.to_owned(),
+                    code: "failed".to_owned(),
+                    msg: "busy".to_owned(),
+                })
+            }
+        })
+    });
+    fleet.engine.add(NODE, identity(), link, None).await;
+    script.set_state(running(hello(true)));
+    assert_eq!(script.call_of("subscribe").await.op, "subscribe");
+    assert_eq!(script.call_of("collect").await.op, "collect");
+    assert_eq!(script.call_of("set_interval").await.op, "set_interval");
+    // Polls fail, so after the stale timeout the poller still resubscribes to pushes.
+    assert_eq!(script.call_of("subscribe").await.op, "subscribe");
+}
+
+#[tokio::test(start_paused = true)]
+async fn event_triggered_collects_keep_a_minimum_interval() {
+    let fleet = Fleet::new();
+    let mut script = fleet.node(NODE, true).await;
+    set_up(&mut script).await;
+    script.push_event(
+        "hostapd.sta-authorized",
+        &json!({"address": "02:00:00:00:0a:00", "ifname": "phy1-ap0"}),
+    );
+    let first = script.call().await;
+    assert_eq!(first.op, "collect");
+    let first_at = tokio::time::Instant::now();
+    script.push_event(
+        "hostapd.sta-authorized",
+        &json!({"address": "02:00:00:00:0a:00", "ifname": "phy0-ap0"}),
+    );
+    let second = script.call().await;
+    assert_eq!(second.op, "collect");
+    let second_at = tokio::time::Instant::now();
+    assert!(
+        second_at.saturating_duration_since(first_at) >= Duration::from_secs(2),
+        "the second event collect came {:?} after the first",
+        second_at.saturating_duration_since(first_at)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_schedule_is_staggered_by_node() {
+    let fleet = Fleet::new();
+    let node = NodeId::new(2);
+    let phase = crate::schedule::stagger(node, Duration::from_secs(15));
+    assert!(phase > Duration::ZERO);
+    let mut script = fleet.node(node, true).await;
+    assert_eq!(script.call().await.op, "subscribe");
+    assert_eq!(script.call().await.op, "collect");
+    let started = tokio::time::Instant::now();
+    assert_eq!(script.call().await.op, "set_interval");
+    assert!(
+        started.elapsed() >= phase.saturating_sub(Duration::from_millis(20)),
+        "elapsed {:?} vs phase {phase:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_adds_and_removes_leave_a_consistent_engine() {
+    let fleet = Fleet::new();
+    let (link_a, mut script_a) = testing::link();
+    let (link_b, mut script_b) = testing::link();
+    let a = link_a.clone();
+    let b = link_b.clone();
+    tokio::join!(
+        fleet.engine.add(NODE, identity(), link_a, None),
+        fleet.engine.add(NODE, identity(), link_b, None)
+    );
+    let active = fleet.engine.link(NODE).unwrap();
+    script_a.set_state(running(hello(true)));
+    script_b.set_state(running(hello(true)));
+    let (active_script, dead_script) = if active.same(&a) {
+        (&mut script_a, &mut script_b)
+    } else {
+        assert!(active.same(&b));
+        (&mut script_b, &mut script_a)
+    };
+    assert_eq!(active_script.call().await.op, "subscribe");
+    // The replaced actor was stopped before the replacement went in.
+    dead_script.no_call(Duration::from_millis(100)).await;
+
+    // Removing and adding the same node concurrently must leave its live view and link
+    // together: no add between remove's map removal and its awaits can be wiped out.
+    let (link_c, _script_c) = testing::link();
+    let (removed, ()) = tokio::join!(
+        fleet.engine.remove(NODE),
+        fleet.engine.add(NODE, identity(), link_c, None)
+    );
+    assert!(removed);
+    assert_eq!(
+        fleet.engine.node(NODE).is_some(),
+        fleet.engine.link(NODE).is_some()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_coalesced_reconnect_with_the_same_hello_starts_a_new_session() {
+    let fleet = Fleet::new();
+    let mut script = fleet.node(NODE, true).await;
+    set_up(&mut script).await;
+    // The link went down and back up between two looks, with the same agent and hello but a new
+    // session start.
+    script.set_state(LinkState::Up {
+        since: NOW.saturating_add(Duration::from_secs(5)),
+        agent: AgentState::Running(hello(true)),
+    });
+    set_up(&mut script).await;
 }

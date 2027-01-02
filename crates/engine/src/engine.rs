@@ -52,6 +52,8 @@ pub(crate) struct Context {
     roams: Mutex<RoamTracker>,
     pub(crate) topology: TopologyState,
     clients: Mutex<Book>,
+    /// Bumped when a node starts or stops being watched; the feed mirror reloads its plan.
+    nodes_changed: watch::Sender<u64>,
 }
 
 impl Context {
@@ -100,6 +102,8 @@ impl<L> Clone for Engine<L> {
 
 struct Inner<L> {
     ctx: Arc<Context>,
+    /// Serializes add/remove/shutdown, which release the map lock across awaits.
+    ops: tokio::sync::Mutex<()>,
     nodes: Mutex<BTreeMap<NodeId, Entry<L>>>,
     /// The topology's builder, started with the first node.
     builder: Mutex<Option<Task>>,
@@ -123,10 +127,12 @@ impl<L: NodeLink> Engine<L> {
             roams,
             topology: TopologyState::default(),
             clients,
+            nodes_changed: watch::channel(0).0,
         };
         Self {
             inner: Arc::new(Inner {
                 ctx: Arc::new(ctx),
+                ops: tokio::sync::Mutex::new(()),
                 nodes: Mutex::default(),
                 builder: Mutex::default(),
             }),
@@ -138,6 +144,7 @@ impl<L: NodeLink> Engine<L> {
     /// the link replaced stay, as do the interests held in it. `identity` places it in the
     /// topology.
     pub async fn add(&self, node: NodeId, identity: Identity, link: L, last: Option<NodeFacts>) {
+        let _ops = self.inner.ops.lock().await;
         let replaced = self.nodes().remove(&node);
         let interests = match replaced {
             Some(replaced) => {
@@ -163,7 +170,7 @@ impl<L: NodeLink> Engine<L> {
             .builder
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert_with(|| Task(Some(tokio::spawn(topology::run(Arc::clone(ctx))))));
+            .get_or_insert_with(|| Task(Some(tokio::spawn(supervise_topology(Arc::clone(ctx))))));
         let actor = supervise(
             Arc::clone(ctx),
             node,
@@ -180,25 +187,36 @@ impl<L: NodeLink> Engine<L> {
                 task,
             },
         );
+        ctx.nodes_changed
+            .send_modify(|version| *version = version.wrapping_add(1));
     }
 
     /// Stops watching a node: its actor ends, its live state goes, and
     /// [`Event::Removed`] says so. False if it was not watched.
     pub async fn remove(&self, node: NodeId) -> bool {
+        let _ops = self.inner.ops.lock().await;
         let Some(entry) = self.nodes().remove(&node) else {
             return false;
         };
         entry.task.stop().await;
+        // Another add/remove cannot interleave while `ops` is held: the node staying absent is
+        // still the map's state, so its live state is ours to remove.
+        if self.nodes().contains_key(&node) {
+            return false;
+        }
         let ctx = &self.inner.ctx;
         ctx.live.remove(node);
         ctx.roams().forget(node);
         ctx.topology.forget(node);
         ctx.publish(Event::Removed { node });
+        ctx.nodes_changed
+            .send_modify(|version| *version = version.wrapping_add(1));
         true
     }
 
     /// Stops every actor; the live state stays readable, for a last snapshot.
     pub async fn shutdown(&self) {
+        let _ops = self.inner.ops.lock().await;
         let builder = self
             .inner
             .builder
@@ -266,6 +284,11 @@ impl<L: NodeLink> Engine<L> {
         self.inner.ctx.bus.subscribe()
     }
 
+    /// A receiver that changes whenever a node starts or stops being watched.
+    pub(crate) fn watch_nodes(&self) -> watch::Receiver<u64> {
+        self.inner.ctx.nodes_changed.subscribe()
+    }
+
     /// The latest topology of the fleet, built a moment after its nodes changed
     /// ([`EngineConfig::topology_delay`]); [`Event::Topology`] announces each new one.
     pub fn topology(&self) -> Arc<Topology> {
@@ -276,6 +299,17 @@ impl<L: NodeLink> Engine<L> {
     /// announces what changes.
     pub fn clients(&self) -> Vec<Arc<Client>> {
         self.inner.ctx.clients().clients()
+    }
+
+    /// The client book's generation: every announced change carries the sequence it got.
+    pub fn clients_generation(&self) -> u64 {
+        self.inner.ctx.clients().generation()
+    }
+
+    /// Every client and the book generation they are as of, read together.
+    pub fn clients_snapshot(&self) -> (u64, Vec<Arc<Client>>) {
+        let book = self.inner.ctx.clients();
+        (book.generation(), book.clients())
     }
 
     /// One client now, with its recent samples and open session.
@@ -387,6 +421,38 @@ async fn supervise<L: NodeLink>(
     }
 }
 
+/// Runs `fut` and catches a panic while polling it, returning the panic payload instead of
+/// unwinding the task.
+pub(crate) async fn catch_unwind<F: Future>(future: F) -> Result<F::Output, Box<dyn Any + Send>> {
+    CatchUnwind(Box::pin(future)).await
+}
+
+/// Runs the topology builder, restarting it with backoff if it panics or exits unexpectedly.
+async fn supervise_topology(ctx: Arc<Context>) {
+    let mut delay = RESTART_MIN;
+    loop {
+        let started = Instant::now();
+        let outcome = catch_unwind(topology::run(Arc::clone(&ctx))).await;
+        match outcome {
+            Ok(()) => {
+                error!("the topology builder stopped unexpectedly; restarting it in {delay:?}");
+            }
+            Err(panic) => {
+                error!(
+                    panic = panic_message(panic.as_ref()),
+                    "the topology builder panicked; restarting it in {delay:?}"
+                );
+            }
+        }
+        tokio::time::sleep(delay).await;
+        if started.elapsed() >= RESTART_STABLE {
+            delay = RESTART_MIN;
+        } else {
+            delay = (delay * 2).min(RESTART_MAX);
+        }
+    }
+}
+
 /// A future that ends with its panic, if it panics.
 struct CatchUnwind<F>(Pin<Box<F>>);
 
@@ -403,7 +469,7 @@ impl<F: Future> Future for CatchUnwind<F> {
     }
 }
 
-fn panic_message(panic: &(dyn Any + Send)) -> &str {
+pub(crate) fn panic_message(panic: &(dyn Any + Send)) -> &str {
     panic
         .downcast_ref::<&str>()
         .copied()

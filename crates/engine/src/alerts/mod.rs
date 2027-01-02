@@ -8,7 +8,7 @@
 //! store and then [`Alerts::reload`]s; acknowledgements go through [`Alerts::acknowledge`], so
 //! that every change to an alert is announced in the order it was stored.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use tokio::{
     sync::{
@@ -27,7 +27,7 @@ use uniwrt_model::{
 use uniwrt_node::NodeLink;
 use uniwrt_store::AlertRepo;
 
-use crate::{Engine, Event, engine::Context};
+use crate::{ClockGuard, Engine, Event, engine::Context};
 
 #[derive(Debug, Clone, Copy)]
 pub struct AlertsConfig {
@@ -37,6 +37,8 @@ pub struct AlertsConfig {
     /// Resolved alerts are kept this long.
     pub retention: Duration,
     pub prune_every: Duration,
+    /// Pruning is skipped while the controller's clock is outside this window.
+    pub clock_guard: ClockGuard,
 }
 
 impl Default for AlertsConfig {
@@ -46,9 +48,17 @@ impl Default for AlertsConfig {
             tick_every: Duration::from_secs(5),
             retention: Duration::from_hours(90 * 24),
             prune_every: Duration::from_hours(1),
+            clock_guard: ClockGuard::default(),
         }
     }
 }
+
+/// Alert writes kept while the store refuses them; beyond this many, the evaluator is rebuilt
+/// from the store instead of growing without bound.
+const MAX_PENDING_WRITES: usize = 4_096;
+/// The first delay before retrying a refused alert write, doubled up to [`RETRY_MAX`].
+const RETRY_MIN: Duration = Duration::from_millis(250);
+const RETRY_MAX: Duration = Duration::from_secs(30);
 
 /// The API's way to the alert engine. Clones share it.
 #[derive(Debug, Clone)]
@@ -139,7 +149,11 @@ impl AlertEngine {
         let mut task = Task {
             ctx,
             repo,
+            evaluate: config.evaluate,
             evaluator: Evaluator::new(config.evaluate, restored, now),
+            pending: VecDeque::new(),
+            retry_at: None,
+            retry_delay: RETRY_MIN,
         };
         let writes = task.reload().await;
         task.store(writes).await;
@@ -166,7 +180,12 @@ impl AlertEngine {
 struct Task<S> {
     ctx: Arc<Context>,
     repo: S,
+    evaluate: uniwrt_events::AlertsConfig,
     evaluator: Evaluator,
+    /// Writes the store refused, retried in order with bounded backoff.
+    pending: VecDeque<AlertWrite>,
+    retry_at: Option<tokio::time::Instant>,
+    retry_delay: Duration,
 }
 
 impl<S: AlertRepo> Task<S> {
@@ -184,6 +203,7 @@ impl<S: AlertRepo> Task<S> {
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         }
         loop {
+            let retry = self.retry_at;
             let writes = tokio::select! {
                 event = bus.recv() => match event {
                     Ok(event) => self.on_event(&event),
@@ -207,16 +227,30 @@ impl<S: AlertRepo> Task<S> {
                     self.evaluator.tick(now)
                 }
                 _ = prune.tick() => {
-                    let before = self.now().saturating_sub(config.retention);
-                    if let Err(err) = self.repo.prune_alerts(before).await {
-                        warn!(%err, "cannot prune the alerts");
+                    let now = self.now();
+                    if let Some(before) = config.clock_guard.prune_before(now, config.retention) {
+                        if let Err(err) = self.repo.prune_alerts(before).await {
+                            warn!(%err, "cannot prune the alerts");
+                        }
+                    } else {
+                        warn!(%now, "clock is implausible; skipping the alerts prune");
                     }
                     Vec::new()
+                }
+                () = async {
+                    match retry {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    self.store(Vec::new()).await;
+                    continue;
                 }
                 _ = &mut stopped => break,
             };
             self.store(writes).await;
         }
+        self.store(Vec::new()).await;
     }
 
     fn now(&self) -> Timestamp {
@@ -270,16 +304,82 @@ impl<S: AlertRepo> Task<S> {
         }
     }
 
-    async fn store(&self, writes: Vec<AlertWrite>) {
-        if writes.is_empty() {
+    async fn store(&mut self, writes: Vec<AlertWrite>) {
+        self.pending.extend(writes);
+        if self.pending.is_empty() {
+            self.retry_at = None;
             return;
         }
-        match self.repo.record_alerts(writes).await {
-            Ok(alerts) if !alerts.is_empty() => self.ctx.publish(Event::Alerts {
-                alerts: alerts.into(),
-            }),
-            Ok(_) => {}
-            Err(err) => warn!(%err, "cannot store the alerts"),
+        if self.pending.len() > MAX_PENDING_WRITES {
+            warn!(
+                pending = self.pending.len(),
+                "too many refused alert writes; rebuilding the alert state from the store"
+            );
+            self.pending.clear();
+            self.rebuild().await;
+            self.retry_delay = RETRY_MIN;
+            self.retry_at = if self.pending.is_empty() {
+                None
+            } else {
+                Some(tokio::time::Instant::now())
+            };
+            return;
+        }
+        // While a failed batch's backoff is pending, keep new writes queued behind it: events
+        // and the 5 s tick must not hammer a failing store before retry_at.
+        if self
+            .retry_at
+            .is_some_and(|at| tokio::time::Instant::now() < at)
+        {
+            return;
+        }
+        let batch: Vec<AlertWrite> = self.pending.drain(..).collect();
+        match self.repo.record_alerts(batch.clone()).await {
+            Ok(alerts) => {
+                if !alerts.is_empty() {
+                    self.ctx.publish(Event::Alerts {
+                        alerts: alerts.into(),
+                    });
+                }
+                self.retry_at = None;
+                self.retry_delay = RETRY_MIN;
+            }
+            Err(err) => {
+                warn!(%err, pending = batch.len(), "cannot store the alerts; retrying");
+                // Keep the failed writes at the front, in order, ahead of anything queued later.
+                for write in batch.into_iter().rev() {
+                    self.pending.push_front(write);
+                }
+                self.retry_at = Some(tokio::time::Instant::now() + self.retry_delay);
+                self.retry_delay = (self.retry_delay * 2).min(RETRY_MAX);
+            }
+        }
+    }
+
+    /// Reloads the evaluator's rules, windows and resumable alerts from the store after its
+    /// write queue overflowed, so its state never drifts from what SQLite holds.
+    async fn rebuild(&mut self) {
+        let now = self.now();
+        let since = now.saturating_sub(Duration::from_secs(MAX_WINDOW_S.into()));
+        let restored = self
+            .repo
+            .alerts_to_resume(since)
+            .await
+            .unwrap_or_else(|err| {
+                warn!(%err, "cannot read the alerts to resume while rebuilding alerts");
+                Vec::new()
+            });
+        self.evaluator = Evaluator::new(self.evaluate, restored, now);
+        match self.repo.maintenance_windows(now).await {
+            Ok(windows) => self.evaluator.silences().set_windows(windows),
+            Err(err) => warn!(%err, "cannot read the maintenance windows while rebuilding alerts"),
+        }
+        match self.repo.alert_rules().await {
+            Ok(rules) => {
+                let writes = self.evaluator.set_rules(rules, now);
+                self.pending.extend(writes);
+            }
+            Err(err) => warn!(%err, "cannot read the alert rules while rebuilding alerts"),
         }
     }
 }
