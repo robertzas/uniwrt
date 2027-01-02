@@ -14,6 +14,12 @@ use zeroize::Zeroizing;
 use super::MasterKey;
 use crate::{Error, Result, Secret};
 
+/// The associated data of a stored configuration file: it binds the table, node and package, so
+/// a sealed row cannot move to another node, package or table.
+pub(crate) fn config_aad(table: &str, node: i64, package: &str) -> String {
+    format!("config/{table}/{node}/{package}")
+}
+
 /// The `alg` of sealed rows: `value` is the nonce followed by the ciphertext and its tag.
 pub(crate) const ALG: &str = "xchacha20poly1305";
 const NONCE_LEN: usize = 24;

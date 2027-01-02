@@ -33,6 +33,8 @@ pub(crate) struct Writer {
 
 enum Msg {
     Op(Box<dyn Op>),
+    /// Runs `VACUUM` between batches, after resealing legacy plaintext rows.
+    Vacuum(oneshot::Sender<rusqlite::Result<()>>),
     Close,
 }
 
@@ -116,6 +118,18 @@ impl Writer {
         result.await.map_err(|_| Error::Aborted)?
     }
 
+    /// Runs `VACUUM` between batches, compacting the database after old plaintext rows were
+    /// resealed so their bytes do not linger in free pages or the WAL.
+    pub(crate) async fn vacuum(&self) -> Result<()> {
+        let (reply, result) = oneshot::channel();
+        self.queue
+            .send(Msg::Vacuum(reply))
+            .await
+            .map_err(|_| Error::Closed)?;
+        result.await.map_err(|_| Error::Aborted)??;
+        Ok(())
+    }
+
     /// Commits what is queued, refuses later writes, and waits until the connection is closed.
     pub(crate) async fn close(&self) {
         // Fails only when the writer is already closing.
@@ -134,23 +148,42 @@ impl Writer {
 fn work(conn: Connection, mut inbox: mpsc::Receiver<Msg>, batches: &AtomicUsize) {
     let mut batch: Vec<Box<dyn Op>> = Vec::with_capacity(MAX_BATCH);
     while let Some(first) = inbox.blocking_recv() {
+        let mut vacuum = None;
         let mut next = Some(first);
         while let Some(msg) = next {
             match msg {
                 Msg::Op(op) => batch.push(op),
+                Msg::Vacuum(reply) => {
+                    vacuum = Some(reply);
+                    break;
+                }
                 // Buffered messages are still received; new ones are refused.
                 Msg::Close => inbox.close(),
             }
-            next = if batch.len() < MAX_BATCH {
-                inbox.try_recv().ok()
+            if batch.len() < MAX_BATCH {
+                match inbox.try_recv() {
+                    Ok(Msg::Vacuum(reply)) => {
+                        vacuum = Some(reply);
+                        break;
+                    }
+                    Ok(Msg::Op(op)) => next = Some(Msg::Op(op)),
+                    Ok(Msg::Close) => {
+                        inbox.close();
+                        next = None;
+                    }
+                    Err(_) => next = None,
+                }
             } else {
-                None
-            };
+                next = None;
+            }
         }
         if !batch.is_empty() {
             // Counted before the operations learn their results, so whoever awaits one sees it.
             batches.fetch_add(1, Ordering::Relaxed);
             commit(&conn, &mut batch);
+        }
+        if let Some(reply) = vacuum {
+            let _ = reply.send(vacuum_secure(&conn));
         }
     }
     shut_down(conn);
@@ -193,6 +226,29 @@ fn run_batch(conn: &Connection, batch: &mut [Box<dyn Op>]) -> rusqlite::Result<(
         let _ = conn.execute_batch("ROLLBACK");
     }
     result
+}
+
+/// Truncates the write-ahead log so old pages it held cannot linger on disk.
+fn checkpoint_truncate(conn: &Connection) -> rusqlite::Result<()> {
+    let (busy, _, _): (i64, i64, i64) =
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    if busy != 0 {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("cannot truncate the write-ahead log".to_owned()),
+        ));
+    }
+    Ok(())
+}
+
+/// Rebuilds the database after legacy plaintext rows were resealed, with the WAL truncated on
+/// both sides so neither free pages nor WAL frames keep the old plaintext.
+fn vacuum_secure(conn: &Connection) -> rusqlite::Result<()> {
+    checkpoint_truncate(conn)?;
+    conn.execute_batch("VACUUM")?;
+    checkpoint_truncate(conn)
 }
 
 /// Updates query statistics and folds the WAL into the database before closing.

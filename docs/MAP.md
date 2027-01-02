@@ -1065,7 +1065,7 @@ SQLite persistence: one database in WAL mode, a batching writer thread, a read p
 - `src/compat/tests.rs`: The database's compatibility across versions (D-152): frozen migrations, and every fixture upgraded to the latest schema and read back.
 - `src/connection.rs`: Opening connections: the private database file, the writer's pragmas and migrations, readers.
 - `src/controller_backup/mod.rs`: Controller backups (features/lifecycle.md, Backups; D-126, D-129): [`ControllerBackups`] takes one as an age-encrypted gzip tarball of [`BackupManifest::NAME`], `master.key` and `uniwrt.db` (an online `VACUUM INTO` snapshot, read on the read pool so writes go on), named `uniwrt-backup-<UTC time>.tar.gz.age`, into the backup directory and then the extra one, keeping the newest [`KEEP`] in each.
-- `src/controller_backup/stage.rs`: Restoring a controller backup (D-129): [`unpack`] checks one whole and writes its database and key into a directory; [`Staging`] keeps an uploaded file and the restore it unpacks in `<data dir>/restore` until the next start puts it in place ([`Staging::ready`]).
+- `src/controller_backup/stage.rs`: Restoring a controller backup (D-129): [`unpack`] checks one whole and writes its database (with the backup's master key in memory) into a directory; [`Staging`] keeps an uploaded file and the restore it unpacks in `<data dir>/restore` until the next start puts it in place ([`Staging::ready`]), sealing the backup's key under the host's key.
 - `src/controller_backup/tar.rs`: The few ustar entries a controller backup holds, written and read as streams: regular files with short names, mode 0600, so `tar xz` unpacks them into a data directory as they are.
 - `src/controller_backup/tests.rs`: (no header comment)
 - `src/error.rs`: Store errors: opening and migrating, domain outcomes (conflict, not found) and failed writes.
@@ -1080,7 +1080,7 @@ SQLite persistence: one database in WAL mode, a batching writer thread, a read p
 - `src/repo/backhaul.rs`: [`BackhaulRepo`] on SQLite: the `backhaul_failures` table.
 - `src/repo/backups.rs`: [`BackupRepo`] on SQLite: the `node_backups` table kept by count and content (features/ lifecycle.md, Backups; D-126).
 - `src/repo/clients.rs`: [`ClientRepo`] on SQLite: the `clients` and `client_sessions` tables.
-- `src/repo/dns.rs`: [`DnsQueryRepo`] on SQLite: the `dns_queries` and `dns_hours` tables, and the statistics' reads over them (pages of queries, totals, top domains).
+- `src/repo/dns.rs`: [`DnsQueryRepo`] on SQLite: the `dns_queries`, `dns_domains` and `dns_hours` tables, and the statistics' reads over them (pages of queries, totals, top domains).
 - `src/repo/dns_tests.rs`: DNS query statistics over a real database: stored, counted by the hour, read and pruned.
 - `src/repo/drift.rs`: [`DriftRepo`] on SQLite: the `node_config` table (what the controller confirmed, written by [`ApplyRepo::record_applied`](super::ApplyRepo::record_applied)), `config_drift` and `drift_mutes`.
 - `src/repo/drift_tests.rs`: (no header comment)
@@ -1115,6 +1115,7 @@ SQLite persistence: one database in WAL mode, a batching writer thread, a read p
 - `src/vault/config.rs`: Configuration secrets (features/security.md, Secrets vault): Wi-Fi passphrases, the mesh key, the PPPoE password.
 - `src/vault/key.rs`: The master key: 32 random bytes that every secret in the vault is sealed under, kept outside the database (`master.key` or `UNIWRT_MASTER_KEY`; features/security.md, Secrets vault).
 - `src/vault/mod.rs`: The secrets vault ([`Vault`]): [`VaultRepo`] over the `vault` table, every value sealed with XChaCha20-Poly1305 under the [`MasterKey`] (features/security.md, Secrets vault).
+- `src/vault/raw_secrets.rs`: Migrating stored site revisions whose raw options were written while their names were not yet classified as secrets ([`is_secret_option`]): those plaintext values are sealed into the vault as `config/<id>` secrets, the revisions' documents are pointed at the new references, and any plaintext copies in their stored diffs are replaced in the same transaction.
 - `src/vault/rekey.rs`: Resealing the whole vault under another master key: a restored database on a host that keeps its own key (`UNIWRT_MASTER_KEY`, a Docker secret; D-129).
 - `src/vault/roaming.rs`: The controller's roaming key (features/wifi.md, Roaming; D-085): 32 random bytes made on first use and kept in the vault (`controller/roaming_key`), from which each WLAN's 802.11r key is derived.
 - `src/vault/seal.rs`: Sealing one secret: XChaCha20-Poly1305 under a subkey of the master key, with a random nonce and the secret's name as associated data, so a sealed value cannot be moved to another name.

@@ -254,6 +254,8 @@ async fn prune_old<S: DnsQueryRepo>(repo: &S, now: Timestamp, config: DnsStatsCo
     let prune = DnsPrune {
         queries_before: now.saturating_sub(config.keep_queries),
         hours_before: now.saturating_sub(config.keep_hours),
+        max_rows: 0,
+        max_bytes: 0,
     };
     for _ in 0..PRUNES_PER_ROUND {
         match repo.prune_dns(prune).await {

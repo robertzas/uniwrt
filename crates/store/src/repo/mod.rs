@@ -70,14 +70,27 @@ pub use adoption::Adoption;
 pub use backups::{BackupRepo, Kept};
 pub use ztp::ZtpRepo;
 
+/// How many audit entries are kept by default; older ones are pruned at startup.
+pub const AUDIT_KEPT: usize = 10_000;
+/// How many site revisions are kept by default; older unreferenced ones are pruned at startup.
+pub const REVISIONS_KEPT: usize = 500;
+/// How many finished jobs are kept by default; older ones are pruned at startup.
+pub const JOBS_KEPT: usize = 1_000;
+
 use crate::{Result, SealedSecret};
 
 /// The revision each node holds (features/lifecycle.md, Render → diff → apply).
 pub trait ApplyRepo: Send + Sync {
     /// Records that `applied.nodes` hold `applied.revision` (those with `holds`; the others
     /// only their packages, D-081), and moves each whose address changed, all or nothing. A
-    /// node removed meanwhile is left out.
+    /// node removed meanwhile is left out. The package files are sealed at rest under the
+    /// vault's master key; storing them without an open vault fails clearly
+    /// ([`Error::VaultLocked`](crate::Error::VaultLocked)).
     fn record_applied(&self, applied: Applied) -> impl Future<Output = Result<()>> + Send;
+
+    /// Forgets that `node` holds a revision (used after a restore puts another configuration
+    /// on it); whether it held one.
+    fn clear_applied(&self, node: NodeId) -> impl Future<Output = Result<bool>> + Send;
 
     /// The revision each node holds, by node id.
     fn applied_revisions(&self) -> impl Future<Output = Result<Vec<AppliedRevision>>> + Send;
@@ -343,6 +356,11 @@ pub trait JobRepo: Send + Sync {
     /// [`interrupt_jobs`](Self::interrupt_jobs). A record this version can't read is cleared,
     /// so that its job is interrupted instead.
     fn resumable_jobs(&self) -> impl Future<Output = Result<Vec<(Job, JobResume)>>> + Send;
+
+    /// Deletes the oldest finished jobs beyond the newest `keep_finished` (bounded retention;
+    /// [`JOBS_KEPT`](crate::JOBS_KEPT) is the default). Running jobs and jobs whose speed test
+    /// is kept stay. Returns how many went.
+    fn prune_jobs(&self, keep_finished: usize) -> impl Future<Output = Result<usize>> + Send;
 }
 
 /// Rolling firmware upgrades (D-125), kept as history and resumed after a restart.
@@ -401,6 +419,11 @@ pub trait RevisionRepo: Send + Sync {
         new: NewRevision,
         secrets: Vec<SealedSecret>,
     ) -> impl Future<Output = Result<RevisionMeta>> + Send;
+
+    /// Deletes the oldest revisions beyond the newest `keep` (bounded retention;
+    /// [`REVISIONS_KEPT`](crate::REVISIONS_KEPT) is the default), keeping every revision a node
+    /// still holds, and breaking the deleted links to it. Returns how many went.
+    fn prune_revisions(&self, keep: usize) -> impl Future<Output = Result<usize>> + Send;
 }
 
 /// Controller users and their password hashes.
@@ -518,6 +541,10 @@ pub trait AuditRepo: Send + Sync {
 
     /// The latest `limit` entries, newest first.
     fn audit_log(&self, limit: usize) -> impl Future<Output = Result<Vec<AuditEntry>>> + Send;
+
+    /// Deletes the audit log's oldest entries beyond the newest `keep` (bounded retention;
+    /// [`AUDIT_KEPT`](crate::AUDIT_KEPT) is the default). Returns how many went.
+    fn prune_audit(&self, keep: usize) -> impl Future<Output = Result<usize>> + Send;
 }
 
 /// One recorded state of the topology, as JSON the engine encodes: a keyframe (a whole
@@ -609,11 +636,15 @@ pub trait ClientRepo: Send + Sync {
 }
 
 /// Before when each resolution of the metrics is deleted ([`MetricsRepo::prune_metrics`]).
+/// Client series (`Entity::Client`) are the high-volume tier and have their own, shorter cutoffs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MetricsPrune {
     pub raw: Timestamp,
     pub minute: Timestamp,
     pub hour: Timestamp,
+    pub client_raw: Timestamp,
+    pub client_minute: Timestamp,
+    pub client_hour: Timestamp,
 }
 
 /// Metrics (features/observability.md, Metrics): series by entity and metric, as raw windows
@@ -649,16 +680,22 @@ pub trait MetricsRepo: Send + Sync {
         earliest: Timestamp,
     ) -> impl Future<Output = Result<bool>> + Send;
 
-    /// Deletes what each resolution holds from before its time, and the series left empty.
-    /// Returns how many points.
+    /// Deletes a bounded batch of what each resolution holds from before its time (and its
+    /// client tier's), and the series left empty. Returns how many points; a caller repeats
+    /// while it returns more than 0.
     fn prune_metrics(&self, before: MetricsPrune) -> impl Future<Output = Result<usize>> + Send;
 }
 
-/// Before when DNS queries and their hourly counts are deleted ([`DnsQueryRepo::prune_dns`]).
+/// Before when DNS queries and their hourly counts are deleted, and above what size the raw
+/// queries are capped ([`DnsQueryRepo::prune_dns`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DnsPrune {
     pub queries_before: Timestamp,
     pub hours_before: Timestamp,
+    /// The most raw queries kept: the oldest go beyond it (0 disables the row cap).
+    pub max_rows: u64,
+    /// The most estimated bytes of raw queries kept (0 disables the byte cap).
+    pub max_bytes: u64,
 }
 
 /// Who asked a DNS query, as the statistics count clients ([`DnsQuery::client_key`]).
@@ -720,7 +757,15 @@ pub trait DnsQueryRepo: Send + Sync {
     /// The hourly counts from the hour holding `since`, oldest first.
     fn dns_hours(&self, since: Timestamp) -> impl Future<Output = Result<Vec<DnsHour>>> + Send;
 
-    /// Deletes a batch of what `prune` says is old; returns how many rows went (0 when done).
+    /// One client's hourly counts from the hour holding `since`, oldest first.
+    fn dns_hours_for(
+        &self,
+        client: &str,
+        since: Timestamp,
+    ) -> impl Future<Output = Result<Vec<DnsHour>>> + Send;
+
+    /// Deletes a batch of what `prune` says is old or beyond its caps; returns how many rows
+    /// went (0 when done).
     fn prune_dns(&self, prune: DnsPrune) -> impl Future<Output = Result<usize>> + Send;
 }
 
@@ -774,10 +819,18 @@ pub trait LogRepo: Send + Sync {
     /// The hosts and programs that logged since `since`, by name.
     fn log_sources(&self, since: Timestamp) -> impl Future<Output = Result<LogSources>> + Send;
 
+    /// The retained logs' estimated bytes, as maintained by writes and prunes.
+    fn log_bytes(&self) -> impl Future<Output = Result<u64>> + Send;
+
     /// Deletes the oldest entries: those that arrived before `prune.before`, then more while
     /// the logs are larger than `prune.max_bytes`. One call deletes a bounded number; it
     /// returns how many, so a caller repeats while it deleted some.
     fn prune_logs(&self, prune: LogsPrune) -> impl Future<Output = Result<usize>> + Send;
+
+    /// Deletes the oldest entries only while the retained logs are larger than `max_bytes`
+    /// (estimated), without an age cutoff; for the byte high-water path when the clock cannot
+    /// be trusted for age retention.
+    fn prune_logs_by_size(&self, max_bytes: u64) -> impl Future<Output = Result<usize>> + Send;
 
     fn saved_searches(&self) -> impl Future<Output = Result<Vec<SavedSearch>>> + Send;
 
@@ -940,6 +993,17 @@ pub trait NotifierRepo: Send + Sync {
 }
 
 /// The controller's settings by key, each a JSON value.
+/// Before when, and above what size, RF scans are deleted ([`RfRepo::prune_scans`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RfPrune {
+    /// Scans from before this go.
+    pub before: Timestamp,
+    /// The oldest scans go while there are more (0 disables the row cap).
+    pub max_rows: u64,
+    /// The oldest scans go while their heard JSON takes more estimated bytes (0 disables).
+    pub max_bytes: u64,
+}
+
 /// RF insight (features/wifi.md, RF insight): radios' neighbor scans.
 pub trait RfRepo: Send + Sync {
     /// Stores a scan; returns it with its id.
@@ -960,8 +1024,9 @@ pub trait RfRepo: Send + Sync {
 
     fn scan(&self, id: ScanId) -> impl Future<Output = Result<Option<Scan>>> + Send;
 
-    /// Deletes the scans from before `before`; returns how many.
-    fn prune_scans(&self, before: Timestamp) -> impl Future<Output = Result<usize>> + Send;
+    /// Deletes a bounded batch of scans from before `prune.before` or beyond its row/byte caps;
+    /// returns how many went, so a caller repeats while it returns more than 0.
+    fn prune_scans(&self, prune: RfPrune) -> impl Future<Output = Result<usize>> + Send;
 }
 
 pub trait SettingsRepo: Send + Sync {

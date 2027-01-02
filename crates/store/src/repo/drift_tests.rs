@@ -7,7 +7,13 @@ use uniwrt_model::{
 };
 
 use super::sha256;
-use crate::{DriftRepo as _, NodeRepo as _, testing};
+use crate::{DriftRepo as _, MasterKey, NodeRepo as _, Vault, testing};
+
+async fn vault(store: &crate::Store) -> Vault {
+    Vault::open(store, &MasterKey::generate().unwrap())
+        .await
+        .unwrap()
+}
 
 #[test]
 fn hashes_read_as_sha256sum_prints_them() {
@@ -20,6 +26,7 @@ fn hashes_read_as_sha256sum_prints_them() {
 #[tokio::test]
 async fn drifts_and_mutes_are_kept_per_node_and_package() {
     let (_dir, store, clock) = testing::open().await;
+    let _vault = vault(&store).await;
     let node = store
         .create_node(NewNode {
             name: "ap".to_owned(),

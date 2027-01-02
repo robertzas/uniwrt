@@ -21,12 +21,18 @@
 //!   (zero-touch provisioning's pending inbox and pre-approvals by MAC, D-102),
 //!   [`DriftRepo`] (the managed packages as applies
 //!   confirmed them, which [`ApplyRepo::record_applied`] writes; drifts and muted packages);
-//!   [`NodeRepo::adopt_node`] records an [`Adoption`] in one transaction.
+//!   the confirmed files and drift snapshots in `node_config`/`config_drift` are sealed at rest
+//!   under the master key with per-node/package associated data (threat-model A6), requiring an
+//!   open vault; [`ApplyRepo::clear_applied`] forgets a node's revision after a restore.
+//!   `revisions`, `audit` and finished `jobs` have bounded default retention
+//!   ([`REVISIONS_KEPT`], [`AUDIT_KEPT`], [`JOBS_KEPT`]) pruned at startup, and node backups
+//!   have a per-node byte budget besides their count ([`BackupRepo`]).
 //!   [`VaultRepo`] (secrets by name) is implemented by [`Vault`], which [`Vault::open`] makes
 //!   from the store and the [`MasterKey`]; it also seals configuration backups
 //!   ([`Vault::seal_backup`], [`SealedBackup`], which [`BackupRepo::keep_backup`] keeps: the
-//!   newest 10 per node and the adoption's, one of the same files only marked seen, D-126) and
-//!   opens them, and seals configuration secrets
+//!   newest 10 per node, with only the newest adoption backup pinned and older adoption backups
+//!   counting against the same per-node count and byte budgets, one of the same files only
+//!   marked seen, D-126) and opens them, and seals configuration secrets
 //!   under new names ([`Vault::seal_config_secret`], [`SealedSecret`]). Errors are [`Error`].
 //! - **Vault:** each secret is sealed with XChaCha20-Poly1305 under an HKDF-SHA256 subkey of the
 //!   master key, with a random 192-bit nonce and the secret's name as associated data. Opening
@@ -37,7 +43,8 @@
 //!   takes a backup of the database (`VACUUM INTO` on the read pool) and the master key as an
 //!   [`age`] file of a tarball, keeps the newest 7 per directory, and
 //!   [`Staging`](controller_backup::Staging) unpacks and checks one for a restore the next start
-//!   applies; [`Vault::rekey`] reseals the vault under another key.
+//!   applies, sealing the backup's master key under the host key rather than leaving it in
+//!   plaintext beside the staged database; [`Vault::rekey`] reseals the vault under another key.
 //! - **Writes** go to one thread that owns the only write connection. It takes every queued
 //!   operation (up to 256) into one transaction and runs each in its own savepoint, so an operation
 //!   that fails or panics rolls back alone. Callers hear back once the batch has committed; under
@@ -45,8 +52,11 @@
 //! - **Reads** run on tokio's blocking pool over up to 4 read-only connections, opened on demand;
 //!   WAL lets them run while the writer commits.
 //! - **Schema:** forward-only migrations embedded from `migrations/NNNN_name.sql` and tracked in
-//!   `PRAGMA user_version`; a database from a newer uniwrt is refused ([`Error::TooNew`]). Never
-//!   edit a released migration: add a new one.
+//!   `PRAGMA user_version`; a database from a newer uniwrt is refused ([`Error::TooNew`], naming
+//!   the snapshot location). Opening checks `PRAGMA quick_check` and, before applying pending
+//!   migrations to an existing database, takes a private `VACUUM INTO` snapshot in
+//!   `migration-snapshots/` beside it (the newest 1 kept). Never edit a released migration: add
+//!   one.
 //! - **Invariants:** SQL stays inside this crate. The database file is created with mode 0600
 //!   (SQLite gives the WAL the same mode). Foreign keys are enforced. `synchronous=NORMAL`: a
 //!   power loss may lose the last commits but never corrupts the database.
@@ -74,12 +84,13 @@ mod writer;
 
 pub use error::{Error, Result};
 pub use repo::{
-    Adoption, AlertRepo, ApplyRepo, AuditRepo, BackhaulRepo, BackupRepo, ClientRepo, DnsClient,
-    DnsPrune, DnsQueryFilter, DnsQueryRepo, DnsTotals, DriftRepo, EventRepo, EventsPrune,
-    FactsRepo, FloorRepo, HostKeyRepo, InventoryRepo, JobRepo, Kept, LogRepo, LogsPrune,
-    MetricsPrune, MetricsRepo, NewFloorImage, NewSession, NodeRepo, NotifierRepo, Pin,
-    RevisionRepo, RfRepo, RolloutRepo, Secret, SessionRepo, SettingsRepo, SpeedTestRepo,
-    TopologyFrame, TopologyRepo, UserActivity, UserChange, UserRepo, VaultRepo, ZtpRepo,
+    AUDIT_KEPT, Adoption, AlertRepo, ApplyRepo, AuditRepo, BackhaulRepo, BackupRepo, ClientRepo,
+    DnsClient, DnsPrune, DnsQueryFilter, DnsQueryRepo, DnsTotals, DriftRepo, EventRepo,
+    EventsPrune, FactsRepo, FloorRepo, HostKeyRepo, InventoryRepo, JOBS_KEPT, JobRepo, Kept,
+    LogRepo, LogsPrune, MetricsPrune, MetricsRepo, NewFloorImage, NewSession, NodeRepo,
+    NotifierRepo, Pin, REVISIONS_KEPT, RevisionRepo, RfPrune, RfRepo, RolloutRepo, Secret,
+    SessionRepo, SettingsRepo, SpeedTestRepo, TopologyFrame, TopologyRepo, UserActivity,
+    UserChange, UserRepo, VaultRepo, ZtpRepo,
 };
 pub use store::Store;
 pub use vault::{MasterKey, RoamingKey, SealedBackup, SealedSecret, Vault};

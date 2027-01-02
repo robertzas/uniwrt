@@ -221,6 +221,32 @@ async fn filters_pages_and_resumes() {
 }
 
 #[tokio::test]
+async fn active_alert_snapshots_use_the_partial_started_index() {
+    let (_dir, store, _clock) = open().await;
+    let plan: Vec<String> = store
+        .read(|conn| {
+            let mut statement = conn.prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT id, rule_id, state, ack_by, ack_name, ack_at FROM alerts
+                 WHERE resolved_at IS NULL ORDER BY started_at DESC, id DESC LIMIT 500",
+            )?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(3))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|detail| detail.contains("alerts_active_started")),
+        "{plan:?}"
+    );
+    assert!(
+        plan.iter().all(|detail| !detail.contains("TEMP B-TREE")),
+        "the partial index satisfies the ordering: {plan:?}"
+    );
+}
+
+#[tokio::test]
 async fn maintenance_windows() {
     let (_dir, store, _clock) = open().await;
     let window = |start: u64, end: u64, nodes: Vec<NodeId>| NewWindow {
