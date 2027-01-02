@@ -4,7 +4,7 @@
 
 import * as bus from "../bus.uc";
 import { phys, request, interfaces } from "../wifi.uc";
-import { pick } from "../util.uc";
+import { pick, budget_check, budget_left } from "../util.uc";
 
 const STA_INFO = ["inactive_time", "connected_time", "signal", "signal_avg", "rx_bitrate", "tx_bitrate",
 	"rx_bytes", "tx_bytes", "rx_bytes64", "tx_bytes64", "rx_packets", "tx_packets", "tx_retries", "tx_failed",
@@ -15,27 +15,40 @@ const IFTYPE_AP = 3;
 
 function collect() {
 	let stations = {}, clients = {};
-	if (!length(phys()))
+	budget_check();
+	let found = phys();
+	budget_check();
+	if (!length(found))
 		return { stations: stations, clients: clients };
-	for (let i in interfaces()) {
+	let list = interfaces();
+	budget_check();
+	for (let i in list) {
+		budget_check();
 		try {
 			stations[i.ifname] = map(request("NL80211_CMD_GET_STATION", "NLM_F_DUMP", { dev: i.ifname }),
 				(s) => ({ mac: s.mac, info: pick(s.sta_info, STA_INFO) }));
 		}
 		catch (e) {
 			// An interface that went down meanwhile has no stations.
+			if (!budget_left())
+				die("the collect budget ran out");
 			continue;
 		}
+		budget_check();
 		if (i.iftype != IFTYPE_AP)
 			continue;
 		let r = bus.call(`hostapd.${i.ifname}`, "get_clients");
-		if (r.code)
+		if (r.code) {
+			if (!budget_left())
+				die("the collect budget ran out");
 			continue;
+		}
 		let caps = {};
 		for (let mac, client in r.ok?.clients ?? {})
 			caps[mac] = pick(client, CLIENT);
 		clients[i.ifname] = caps;
 	}
+	budget_check();
 	return { stations: stations, clients: clients };
 }
 

@@ -16,6 +16,7 @@ import { TOPICS } from "./streams.uc";
 import { RUN } from "./exec.uc";
 import { PROTO, BAD_REQUEST, FAILED, send, answer, failure } from "./proto.uc";
 import { read, shvars } from "./util.uc";
+import { cleanup as cleanup_tailscale } from "./tailscale.uc";
 
 // How often the event loop checks that its reader task is still alive.
 const WATCH_MS = 5000;
@@ -109,6 +110,8 @@ if (loop && !input) {
 }
 fs.mkdir("/var/run/uniwrt", 0o700);
 fs.mkdir(RUN, 0o700);
+// A previous agent killed outright may have left an auth-key file; only stale ones go.
+cleanup_tailscale();
 
 send({
 	hello: {
@@ -121,5 +124,7 @@ send({
 
 if (loop)
 	serve_events(loop, input);
-else
+else {
 	serve_sync();
+	shutdown();
+}

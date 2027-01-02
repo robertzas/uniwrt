@@ -11,6 +11,7 @@ mod openwrt;
 
 use std::{
     env,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -21,7 +22,7 @@ use uniwrt_model::{
     event::NodeEvent,
     facts::{DeviceKind, NodeFacts, PackageManager},
     log::Severity,
-    site::blocking::{BLOCKLIST_FILE, CONF_DIR},
+    site::blocking::{BLOCKLIST_FILE, CONF_DIR, CONF_DIR_OPTION},
 };
 use uniwrt_node::{
     AgentLaunch, Bundle, Error, NodeLink as _, Output,
@@ -35,6 +36,18 @@ use uniwrt_node::{
 
 const LONG: Duration = Duration::from_secs(20);
 
+static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+/// A remote path unique to this test process and call: tests share one container and run one
+/// at a time (`scripts/test-agent.sh`).
+fn remote_test_path(label: &str) -> String {
+    format!(
+        "/var/run/uniwrt-test-{label}-{}-{}",
+        std::process::id(),
+        NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 fn release() -> String {
     env::var("UNIWRT_NODE_RELEASE").expect("UNIWRT_NODE_RELEASE")
 }
@@ -43,6 +56,19 @@ fn release() -> String {
 /// have it, through hostapd), so 24.10 tests the synchronous mode.
 fn has_event_loop() -> bool {
     !release().starts_with("24.")
+}
+
+/// Whether `pid` no longer exists in the node container.
+async fn child_gone(session: &uniwrt_node::Session, pid: &str) -> bool {
+    let request = uniwrt_node::ExecRequest::new([
+        "sh",
+        "-c",
+        &format!("kill -0 {pid} 2>/dev/null || echo gone"),
+    ]);
+    session
+        .exec(&request)
+        .await
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout) == "gone\n")
 }
 
 fn remote_code<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
@@ -111,7 +137,26 @@ async fn the_bundle_installs_by_hash_and_its_agent_says_hello() {
 async fn collected_sets_parse_into_facts() {
     let (session, node) = adopt().await;
     let (link, _) = link(&node, AgentLaunch::Bundle).await;
-    // The DNS blocklist as the controller pushes it (D-133): its header line is reported.
+    // Keep the main dnsmasq's original confdir: other tests on this container (adoption's
+    // "only authorized_keys changes") rely on /etc/config/dhcp being left as it was.
+    let original = session
+        .exec(&uniwrt_node::ExecRequest::new([
+            "uci",
+            "-q",
+            "get",
+            "dhcp.@dnsmasq[0].confdir",
+        ]))
+        .await
+        .unwrap();
+    let original = original
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&original.stdout).trim().to_owned());
+    // The DNS blocklist as the controller pushes it (D-133): its header line is reported when
+    // the main dnsmasq is pointed at the new confdir.
+    let confdir = format!("dhcp.@dnsmasq[0].confdir={CONF_DIR_OPTION}");
+    run(&session, &["uci", "-q", "set", confdir.as_str()]).await;
+    run(&session, &["uci", "-q", "commit", "dhcp"]).await;
     let sha = "ab".repeat(32);
     let list = format!("{}\nserver=/ads.example/\n", header(&sha, 1));
     run(&session, &["mkdir", "-p", CONF_DIR]).await;
@@ -156,6 +201,24 @@ async fn collected_sets_parse_into_facts() {
     let blocklist = &facts.services.blocklist;
     assert_eq!(blocklist.sha256.as_deref(), Some(sha.as_str()));
     assert_eq!((blocklist.domains, blocklist.conf), (Some(1), false));
+    // A migration that committed the new confdir but hasn't restarted dnsmasq yet leaves its
+    // pending-restart marker: the files are reported stale (no active hash) until it is gone.
+    let restart_marker = "/var/run/uniwrt-dnsmasq.d/.restarting";
+    run(&session, &["touch", restart_marker]).await;
+    let collected = link.request(&Collect::all(), LONG).await.unwrap();
+    let mut pending = NodeFacts::default();
+    assert_eq!(facts::apply(&collected, &mut pending), []);
+    assert_eq!(pending.services.blocklist.sha256, None);
+    assert!(pending.services.blocklist.conf);
+    run(&session, &["rm", "-f", restart_marker]).await;
+    let collected = link.request(&Collect::all(), LONG).await.unwrap();
+    let mut restored = NodeFacts::default();
+    assert_eq!(facts::apply(&collected, &mut restored), []);
+    assert_eq!(
+        restored.services.blocklist.sha256.as_deref(),
+        Some(sha.as_str())
+    );
+    assert!(!restored.services.blocklist.conf);
     // OpenWrt's one dropbear, open to passwords on every network (D-150).
     let ssh = facts.services.ssh.as_deref().expect("procd runs dropbear");
     assert!(
@@ -164,14 +227,27 @@ async fn collected_sets_parse_into_facts() {
         "{ssh:?}"
     );
     assert!(ssh.iter().any(|s| s.listen == ["22"]), "{ssh:?}");
-    run(&session, &["rm", "-rf", CONF_DIR]).await;
+    // Put dnsmasq's confdir back and remove the blocklist's directory.
+    let restore = match &original {
+        Some(value) => format!("uci -q set 'dhcp.@dnsmasq[0].confdir={value}'"),
+        None => "uci -q delete dhcp.@dnsmasq[0].confdir".to_owned(),
+    };
+    run(
+        &session,
+        &[
+            "sh",
+            "-c",
+            &format!("{restore}; uci -q commit dhcp; rm -rf {CONF_DIR}"),
+        ],
+    )
+    .await;
     link.shutdown().await;
 }
 
 #[tokio::test]
 #[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
 async fn ops_answer_or_fail_with_a_code() {
-    let (_, node) = adopt().await;
+    let (session, node) = adopt().await;
     let (link, _) = link(&node, AgentLaunch::Bundle).await;
 
     let pong = link.request(&Ping {}, LONG).await.unwrap();
@@ -205,6 +281,24 @@ async fn ops_answer_or_fail_with_a_code() {
     let mut slow = Exec::new(["sleep", "5"]);
     slow.timeout_ms = 300;
     assert_eq!(remote_code(link.request(&slow, LONG).await), code::TIMEOUT);
+    // A timed-out command takes the children it spawned with it (the wrapper's process group).
+    let pidfile = remote_test_path("child-ops");
+    let child = format!("sleep 30 & echo $! >'{pidfile}'; wait");
+    let mut spawn = Exec::new(["sh", "-c", child.as_str()]);
+    spawn.timeout_ms = 300;
+    assert_eq!(remote_code(link.request(&spawn, LONG).await), code::TIMEOUT);
+    let pid = run(&session, &["cat", pidfile.as_str()]).await;
+    let pid = pid.trim().to_owned();
+    assert!(pid.parse::<u32>().is_ok(), "child pid: {pid:?}");
+    let start = Instant::now();
+    while !child_gone(&session, &pid).await {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "child {pid} lives"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    run(&session, &["rm", "-f", pidfile.as_str()]).await;
     let mut chatty = Exec::new(["head", "-c", "5000", "/dev/zero"]);
     chatty.max_output = 1000;
     assert_eq!(
@@ -254,10 +348,15 @@ async fn installing_the_same_version_again_keeps_the_node_s_copy() {
     let bundle = Bundle::get();
     bundle.ensure(&session).await.unwrap();
     // A file the bundle lacks survives only if the directory isn't replaced.
-    run(&session, &["touch", "/var/run/uniwrt/agent/.kept"]).await;
+    let kept = format!(
+        "/var/run/uniwrt/agent/.kept-{}-{}",
+        std::process::id(),
+        NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+    );
+    run(&session, &["touch", kept.as_str()]).await;
     bundle.install(&session).await.unwrap();
-    run(&session, &["test", "-f", "/var/run/uniwrt/agent/.kept"]).await;
-    run(&session, &["rm", "/var/run/uniwrt/agent/.kept"]).await;
+    run(&session, &["test", "-f", kept.as_str()]).await;
+    run(&session, &["rm", kept.as_str()]).await;
 }
 
 #[tokio::test]
@@ -285,6 +384,24 @@ async fn the_synchronous_mode_serves_the_same_ops() {
     let mut slow = Exec::new(["sleep", "5"]);
     slow.timeout_ms = 300;
     assert_eq!(remote_code(link.request(&slow, LONG).await), code::TIMEOUT);
+    // A timed-out command takes the children it spawned with it (the wrapper's process group).
+    let pidfile = remote_test_path("child-sync");
+    let child = format!("sleep 30 & echo $! >'{pidfile}'; wait");
+    let mut spawn = Exec::new(["sh", "-c", child.as_str()]);
+    spawn.timeout_ms = 300;
+    assert_eq!(remote_code(link.request(&spawn, LONG).await), code::TIMEOUT);
+    let pid = run(&session, &["cat", pidfile.as_str()]).await;
+    let pid = pid.trim().to_owned();
+    assert!(pid.parse::<u32>().is_ok(), "child pid: {pid:?}");
+    let start = Instant::now();
+    while !child_gone(&session, &pid).await {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "child {pid} lives"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    run(&session, &["rm", "-f", pidfile.as_str()]).await;
     let echoed = link.request(&Exec::new(["echo", "hi"]), LONG).await;
     assert_eq!(echoed.unwrap().stdout, "hi\n");
     // Nothing is pushed without the event loop: the engine polls instead.
@@ -470,4 +587,580 @@ async fn the_agent_exits_when_its_stdin_closes() {
     .await
     .unwrap_or_else(|_| panic!("still running after {:?}", closed.elapsed()));
     assert!(exit.success(), "{exit:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+async fn probe_validates_targets_like_the_model_and_passes_argv_safely() {
+    let (session, _) = adopt().await;
+    Bundle::get().ensure(&session).await.unwrap();
+    let probe = "/var/run/uniwrt/agent/probe.uc";
+    let bad_count = session
+        .exec(&uniwrt_node::ExecRequest::new([
+            "ucode",
+            probe,
+            r#"{"count":"10","icmp":[]}"#,
+        ]))
+        .await
+        .unwrap();
+    assert!(!bad_count.status.success());
+    let long = format!(
+        "{}.{}.{}.{}.",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(61)
+    );
+    assert_eq!(long.len(), 254);
+    let spec = serde_json::json!({
+        "count": 10,
+        "icmp": [
+            {"key": "a", "host": "-c1"},
+            {"key": "a2", "host": "999.999.999.999"},
+            {"key": "a3", "host": "1.2.3"},
+            {"key": "a4", "host": "::::"},
+        ],
+        "dns": [
+            {"key": "b", "server": null, "name": "-x"},
+            {"key": "b2", "server": "a'b", "name": "openwrt.org"},
+            {"key": "b3", "server": null, "name": "openwrt.org\n"},
+            {"key": "b4", "server": "999.999.999.999", "name": "openwrt.org"},
+            {"key": "b5", "server": "0.0.0.0", "name": "openwrt.org"},
+            {"key": "b6", "server": "127.0.0.1", "name": long},
+        ],
+        "http": [
+            {"key": "c", "url": "-http://x"},
+            {"key": "c2", "url": "http://127.0.0.1:1/a'b\\c"},
+            {"key": "c3", "url": "http://127.0.0.1:1/a b"},
+            {"key": "c4", "url": "http://127.0.0.1:1/a\nb"},
+            {"key": "c5", "url": "http://999.999.999.999/"},
+            {"key": "c6", "url": "http://1.2.3/"},
+            {"key": "c7", "url": "http://[::::]/"},
+            {"key": "c8", "url": "http://[::1]/"},
+            {"key": "c9", "url": "http://::1/"},
+            {"key": "c10", "url": "http://::ffff:1.2.3.4/"},
+            {"key": "c11", "url": "http://2001:db8::1/"},
+        ],
+    });
+    let out = session
+        .exec(&uniwrt_node::ExecRequest::new([
+            "ucode",
+            probe,
+            &spec.to_string(),
+        ]))
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let results = answer["results"].as_array().unwrap();
+    assert_eq!(results.len(), 21, "{answer}");
+    let by_key = |key: &str| {
+        results
+            .iter()
+            .find(|result| result["key"] == key)
+            .unwrap_or_else(|| panic!("{key} in {answer}"))
+    };
+    for key in [
+        "a", "a2", "a3", "a4", "b", "b2", "b3", "b4", "b5", "c", "c3", "c4", "c5", "c6", "c7",
+        "c9", "c10", "c11",
+    ] {
+        let result = by_key(key);
+        assert_eq!(result["sent"], 0, "{key}: {result}");
+        let error = result["error"].as_str().unwrap_or_default();
+        assert!(error.contains("bad"), "{key}: {result}");
+        assert_eq!(result["rtt_ms"].as_array().unwrap().len(), 0);
+    }
+    // Valid targets the model accepts are attempted rather than rejected: an HTTP URL with an
+    // apostrophe and a backslash (uclient-fetch receives argv, not shell text), a bracketed
+    // IPv6 literal, and a 254-byte DNS name ending in a dot (253 bytes without it).
+    let quote = by_key("c2");
+    assert_eq!(quote["sent"], 1, "{quote}");
+    assert_ne!(quote["error"], "bad url", "{quote}");
+    assert_eq!(quote["rtt_ms"].as_array().unwrap().len(), 0);
+    let v6 = by_key("c8");
+    assert_eq!(v6["sent"], 1, "{v6}");
+    assert_ne!(v6["error"], "bad url", "{v6}");
+    let trailing = by_key("b6");
+    assert_eq!(trailing["sent"], 1, "{trailing}");
+    assert_ne!(trailing["error"], "bad name or server", "{trailing}");
+}
+
+/// BusyBox's nslookup prints rcodes uppercase (`REFUSED`, ...) on its `** server can't find
+/// <name>: <RCODE>` lines and still prints a `Server:` / `Address:` header before them; a failed
+/// rcode isn't an answer, while NXDOMAIN (the server answered that the name doesn't exist) and a
+/// NOERROR answer are, even for names containing rcode words (`nodata.example.com`).
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+#[allow(clippy::too_many_lines)]
+async fn probe_rejects_failed_dns_rcodes_and_accepts_nxdomain_and_answers() {
+    let (session, _) = adopt().await;
+    Bundle::get().ensure(&session).await.unwrap();
+    let dir = remote_test_path("probe-dns");
+    let stub = format!("{dir}/nslookup");
+    let script = r#"#!/bin/sh
+case "$1" in
+refused.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "** server can't find $1: REFUSED"
+	exit 1
+	;;
+refused-lower.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "** server can't find $1: refused"
+	exit 1
+	;;
+formerr.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "** server can't find $1: FORMERR"
+	exit 1
+	;;
+notimp.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "** server can't find $1: NOTIMP"
+	exit 1
+	;;
+servfail.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "** server can't find $1: SERVFAIL"
+	exit 1
+	;;
+nxdomain.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "** server can't find $1: NXDOMAIN"
+	exit 1
+	;;
+nodata-fail.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "** server can't find $1: NODATA"
+	exit 1
+	;;
+nodata.example.com|servfail.example.com|refused.example.com|formerr.example.com|notimp.example.com)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "Name: $1"
+	echo "Address: 192.0.2.53"
+	exit 0
+	;;
+ok.test)
+	echo "Server: 127.0.0.1"
+	echo "Address: 127.0.0.1:53"
+	echo
+	echo "Name: $1"
+	echo "Address: 192.0.2.53"
+	exit 0
+	;;
+*) exit 1 ;;
+esac
+"#;
+    // exec.uc runs commands through `setsid`, whose BusyBox applet does not search our PATH:
+    // a pass-through setsid beside the stub makes `nslookup` resolve to it.
+    let write = "mkdir -p \"$1\" && printf %s \"$2\" >\"$3\" \
+        && printf '#!/bin/sh\\nexec \"$@\"\\n' >\"$1/setsid\" && chmod 755 \"$3\" \"$1/setsid\"";
+    run(
+        &session,
+        &["sh", "-c", write, "sh", dir.as_str(), script, stub.as_str()],
+    )
+    .await;
+    let spec = serde_json::json!({
+        "count": 1,
+        "icmp": [],
+        "dns": [
+            {"key": "refused", "server": "127.0.0.1", "name": "refused.test"},
+            {"key": "refused-lower", "server": "127.0.0.1", "name": "refused-lower.test"},
+            {"key": "formerr", "server": "127.0.0.1", "name": "formerr.test"},
+            {"key": "notimp", "server": "127.0.0.1", "name": "notimp.test"},
+            {"key": "servfail", "server": "127.0.0.1", "name": "servfail.test"},
+            {"key": "nxdomain", "server": "127.0.0.1", "name": "nxdomain.test"},
+            {"key": "nodata-fail", "server": "127.0.0.1", "name": "nodata-fail.test"},
+            {"key": "nodata-name", "server": "127.0.0.1", "name": "nodata.example.com"},
+            {"key": "servfail-name", "server": "127.0.0.1", "name": "servfail.example.com"},
+            {"key": "refused-name", "server": "127.0.0.1", "name": "refused.example.com"},
+            {"key": "formerr-name", "server": "127.0.0.1", "name": "formerr.example.com"},
+            {"key": "notimp-name", "server": "127.0.0.1", "name": "notimp.example.com"},
+            {"key": "ok", "server": "127.0.0.1", "name": "ok.test"},
+        ],
+        "http": [],
+    });
+    let probe = "/var/run/uniwrt/agent/probe.uc";
+    let invoke = "PATH=\"$1:$PATH\"; export PATH; exec ucode \"$2\" \"$3\"";
+    let out = session
+        .exec(&uniwrt_node::ExecRequest::new([
+            "sh",
+            "-c",
+            invoke,
+            "sh",
+            dir.as_str(),
+            probe,
+            &spec.to_string(),
+        ]))
+        .await
+        .unwrap();
+    run(&session, &["rm", "-rf", dir.as_str()]).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let results = answer["results"].as_array().unwrap();
+    assert_eq!(results.len(), 13, "{answer}");
+    let by_key = |key: &str| {
+        results
+            .iter()
+            .find(|result| result["key"] == key)
+            .unwrap_or_else(|| panic!("{key} in {answer}"))
+    };
+    for key in [
+        "refused",
+        "refused-lower",
+        "formerr",
+        "notimp",
+        "servfail",
+        "nodata-fail",
+    ] {
+        let result = by_key(key);
+        assert_eq!(result["sent"], 1, "{key}: {result}");
+        assert_eq!(
+            result["rtt_ms"].as_array().unwrap().len(),
+            0,
+            "{key}: {result}"
+        );
+        assert!(!result["error"].is_null(), "{key}: {result}");
+    }
+    for key in [
+        "nxdomain",
+        "ok",
+        "nodata-name",
+        "servfail-name",
+        "refused-name",
+        "formerr-name",
+        "notimp-name",
+    ] {
+        let result = by_key(key);
+        assert_eq!(result["sent"], 1, "{key}: {result}");
+        assert_eq!(
+            result["rtt_ms"].as_array().unwrap().len(),
+            1,
+            "{key}: {result}"
+        );
+        assert!(result["error"].is_null(), "{key}: {result}");
+    }
+}
+
+/// Closing the agent's stdin ends its running command and the command's children, not only
+/// the agent itself.
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+async fn closing_the_agent_takes_its_commands_children_with_it() {
+    if !has_event_loop() {
+        return;
+    }
+    let (session, _) = adopt().await;
+    let bundle = Bundle::get();
+    bundle.ensure(&session).await.unwrap();
+    let pidfile = remote_test_path("child-disconnect");
+    let argv = bundle.argv();
+    let mut stream = session.stream(&argv).await.unwrap();
+    let child = format!("sleep 30 & echo $! >'{pidfile}'; wait");
+    let request = serde_json::json!({
+        "id": 1,
+        "op": "exec",
+        "args": { "argv": ["sh", "-c", child], "timeout_ms": 30000 }
+    });
+    stream.write(format!("{request}\n")).await.unwrap();
+    let mut stdout = String::new();
+    while !stdout.contains("hello") {
+        match stream.next().await.unwrap().unwrap() {
+            Output::Stdout(data) => stdout.push_str(std::str::from_utf8(&data).unwrap()),
+            other => panic!("{other:?}"),
+        }
+    }
+    let start = Instant::now();
+    loop {
+        let ready = session
+            .exec(&uniwrt_node::ExecRequest::new([
+                "test",
+                "-s",
+                pidfile.as_str(),
+            ]))
+            .await
+            .unwrap();
+        if ready.status.success() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(start.elapsed() < Duration::from_secs(5), "no child pid yet");
+    }
+    let pid = run(&session, &["cat", pidfile.as_str()]).await;
+    let pid = pid.trim().to_owned();
+    stream.close_stdin();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Output::Exit(_) = stream.next().await.unwrap().unwrap() {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the agent exits");
+    let start = Instant::now();
+    while !child_gone(&session, &pid).await {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "child {pid} lives"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    run(&session, &["rm", "-f", pidfile.as_str()]).await;
+}
+
+/// The agent's pipe helper kills a hung command (and its children) at its timeout, and keeps
+/// quoted arguments literal.
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+async fn read_pipe_times_out_and_kills_its_command() {
+    let (session, _) = adopt().await;
+    Bundle::get().ensure(&session).await.unwrap();
+    run(&session, &["mkdir", "-p", "/var/run/uniwrt/run"]).await;
+    let pidfile = remote_test_path("hung");
+    let script = r#"
+import * as fs from "fs";
+import * as exec from "/var/run/uniwrt/agent/exec.uc";
+let ok = exec.read_pipe(["printf", "%s", "a b'c"], 1, 1000);
+let start = clock(true);
+let hung = exec.read_pipe(["sh", "-c", "sleep 30 & echo $! >__PIDFILE__; wait"], 1, 1000);
+let secs = clock(true)[0] - start[0];
+let quick = exec.read_pipe(["printf", "%s", "quick"], 37, 1000);
+sleep(100);
+let left = 0;
+for (let path in fs.glob("/proc/*/cmdline") ?? []) {
+	let args = split(fs.readfile(path, 4096) ?? "", "\0");
+	if (length(args) >= 2 && match(args[0], /(^|\/)sleep$/) && args[1] == "37")
+		left++;
+}
+print(sprintf("%J\n", { ok: ok, hung: hung, secs: secs, quick: quick, sleepers: left }));
+"#
+    .replace("__PIDFILE__", &pidfile);
+    let out = session
+        .exec(&uniwrt_node::ExecRequest::new(["ucode", "-e", &script]))
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["ok"], "a b'c");
+    assert!(answer["hung"].is_null(), "{answer}");
+    assert!(answer["secs"].as_i64().unwrap() <= 3, "{answer}");
+    assert_eq!(answer["quick"], "quick");
+    assert_eq!(
+        answer["sleepers"], 0,
+        "the watchdog's sleep child is gone: {answer}"
+    );
+    let pid = run(&session, &["cat", pidfile.as_str()]).await;
+    let pid = pid.trim().to_owned();
+    assert!(pid.parse::<u32>().is_ok(), "child pid: {pid:?}");
+    let start = Instant::now();
+    while !child_gone(&session, &pid).await {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "child {pid} lives"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    run(&session, &["rm", "-f", pidfile.as_str()]).await;
+}
+
+/// Collect budget: sub-second remainders do not round up to a whole second, and an exhausted
+/// budget is an error (never an empty/partial success).
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+async fn the_collect_budget_is_sub_second_safe_and_exhaustion_is_an_error() {
+    let (session, _) = adopt().await;
+    Bundle::get().ensure(&session).await.unwrap();
+    let script = r#"
+import * as bus from "/var/run/uniwrt/agent/bus.uc";
+import * as board from "/var/run/uniwrt/agent/collect/board.uc";
+import { budget_start, budget_stop, budget_seconds } from "/var/run/uniwrt/agent/util.uc";
+budget_start(500);
+let short = budget_seconds(2);
+budget_stop();
+let unlimited = budget_seconds(2);
+budget_start(1500);
+let capped = budget_seconds(2);
+budget_stop();
+budget_start(0);
+let failed = null;
+try {
+	board.collect();
+}
+catch (e) {
+	failed = e.message;
+}
+let call = null;
+let call_err = null;
+try {
+	call = bus.call("system", "board");
+}
+catch (e) {
+	call_err = e.message;
+}
+budget_stop();
+print(sprintf("%J\n", {
+	short: short, unlimited: unlimited, capped: capped,
+	failed: failed, call: call, call_err: call_err,
+}));
+"#;
+    let out = session
+        .exec(&uniwrt_node::ExecRequest::new(["ucode", "-e", script]))
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["short"], 0, "{answer}");
+    assert_eq!(answer["unlimited"], 2, "{answer}");
+    assert_eq!(answer["capped"], 1, "{answer}");
+    assert!(
+        answer["failed"]
+            .as_str()
+            .is_some_and(|m| m.contains("budget")),
+        "{answer}"
+    );
+    assert!(answer["call"].is_null(), "{answer}");
+    assert!(
+        answer["call_err"]
+            .as_str()
+            .is_some_and(|m| m.contains("budget")),
+        "{answer}"
+    );
+}
+
+/// Per-set collect budgets: a set that crosses its own budget fails alone (with an error, not
+/// an empty success), while the sets after it still get a fresh budget; batman overrunning
+/// cannot hide board and system.
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+async fn collect_budgets_are_per_set_so_a_slow_set_cannot_starve_others() {
+    let (session, _) = adopt().await;
+    Bundle::get().ensure(&session).await.unwrap();
+    let script = r#"
+import * as collect from "/var/run/uniwrt/agent/collect.uc";
+collect.BUDGETS.batman = 50;
+collect.SETS.batman = () => {
+	sleep(150);
+	return { meshes: {} };
+};
+let batman = collect.run(["batman", "board", "system"]);
+collect.BUDGETS.board = 50;
+collect.SETS.board = () => {
+	sleep(150);
+	return { board: {} };
+};
+let board = collect.run(["board", "system"]);
+print(sprintf("%J\n", {
+	batman_sets: keys(batman.sets),
+	batman_errors: keys(batman.errors),
+	batman_msg: batman.errors.batman?.msg,
+	board_sets: keys(board.sets),
+	board_errors: keys(board.errors),
+	board_msg: board.errors.board?.msg,
+}));
+"#;
+    let out = session
+        .exec(&uniwrt_node::ExecRequest::new(["ucode", "-e", script]))
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let keys = |field: &str| -> Vec<String> {
+        answer[field]
+            .as_array()
+            .unwrap_or_else(|| panic!("{field} in {answer}"))
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let batman_sets = keys("batman_sets");
+    assert!(batman_sets.contains(&"board".to_owned()), "{answer}");
+    assert!(batman_sets.contains(&"system".to_owned()), "{answer}");
+    assert!(!batman_sets.contains(&"batman".to_owned()), "{answer}");
+    assert_eq!(keys("batman_errors"), ["batman"], "{answer}");
+    assert!(
+        answer["batman_msg"]
+            .as_str()
+            .is_some_and(|m| m.contains("budget")),
+        "{answer}"
+    );
+    let board_sets = keys("board_sets");
+    assert!(board_sets.contains(&"system".to_owned()), "{answer}");
+    assert!(!board_sets.contains(&"board".to_owned()), "{answer}");
+    assert_eq!(keys("board_errors"), ["board"], "{answer}");
+    assert!(
+        answer["board_msg"]
+            .as_str()
+            .is_some_and(|m| m.contains("budget")),
+        "{answer}"
+    );
+}
+
+/// The DSA check reads DEVTYPE=dsa from each device's uevent, not a nonexistent `dsa` attribute.
+#[tokio::test]
+#[ignore = "needs an OpenWrt container booted with procd: just test-agent"]
+async fn capabilities_read_dsa_from_uevent() {
+    let (session, _) = adopt().await;
+    Bundle::get().ensure(&session).await.unwrap();
+    let sys = remote_test_path("sys");
+    let a_dir = format!("{sys}/a");
+    let b_dir = format!("{sys}/b");
+    run(&session, &["mkdir", "-p", a_dir.as_str(), b_dir.as_str()]).await;
+    let write = r#"printf 'INTERFACE=a\nDEVTYPE=dsa\n' >"$1/a/uevent" && printf 'INTERFACE=b\n' >"$1/b/uevent""#;
+    run(&session, &["sh", "-c", write, "sh", sys.as_str()]).await;
+    let script = r#"import { dsa } from "/var/run/uniwrt/agent/collect/capabilities.uc";
+print(sprintf("%J\n", { dsa: dsa("__SYS__"), other: dsa("__SYS__/b") }));"#
+        .replace("__SYS__", &sys);
+    let out = session
+        .exec(&uniwrt_node::ExecRequest::new([
+            "ucode",
+            "-e",
+            script.as_str(),
+        ]))
+        .await
+        .unwrap();
+    run(&session, &["rm", "-rf", sys.as_str()]).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer, serde_json::json!({ "dsa": true, "other": false }));
 }

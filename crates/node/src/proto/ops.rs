@@ -195,7 +195,7 @@ impl Op for Ubus {
 /// the agent's stdout; a command that outlives `timeout_ms` is killed ([`code::TIMEOUT`]), and
 /// one that writes more than `max_output` bytes to stdout or stderr fails with
 /// [`code::TOO_LARGE`].
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Exec {
     pub argv: Vec<String>,
     pub timeout_ms: u64,

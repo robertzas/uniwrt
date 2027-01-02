@@ -24,6 +24,10 @@ const RESOLV = ["/tmp/resolv.conf.d/resolv.conf.auto", "/tmp/resolv.conf.auto"];
 const DNS_TIMEOUT_MS = 3000;
 const HTTP_TIMEOUT_S = 5;
 const RTF_REJECT = 0x0200;
+const MAX_COUNT = 60;
+// At most this many learned upstream servers are looked up per "upstreams" target; probe.rs's
+// derived round timeout assumes this cap.
+const MAX_UPSTREAMS = 4;
 
 // The IPv4 default route's gateway, from /proc/net/route (little-endian hex).
 function routes() {
@@ -76,11 +80,195 @@ function ping_result(key, count, out) {
 
 // Starts the pings in the background (the lookups and fetches run meanwhile); `finish` waits
 // for them and reads what they found. Only constants and the agent's own path reach the shell.
+// A dotted-quad IPv4 address as the model's IpAddr parse accepts it (no short or out-of-range
+// forms, no leading zeros).
+function ip4_ok(value) {
+	if (type(value) != "string")
+		return false;
+	let parts = split(value, ".");
+	if (length(parts) != 4)
+		return false;
+	for (let part in parts) {
+		if (!match(part, /^[0-9]{1,3}$/) || (length(part) > 1 && substr(part, 0, 1) == "0"))
+			return false;
+		if (int(part) > 255)
+			return false;
+	}
+	return true;
+}
+
+// One side of an IPv6 address, as groups (16-bit numbers); an embedded IPv4 tail contributes
+// two groups and is allowed only where `allow_v4` says (the end of the whole address).
+function ip6_side(side, allow_v4) {
+	let tokens = split(side, ":");
+	let groups = [];
+	for (let i = 0; i < length(tokens); i++) {
+		let token = tokens[i];
+		if (!length(token))
+			return null;
+		if (index(token, ".") >= 0) {
+			if (!allow_v4 || i != length(tokens) - 1 || !ip4_ok(token))
+				return null;
+			let octets = split(token, ".");
+			push(groups, int(octets[0]) * 256 + int(octets[1]));
+			push(groups, int(octets[2]) * 256 + int(octets[3]));
+		}
+		else {
+			if (!match(token, /^[0-9A-Fa-f]{1,4}$/))
+				return null;
+			push(groups, hex(token));
+		}
+	}
+	return groups;
+}
+
+// The eight 16-bit groups of an IPv6 address, or null; matches Rust's Ipv6Addr parse (at most
+// one `::` compression, no zone, no empty groups, hex 1-4 digits, optional embedded IPv4).
+function ip6_groups(value) {
+	if (type(value) != "string" || !length(value))
+		return null;
+	let halves = split(value, "::");
+	if (length(halves) > 2)
+		return null;
+	let compressed = length(halves) == 2;
+	let head = [];
+	if (length(halves[0])) {
+		let parsed = ip6_side(halves[0], !compressed);
+		if (parsed == null)
+			return null;
+		head = parsed;
+	}
+	else if (!compressed) {
+		return null;
+	}
+	let tail = [];
+	if (compressed && length(halves[1])) {
+		let parsed = ip6_side(halves[1], true);
+		if (parsed == null)
+			return null;
+		tail = parsed;
+	}
+	if (!compressed) {
+		if (length(head) != 8)
+			return null;
+		return head;
+	}
+	if (length(head) + length(tail) >= 8)
+		return null;
+	let groups = [];
+	for (let group in head)
+		push(groups, group);
+	for (let i = length(head) + length(tail); i < 8; i++)
+		push(groups, 0);
+	for (let group in tail)
+		push(groups, group);
+	return groups;
+}
+
+function ip_ok(value) {
+	return ip4_ok(value) || ip6_groups(value) != null;
+}
+
+function ip_unspecified(value) {
+	if (ip4_ok(value))
+		return value == "0.0.0.0";
+	let groups = ip6_groups(value);
+	if (groups == null)
+		return false;
+	for (let group in groups)
+		if (group != 0)
+			return false;
+	return true;
+}
+
+// A DNS name as the model's ProbeTarget::validate accepts it (`is_host_name`): the trailing
+// dot is stripped before the 253-byte limit (so a 254-byte trailing-dot name is accepted).
+function dns_name_ok(value) {
+	if (type(value) != "string" || !length(value))
+		return false;
+	let name = value;
+	if (substr(name, length(name) - 1) == ".")
+		name = substr(name, 0, length(name) - 1);
+	if (!length(name) || length(name) > 253 || match(name, /^[0-9.]+$/))
+		return false;
+	for (let label in split(name, ".")) {
+		if (!length(label) || length(label) > 63 ||
+		    substr(label, 0, 1) == "-" || substr(label, length(label) - 1) == "-" ||
+		    !match(label, /^[A-Za-z0-9-]+$/))
+			return false;
+	}
+	return true;
+}
+
+// An ICMP host as the model accepts it: an IP address or a DNS name (and nothing that could
+// look like an option or carry shell-word characters).
+function host_ok(value) {
+	return type(value) == "string" && (ip4_ok(value) || ip6_groups(value) != null || dns_name_ok(value));
+}
+
+// An argv element that cannot be option-like or break a line (quotes and backslashes are
+// harmless once a command receives argv).
+function argv_ok(value) {
+	return type(value) == "string" && length(value) && substr(value, 0, 1) != "-" &&
+		index(value, "\0") < 0 && !match(value, /[\r\n]/);
+}
+
+// A DNS server target as the model accepts it (DnsVia::Server): a concrete IP address, not
+// the unspecified address; a name from resolv.conf is handled by `nameserver_ok`.
+function dns_server_ok(value) {
+	return type(value) == "string" && ip_ok(value) && !ip_unspecified(value);
+}
+
+function nameserver_ok(value) {
+	return argv_ok(value) && (ip_ok(value) || dns_name_ok(value));
+}
+
+// An HTTP(S) URL as the model's ProbeTarget::validate accepts it: a host, at most 255 bytes,
+// no whitespace or control characters; an apostrophe or backslash is allowed in the URL
+// because uclient-fetch receives it as one argv element.
+function url_ok(value) {
+	if (type(value) != "string" || !length(value) || length(value) > 255 ||
+	    substr(value, 0, 1) == "-" || index(value, "\0") >= 0 ||
+	    match(value, /[[:space:][:cntrl:]]/))
+		return false;
+	let scheme = match(value, /^https?:\/\//);
+	if (!scheme)
+		return false;
+	let rest = substr(value, length(scheme[0]));
+	let end = length(rest);
+	for (let sep in ["/", "?", "#"]) {
+		let at = index(rest, sep);
+		if (at >= 0 && at < end)
+			end = at;
+	}
+	let authority = substr(rest, 0, end);
+	if (!length(authority))
+		return false;
+	let host = authority;
+	let port = match(authority, /:\+?[0-9]+$/);
+	if (port) {
+		let n = int(substr(port[0], 1));
+		if (n < 0 || n > 65535)
+			return false;
+		host = substr(authority, 0, length(authority) - length(port[0]));
+	}
+	if (!length(host))
+		return false;
+	if (substr(host, 0, 1) == "[") {
+		if (length(host) < 2 || substr(host, length(host) - 1) != "]")
+			return false;
+		return ip_ok(substr(host, 1, length(host) - 2));
+	}
+	// Only a name or a bare IPv4 address: IPv6 literals belong in brackets, as the model
+	// validates them too (an unbracketed one would have its last `:1` read as a port).
+	return dns_name_ok(host) || ip4_ok(host);
+}
+
 function start_pings(spec, hop) {
 	let count = spec.count ?? 10, keys = [], hosts = [], early = [];
 	for (let target in spec.icmp ?? []) {
 		let host = target.host ?? hop;
-		if (host == null || match(host, /[[:space:]'"\\]/)) {
+		if (!host_ok(host)) {
 			push(early, { key: target.key, sent: 0, rtt_ms: [], error: host == null ? "no first hop" : "bad host" });
 			continue;
 		}
@@ -124,8 +312,11 @@ function upstreams() {
 		let servers = [];
 		for (let line in split(text, "\n")) {
 			let m = match(trim(line), /^nameserver\s+(\S+)$/);
-			if (m && index(servers, m[1]) < 0)
+			if (m && nameserver_ok(m[1]) && index(servers, m[1]) < 0) {
 				push(servers, m[1]);
+				if (length(servers) >= MAX_UPSTREAMS)
+					break;
+			}
 		}
 		return servers;
 	}
@@ -144,15 +335,46 @@ function timed(key, argv, timeout_ms, answered) {
 	return { key: key, sent: 1, rtt_ms: [], error: first_line(out) ?? sprintf("exit %d", done.ok.code ?? -1) };
 }
 
-// An answer, even NXDOMAIN, is the server working; a timeout or a refusal isn't.
+// An answer, even NXDOMAIN, is the server working; a timeout, an error rcode or a lookup that
+// found nothing isn't. BusyBox prints rcodes in uppercase (`REFUSED`, ..., matched any case) on
+// its `** server can't find <name>: <RCODE>` lines; its `Name:` / `Address:` lines carry the
+// queried name, which may itself contain an rcode word (`nodata.example.com`), so read the rcode
+// from the failure line's suffix alone.
 function looked_up(ok, out) {
-	return !match(out, /timed out|no servers could be reached|refused|SERVFAIL/) &&
-		match(out, /Name:|Address:|NXDOMAIN|can't find|NODATA/) != null;
+	if (type(out) != "string")
+		return false;
+	if (match(out, /timed out|no servers could be reached/i))
+		return false;
+	let answered = false, nxdomain = false;
+	for (let line in split(out, "\n")) {
+		let text = trim(line);
+		if (match(text, /^(Name|Address):/)) {
+			answered = true;
+			continue;
+		}
+		let m = match(text, /server can't find .*:\s*([A-Za-z0-9_-]+)$/i);
+		if (m) {
+			if (match(m[1], /^NXDOMAIN$/i))
+				nxdomain = true;
+			else
+				return false;
+			continue;
+		}
+		if (match(text, /can't find|NODATA/i))
+			return false;
+	}
+	return nxdomain || answered;
 }
 
 function lookups(spec) {
 	let results = [];
 	for (let target in spec.dns ?? []) {
+		if (!dns_name_ok(target.name) ||
+		    (target.server != null && target.server != "upstreams" &&
+		     !dns_server_ok(target.server))) {
+			push(results, { key: target.key, sent: 0, rtt_ms: [], error: "bad name or server" });
+			continue;
+		}
 		let servers = target.server == "upstreams" ? upstreams() : [target.server ?? "127.0.0.1"];
 		if (target.server == "upstreams" && !length(servers))
 			push(results, { key: target.key, sent: 0, rtt_ms: [], error: "no upstream servers" });
@@ -167,6 +389,10 @@ function lookups(spec) {
 function fetches(spec) {
 	let results = [];
 	for (let target in spec.http ?? []) {
+		if (!url_ok(target.url)) {
+			push(results, { key: target.key, sent: 0, rtt_ms: [], error: "bad url" });
+			continue;
+		}
 		let argv = ["uclient-fetch", "-q", "-O", "/dev/null", "-T", sprintf("%d", HTTP_TIMEOUT_S), "--", target.url];
 		push(results, timed(target.key, argv, (HTTP_TIMEOUT_S + 2) * 1000, (ok) => ok.code == 0));
 	}
@@ -184,6 +410,12 @@ if (type(spec) != "object") {
 	warn("usage: probe.uc <spec as JSON>\n");
 	exit(2);
 }
+let count = spec.count ?? 10;
+if (type(count) != "int" || count < 1 || count > MAX_COUNT) {
+	warn(`count must be an integer from 1 to ${MAX_COUNT}\n`);
+	exit(2);
+}
+spec.count = count;
 fs.mkdir("/var/run/uniwrt", 0o700);
 fs.mkdir(RUN, 0o700);
 let out = routes();

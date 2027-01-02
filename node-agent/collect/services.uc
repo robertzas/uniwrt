@@ -13,32 +13,50 @@
 import * as fs from "fs";
 import * as uci from "uci";
 import * as bus from "../bus.uc";
-import { read } from "../util.uc";
+import * as exec from "../exec.uc";
+import { read, budget_check, budget_left, budget_seconds } from "../util.uc";
 
 const RUNDIR = "/var/run/ddns";
+// The controller's blocklist directory beside the private /var/run/uniwrt, root-owned and
+// traversable by dnsmasq (uniwrt_model::site::blocking::CONF_DIR, mode 0755, files 0644).
 const BLOCKLIST = "/var/run/uniwrt-dnsmasq.d/blocklist.servers";
 const BLOCKLIST_CONF = "/var/run/uniwrt-dnsmasq.d/blocklist.conf";
+// The main dnsmasq must be configured with this confdir for the files in BLOCKLIST to be what
+// dnsmasq actually reads. Older controllers rendered `/tmp/dnsmasq.uniwrt.d,*.conf` (and one
+// intermediate revision `/var/run/uniwrt/dnsmasq.d,*.conf`); an upgraded gateway can still
+// have one of those until the controller migrates its UCI or the next apply renders the new
+// option. Never report the new path as loaded while dnsmasq points elsewhere.
+const CONF_DIR_OPTION = "/var/run/uniwrt-dnsmasq.d,*.conf";
+const LEGACY_DIRS = ["/tmp/dnsmasq.uniwrt.d", "/var/run/uniwrt/dnsmasq.d"];
+// The migration commit leaves this marker inside the root-owned blocklist directory (engine
+// blocklist push) until dnsmasq has been restarted with the new confdir. While it exists the
+// files at BLOCKLIST are not loaded yet: report no active list so the controller retries the
+// restart instead of calling it synced.
+const RESTART_MARKER = "/var/run/uniwrt-dnsmasq.d/.restarting";
 const WG = "/usr/bin/wg";
 // netifd names the tunnel's device after its interface (render's `interface vpn`). The command is
-// a constant: no value goes into the shell. It is read through a pipe rather than `exec`, whose
-// output files would hold the private and preshared keys the dump starts each line with; `wg`
-// reads the kernel over netlink, so it doesn't wait on the network.
-const WG_DUMP = "/usr/bin/wg show vpn dump 2>/dev/null";
+// a constant and is read through a pipe rather than `exec`, whose output files would hold the
+// private and preshared keys the dump starts each line with; `wg` reads the kernel over netlink,
+// so it doesn't wait on the network. `exec.read_pipe` adds a hard timeout (it kills the command).
 const TAILSCALE = "/usr/sbin/tailscale";
 // tailscaled's default socket: the package's init script names none.
 const TS_SOCKET = "/var/run/tailscale/tailscaled.sock";
-// A constant command, answered by the local daemon without waiting on the network.
-const TS_STATUS = "/usr/sbin/tailscale status --json 2>/dev/null";
-// Its prefs, from its state file: the ones the controller sets (the `tailscale` op), and whether
-// it should run and is logged out. Read through a pipe like the status.
-const TS_PREFS = "/usr/sbin/tailscale debug prefs 2>/dev/null";
 // The most peers sent (model's TAILSCALE_MAX_PEERS), online ones first.
 const TS_PEERS = 200;
+// The most each piped command's output may hold.
+const WG_MAX = 1048576;
+const TS_MAX = 4194304;
 
 // The running instances of an init script's service, or null where procd has none.
 function instances(name) {
+	budget_check();
 	let r = bus.call("service", "list", { name: name });
-	let service = r.code ? null : r.ok?.[name];
+	if (r.code) {
+		if (!budget_left())
+			die("the collect budget ran out");
+		return null;
+	}
+	let service = r.ok?.[name];
 	if (service == null)
 		return null;
 	let n = 0;
@@ -55,12 +73,19 @@ function instances(name) {
 function wireguard() {
 	if (!fs.access("/sys/class/net/vpn") || !fs.access(WG, "x"))
 		return null;
-	let p = fs.popen(WG_DUMP, "r");
-	if (!p)
+	let seconds = budget_seconds(2);
+	if (!seconds)
+		die("the collect budget ran out");
+	let text = exec.read_pipe([WG, "show", "vpn", "dump"], seconds, WG_MAX);
+	if (!budget_left())
+		die("the collect budget ran out");
+	if (text == null)
 		return null;
 	let tunnel = null;
-	for (let line = p.read("line"); length(line); line = p.read("line")) {
-		let f = split(rtrim(line, "\n"), "\t");
+	for (let line in split(text, "\n")) {
+		if (!length(line))
+			continue;
+		let f = split(line, "\t");
 		if (tunnel == null) {
 			if (length(f) < 4)
 				break;
@@ -69,18 +94,20 @@ function wireguard() {
 		else if (length(f) >= 8)
 			push(tunnel.peers, { public_key: f[0], endpoint: f[2], handshake: f[4], rx: f[5], tx: f[6] });
 	}
-	p.close();
 	return tunnel;
 }
 
 // The prefs the controller sets, and whether the daemon should run and is logged out; null where
 // it doesn't answer. Only these fields leave the agent.
 function tailscale_prefs() {
-	let p = fs.popen(TS_PREFS, "r");
-	if (!p)
+	let seconds = budget_seconds(1);
+	if (!seconds)
+		die("the collect budget ran out");
+	let text = exec.read_pipe([TAILSCALE, "debug", "prefs"], seconds, TS_MAX);
+	if (!budget_left())
+		die("the collect budget ran out");
+	if (text == null)
 		return null;
-	let text = p.read("all");
-	p.close();
 	let s = null;
 	try {
 		s = json(text);
@@ -106,11 +133,14 @@ function tailscale() {
 		return null;
 	if (!fs.access(TS_SOCKET))
 		return { state: null };
-	let p = fs.popen(TS_STATUS, "r");
-	if (!p)
+	let seconds = budget_seconds(2);
+	if (!seconds)
+		die("the collect budget ran out");
+	let text = exec.read_pipe([TAILSCALE, "status", "--json"], seconds, TS_MAX);
+	if (!budget_left())
+		die("the collect budget ran out");
+	if (text == null)
 		return { state: null };
-	let text = p.read("all");
-	p.close();
 	let s = null;
 	try {
 		s = json(text);
@@ -155,8 +185,14 @@ function tailscale() {
 // dropbear's instances as procd runs them: whether each runs and its command line (no secrets:
 // options and file paths). Null where procd has no dropbear service.
 function ssh() {
+	budget_check();
 	let r = bus.call("service", "list", { name: "dropbear" });
-	let service = r.code ? null : r.ok?.dropbear;
+	if (r.code) {
+		if (!budget_left())
+			die("the collect budget ran out");
+		return null;
+	}
+	let service = r.ok?.dropbear;
 	if (service == null)
 		return null;
 	let list = [];
@@ -166,10 +202,12 @@ function ssh() {
 }
 
 function collect() {
+	budget_check();
 	let cursor = uci.cursor();
 	let rundir = cursor.get("ddns", "global", "ddns_rundir") ?? RUNDIR;
 	let ddns = [];
 	cursor.foreach("ddns", "service", (s) => {
+		budget_check();
 		let base = `${rundir}/${s[".name"]}`;
 		let pid = int(read(`${base}.pid`) ?? "0");
 		push(ddns, {
@@ -180,18 +218,43 @@ function collect() {
 		});
 	});
 	let uptime = split(read("/proc/uptime") ?? "", " ")[0];
-	let head = fs.readfile(BLOCKLIST, 128);
+	// The blocklist facts say what dnsmasq actually reads: when its main section points at a
+	// legacy confdir (or a migration's restart marker is still pending), the files at the new
+	// path are not loaded, so report no list (the controller migrates/pushes) and
+	// `blocklist_conf` only says stale controlled files exist so turning filtering off still
+	// removes them. This keeps an upgraded gateway from looking synced while dnsmasq reads
+	// another directory.
+	let active = cursor.get("dhcp", "@dnsmasq[0]", "confdir") == CONF_DIR_OPTION &&
+		fs.access(RESTART_MARKER) != true;
+	let head = active ? fs.readfile(BLOCKLIST, 128) : null;
+	let blocklist_conf = fs.access(BLOCKLIST_CONF) == true;
+	if (!active) {
+		let stale = fs.access(BLOCKLIST) == true || blocklist_conf;
+		for (let dir in LEGACY_DIRS)
+			stale = stale || fs.access(`${dir}/blocklist.servers`) == true ||
+				fs.access(`${dir}/blocklist.conf`) == true;
+		blocklist_conf = stale;
+	}
+	budget_check();
+	let doh = instances("https-dns-proxy");
+	let dot = instances("stubby");
+	let wireguard_facts = wireguard();
+	budget_check();
+	let tailscale_facts = tailscale();
+	budget_check();
+	let ssh_facts = ssh();
+	budget_check();
 	return {
 		now: time(),
 		uptime: uptime ? int(uptime) : null,
 		ddns: ddns,
-		doh: instances("https-dns-proxy"),
-		dot: instances("stubby"),
+		doh: doh,
+		dot: dot,
 		blocklist: head == null ? null : split(head, "\n")[0],
-		blocklist_conf: fs.access(BLOCKLIST_CONF) == true,
-		wireguard: wireguard(),
-		tailscale: tailscale(),
-		ssh: ssh(),
+		blocklist_conf: blocklist_conf,
+		wireguard: wireguard_facts,
+		tailscale: tailscale_facts,
+		ssh: ssh_facts,
 	};
 }
 

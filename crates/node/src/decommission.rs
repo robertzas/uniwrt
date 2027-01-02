@@ -27,9 +27,9 @@ echo started"#;
 
 /// The wipe: `$1` the controller's `authorized_keys` line, `$2` `1` to run `firstboot`. Where
 /// no key is left once the controller's goes, passwords log in again (SSH hardening, D-150), so
-/// a key-only node never ends up with no way in over SSH. Section
-/// names come from `uci show`, which prints only `[A-Za-z0-9_]` names, and the pattern keeps
-/// only those.
+/// a key-only node never ends up with no way in over SSH. Section names from `uci show` are
+/// matched whether named or anonymous (`@type[index]`); the wired backhaul's anonymous device
+/// sections (MTU 1532, its 8021q VLAN and port) go with its `batadv_hardif` interfaces.
 const WIPE: &str = r#"trap '' HUP PIPE
 sleep 1
 hello=/etc/init.d/uniwrt-hello
@@ -42,7 +42,7 @@ for s in "$hello" "$guard"; do
 done
 rm -f "$hello" "$guard" /usr/sbin/uniwrt-hello /lib/upgrade/keep.d/uniwrt \
 	/etc/hotplug.d/iface/90-uniwrt
-rm -rf /etc/uniwrt /var/run/uniwrt /var/run/uniwrt.sh /var/run/uniwrt-lend /tmp/uniwrt /tmp/uniwrt.sh
+rm -rf /etc/uniwrt /var/run/uniwrt /var/run/uniwrt.* /var/run/uniwrt-lend /tmp/uniwrt /tmp/uniwrt.sh
 f=/etc/dropbear/authorized_keys
 if [ -f "$f" ]; then
 	grep -vxF "$1" "$f" >"$f.uniwrt"
@@ -69,11 +69,51 @@ if ! grep -qsv -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$f"; then
 	fi
 fi
 changed=
-for s in $(uci -q show wireless | sed -n "s/^wireless\.\([A-Za-z0-9_]*\)\.mode='mesh'$/\1/p"); do
-	uci -q delete "wireless.$s" && changed=1
+mesh_devices=''
+while :; do
+	s=''
+	for n in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)\.mode='mesh'\$/\1/p"); do
+		s=$n
+		break
+	done
+	[ -n "$s" ] || break
+	uci -q delete "wireless.$s" || break
+	changed=1
 done
-for s in $(uci -q show network | sed -n "s/^network\.\([A-Za-z0-9_]*\)\.proto='batadv_hardif'$/\1/p"); do
-	uci -q delete "network.$s" && changed=1
+while :; do
+	s=''
+	for n in $(uci -q show network | sed -n "s/^network\.\([^.]*\)\.proto='batadv_hardif'\$/\1/p"); do
+		s=$n
+		break
+	done
+	[ -n "$s" ] || break
+	dev=$(uci -q get "network.$s.device")
+	[ -n "$dev" ] && mesh_devices="$mesh_devices $dev"
+	uci -q delete "network.$s" || break
+	changed=1
+done
+while :; do
+	go=''
+	for d in $(uci -q show network | sed -n 's/^network\.\([^.]*\)=device$/\1/p'); do
+		name=$(uci -q get "network.$d.name")
+		mtu=$(uci -q get "network.$d.mtu")
+		drop=''
+		[ "$mtu" = 1532 ] && drop=1
+		for dev in $mesh_devices; do
+			[ "$name" = "$dev" ] && drop=1
+		done
+		[ -n "$drop" ] || continue
+		ifname=$(uci -q get "network.$d.ifname")
+		[ -n "$ifname" ] && mesh_devices="$mesh_devices $ifname"
+		if ! uci -q delete "network.$d"; then
+			go=''
+			break
+		fi
+		changed=1
+		go=1
+		break
+	done
+	[ -n "$go" ] || break
 done
 if [ -n "$changed" ]; then
 	uci commit wireless
@@ -106,7 +146,7 @@ pub fn started(output: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, process::Command};
+    use std::{fs, os::unix::fs::PermissionsExt as _, process::Command};
 
     use super::*;
 
@@ -200,5 +240,152 @@ mod tests {
         }
         assert!(restored.contains("commit dropbear") && restored.ends_with("reload\n"));
         assert_eq!(run("ssh-rsa BBBB admin\n"), "");
+    }
+
+    /// The mesh wipe removes named and anonymous mesh Wi-Fi sections, every `batadv_hardif`
+    /// interface and the wired backhaul's anonymous device sections (MTU 1532), keeping the
+    /// rest; it commits and reloads once. Run with a stub `uci` over a text state file.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn the_wipe_leaves_the_mesh_in_anonymous_sections_and_backhaul_devices() {
+        let start = WIPE.find("changed=").unwrap();
+        let part = &WIPE[start..];
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("show");
+        let calls = dir.path().join("calls");
+        fs::write(
+            &state,
+            "\
+wireless.@wifi-iface[0]=wifi-iface
+wireless.@wifi-iface[0].mode='ap'
+wireless.@wifi-iface[1]=wifi-iface
+wireless.@wifi-iface[1].mode='mesh'
+wireless.mesh1=wifi-iface
+wireless.mesh1.mode='mesh'
+wireless.keep=wifi-iface
+wireless.keep.mode='ap'
+network.@device[0]=device
+network.@device[0].name='br-lan'
+network.@device[0].type='bridge'
+network.@device[1]=device
+network.@device[1].name='lan1'
+network.@device[1].mtu='1532'
+network.@device[2]=device
+network.@device[2].type='8021q'
+network.@device[2].ifname='lan1'
+network.@device[2].vid='4094'
+network.@device[2].name='lan1.4094'
+network.@device[2].mtu='1532'
+network.@device[3]=device
+network.@device[3].name='lan2'
+network.@device[3].mtu='1500'
+network.@interface[0]=interface
+network.@interface[0].proto='batadv_hardif'
+network.@interface[0].device='lan1.4094'
+network.@interface[1]=interface
+network.@interface[1].proto='static'
+network.uw_bh_lan1=interface
+network.uw_bh_lan1.proto='batadv_hardif'
+network.uw_bh_lan1.device='lan1.4094'
+network.bat0=interface
+network.bat0.proto='batadv'
+network.lan=interface
+network.lan.proto='dhcp'
+",
+        )
+        .unwrap();
+        let stub = dir.path().join("uci");
+        fs::write(
+            &stub,
+            r#"#!/bin/sh
+[ "$1" = "-q" ] && shift
+cmd=$1; shift
+case $cmd in
+show)
+	pkg=$1
+	while IFS= read -r line; do
+		case $line in "$pkg".*) printf '%s\n' "$line" ;; esac
+	done <"$STATE"
+	;;
+get)
+	line=$(grep -F "$1=" "$STATE" | head -n1)
+	[ -n "$line" ] || exit 1
+	value=${line#*=}
+	value=${value#\'}
+	value=${value%\'}
+	printf '%s\n' "$value"
+	;;
+delete)
+	path=$1
+	printf 'delete %s\n' "$path" >>"$CALLS"
+	found=''
+	while IFS= read -r line; do
+		case $line in
+		"$path="* | "$path".*) found=1 ;;
+		*) printf '%s\n' "$line" ;;
+		esac
+	done <"$STATE" >"$STATE.new"
+	mv "$STATE.new" "$STATE"
+	[ -n "$found" ]
+	;;
+commit) printf 'commit %s\n' "$*" >>"$CALLS" ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let reload = dir.path().join("reload_config");
+        fs::write(&reload, "#!/bin/sh\necho reload >>\"$CALLS\"\n").unwrap();
+        fs::set_permissions(&reload, fs::Permissions::from_mode(0o755)).unwrap();
+        let output = Command::new("sh")
+            .args(["-c", part])
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .env("STATE", &state)
+            .env("CALLS", &calls)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "left the mesh"
+        );
+        let left = fs::read_to_string(&state).unwrap();
+        for gone in [
+            "wireless.@wifi-iface[1]",
+            "wireless.mesh1",
+            "network.@interface[0]",
+            "network.uw_bh_lan1",
+            "network.@device[1]",
+            "network.@device[2]",
+        ] {
+            assert!(
+                !left.lines().any(|line| line.starts_with(gone)
+                    && matches!(line.as_bytes().get(gone.len()), Some(b'.' | b'='))),
+                "{gone} stayed:\n{left}"
+            );
+        }
+        for kept in [
+            "wireless.@wifi-iface[0].mode='ap'",
+            "wireless.keep.mode='ap'",
+            "network.@device[0].name='br-lan'",
+            "network.@device[3].name='lan2'",
+            "network.@interface[1].proto='static'",
+            "network.bat0.proto='batadv'",
+            "network.lan.proto='dhcp'",
+        ] {
+            assert!(
+                left.lines().any(|line| line == kept),
+                "{kept} went:\n{left}"
+            );
+        }
+        let log = fs::read_to_string(&calls).unwrap();
+        assert!(log.contains("commit wireless"), "{log}");
+        assert!(log.contains("commit network"), "{log}");
+        assert!(log.lines().any(|line| line == "reload"), "{log}");
     }
 }

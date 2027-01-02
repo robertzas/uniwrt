@@ -6,6 +6,7 @@
 
 import * as fs from "fs";
 import * as exec from "../exec.uc";
+import { budget_check, budget_timeout } from "../util.uc";
 
 const DIR = "/etc/config";
 // How old a change must be for its hash to be cached, in seconds.
@@ -21,11 +22,15 @@ function stamp(st) {
 // `<hex>  <path>` lines, by package.
 function hashes(names) {
 	let paths = map(names, (name) => `${DIR}/${name}`);
-	let r = exec.run({ argv: ["sha256sum", ...paths], timeout_ms: 10000, max_output: 1048576 });
+	let timeout_ms = budget_timeout(5000);
+	if (!timeout_ms)
+		die("the collect budget ran out before sha256sum");
+	let r = exec.run({ argv: ["sha256sum", ...paths], timeout_ms: timeout_ms, max_output: 1048576 });
 	if (r.err)
 		die(r.err[1]);
 	if (r.ok.code != 0)
 		die(`sha256sum failed: ${trim(r.ok.stderr)}`);
+	budget_check();
 	let out = {};
 	for (let line in split(r.ok.stdout, "\n")) {
 		let m = match(line, /^([0-9a-f]{64})  \/etc\/config\/(.+)$/);
@@ -36,6 +41,7 @@ function hashes(names) {
 }
 
 function collect() {
+	budget_check();
 	let now = time();
 	let files = {}, stale = [], stamps = {}, seen = {};
 	for (let name in fs.lsdir(DIR) ?? []) {
@@ -55,6 +61,7 @@ function collect() {
 		push(stale, name);
 		stamps[name] = { key: key, settled: now - max(st.mtime, st.ctime) >= SETTLED_S };
 	}
+	budget_check();
 	for (let name in keys(cache))
 		if (!seen[name])
 			delete cache[name];

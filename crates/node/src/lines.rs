@@ -15,6 +15,11 @@ pub(crate) struct LineBuf {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TooLong;
 
+/// A buffer that held a line this large gives its memory back once it is mostly empty again.
+const SHRINK_AT: usize = 256 * 1024;
+/// The capacity kept for the next lines while the buffer is small.
+const SHRINK_TO: usize = 8 * 1024;
+
 impl LineBuf {
     pub(crate) fn new(max: usize) -> Self {
         Self {
@@ -30,6 +35,10 @@ impl LineBuf {
             self.buf.drain(..self.start);
             self.scan -= self.start;
             self.start = 0;
+        }
+        // A single 16 MiB line must not leave its buffer allocated for the agent's lifetime.
+        if self.buf.capacity() > SHRINK_AT && self.buf.len() <= SHRINK_AT / 4 {
+            self.buf.shrink_to(self.buf.len().max(SHRINK_TO));
         }
         self.buf.extend_from_slice(chunk);
     }
@@ -57,7 +66,7 @@ impl LineBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{LineBuf, TooLong};
+    use super::{LineBuf, SHRINK_AT, TooLong};
 
     fn drain(lines: &mut LineBuf) -> Vec<String> {
         let mut out = Vec::new();
@@ -91,6 +100,23 @@ mod tests {
         assert_eq!(lines.next_line(), Ok(None));
         lines.push(b"45");
         assert_eq!(lines.next_line(), Err(TooLong));
+    }
+
+    #[test]
+    fn a_large_line_does_not_keep_its_buffer() {
+        let mut lines = LineBuf::new(2 << 20);
+        let big = vec![b'x'; 1 << 20];
+        lines.push(&big);
+        lines.push(b"\n");
+        assert_eq!(lines.next_line().unwrap().map(<[u8]>::len), Some(big.len()));
+        // The line is gone; the next push packs the buffer and gives the memory back.
+        lines.push(b"ok\n");
+        assert_eq!(lines.next_line().unwrap(), Some(&b"ok"[..]));
+        assert!(
+            lines.buf.capacity() <= SHRINK_AT / 4,
+            "capacity {}",
+            lines.buf.capacity()
+        );
     }
 
     #[test]
