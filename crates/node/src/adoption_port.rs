@@ -275,8 +275,9 @@ IP address       HW type     Flags       HW address            Mask     Device
         let state = root.join("state");
         std::fs::create_dir_all(&bin).unwrap();
         let stub = bin.join("stub");
+        let tmp_stub = bin.join("stub.tmp");
         std::fs::write(
-            &stub,
+            &tmp_stub,
             r#"#!/bin/sh
 name=${0##*/}
 printf '%s %s\n' "$name" "$*" >>"$CALLS"
@@ -295,7 +296,10 @@ exit 0
 "#,
         )
         .unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&tmp_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Replacing the stub by rename never opens an executable a still-running watcher from a
+        // previous lend is running (which would fail with ETXTBSY).
+        std::fs::rename(&tmp_stub, &stub).unwrap();
         for name in [
             "ubus", "ifup", "ifdown", "ip", "logger", "setsid", "sleep", "readlink", "date", "cat",
         ] {
@@ -308,7 +312,9 @@ exit 0
             &format!("STATE={}", state.display()),
         );
         let path = root.join("lend.sh");
-        std::fs::write(&path, script).unwrap();
+        let tmp_path = root.join("lend.sh.tmp");
+        std::fs::write(&tmp_path, script).unwrap();
+        std::fs::rename(&tmp_path, &path).unwrap();
         let mut command = std::process::Command::new("sh");
         command
             .arg(&path)

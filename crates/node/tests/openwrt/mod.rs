@@ -180,18 +180,22 @@ pub fn require_feeds() -> bool {
 pub async fn install(session: &Session, package: &str) -> bool {
     let apk = run(session, &["sh", "-c", "command -v apk || true"]).await;
     let script = if apk.trim().is_empty() {
-        "mkdir -p /var/lock && opkg update >/dev/null && opkg install \"$1\""
+        "mkdir -p /var/lock; for i in 1 2 3 4 5; do opkg update >/dev/null && opkg install \"$1\" && exit 0; sleep $((i * 5)); done; exit 1"
     } else {
-        "mkdir -p /var/lock && apk update >/dev/null && apk add \"$1\""
+        "mkdir -p /var/lock; for i in 1 2 3 4 5; do apk update >/dev/null && apk add \"$1\" && exit 0; sleep $((i * 5)); done; exit 1"
     };
     let request =
-        ExecRequest::new(["sh", "-c", script, "sh", package]).timeout(Duration::from_secs(240));
+        ExecRequest::new(["sh", "-c", script, "sh", package]).timeout(Duration::from_secs(300));
     match session.exec(&request).await {
         Ok(output) if output.status.success() => true,
         other => {
             let why = other.map_or_else(
                 |err| err.to_string(),
                 |output| String::from_utf8_lossy(&output.stderr).into_owned(),
+            );
+            assert!(
+                !require_feeds(),
+                "{package} couldn't be installed in CI: {why}"
             );
             eprintln!("{package} didn't install, so it wasn't checked: {why}");
             false
