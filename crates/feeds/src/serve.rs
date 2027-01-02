@@ -3,7 +3,7 @@
 //! its index lists: kept, or downloaded now, checked, kept and remembered as wanted (pull
 //! through). Nothing else is served, so the mirror is no proxy to anywhere else.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use crate::{
     feed::valid_segment,
@@ -63,39 +63,86 @@ impl Mirror {
             }
             let guard = inner.guard(format!("feed:{dir}"));
             let _held = guard.lock().await;
-            return open(&dest).await;
+            return open_protected(inner, &dest).await;
         }
-        if let Ok(served) = open(&dest).await {
+        if let Ok(served) = open_protected(inner, &dest).await {
             return Ok(served);
         }
         let index = inner
             .index(dir, manager)
             .await
             .ok_or_else(|| ServeError::Unavailable("the feed's index isn't kept yet".to_owned()))?;
-        let entry = index
-            .entries
-            .iter()
-            .find(|entry| entry.file == file)
-            .ok_or(ServeError::NotFound)?;
-        let key = state::set_key(&planned.set);
-        let new = inner.with_state(|state| {
-            state
-                .requested
-                .entry(key)
-                .or_default()
-                .insert(entry.name.clone())
-        });
-        if new {
-            let _ = state::save(&inner.root, &inner.state()).await;
+        let entry = index.entry_by_file(file).ok_or(ServeError::NotFound)?;
+        if entry.size > inner.effective_budget() {
+            return Err(ServeError::Unavailable(
+                "the package is larger than the feed mirror's cache budget".to_owned(),
+            ));
         }
-        fetch_package(inner, &planned.feed, entry)
-            .await
-            .map_err(ServeError::Unavailable)?;
-        open(&dest).await
+        let key = state::set_key(&planned.set);
+        let new = inner.with_state(|state| state::remember_requested(state, key, &entry.name));
+        if new {
+            inner.schedule_state_save();
+        }
+        // Keep the fetched file from another request's eviction until this one has opened it.
+        // The protection is refcounted, and retrying a NotFound once after fetching covers a
+        // concurrent eviction that completed just before the protection took hold.
+        let protection = Protection::new(inner, &dest);
+        let opened = async {
+            fetch_package(inner, &planned.feed, entry)
+                .await
+                .map_err(ServeError::Unavailable)?;
+            match open(&dest).await {
+                Err(ServeError::NotFound) => {
+                    fetch_package(inner, &planned.feed, entry)
+                        .await
+                        .map_err(ServeError::Unavailable)?;
+                    open(&dest).await
+                }
+                other => other,
+            }
+        }
+        .await;
+        if opened.is_ok() {
+            inner.touch(&dest);
+        }
+        drop(protection);
+        let served = opened?;
+        crate::cache::enforce(inner, Some(&dest)).await;
+        Ok(served)
     }
 }
 
-async fn open(path: &std::path::Path) -> Result<Served, ServeError> {
+/// Holds a path's eviction protection until dropped, including on a cancelled request.
+struct Protection<'a> {
+    inner: &'a crate::mirror::Inner,
+    path: &'a Path,
+}
+
+impl<'a> Protection<'a> {
+    fn new(inner: &'a crate::mirror::Inner, path: &'a Path) -> Self {
+        inner.protect(path);
+        Self { inner, path }
+    }
+}
+
+impl Drop for Protection<'_> {
+    fn drop(&mut self) {
+        self.inner.unprotect(self.path);
+    }
+}
+
+/// Opens `path` while holding its eviction protection, so another request's `enforce` cannot
+/// remove it between the protection check and the open. Records the LRU access tick on success.
+async fn open_protected(inner: &crate::mirror::Inner, path: &Path) -> Result<Served, ServeError> {
+    let _protection = Protection::new(inner, path);
+    let opened = open(path).await;
+    if opened.is_ok() {
+        inner.touch(path);
+    }
+    opened
+}
+
+async fn open(path: &Path) -> Result<Served, ServeError> {
     let file = tokio::fs::File::open(path)
         .await
         .map_err(|_| ServeError::NotFound)?;

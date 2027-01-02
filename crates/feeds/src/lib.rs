@@ -17,6 +17,10 @@
 //! and SHA-256 are its release's; it isn't served, the upgrade takes it from disk
 //! ([`Mirror::image`]). [`next::derive`] makes a release's feeds from those of the release a
 //! node runs (the release, architecture and kernel modules' directory in their paths).
+//! The packages kept obey a total byte budget ([`DEFAULT_BUDGET_BYTES`],
+//! [`Mirror::set_budget`]): serving a package past it evicts the least recently used packages
+//! (indexes and images are kept), and the remembered names nodes requested are capped per feed
+//! set and in total.
 //!
 //! **Invariants.** Every path is built from checked segments, so nothing is written or read
 //! outside the root, and only planned feeds' indexes and listed packages are served or
@@ -26,12 +30,14 @@
 //!
 //! When the mirror syncs and what it plans are the engine's.
 
+mod cache;
 pub mod closure;
 pub mod feed;
 mod images;
 pub mod index;
 mod mirror;
 pub mod next;
+mod partial;
 mod serve;
 mod source;
 mod state;
@@ -40,8 +46,9 @@ mod sync;
 mod tests;
 pub mod verify;
 
+pub use cache::DEFAULT_BUDGET_BYTES;
 pub use feed::Feed;
-pub use mirror::{Mirror, Plan, SetPlan};
+pub use mirror::{Mirror, Plan, RESERVE_BYTES, SetPlan};
 pub use serve::{ServeError, Served};
 pub use source::{BoxFuture, Fetched, HttpSource, Source, Validators};
 

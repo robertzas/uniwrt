@@ -9,6 +9,7 @@
 //! - `owner/limited`: the rate limit spent (403).
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use axum::{
     Json, Router,
@@ -35,10 +36,15 @@ pub struct FakeGitHub {
 }
 
 type Seen = Arc<Mutex<Vec<(String, Option<String>)>>>;
-type FakeState = (String, Seen, Seen);
+type FakeState = (String, Seen, Seen, Duration);
 
 impl FakeGitHub {
     pub async fn start() -> Self {
+        Self::start_delayed(Duration::ZERO).await
+    }
+
+    /// [`Self::start`] whose releases answers wait `delay` before replying.
+    pub async fn start_delayed(delay: Duration) -> Self {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .expect("loopback");
@@ -48,7 +54,7 @@ impl FakeGitHub {
             .route("/repos/{owner}/{repo}/releases", get(releases))
             .route("/api/assets/{name}", get(api_asset))
             .route("/storage/{name}", get(stored))
-            .with_state((url.clone(), Arc::clone(&seen), Arc::clone(&storage)));
+            .with_state((url.clone(), Arc::clone(&seen), Arc::clone(&storage), delay));
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
@@ -116,7 +122,7 @@ fn release(base: &str, tag: &str, published: Option<&str>, assets: &[Value]) -> 
 const MT6000: &str = "openwrt-25.12.6-mediatek-filogic-glinet_gl-mt6000-squashfs-sysupgrade.bin";
 
 async fn releases(
-    State((base, seen, _)): State<FakeState>,
+    State((base, seen, _, delay)): State<FakeState>,
     Path((owner, repo)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
@@ -127,6 +133,9 @@ async fn releases(
     seen.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push((format!("{owner}/{repo}"), token.clone()));
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
     let b = base.as_str();
     match (owner.as_str(), repo.as_str()) {
         ("owner", "images") => Json(json!([
@@ -210,7 +219,7 @@ fn sha256_hex(data: &[u8]) -> String {
 
 /// An asset through the API: with the token and asking for its bytes, a redirect to storage.
 async fn api_asset(
-    State((base, _, _)): State<FakeState>,
+    State((base, _, _, _)): State<FakeState>,
     Path(name): Path<String>,
     headers: HeaderMap,
 ) -> Response {
@@ -229,7 +238,7 @@ async fn api_asset(
 }
 
 async fn stored(
-    State((_, _, storage)): State<FakeState>,
+    State((_, _, storage, _)): State<FakeState>,
     Path(name): Path<String>,
     headers: HeaderMap,
 ) -> Response {

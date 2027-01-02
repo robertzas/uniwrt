@@ -19,6 +19,7 @@ use crate::{
     feed::valid_segment,
     index::unhex32,
     mirror::Inner,
+    partial::PartialFile,
     source::{Fetched, Validators},
     state,
 };
@@ -67,26 +68,37 @@ fn holds(dest: &Path, image: &FirmwareImage) -> bool {
 }
 
 /// Downloads `image` to `dest` unless it is there; under the file's lock.
-async fn fetch(inner: &Inner, image: &FirmwareImage, dest: &Path) -> Result<(), String> {
+pub(crate) async fn fetch(
+    inner: &Arc<Inner>,
+    image: &FirmwareImage,
+    dest: &Path,
+) -> Result<(), String> {
     let guard = inner.guard(format!("file:{}", dest.display()));
     let _held = guard.lock().await;
     if holds(dest, image) {
         return Ok(());
     }
     let expected = unhex32(&image.sha256).ok_or("its release lists no valid SHA-256")?;
-    let temp = inner.partial();
     let max = image.size_bytes.unwrap_or(MAX_IMAGE).min(MAX_IMAGE);
+    // Images share the global download limit and reserve the bounded maximum they may write
+    // (even when the release lists no size), releasing both on completion or cancellation.
+    let _permit = inner.acquire_fetch().await;
+    let _reservation = inner
+        .reserve_space_evicting(max, Some(dest))
+        .await
+        .map_err(|why| format!("{}: {why}", image.name))?;
+    let mut temp = PartialFile::new(inner.partial());
     let result = async {
         match inner
             .source
-            .fetch(&image.url, &Validators::default(), &temp, max)
+            .fetch(&image.url, &Validators::default(), temp.path(), max)
             .await
         {
             Ok(Fetched::Written { .. }) => {}
             Ok(Fetched::NotModified) => return Err("not modified to a plain request".to_owned()),
             Err(err) => return Err(err.to_string()),
         }
-        let path = temp.clone();
+        let path = temp.path().to_path_buf();
         let (size, hash) = tokio::task::spawn_blocking(move || sha256(&path))
             .await
             .map_err(|err| err.to_string())??;
@@ -100,13 +112,13 @@ async fn fetch(inner: &Inner, image: &FirmwareImage, dest: &Path) -> Result<(), 
                 .await
                 .map_err(|err| format!("{}: {err}", parent.display()))?;
         }
-        tokio::fs::rename(&temp, dest)
+        tokio::fs::rename(temp.path(), dest)
             .await
             .map_err(|err| format!("{}: {err}", dest.display()))
     }
     .await;
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(&temp).await;
+    if result.is_ok() {
+        temp.disarm();
     }
     result
 }

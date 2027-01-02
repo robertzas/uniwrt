@@ -9,6 +9,7 @@ use std::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use uniwrt_core::{Clock, Timestamp};
@@ -25,6 +26,20 @@ use crate::{
     source::Source,
     state::{self, PARTIAL, State},
 };
+
+/// Space kept free on the mirror's filesystem when it has a free-space provider.
+pub const RESERVE_BYTES: u64 = 16 << 20;
+/// How many downloads (pull-through and sync together) may run at once.
+const DEFAULT_FETCH_LIMIT: usize = 8;
+/// How long requested package names wait for more changes before the state is written.
+const STATE_SAVE_DEBOUNCE: Duration = Duration::from_millis(100);
+/// How long to wait before retrying a failed background save, doubling up to
+/// [`STATE_SAVE_RETRY_MAX`].
+const STATE_SAVE_RETRY_MIN: Duration = Duration::from_millis(250);
+const STATE_SAVE_RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// A free-space probe for the mirror's filesystem.
+pub(crate) type FreeSpace = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 
 /// What to keep (D-147).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -84,15 +99,94 @@ pub(crate) struct Inner {
     /// One lock per feed (its index) and per package file being downloaded.
     pub locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub sync: tokio::sync::Mutex<()>,
+    /// Serializes writing `.state.json`, so a stale snapshot cannot overwrite a newer one.
+    pub state_save: tokio::sync::Mutex<()>,
+    /// Whether the state changed since the last successful save.
+    pub state_dirty: AtomicBool,
+    /// Incremented under the state lock on every change, so a save clears `state_dirty` only
+    /// when nothing changed while it wrote.
+    state_version: AtomicU64,
+    /// Whether a background state-save task is running.
+    pub state_saving: AtomicBool,
+    /// The running background state-save task, aborted when the mirror drops.
+    state_task: Mutex<Option<tokio::task::AbortHandle>>,
+    #[cfg(test)]
+    pub state_saves: AtomicU64,
+    #[cfg(test)]
+    pub state_failures: AtomicU64,
+    #[cfg(test)]
+    pub sweep_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    #[cfg(test)]
+    pub fetch_before_keep: Mutex<Option<Arc<tokio::sync::Notify>>>,
     pub syncing: AtomicBool,
     pub reports: Mutex<BTreeMap<FeedSet, SetReport>>,
     pub kept: Mutex<HashMap<String, Kept>>,
+    /// Whether `kept` reflects a full sweep of the mirror's directory.
+    pub kept_known: AtomicBool,
     /// Why the last sync couldn't keep an image, by its URL.
     pub image_errors: Mutex<BTreeMap<String, String>>,
     pub partial: AtomicU64,
+    /// Total bytes of packages kept; enforced by LRU eviction in [`crate::cache`].
+    pub budget: AtomicU64,
+    /// Free space of the mirror's filesystem, when known.
+    pub free_space: Mutex<Option<FreeSpace>>,
+    /// Bytes reserved by downloads currently in progress.
+    pub inflight: AtomicU64,
+    /// The global limit on concurrent downloads.
+    pub fetches: Mutex<Arc<tokio::sync::Semaphore>>,
+    /// When each served package was last used (a monotonic tick), for LRU eviction.
+    pub access: Mutex<HashMap<PathBuf, u64>>,
+    pub access_tick: AtomicU64,
+    /// Files a request is fetching or has just opened, with how many requests hold each;
+    /// eviction leaves them alone.
+    pub active: Mutex<HashMap<PathBuf, usize>>,
+    /// Serializes sweeping/evicting the package cache with adding or removing a kept file, so
+    /// the kept accounting cannot lose a concurrent pull-through download.
+    pub keep_lock: tokio::sync::Mutex<()>,
+    /// Serializes free-space reservations with the evictions that make room for them.
+    pub reserve_lock: tokio::sync::Mutex<()>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let slot = self
+            .state_task
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(handle) = slot.take() {
+            handle.abort();
+        }
+        // A graceful stop flushes asynchronously before the last clone goes; if the mirror is
+        // dropped with unsaved changes, write them here as a last synchronous attempt.
+        if *self.state_dirty.get_mut() {
+            let state = self
+                .state
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            match state::save_sync(&self.root, &state) {
+                Ok(()) => *self.state_dirty.get_mut() = false,
+                Err(err) => tracing::warn!(%err, "cannot save the feed mirror's state as it drops"),
+            }
+        }
+    }
+}
+
+/// A package download's hold on the free-space accounting.
+pub(crate) struct DownloadReservation<'a> {
+    inner: &'a Inner,
+    bytes: u64,
+}
+
+impl Drop for DownloadReservation<'_> {
+    fn drop(&mut self) {
+        self.inner
+            .inflight
+            .fetch_sub(self.bytes, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -108,11 +202,120 @@ impl Inner {
     }
 
     pub(crate) fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
-        f(&mut lock(&self.state))
+        let mut state = lock(&self.state);
+        let result = f(&mut state);
+        self.state_version.fetch_add(1, Ordering::AcqRel);
+        self.state_dirty.store(true, Ordering::Release);
+        result
     }
 
     pub(crate) fn state(&self) -> State {
         lock(&self.state).clone()
+    }
+
+    /// Writes the current state to `.state.json`, serialized behind the save lock so concurrent
+    /// saves cannot write stale snapshots or share a temporary file.
+    pub(crate) async fn save_state(&self) -> Result<(), Error> {
+        let _save = self.state_save.lock().await;
+        self.save_state_locked().await
+    }
+
+    /// Writes the state if it is dirty, serialized behind the save lock. Returns whether a
+    /// write was attempted.
+    pub(crate) async fn save_state_if_dirty(&self) -> Result<bool, Error> {
+        let _save = self.state_save.lock().await;
+        if !self.state_dirty.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        self.save_state_locked().await?;
+        Ok(true)
+    }
+
+    async fn save_state_locked(&self) -> Result<(), Error> {
+        let (version, state) = {
+            let state = lock(&self.state);
+            (self.state_version.load(Ordering::Acquire), state.clone())
+        };
+        #[cfg(test)]
+        self.state_saves.fetch_add(1, Ordering::Relaxed);
+        state::save(&self.root, &state).await?;
+        // Clear dirty only when no change happened since the snapshot; a failure above leaves
+        // it set so the background task retries.
+        let _state = lock(&self.state);
+        if self.state_version.load(Ordering::Acquire) == version {
+            self.state_dirty.store(false, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Marks the state changed and schedules one debounced background save, coalescing a burst
+    /// of requests into a single whole-file write without blocking them. A failed save keeps
+    /// the state dirty and retries with backoff.
+    pub(crate) fn schedule_state_save(self: &Arc<Self>) {
+        self.state_dirty.store(true, Ordering::Release);
+        if self
+            .state_saving
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let task = tokio::spawn(async move {
+            let mut delay = STATE_SAVE_DEBOUNCE;
+            loop {
+                tokio::time::sleep(delay).await;
+                let Some(inner) = weak.upgrade() else { break };
+                if !inner.state_dirty.load(Ordering::Acquire) {
+                    inner.state_saving.store(false, Ordering::Release);
+                    if inner.state_dirty.load(Ordering::Acquire) {
+                        if inner
+                            .state_saving
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_err()
+                        {
+                            break;
+                        }
+                        delay = STATE_SAVE_DEBOUNCE;
+                        drop(inner);
+                        continue;
+                    }
+                    break;
+                }
+                match inner.save_state_locked().await {
+                    Ok(()) => delay = STATE_SAVE_DEBOUNCE,
+                    Err(err) => {
+                        #[cfg(test)]
+                        inner.state_failures.fetch_add(1, Ordering::Relaxed);
+                        tracing::warn!(%err, "cannot save the feed mirror's state");
+                        delay = if delay < STATE_SAVE_RETRY_MIN {
+                            STATE_SAVE_RETRY_MIN
+                        } else {
+                            (delay * 2).min(STATE_SAVE_RETRY_MAX)
+                        };
+                    }
+                }
+                if inner.state_dirty.load(Ordering::Acquire) {
+                    drop(inner);
+                    continue;
+                }
+                inner.state_saving.store(false, Ordering::Release);
+                if inner.state_dirty.load(Ordering::Acquire) {
+                    if inner
+                        .state_saving
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_err()
+                    {
+                        break;
+                    }
+                    delay = STATE_SAVE_DEBOUNCE;
+                    drop(inner);
+                    continue;
+                }
+                break;
+            }
+        });
+        *lock(&self.state_task) = Some(task.abort_handle());
     }
 
     pub(crate) fn plan(&self) -> Arc<Plan> {
@@ -150,6 +353,127 @@ impl Inner {
 
     pub(crate) fn set_kept(&self, kept: HashMap<String, Kept>) {
         *lock(&self.kept) = kept;
+        self.kept_known
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The package bytes the mirror tracks as kept.
+    pub(crate) fn kept_bytes(&self) -> u64 {
+        lock(&self.kept).values().map(|kept| kept.bytes).sum()
+    }
+
+    pub(crate) fn set_free_space(
+        &self,
+        provider: impl Fn(&Path) -> Option<u64> + Send + Sync + 'static,
+    ) {
+        *lock(&self.free_space) = Some(Arc::new(provider));
+    }
+
+    /// The currently available bytes on the mirror's filesystem, when a provider is set.
+    pub(crate) fn free_space(&self) -> Option<u64> {
+        let provider = lock(&self.free_space).clone()?;
+        provider(&self.root)
+    }
+
+    /// The package budget in force: the configured one clamped so that the packages kept plus
+    /// the free space beyond the reserve limit the cache total (`kept + free - reserve`), when
+    /// free space is known. Free space already excludes the kept packages, so this is the total
+    /// bytes the kept packages may reach without crossing the reserve.
+    pub(crate) fn effective_budget(&self) -> u64 {
+        let configured = self.budget.load(std::sync::atomic::Ordering::Relaxed);
+        match self.free_space() {
+            Some(free) => configured.min(
+                self.kept_bytes()
+                    .saturating_add(free)
+                    .saturating_sub(RESERVE_BYTES),
+            ),
+            None => configured,
+        }
+    }
+
+    pub(crate) fn set_fetch_limit(&self, limit: usize) {
+        *lock(&self.fetches) = Arc::new(tokio::sync::Semaphore::new(limit.max(1)));
+    }
+
+    /// One of the global download permits.
+    pub(crate) async fn acquire_fetch(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        let semaphore = lock(&self.fetches).clone();
+        semaphore.acquire_owned().await.ok()
+    }
+
+    /// Reserves `bytes` of free space and package budget for a package download, evicting the
+    /// least recently used packages when needed so the download fits and the reserve stays free.
+    pub(crate) async fn reserve_download_evicting(
+        self: &Arc<Self>,
+        bytes: u64,
+        protect: Option<&Path>,
+    ) -> Result<DownloadReservation<'_>, String> {
+        self.reserve_evicting(bytes, protect, true).await
+    }
+
+    /// Reserves `bytes` of free space for an image or index download (not counted in the package
+    /// budget), evicting packages when needed to make room.
+    pub(crate) async fn reserve_space_evicting(
+        self: &Arc<Self>,
+        bytes: u64,
+        protect: Option<&Path>,
+    ) -> Result<DownloadReservation<'_>, String> {
+        self.reserve_evicting(bytes, protect, false).await
+    }
+
+    async fn reserve_evicting(
+        self: &Arc<Self>,
+        bytes: u64,
+        protect: Option<&Path>,
+        budgeted: bool,
+    ) -> Result<DownloadReservation<'_>, String> {
+        let _lock = self.reserve_lock.lock().await;
+        let initial_free = self.free_space();
+        let mut reclaimed = 0u64;
+        loop {
+            let configured = self.budget.load(std::sync::atomic::Ordering::Relaxed);
+            if budgeted && bytes > configured {
+                return Err(format!(
+                    "the package is larger than the feed mirror's cache budget ({bytes}, {configured} bytes)"
+                ));
+            }
+            let reserved = self.inflight.load(std::sync::atomic::Ordering::Acquire);
+            let observed = self.free_space();
+            let free = match (initial_free, observed) {
+                (Some(start), Some(now)) => Some(now.max(start.saturating_add(reclaimed))),
+                (Some(start), None) => Some(start.saturating_add(reclaimed)),
+                (None, _) => None,
+            };
+            let need = match free {
+                Some(free) => RESERVE_BYTES
+                    .saturating_add(reserved)
+                    .saturating_add(bytes)
+                    .saturating_sub(free),
+                None => 0,
+            };
+            if need > 0 {
+                let freed = crate::cache::reclaim(self, protect, need).await;
+                if freed == 0 {
+                    return Err(format!(
+                        "the feed mirror has no room for the download ({bytes} bytes needed)"
+                    ));
+                }
+                reclaimed = reclaimed.saturating_add(freed);
+                continue;
+            }
+            if self
+                .inflight
+                .compare_exchange(
+                    reserved,
+                    reserved.saturating_add(bytes),
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                return Ok(DownloadReservation { inner: self, bytes });
+            }
+        }
     }
 
     pub(crate) fn add_kept(&self, mirror_path: &str, bytes: u64) {
@@ -157,6 +481,55 @@ impl Inner {
         let entry = kept.entry(mirror_path.to_owned()).or_default();
         entry.files += 1;
         entry.bytes += bytes;
+    }
+
+    /// Notes that `path` was just used, so LRU eviction keeps it longer than colder files.
+    pub(crate) fn touch(&self, path: &Path) {
+        let tick = self.access_tick.fetch_add(1, Ordering::Relaxed) + 1;
+        lock(&self.access).insert(path.to_path_buf(), tick);
+    }
+
+    /// Protects `path` from eviction while a request fetches and opens it. The protection is
+    /// refcounted: concurrent same-path requests each hold it until they have opened it.
+    pub(crate) fn protect(&self, path: &Path) {
+        *lock(&self.active).entry(path.to_path_buf()).or_insert(0) += 1;
+    }
+
+    pub(crate) fn unprotect(&self, path: &Path) {
+        let mut active = lock(&self.active);
+        if let Some(count) = active.get_mut(path) {
+            if *count <= 1 {
+                active.remove(path);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+
+    /// Whether any request currently protects `path`.
+    #[cfg(test)]
+    pub(crate) fn is_protected(&self, path: &Path) -> bool {
+        lock(&self.active).contains_key(path)
+    }
+
+    /// Forgets access ticks of files removed from the cache.
+    pub(crate) fn forget_access(&self, paths: &[PathBuf]) {
+        let mut access = lock(&self.access);
+        for path in paths {
+            access.remove(path);
+        }
+    }
+
+    /// Drops one evicted package from what the status reports.
+    pub(crate) fn remove_kept(&self, mirror_path: &str, bytes: u64) {
+        let mut kept = lock(&self.kept);
+        if let Some(entry) = kept.get_mut(mirror_path) {
+            entry.files = entry.files.saturating_sub(1);
+            entry.bytes = entry.bytes.saturating_sub(bytes);
+            if entry.files == 0 {
+                kept.remove(mirror_path);
+            }
+        }
     }
 
     /// The feed's index, read from disk when it changed since it was last read.
@@ -223,17 +596,68 @@ impl Mirror {
                 indexes: Mutex::default(),
                 locks: Mutex::default(),
                 sync: tokio::sync::Mutex::new(()),
+                state_save: tokio::sync::Mutex::new(()),
+                state_dirty: AtomicBool::new(false),
+                state_version: AtomicU64::new(0),
+                state_saving: AtomicBool::new(false),
+                state_task: Mutex::default(),
+                #[cfg(test)]
+                state_saves: AtomicU64::new(0),
+                #[cfg(test)]
+                state_failures: AtomicU64::new(0),
+                #[cfg(test)]
+                sweep_gate: Mutex::default(),
+                #[cfg(test)]
+                fetch_before_keep: Mutex::default(),
                 syncing: AtomicBool::new(false),
                 reports: Mutex::default(),
                 kept: Mutex::default(),
+                kept_known: AtomicBool::new(false),
                 image_errors: Mutex::default(),
                 partial: AtomicU64::new(0),
+                budget: AtomicU64::new(crate::cache::DEFAULT_BUDGET_BYTES),
+                free_space: Mutex::default(),
+                inflight: AtomicU64::new(0),
+                fetches: Mutex::new(Arc::new(tokio::sync::Semaphore::new(DEFAULT_FETCH_LIMIT))),
+                access: Mutex::default(),
+                access_tick: AtomicU64::new(0),
+                active: Mutex::default(),
+                keep_lock: tokio::sync::Mutex::new(()),
+                reserve_lock: tokio::sync::Mutex::new(()),
             }),
         })
     }
 
     pub fn root(&self) -> &Path {
         &self.inner.root
+    }
+
+    /// The most bytes of packages the mirror keeps; LRU eviction enforces it as packages are
+    /// fetched and served. Defaults to [`crate::cache::DEFAULT_BUDGET_BYTES`].
+    pub fn budget(&self) -> u64 {
+        self.inner.budget.load(Ordering::Relaxed)
+    }
+
+    /// Changes the package cache budget (at least one byte); enforced on the next fetch.
+    pub fn set_budget(&self, bytes: u64) {
+        self.inner.budget.store(bytes.max(1), Ordering::Relaxed);
+    }
+
+    /// Changes how many downloads may run at once (at least one); enforced on the next fetch.
+    pub fn set_fetch_limit(&self, limit: usize) {
+        self.inner.set_fetch_limit(limit);
+    }
+
+    /// Writes pending state to `.state.json` now (for a graceful stop); a failure leaves it
+    /// dirty so a later background retry can persist it.
+    pub async fn flush_state(&self) -> Result<(), Error> {
+        self.inner.save_state_if_dirty().await.map(|_| ())
+    }
+
+    /// Sets how the mirror reads the free space of its filesystem, so downloads can keep
+    /// [`RESERVE_BYTES`] free and the effective budget can be clamped to it.
+    pub fn set_free_space(&self, provider: impl Fn(&Path) -> Option<u64> + Send + Sync + 'static) {
+        self.inner.set_free_space(provider);
     }
 
     /// What the mirror holds of the plan last given.

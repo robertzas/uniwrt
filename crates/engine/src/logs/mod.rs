@@ -261,6 +261,7 @@ impl<L: NodeLink> Intake<L> {
                 at,
                 tcp,
                 message,
+                connection: _,
             } => {
                 let now = Instant::now();
                 let node = self
@@ -293,7 +294,10 @@ impl<L: NodeLink> Intake<L> {
                         .push(annotated_at(Some(node), None, at, message.entry));
                 }
             }
-            Received::Closed { peer } => {
+            Received::Closed {
+                peer,
+                connection: _,
+            } => {
                 let Some(node) = self.peers.node(&self.engine, peer) else {
                     return;
                 };
