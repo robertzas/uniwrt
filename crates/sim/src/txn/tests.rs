@@ -7,7 +7,7 @@ use uniwrt_node::{
     txn::{self, Footprint, Outcome, Reason, TxnId, code, current},
 };
 
-use super::{Confirmed, Now, Tool};
+use super::{Confirmed, Faults, Now, Tool};
 use crate::hand_edit::{AFTER_S, HandEdit};
 
 const T0: Now = Now {
@@ -225,5 +225,442 @@ fn reads_report_files_and_services() {
                 T0
             )
             .is_none()
+    );
+}
+
+fn open_state(tool: &mut Tool, now: Now) -> Option<(txn::OpenState, u64)> {
+    let status = run(tool, &txn::status(), now).unwrap()?;
+    status.open.map(|open| (open.state, open.remaining_s))
+}
+
+#[test]
+fn an_apply_passes_through_applying_and_reloading_before_applied() {
+    let mut tool = managed();
+    tool.faults = Faults {
+        applying_s: 2,
+        reloading_s: 3,
+        ..Faults::default()
+    };
+    let id = TxnId::new("j1").unwrap();
+    applied(&mut tool, &id);
+    assert_eq!(
+        open_state(&mut tool, at(100)),
+        Some((txn::OpenState::Applying, 120))
+    );
+    assert_eq!(
+        code_of(run(&mut tool, &txn::confirm(&id), at(100))),
+        code::BUSY
+    );
+    assert_eq!(
+        code_of(run(
+            &mut tool,
+            &txn::bounce(["lan1"], Duration::from_secs(3)).unwrap(),
+            at(100)
+        )),
+        code::BUSY
+    );
+    assert_eq!(
+        open_state(&mut tool, at(101)),
+        Some((txn::OpenState::Applying, 119))
+    );
+    // At 102 s the applying phase ends; reloading lasts its three seconds.
+    assert_eq!(
+        open_state(&mut tool, at(102)),
+        Some((txn::OpenState::Reloading, 118))
+    );
+    assert_eq!(
+        open_state(&mut tool, at(104)),
+        Some((txn::OpenState::Reloading, 116))
+    );
+    assert_eq!(
+        open_state(&mut tool, at(105)),
+        Some((txn::OpenState::Applied, 115))
+    );
+    run(&mut tool, &txn::confirm(&id), at(105)).unwrap();
+    assert_eq!(
+        open_state(&mut tool, at(105)),
+        None,
+        "confirmed transactions leave no open one"
+    );
+}
+
+#[test]
+fn a_scheduled_apply_stays_reloading_until_its_countdown_ends() {
+    let mut tool = managed();
+    tool.faults.hold_wait = true;
+    let id = TxnId::new("j1").unwrap();
+    run(&mut tool, &txn::stage(&id, []).unwrap(), T0).unwrap();
+    run(
+        &mut tool,
+        &txn::put(&id, "network", "new network\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(&mut tool, &txn::check(&id), T0).unwrap();
+    let armed = run(
+        &mut tool,
+        &txn::apply_at(&id, Duration::from_secs(120), Duration::from_millis(2_500)),
+        T0,
+    )
+    .unwrap();
+    assert_eq!(armed.wait_ms, Some(2_500));
+    assert_eq!(tool.waits, [2_500]);
+    // The timer counts from the end of the 3 s countdown: 100 + 120 + 3.
+    assert_eq!(
+        open_state(&mut tool, at(100)),
+        Some((txn::OpenState::Reloading, 123))
+    );
+    assert_eq!(
+        code_of(run(&mut tool, &txn::confirm(&id), at(100))),
+        code::BUSY
+    );
+    assert_eq!(
+        open_state(&mut tool, at(102)),
+        Some((txn::OpenState::Reloading, 121))
+    );
+    assert_eq!(
+        open_state(&mut tool, at(103)),
+        Some((txn::OpenState::Applied, 120))
+    );
+    run(&mut tool, &txn::confirm(&id), at(103)).unwrap();
+    assert_eq!(tool.files["network"], "new network\n");
+}
+
+#[test]
+fn cancelling_a_waiting_apply_restores_and_deletes_files() {
+    let mut tool = managed();
+    tool.faults.hold_wait = true;
+    let id = TxnId::new("j1").unwrap();
+    run(
+        &mut tool,
+        &txn::stage(&id, [("dnsmasq", false)]).unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(
+        &mut tool,
+        &txn::put(&id, "network", "new network\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(
+        &mut tool,
+        &txn::put(&id, "wireless", "new wireless\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(&mut tool, &txn::check(&id), T0).unwrap();
+    run(
+        &mut tool,
+        &txn::apply_at(&id, Duration::from_secs(120), Duration::from_millis(5_000)),
+        T0,
+    )
+    .unwrap();
+    assert_eq!(
+        open_state(&mut tool, at(101)),
+        Some((txn::OpenState::Reloading, 124))
+    );
+    run(&mut tool, &txn::rollback(&id), at(102)).unwrap();
+    let status = run(&mut tool, &txn::status(), at(102)).unwrap().unwrap();
+    assert_eq!(status.open, None);
+    assert_eq!(
+        status.last.map(|last| (last.outcome, last.reason)),
+        Some((
+            uniwrt_node::txn::Outcome::RolledBack,
+            Some(Reason::Requested)
+        ))
+    );
+    assert_eq!(tool.files["network"], "old network\n");
+    assert!(!tool.files.contains_key("wireless"));
+    assert!(tool.services["dnsmasq"]);
+    assert_eq!(
+        code_of(run(&mut tool, &txn::confirm(&id), at(102))),
+        code::EXPIRED
+    );
+}
+
+#[test]
+fn check_validates_refuses_and_a_put_after_check_needs_another_check() {
+    let mut tool = managed();
+    tool.faults.validate = true;
+    let id = TxnId::new("j1").unwrap();
+    run(&mut tool, &txn::stage(&id, []).unwrap(), T0).unwrap();
+    run(
+        &mut tool,
+        &txn::put(&id, "network", "config interface 'lan\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    let Err(Error::Txn { code: c, msg, .. }) = run(&mut tool, &txn::check(&id), T0) else {
+        panic!("invalid UCI is refused")
+    };
+    assert_eq!(c, code::INVALID);
+    assert!(msg.contains("package network:"), "{msg}");
+    assert_eq!(
+        code_of(run(
+            &mut tool,
+            &txn::apply(&id, Duration::from_secs(120)),
+            T0
+        )),
+        code::BAD_REQUEST
+    );
+
+    // Fixed, it checks; a package put after the check invalidates it again.
+    run(
+        &mut tool,
+        &txn::put(
+            &id,
+            "network",
+            "config interface 'lan'\n\toption proto 'static'\n",
+        )
+        .unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(&mut tool, &txn::check(&id), T0).unwrap();
+    run(
+        &mut tool,
+        &txn::put(&id, "wireless", "config wifi-iface 'default_radio0'\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    assert_eq!(
+        code_of(run(
+            &mut tool,
+            &txn::apply(&id, Duration::from_secs(120)),
+            T0
+        )),
+        code::BAD_REQUEST
+    );
+    run(&mut tool, &txn::check(&id), T0).unwrap();
+    run(&mut tool, &txn::apply(&id, Duration::from_secs(120)), T0).unwrap();
+
+    // An injectable refusal needs no UCI validation.
+    let mut tool = managed();
+    let id = TxnId::new("j1").unwrap();
+    run(&mut tool, &txn::stage(&id, []).unwrap(), T0).unwrap();
+    run(
+        &mut tool,
+        &txn::put(&id, "network", "new network\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    tool.faults.check = Some("uci: Parse error at line 1, byte 0".to_owned());
+    let Err(Error::Txn { code: c, msg, .. }) = run(&mut tool, &txn::check(&id), T0) else {
+        panic!("the injected refusal is returned")
+    };
+    assert_eq!(c, code::INVALID);
+    assert!(msg.contains("Parse error"), "{msg}");
+    tool.faults.check = None;
+    run(&mut tool, &txn::check(&id), T0).unwrap();
+}
+
+#[test]
+fn a_busy_tool_refuses_mutations_and_still_answers_status_and_reads() {
+    let mut tool = managed();
+    let id = TxnId::new("j1").unwrap();
+    run(&mut tool, &txn::stage(&id, []).unwrap(), T0).unwrap();
+    run(
+        &mut tool,
+        &txn::put(&id, "network", "new network\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    tool.faults.busy = Some("transaction j0 is open".to_owned());
+    let Err(Error::Txn { code: c, msg, .. }) = run(&mut tool, &txn::check(&id), T0) else {
+        panic!("the busy tool refuses")
+    };
+    assert_eq!(
+        (c.as_str(), msg.as_str()),
+        (code::BUSY, "transaction j0 is open")
+    );
+    assert_eq!(
+        code_of(run(
+            &mut tool,
+            &txn::apply(&id, Duration::from_secs(120)),
+            T0
+        )),
+        code::BUSY
+    );
+    assert_eq!(code_of(run(&mut tool, &txn::uninstall(), T0)), code::BUSY);
+    assert!(run(&mut tool, &txn::status(), T0).unwrap().is_some());
+    let read = current::packages(&["network"]).unwrap();
+    let output = tool.exec(&read.request.argv, None, T0).unwrap();
+    let files = read.parse(output).unwrap();
+    assert_eq!(files["network"].as_deref(), Some("old network\n"));
+
+    tool.faults.busy = None;
+    run(&mut tool, &txn::check(&id), T0).unwrap();
+    run(&mut tool, &txn::apply(&id, Duration::from_secs(120)), T0).unwrap();
+    assert_eq!(tool.files["network"], "new network\n");
+}
+
+#[test]
+fn a_failed_install_touches_nothing_and_keeps_the_stage() {
+    let mut tool = managed();
+    let id = TxnId::new("j1").unwrap();
+    run(&mut tool, &txn::stage(&id, []).unwrap(), T0).unwrap();
+    run(
+        &mut tool,
+        &txn::put(&id, "network", "new network\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(&mut tool, &txn::check(&id), T0).unwrap();
+    tool.faults.install = Some("cannot install package network".to_owned());
+    let Err(Error::Txn { code: c, msg, .. }) =
+        run(&mut tool, &txn::apply(&id, Duration::from_secs(120)), T0)
+    else {
+        panic!("the failed install is refused")
+    };
+    assert_eq!(c, code::FAILED);
+    assert!(msg.contains("cannot install package network"), "{msg}");
+    assert_eq!(tool.files["network"], "old network\n");
+    assert_eq!(tool.open(), None);
+    let status = run(&mut tool, &txn::status(), T0).unwrap().unwrap();
+    assert_eq!(
+        status.last.map(|last| (last.outcome, last.reason)),
+        Some((uniwrt_node::txn::Outcome::RolledBack, Some(Reason::Invalid)))
+    );
+
+    // The stage was not consumed: fixing the flash lets the same transaction apply.
+    tool.faults.install = None;
+    run(&mut tool, &txn::apply(&id, Duration::from_secs(120)), T0).unwrap();
+    assert_eq!(tool.files["network"], "new network\n");
+}
+
+#[test]
+fn a_failed_reload_rolls_back_with_invalid_reason() {
+    // The immediate case answers `invalid` from `apply` itself.
+    let mut tool = managed();
+    tool.faults.reload = Some("reload_config failed".to_owned());
+    let id = TxnId::new("j1").unwrap();
+    run(
+        &mut tool,
+        &txn::stage(&id, [("dnsmasq", false)]).unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(
+        &mut tool,
+        &txn::put(&id, "network", "new network\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(
+        &mut tool,
+        &txn::put(&id, "wireless", "new wireless\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(&mut tool, &txn::check(&id), T0).unwrap();
+    let Err(Error::Txn { code: c, msg, .. }) =
+        run(&mut tool, &txn::apply(&id, Duration::from_secs(120)), T0)
+    else {
+        panic!("the failed reload is refused")
+    };
+    assert_eq!(c, code::INVALID);
+    assert!(msg.contains("reload_config failed"), "{msg}");
+    assert_eq!(tool.files["network"], "old network\n");
+    assert!(!tool.files.contains_key("wireless"));
+    assert!(tool.services["dnsmasq"]);
+    assert_eq!(tool.open(), None);
+    let status = run(&mut tool, &txn::status(), T0).unwrap().unwrap();
+    assert_eq!(
+        status.last.map(|last| (last.outcome, last.reason)),
+        Some((uniwrt_node::txn::Outcome::RolledBack, Some(Reason::Invalid)))
+    );
+    assert_eq!(
+        code_of(run(&mut tool, &txn::confirm(&id), T0)),
+        code::EXPIRED
+    );
+
+    // With a reload delay it is listed as reloading, then `tick` rolls it back.
+    let mut tool = managed();
+    tool.faults.reload = Some("reload_config failed".to_owned());
+    tool.faults.reloading_s = 2;
+    let id = TxnId::new("j1").unwrap();
+    applied(&mut tool, &id);
+    assert_eq!(
+        open_state(&mut tool, at(101)),
+        Some((txn::OpenState::Reloading, 119))
+    );
+    tool.tick(at(102));
+    assert_eq!(tool.open(), None);
+    let status = run(&mut tool, &txn::status(), at(102)).unwrap().unwrap();
+    assert_eq!(
+        status.last.map(|last| (last.outcome, last.reason)),
+        Some((uniwrt_node::txn::Outcome::RolledBack, Some(Reason::Invalid)))
+    );
+    assert_eq!(tool.files["network"], "old network\n");
+    assert!(!tool.files.contains_key("wireless"));
+    assert!(tool.services["dnsmasq"]);
+}
+
+#[test]
+fn a_timeout_rolls_back_an_applying_transaction() {
+    let mut tool = managed();
+    tool.faults.applying_s = 30;
+    let id = TxnId::new("j1").unwrap();
+    run(&mut tool, &txn::stage(&id, []).unwrap(), T0).unwrap();
+    run(
+        &mut tool,
+        &txn::put(&id, "network", "new network\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(&mut tool, &txn::check(&id), T0).unwrap();
+    run(&mut tool, &txn::apply(&id, Duration::from_secs(120)), T0).unwrap();
+    assert_eq!(
+        open_state(&mut tool, at(110)),
+        Some((txn::OpenState::Applying, 110))
+    );
+    tool.tick(at(220));
+    assert_eq!(tool.open(), None);
+    let status = run(&mut tool, &txn::status(), at(220)).unwrap().unwrap();
+    assert_eq!(
+        status.last.map(|last| (last.outcome, last.reason)),
+        Some((uniwrt_node::txn::Outcome::RolledBack, Some(Reason::Timeout)))
+    );
+    assert_eq!(tool.files["network"], "old network\n");
+}
+
+#[test]
+fn a_new_stage_replaces_and_uninstall_clears_a_staged_transaction() {
+    let mut tool = managed();
+    let first = TxnId::new("j1").unwrap();
+    let second = TxnId::new("j2").unwrap();
+    run(&mut tool, &txn::stage(&first, []).unwrap(), T0).unwrap();
+    run(
+        &mut tool,
+        &txn::put(&first, "network", "new network\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(&mut tool, &txn::stage(&second, []).unwrap(), T0).unwrap();
+    assert_eq!(
+        code_of(run(
+            &mut tool,
+            &txn::put(&first, "network", "x").unwrap(),
+            T0
+        )),
+        code::NOT_FOUND
+    );
+    assert_eq!(
+        code_of(run(&mut tool, &txn::check(&first), T0)),
+        code::NOT_FOUND
+    );
+    run(
+        &mut tool,
+        &txn::put(&second, "network", "new network\n").unwrap(),
+        T0,
+    )
+    .unwrap();
+    run(&mut tool, &txn::check(&second), T0).unwrap();
+    run(&mut tool, &txn::uninstall(), T0).unwrap();
+    run(&mut tool, &Footprint::get().install(), T0).unwrap();
+    assert_eq!(
+        code_of(run(&mut tool, &txn::check(&second), T0)),
+        code::NOT_FOUND
     );
 }

@@ -32,17 +32,58 @@ fn world() -> World {
 }
 
 fn facts_of(world: &World, node: usize) -> NodeFacts {
+    facts_with(world, node, super::config::files(world, node))
+}
+
+fn facts_with(
+    world: &World,
+    node: usize,
+    files: std::collections::BTreeMap<String, String>,
+) -> NodeFacts {
     let collected: Collected = serde_json::from_value(collect(
         world,
         node,
         &Set::ALL,
-        &super::commands::Disk::holding(super::config::files(world, node)),
+        &super::commands::Disk::holding(files),
     ))
     .expect("a collect answer");
     let mut facts = NodeFacts::default();
     let errors = facts::apply(&collected, &mut facts);
     assert!(errors.is_empty(), "node {node}: {errors:?}");
     facts
+}
+
+#[test]
+fn the_hello_lists_every_op_the_link_answers() {
+    let world = world();
+    let hello = super::hello(&world, 0);
+    let mut ops: Vec<&str> = hello.caps.ops.iter().map(String::as_str).collect();
+    assert_eq!(ops, super::OPS, "sorted as the real agent's hello is");
+    for op in [
+        "ban",
+        "bss",
+        "btm",
+        "collect",
+        "exec",
+        "leds",
+        "log_follow",
+        "mtu",
+        "ping",
+        "read_file",
+        "rrm",
+        "scan",
+        "set_interval",
+        "subscribe",
+        "tailscale",
+        "ubus",
+        "unsubscribe",
+    ] {
+        assert!(ops.contains(&op), "{op} in {ops:?}");
+    }
+    ops.sort_unstable();
+    assert_eq!(ops, super::OPS);
+    // The real agent's ops (`node-agent/ops.uc`) are exactly these, in the same sorted order.
+    assert!(ops.contains(&"exec"));
 }
 
 #[test]
@@ -134,6 +175,171 @@ fn the_facts_agree_with_the_world() {
     // An access point reaches the gateway as its batman gateway.
     assert_eq!(all[2].batman[0].gateways.len(), 1);
     assert_eq!(all[1].leases, []);
+}
+
+#[test]
+fn disabled_radios_have_no_clients_stations_mesh_devices_or_hardifs() {
+    let mut world = world();
+    let node = 1;
+    assert!(
+        world
+            .stations(node)
+            .any(|(_, assoc)| assoc.band == Band::G5),
+        "the node starts with 5 GHz clients"
+    );
+    world.nodes[node].radios[1].disabled = true;
+    let facts = facts_of(&world, node);
+    let five = facts.radios.iter().find(|r| r.name == "radio1").unwrap();
+    assert!(five.disabled && !five.up);
+    assert!(
+        facts
+            .stations
+            .iter()
+            .all(|s| s.iface != "phy1-ap0" && s.iface != "phy1-mesh0"),
+        "{:?}",
+        facts.stations
+    );
+    assert!(
+        facts
+            .devices
+            .iter()
+            .all(|d| d.name != "phy1-ap0" && d.name != "phy1-mesh0"),
+        "{:?}",
+        facts.devices.iter().map(|d| &d.name).collect::<Vec<_>>()
+    );
+    assert!(
+        facts.interfaces.iter().all(|i| i.name != "batmesh"),
+        "{:?}",
+        facts.interfaces.iter().map(|i| &i.name).collect::<Vec<_>>()
+    );
+    let mesh = &facts.batman[0];
+    assert!(
+        mesh.hard_ifs.iter().all(|h| h.name != "phy1-mesh0"),
+        "{:?}",
+        mesh.hard_ifs
+    );
+    assert!(
+        mesh.neighbors.iter().all(|n| n.hard_if != "phy1-mesh0"),
+        "{:?}",
+        mesh.neighbors
+    );
+
+    // Re-enabling the radio brings its AP, mesh point, devices, hard interface and peers back.
+    world.nodes[node].radios[1].disabled = false;
+    let facts = facts_of(&world, node);
+    assert!(
+        facts
+            .radios
+            .iter()
+            .any(|r| r.name == "radio1" && !r.disabled && r.up)
+    );
+    assert!(facts.devices.iter().any(|d| d.name == "phy1-ap0"));
+    assert!(facts.devices.iter().any(|d| d.name == "phy1-mesh0"));
+    assert!(facts.interfaces.iter().any(|i| i.name == "batmesh"));
+    assert!(
+        facts.batman[0]
+            .hard_ifs
+            .iter()
+            .any(|h| h.name == "phy1-mesh0")
+    );
+    assert!(facts.stations.iter().any(|s| s.iface == "phy1-mesh0"));
+}
+
+#[test]
+fn different_mesh_ids_form_no_links_peers_or_originators() {
+    let mut world = world();
+    let other = 2;
+    world.nodes[other].mesh_id = Some("other-mesh".to_owned());
+    let mac = world.nodes[other].mesh_mac();
+    let facts = facts_of(&world, other);
+    assert!(
+        facts.stations.iter().all(|s| s.iface != "phy1-mesh0"),
+        "{:?}",
+        facts.stations
+    );
+    let mesh = &facts.batman[0];
+    assert!(mesh.neighbors.is_empty(), "{:?}", mesh.neighbors);
+    assert!(mesh.originators.is_empty(), "{:?}", mesh.originators);
+    let gateway = facts_of(&world, 0);
+    let bat = &gateway.batman[0];
+    assert!(
+        bat.neighbors.iter().all(|n| n.mac != mac),
+        "{:?}",
+        bat.neighbors
+    );
+    assert!(
+        bat.originators.iter().all(|o| o.mac != mac),
+        "{:?}",
+        bat.originators
+    );
+    assert!(
+        gateway
+            .stations
+            .iter()
+            .filter(|s| s.iface == "phy1-mesh0")
+            .all(|s| s.mac != mac)
+    );
+
+    world.nodes[other].mesh_id = world.nodes[0].mesh_id.clone();
+    let facts = facts_of(&world, other);
+    assert_ne!(
+        facts.batman[0].neighbors.len(),
+        0,
+        "same mesh_id forms links again"
+    );
+    assert!(facts.stations.iter().any(|s| s.iface == "phy1-mesh0"));
+}
+
+#[test]
+fn without_bat0_there_are_no_batman_facts_interfaces_or_devices() {
+    let mut world = world();
+    let node = 1;
+    world.nodes[node].bat0 = false;
+    let facts = facts_of(&world, node);
+    assert!(facts.batman.is_empty(), "{:?}", facts.batman);
+    for name in ["bat0", "batmesh", "batwired"] {
+        assert!(
+            facts.interfaces.iter().all(|i| i.name != name),
+            "{name} in {:?}",
+            facts.interfaces.iter().map(|i| &i.name).collect::<Vec<_>>()
+        );
+    }
+    assert!(facts.devices.iter().all(|d| d.name != "bat0"));
+    assert!(
+        facts
+            .devices
+            .iter()
+            .all(|d| d.master.as_deref() != Some("bat0")),
+        "{:?}",
+        facts
+            .devices
+            .iter()
+            .filter(|d| d.master.is_some())
+            .map(|d| (&d.name, &d.master))
+            .collect::<Vec<_>>()
+    );
+
+    world.nodes[node].bat0 = true;
+    let facts = facts_of(&world, node);
+    assert_eq!(facts.batman.len(), 1);
+    assert!(facts.interfaces.iter().any(|i| i.name == "bat0"));
+    assert!(facts.devices.iter().any(|d| d.name == "bat0"));
+    assert!(
+        facts
+            .devices
+            .iter()
+            .any(|d| d.name == "phy1-mesh0" && d.master.as_deref() == Some("bat0"))
+    );
+}
+
+#[test]
+fn a_160_mhz_radio_reports_its_block_center() {
+    let mut world = world();
+    world.nodes[1].radios[1].channel = 36;
+    world.nodes[1].radios[1].width_mhz = 160;
+    let facts = facts_of(&world, 1);
+    let five = facts.radios.iter().find(|r| r.name == "radio1").unwrap();
+    assert_eq!(five.center_frequency_mhz, Some(5250));
 }
 
 #[test]
@@ -306,4 +512,62 @@ fn management_installs_and_removes_the_transaction_tool() {
     let uninstall = txn::uninstall();
     uninstall.parse(run(&uninstall.request)).unwrap();
     assert_eq!(status.parse(run(&status.request)).unwrap(), None);
+}
+
+#[test]
+fn anonymous_wifi_iface_sections_are_kept_and_no_demo_wlan_is_fabricated() {
+    use uniwrt_model::facts::WifiIfaceMode;
+
+    let world = world();
+    let mut files = super::config::files(&world, 1);
+    files.insert(
+        "wireless".to_owned(),
+        "config wifi-device 'radio0'\n\toption band '2g'\n\toption channel '6'\n\
+         config wifi-device 'radio1'\n\toption band '5g'\n\toption channel '36'\n\
+         config wifi-iface\n\toption device 'radio0'\n\toption mode 'ap'\n\
+         \toption ssid 'Anonymous'\n"
+            .to_owned(),
+    );
+    let facts = facts_with(&world, 1, files.clone());
+    let ap = facts
+        .radios
+        .iter()
+        .flat_map(|radio| &radio.ifaces)
+        .find(|iface| iface.mode == WifiIfaceMode::Ap)
+        .expect("the anonymous AP");
+    assert_eq!(ap.ssid.as_deref(), Some("Anonymous"));
+    assert_eq!(ap.section.as_deref(), Some("wifi_iface_0"));
+
+    // A wireless file with a mesh but no AP section has no APs, not the demo WLAN.
+    files.insert(
+        "wireless".to_owned(),
+        "config wifi-iface\n\toption device 'radio1'\n\toption mode 'mesh'\n\
+         \toption mesh_id 'only-mesh'\n"
+            .to_owned(),
+    );
+    let facts = facts_with(&world, 1, files.clone());
+    assert!(
+        !facts
+            .radios
+            .iter()
+            .flat_map(|radio| &radio.ifaces)
+            .any(|iface| iface.mode == WifiIfaceMode::Ap),
+        "{:?}",
+        facts.radios
+    );
+
+    // Only a wireless file without any wifi-iface section falls back to the demo WLAN.
+    files.insert(
+        "wireless".to_owned(),
+        "config wifi-device 'radio0'\n\toption band '2g'\n\toption channel '6'\n".to_owned(),
+    );
+    let facts = facts_with(&world, 1, files);
+    assert!(
+        facts
+            .radios
+            .iter()
+            .flat_map(|radio| &radio.ifaces)
+            .any(|iface| iface.mode == WifiIfaceMode::Ap
+                && iface.ssid.as_deref() == Some(super::wifi::SSID))
+    );
 }

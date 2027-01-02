@@ -4,13 +4,13 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use uniwrt_core::SystemClock;
 use uniwrt_model::facts::NodeFacts;
 use uniwrt_node::{
-    Error, NodeLink as _, facts,
-    proto::ops::{Bss, Collect, Set},
+    Error, ExecRequest, NodeLink as _, facts,
+    proto::ops::{Bss, Collect, Rrm, Set},
 };
 use uniwrt_sim::{SimConfig, SimFleet, SimLink};
 
@@ -75,4 +75,35 @@ async fn a_bss_goes_off_and_on_again() {
         panic!("phy7 is refused");
     };
     assert_eq!(code, "not_found");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wifi_reload_restores_bsses_and_forgets_rrm_lists() {
+    let fleet = SimFleet::spawn(&SimConfig::default(), &SystemClock);
+    let link = fleet.link(0).unwrap();
+    let off = Bss {
+        phy: "phy0".to_owned(),
+        off: vec!["phy0-ap0".to_owned()],
+    };
+    link.request(&off, WAIT).await.unwrap();
+    assert_eq!(ap(&look(&link).await, "phy0-ap0"), (false, 0));
+
+    let lists = Rrm {
+        lists: BTreeMap::from([("phy1-ap0".to_owned(), Vec::new())]),
+    };
+    assert_eq!(link.request(&lists, WAIT).await.unwrap().set, ["phy1-ap0"]);
+    assert_eq!(
+        link.request(&lists, WAIT).await.unwrap().set,
+        Vec::<String>::new()
+    );
+
+    link.exec(ExecRequest::new(["wifi", "reload"]))
+        .await
+        .unwrap();
+    assert!(ap(&look(&link).await, "phy0-ap0").0, "BSSes are back");
+    assert_eq!(
+        link.request(&lists, WAIT).await.unwrap().set,
+        ["phy1-ap0"],
+        "hostapd forgot the neighbor lists on reload"
+    );
 }

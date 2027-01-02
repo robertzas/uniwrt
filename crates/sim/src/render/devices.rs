@@ -105,6 +105,10 @@ impl Dev {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one device inventory listing every simulated interface"
+)]
 pub(super) fn devices(world: &World, n: usize) -> Value {
     let node = &world.nodes[n];
     let port = |name: &str| node.ports.get(name).copied().unwrap_or_default();
@@ -146,8 +150,10 @@ pub(super) fn devices(world: &World, n: usize) -> Value {
         Dev::new(wan, node.mac_at(1), "", port(wan)).port(node.gateway || node.wired, 2500);
     devs.push(if node.gateway || !node.wired {
         cabled(uplink, 2500)
-    } else {
+    } else if node.bat0 {
         uplink.master("bat0")
+    } else {
+        cabled(uplink, 2500)
     });
     for vlan in &node.wiring.vlans {
         let dev = Dev::new(
@@ -156,10 +162,11 @@ pub(super) fn devices(world: &World, n: usize) -> Value {
             "vlan",
             Counters::default(),
         );
-        devs.push(Dev {
+        let dev = Dev {
             mtu: node.wiring.mtu(&vlan.dev()).unwrap_or(1500),
-            ..dev.master("bat0")
-        });
+            ..dev
+        };
+        devs.push(if node.bat0 { dev.master("bat0") } else { dev });
     }
     if node.gateway {
         devs.push(Dev::new(
@@ -178,10 +185,18 @@ pub(super) fn devices(world: &World, n: usize) -> Value {
             "dsa",
             port(GATEWAY_BACKHAUL_PORT),
         );
-        devs.push(backhaul.port(node.wired, 1000).master("bat0"));
+        let backhaul = backhaul.port(node.wired, 1000);
+        devs.push(if node.bat0 {
+            backhaul.master("bat0")
+        } else {
+            backhaul
+        });
     }
     let mut bridged = lan;
     for radio in &node.radios {
+        if radio.disabled {
+            continue;
+        }
         let iface = radio.band.ap_iface();
         devs.push(
             Dev::new(iface, node.bssid(radio.band), "wlan", radio.ap)
@@ -190,19 +205,29 @@ pub(super) fn devices(world: &World, n: usize) -> Value {
         );
         bridged = sum([bridged, radio.ap]);
     }
-    let mesh = node.radios[1].mesh;
-    devs.push(
-        Dev::new("phy1-mesh0", node.mesh_mac(), "wlan", mesh)
-            .wireless()
-            .master("bat0"),
-    );
+    let mesh = if node.mesh_ifname().is_some() {
+        node.mesh_radio
+            .map_or(Counters::default(), |index| node.radios[index].mesh)
+    } else {
+        Counters::default()
+    };
+    if let Some(ifname) = node.mesh_ifname() {
+        let dev = Dev::new(ifname, node.mesh_mac(), "wlan", mesh).wireless();
+        devs.push(if node.bat0 { dev.master("bat0") } else { dev });
+    }
     let backhaul = match (node.wired, node.gateway) {
         (false, _) => Counters::default(),
         (true, true) => port(GATEWAY_BACKHAUL_PORT),
         (true, false) => port(wan),
     };
-    let bat = sum([mesh, backhaul]);
-    devs.push(Dev::new("bat0", node.mac_at(5), "", bat).master("br-lan"));
+    let bat = if node.bat0 {
+        sum([mesh, backhaul])
+    } else {
+        Counters::default()
+    };
+    if node.bat0 {
+        devs.push(Dev::new("bat0", node.mac_at(5), "", bat).master("br-lan"));
+    }
     devs.push(Dev::new("br-lan", node.mac, "bridge", sum([bridged, bat])));
     render(&devs)
 }

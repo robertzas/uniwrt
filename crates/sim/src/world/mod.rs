@@ -17,6 +17,7 @@ mod queries;
 pub(crate) mod radio;
 mod steering;
 mod traffic;
+mod wireless;
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -30,7 +31,9 @@ pub(crate) use self::{
     bench::{Bench, LendReply, PORT as BENCH_PORT, SEGMENT_ADDRESS},
     layout::FACTORY_LAN,
     queries::QueryLog,
+    wireless::apply_config,
 };
+
 use self::{
     cables::{Cable, Wiring},
     catalog::{KindSpec, Model, Release},
@@ -100,11 +103,34 @@ pub(crate) struct Node {
     pub(crate) steers: bool,
     /// What its `network` does with its ports ([`cables`]); the fleet sets it from the disk.
     pub(crate) wiring: Wiring,
+    /// The mesh point's radio index (`0` for 2.4 GHz, `1` for 5 GHz), its UCI section, its
+    /// mesh ID and its network interface, as the node's `wireless` says; `None` without a mesh.
+    pub(crate) mesh_radio: Option<usize>,
+    pub(crate) mesh_section: Option<String>,
+    pub(crate) mesh_id: Option<String>,
+    pub(crate) mesh_network: Option<String>,
+    /// batman-adv's routing algorithm and gateway mode, as `network` says.
+    pub(crate) routing_algo: String,
+    pub(crate) gw_mode: String,
+    /// Whether its `network` configures `bat0` (batman-adv), and so its mesh facts,
+    /// interfaces and devices.
+    pub(crate) bat0: bool,
     /// The factory-default device on the adoption port ([`bench`]).
     pub(crate) bench: bool,
 }
 
 impl Node {
+    /// The mesh point's kernel interface, named after its radio; `None` without a mesh or
+    /// while its radio is disabled.
+    pub(crate) fn mesh_ifname(&self) -> Option<String> {
+        self.mesh_radio
+            .filter(|&index| !self.radios[index].disabled)
+            .map(|index| format!("phy{index}-mesh0"))
+    }
+
+    pub(crate) fn mesh_band(&self) -> Option<Band> {
+        self.mesh_radio.and_then(Band::from_index)
+    }
     pub(crate) fn up(&self) -> bool {
         self.down_until.is_none()
     }
@@ -145,6 +171,8 @@ impl Node {
 pub(crate) struct Radio {
     pub(crate) band: Band,
     pub(crate) channel: u8,
+    pub(crate) width_mhz: u32,
+    pub(crate) disabled: bool,
     /// dBm.
     pub(crate) txpower: u8,
     pub(crate) noise: f64,
@@ -385,19 +413,24 @@ impl World {
         f64::from(radio.txpower) + 3.0 + offset - band.path_loss(distance(node.pos, pos))
     }
 
-    /// The signal of the 5 GHz mesh link between two nodes (both antennas count).
+    /// The signal of the mesh link between two nodes (both antennas count).
     pub(crate) fn mesh_signal(&self, a: usize, b: usize) -> f64 {
         let (a, b) = (&self.nodes[a], &self.nodes[b]);
-        f64::from(a.radios[1].txpower) + 6.0 - Band::G5.path_loss(distance(a.pos, b.pos))
+        let Some(band) = a.mesh_band() else {
+            return 0.0;
+        };
+        f64::from(a.radios[band.index()].txpower) + 6.0 - band.path_loss(distance(a.pos, b.pos))
     }
 
-    /// The clients associated with `node`.
+    /// The clients associated with `node` on radios that are up.
     pub(crate) fn stations(&self, node: usize) -> impl Iterator<Item = (&Client, &Assoc)> {
         self.clients.iter().filter_map(move |client| {
             client
                 .assoc
                 .as_ref()
-                .filter(|assoc| assoc.node == node)
+                .filter(|assoc| {
+                    assoc.node == node && !self.nodes[node].radios[assoc.band.index()].disabled
+                })
                 .map(|assoc| (client, assoc))
         })
     }

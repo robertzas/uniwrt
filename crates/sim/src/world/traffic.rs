@@ -13,6 +13,9 @@ impl World {
         else {
             return;
         };
+        if self.nodes[node].radios[band.index()].disabled {
+            return;
+        }
         let jitter = self.rng.normal();
         let (tx_rate, rx_rate) = self.rates(c, node, band, signal + jitter);
         let (down, up) = self.demand(c, f64::from(tx_rate.expected_kbps()) * 125.0);
@@ -69,7 +72,9 @@ impl World {
     fn carry(&mut self, node: usize, band: Option<Band>, up: u64, down: u64) {
         let gateway_wan = self.nodes[0].model.wan_port;
         let at = &mut self.nodes[node];
-        if let Some(band) = band {
+        if let Some(band) = band
+            && !at.radios[band.index()].disabled
+        {
             at.radios[band.index()].ap.add(up, down);
         }
         if node != 0 {
@@ -78,8 +83,10 @@ impl World {
                 if let Some(port) = at.ports.get_mut(wan) {
                     port.add(down, up);
                 }
-            } else {
-                at.radios[Band::G5.index()].mesh.add(down, up);
+            } else if let Some(radio) = at.mesh_radio
+                && !at.radios[radio].disabled
+            {
+                at.radios[radio].mesh.add(down, up);
             }
         }
         if let Some(wan) = self.nodes[0].ports.get_mut(gateway_wan) {

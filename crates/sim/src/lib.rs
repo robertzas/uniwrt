@@ -6,7 +6,9 @@
 //!   [`SimFleet::spawn`] builds the world and runs it, one step per second of tokio's clock;
 //!   [`SimFleet::nodes`] describes the nodes as they would be adopted ([`SimNode`]),
 //!   [`SimFleet::link`] gives each one's [`SimLink`], and [`SimFleet::reboot`] reboots an access
-//!   point on demand.
+//!   point on demand. [`SimLink`] carries injectable [`LinkFaults`] (delayed ops and commands,
+//!   failed collect sets), a hook to its [`txn::Tool`], and the transaction tool's own
+//!   [`txn::Faults`] (busy lock, delayed states, failed check/install/reload).
 //! - **The world** (`world/`): nodes at fixed places in a house, clients that sit or walk
 //!   between spots and leave the house now and then. Signals follow indoor path loss plus slow
 //!   fading; clients prefer 5 GHz while it is good and roam only once their access point is
@@ -69,6 +71,7 @@
     clippy::cast_possible_wrap
 )]
 
+mod backoff;
 mod brownfield;
 mod fleet;
 mod hand_edit;
@@ -84,7 +87,7 @@ use std::time::Duration;
 
 pub use brownfield::{Brownfield, brownfield};
 pub use fleet::{SimFleet, SimNode};
-pub use link::SimLink;
+pub use link::{LinkFaults, SimLink};
 pub use render::{
     commands::ROOT_PASSWORD,
     config::{MESH_KEY, PASSPHRASE},

@@ -321,3 +321,63 @@ fn usteer_tells_where_it_hears_a_client_and_steers_nothing_itself() {
             .any(|h| matches!(h.what, What::Steered { .. }))
     );
 }
+
+#[test]
+fn disabled_radios_take_no_traffic_and_log_no_hostapd_interface() {
+    let mut world = World::new(
+        &SimConfig {
+            reboot_every: None,
+            ..SimConfig::default()
+        },
+        START,
+    );
+    let node = (1..world.nodes.len())
+        .find(|&n| {
+            !world.nodes[n].wired && world.stations(n).any(|(_, assoc)| assoc.band == Band::G2)
+        })
+        .expect("a non-wired AP with 2.4 GHz clients");
+    world.nodes[node].radios[1].disabled = true;
+    let before_ap = world.nodes[node].radios[1].ap;
+    let before_mesh = world.nodes[node].radios[1].mesh;
+    let before_two = world.nodes[node].radios[0].ap;
+    run(&mut world, 300);
+    assert_eq!(world.nodes[node].radios[1].ap, before_ap);
+    assert_eq!(world.nodes[node].radios[1].mesh, before_mesh);
+    assert!(
+        world.nodes[node].radios[0].ap.tx_bytes > before_two.tx_bytes,
+        "the enabled radio still carries the AP's traffic"
+    );
+    assert!(
+        world
+            .stations(node)
+            .all(|(_, assoc)| assoc.band != Band::G5)
+    );
+
+    // A reboot with the radio disabled brings up only the enabled radio's hostapd and no
+    // disabled radio's batman hard interface.
+    let mut out = Vec::new();
+    assert!(world.restart(node, &mut out));
+    run(&mut world, 90);
+    assert!(world.nodes[node].up());
+    assert!(
+        world.nodes[node]
+            .logd
+            .records
+            .iter()
+            .all(|record| !record.msg.contains("phy1-ap0") && !record.msg.contains("phy1-mesh0")),
+        "{:?}",
+        world.nodes[node]
+            .logd
+            .records
+            .iter()
+            .map(|record| &record.msg)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        world.nodes[node]
+            .logd
+            .records
+            .iter()
+            .any(|record| record.msg.contains("phy0-ap0"))
+    );
+}

@@ -987,6 +987,7 @@ The `uniwrt` binary: CLI, configuration and composition root; serves the API and
 
 The simulated fleet: a gateway, mesh access points and their clients, each node behind a [`NodeLink`](uniwrt_node::NodeLink) that speaks the agent's protocol, for demo mode (`uniwrt serve --demo`) and tests.
 
+- `src/backoff.rs`: Jittered exponential backoff for simulated reconnects, matching the real link's (`uniwrt_node`'s `RetryConfig` defaults: 1 s doubling up to 60 s, "equal jitter" in the upper half of each step).
 - `src/brownfield.rs`: The simulated fleet as a brownfield (features/lifecycle.md, Brownfield import): each node's facts, as its agent reports them, and its `/etc/config` before uniwrt manages it (`render::config`), for import's round-trip tests and the demo.
 - `src/fleet.rs`: [`SimFleet`]: the world, a link per node, and the driver task that advances the world one second per second of tokio's clock.
 - `src/hand_edit.rs`: Drift in the demo (features/lifecycle.md, Drift; D-074): a minute after a node's first confirmed apply, someone changes one option of a package that apply wrote, as `LuCI` saves it (the file parsed and written back as `uci commit` does), once per node.
@@ -998,6 +999,7 @@ The simulated fleet: a gateway, mesh access points and their clients, each node 
 - `src/link/diag.rs`: The diagnostics toolkit's commands on a simulated node (D-141): `ping`, `traceroute`, `nslookup` and `uclient-fetch` as [`uniwrt_node::diag::command`] runs them, answered with output shaped as BusyBox and uclient-fetch print it (captured on OpenWrt 24.10 and 25.12), paced as the real tools pace it.
 - `src/link/diag/capture.rs`: tcpdump on a simulated node (D-142): `tcpdump -i <device> [-s <snaplen>] -U -w -` as [`uniwrt_node::diag::capture::command`] runs it, once tcpdump is installed: the `.pcap`'s header at once (Ethernet, or Linux cooked v2 on `any`, as tcpdump 4.99 writes them), then a client's DNS lookup and its answer every half second, until the stream is dropped.
 - `src/link/diag/iperf3.rs`: iperf3 on a simulated node (D-142), once its package is installed: the server (`iperf3 -s -1`) says it listens and waits; the client prints what iperf 3.22 prints (captured on OpenWrt 24.10 and 25.12) at the node's uplink rate, a little jitter each second, with `-P` streams, `-R` and `--bidir`.
+- `src/link/faults.rs`: Injectable faults on a [`SimLink`](super::SimLink) and the collect answers they shape.
 - `src/link/port.rs`: The adoption port's commands on the gateway (features/adoption.md, Path C; `world/bench.rs`): netifd's status of the segment's interface, the lend script (`node-agent/adoption/lend.sh`) and the ARP table, answered as `uniwrt_node::adoption_port` reads them; and where the bench device answers on the segment.
 - `src/link/steering.rs`: The ops steering sends (features/wifi.md, Steering & balancing; D-093): `btm`, as `node-agent/btm.uc` has hostapd send a transition request, and `ubus` for usteer's `get_client_info`, the one call the controller makes through it.
 - `src/link/terminal.rs`: A simulated node's login shell (D-141): OpenWrt's banner and ash's prompt over a [`Terminal`], with line editing (backspace, Ctrl-C, Ctrl-D, Ctrl-L; escape sequences such as the arrows are ignored), answering a few commands as OpenWrt does (`echo`, `hostname`, `uname`, `cat /etc/openwrt_release`, `pwd`, `whoami`, `clear`, `exit`) and saying that the demo runs nothing else.
@@ -1029,6 +1031,7 @@ The simulated fleet: a gateway, mesh access points and their clients, each node 
 - `src/render/wpad.rs`: The node's wpad and the wpad swap's commands (D-089).
 - `src/rng.rs`: [`Rng`]: `xoshiro256**` seeded through `SplitMix64`.
 - `src/txn.rs`: The transaction tool as a node runs it (`node-agent/txn/txn`; features/lifecycle.md, Render → diff → apply, D-069), with the node's `/etc/config` files and init scripts: the simulated fleet runs it, and the jobs' tests drive it through their scripted nodes.
+- `src/txn/faults.rs`: Injectable faults and timing for the simulated transaction tool.
 - `src/txn/tests.rs`: The simulated tool answers the node crate's commands as the real one does.
 - `src/world/bench.rs`: The bench (features/adoption.md, Path C): a factory-default access point plugged into the gateway's adoption port, for demo mode's port adoption.
 - `src/world/cables.rs`: The cables between nodes other than the gateway's batman-adv uplink ([`Node::wired`]): plain Ethernet that each end bridges into its LAN until the controller brings it over to the wired backhaul (features/mesh.md, Wired backhaul; D-094).
@@ -1043,15 +1046,18 @@ The simulated fleet: a gateway, mesh access points and their clients, each node 
 - `src/world/steering.rs`: Client steering where the controller asks (features/wifi.md, Steering & balancing; D-093): the agent's `btm` op has the client's access point send a BSS transition request, and an 802.11v client (the sim's WPA3 ones, whose extended capabilities say so) agrees and goes: hostapd pushes its answer as `bss-transition-response`, then the client roams. usteer, where it runs ([`Node::steers`], set from the node's disk), tells the controller where it hears a client (`get_client_info`) and no longer steers on its own: the render turns its band steering and roam triggers off.
 - `src/world/tests.rs`: The world's dynamics over simulated hours: determinism, roaming, leaving, reboots.
 - `src/world/traffic.rs`: Traffic: what each client downloads and uploads per second (bursty, capped by its link), the retries a weak signal costs, and the counters it moves on its access point's radio, its uplink and the gateway's WAN port.
+- `src/world/wireless.rs`: The radio, mesh and batman-adv settings the simulated nodes follow from their `/etc/config/wireless` and `/etc/config/network`.
 - `tests/ban.rs`: The simulated agent's `ban` op (D-084): a banned client is kicked off the node and stays off it while banned (it may go to another access point); a lift kicks nobody, and a kick alone deauthenticates without keeping it off.
 - `tests/bench.rs`: The bench (`SimConfig::bench`; features/adoption.md, Path C): a factory-default access point on the gateway's adoption port, which only the gateway reaches until the port is lent and the device's LAN asks for a lease.
 - `tests/blocklist.rs`: The DNS blocklist's push on the simulated gateway (D-133): uploads go to its `/tmp` once the directory is there, the `services` set reports the list's header and the conf file, and `rm -f` takes them away; uploads elsewhere are refused.
 - `tests/bss.rs`: The simulated agent's `bss` op (D-083): a BSS it turns off is down in the `radios` set (netifd still lists it) and its clients are gone from `stations`; turned on, both come back; a phy the node lacks is refused.
 - `tests/engine.rs`: The engine over the simulated fleet, on tokio's paused clock: the nodes come online with their facts, ticks and pushes keep them fresh, roams are inferred, logs follow, and a rebooted access point goes offline and comes back; the topology is the simulated house.
 - `tests/factory.rs`: A factory-default gateway (`SimConfig::factory`; features/adoption.md, Path E): root has no password until `passwd` gives it one, and the LAN follows the gateway's `network` when its ports bounce, as the apply's make-before-break renumbering needs (D-081).
+- `tests/faults.rs`: The simulator's injectable faults and link fidelity: op and command timeouts, partial collect errors (the other sets arrive), a hello listing every answered op, and reconnects backed off with seeded jitter matching the real link's range.
 - `tests/leds.rs`: The simulated agent's `leds` op (D-138): turned off, the `system` set shows the LEDs dark with their state held; turned on, lit again with nothing held.
 - `tests/rrm.rs`: The simulated agent's `rrm` op: each access point's own neighbor report, and lists that are set once and left alone when sent again.
 - `tests/switch.rs`: The simulated agent's channel switch (D-113): hostapd's `switch_chan` over the `ubus` op moves the access point's radio, which the `radios` set then reports, with its restart pending (netifd holds the old channel) until `wifi reload` restarts it.
+- `tests/wireless.rs`: Applied wireless and network configuration reaches the simulated nodes' radios, mesh, batman-adv facts, scans and topology; `wifi reload` refreshes the radios from the applied `wireless`.
 
 ### `uniwrt-store` (crates/store)
 

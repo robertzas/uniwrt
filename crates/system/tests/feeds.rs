@@ -6,7 +6,8 @@
 //! (iperf3); and, on 25.12's x86/64 image, the feeds of a node's next release derived from
 //! 24.10.8's (M9.0c1b2). The container shares the host's network, so the login's address is
 //! loopback. Run by scripts/test-dropbear.sh per image (`UNIWRT_IMAGE`); skips when the feeds
-//! can't be reached.
+//! can't be reached locally, and fails in CI (`CI` or `UNIWRT_REQUIRE_FEEDS` set) so an
+//! unreachable download server can't turn the test into a pass.
 
 use std::{collections::BTreeSet, net::SocketAddr, path::Path, process::Output, sync::Arc};
 
@@ -137,6 +138,18 @@ async fn serve(State(mirror): State<Mirror>, UrlPath(path): UrlPath<String>) -> 
     }
 }
 
+/// Skips a test that can't reach OpenWrt's feeds locally; in CI an unreachable feed is a failure,
+/// not a pass.
+fn feeds_unreachable(why: &str) {
+    let require = std::env::var_os("CI").is_some()
+        || matches!(
+            std::env::var("UNIWRT_REQUIRE_FEEDS").as_deref(),
+            Ok("1" | "true")
+        );
+    assert!(!require, "the feeds can't be reached in CI: {why}");
+    eprintln!("skipped: {why}");
+}
+
 /// Whether a file below `dir` is named `<name>…`.
 fn holds(dir: &Path, name: &str) -> bool {
     std::fs::read_dir(dir)
@@ -248,7 +261,9 @@ async fn an_image_installs_through_the_mirror_of_its_own_feeds() {
         .iter()
         .all(|feed| feed.index_at.is_none())
     {
-        eprintln!("skipped: the feeds can't be reached ({synced:?}: {status:#?})");
+        feeds_unreachable(&format!(
+            "the feeds can't be reached ({synced:?}: {status:#?})"
+        ));
         return;
     }
     assert!(holds(dir.path(), "tcpdump-mini"), "{status:#?}");
@@ -308,7 +323,7 @@ async fn an_upgraded_node_installs_through_the_feeds_derived_from_its_last_relea
         .fetch(&url, &Validators::default(), &profiles, 8 << 20)
         .await
     {
-        eprintln!("skipped: {url} can't be had ({err})");
+        feeds_unreachable(&format!("{url} can't be had ({err})"));
         return;
     }
     let profiles: serde_json::Value =
@@ -370,7 +385,9 @@ async fn an_upgraded_node_installs_through_the_feeds_derived_from_its_last_relea
         .iter()
         .all(|feed| feed.index_at.is_none())
     {
-        eprintln!("skipped: the feeds can't be reached ({synced:?}: {status:#?})");
+        feeds_unreachable(&format!(
+            "the feeds can't be reached ({synced:?}: {status:#?})"
+        ));
         return;
     }
     assert!(

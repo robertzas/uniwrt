@@ -15,8 +15,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json, value::RawValue};
 use tokio::sync::{broadcast, watch};
 use uniwrt_node::{
-    AgentEvent, AgentState, Error, ExecOutput, ExecRequest, ExecStream, LinkState, NodeLink,
-    PtySize, Result, Terminal,
+    AgentEvent, AgentState, Error, ExecOutput, ExecRequest, ExecStream, ExitStatus, LinkState,
+    NodeLink, PtySize, Result, Terminal,
     proto::ops::{LogFollow, LogMode, NeighborReport, Set, SetInterval, Topic},
 };
 
@@ -27,9 +27,13 @@ use crate::{
 
 mod backhaul;
 mod diag;
+mod faults;
 mod port;
 mod steering;
 mod terminal;
+
+pub use faults::LinkFaults;
+pub(crate) use faults::collect_with_faults;
 
 /// A simulated node's link. Clones share it.
 #[derive(Clone)]
@@ -144,7 +148,8 @@ impl SimLink {
             "collect" => {
                 let sets: Vec<Set> = field(op, args, "sets")?;
                 let disk = lock(&self.shared.nodes[self.node].disk);
-                render::collect(&world, self.node, &sets, &disk)
+                let faults = lock(&self.shared.nodes[self.node].faults).clone();
+                collect_with_faults(&world, self.node, &sets, &disk, &faults)
             }
             "read_file" => self.read_file(op, args)?,
             "subscribe" | "unsubscribe" => {
@@ -221,15 +226,22 @@ impl SimLink {
             "btm" => self.btm(&mut world, op, args)?,
             "ubus" => self.ubus(&mut world, op, args)?,
             "mtu" => self.mtu(&world, op, args)?,
-            "scan" => {
-                let ifname: String = field(op, args, "ifname")?;
-                render::scan::scan(&world, self.node, &ifname).ok_or_else(|| Error::Remote {
-                    op: op.to_owned(),
-                    code: "not_found".to_owned(),
-                    msg: format!("the radio cannot scan: no such device {ifname}"),
-                })?
+            "exec" => {
+                drop(session);
+                self.exec_op(&mut world, op, args)?
             }
+            "scan" => self.scan(&world, op, args)?,
             _ => return Err(bad_request(op, "unknown op")),
+        })
+    }
+
+    /// `scan`: a radio's scan answer ([`render::scan::scan`]).
+    fn scan(&self, world: &crate::world::World, op: &str, args: &RawValue) -> Result<Value> {
+        let ifname: String = field(op, args, "ifname")?;
+        render::scan::scan(world, self.node, &ifname).ok_or_else(|| Error::Remote {
+            op: op.to_owned(),
+            code: "not_found".to_owned(),
+            msg: format!("the radio cannot scan: no such device {ifname}"),
         })
     }
 
@@ -264,7 +276,9 @@ impl SimLink {
         let Some((index, band)) = node
             .radios
             .iter()
-            .map(|radio| (radio.band.index(), radio.band))
+            .enumerate()
+            .filter(|(_, radio)| !radio.disabled)
+            .map(|(index, radio)| (index, radio.band))
             .find(|(index, _)| format!("phy{index}") == phy)
         else {
             return Err(Error::Remote {
@@ -300,8 +314,11 @@ impl SimLink {
         }
         let bans: Vec<Entry> = field(op, args, "bans")?;
         let off = lock(&self.shared.nodes[self.node].disk).bss_off();
-        let bsses: Vec<&str> = ["phy0-ap0", "phy1-ap0"]
-            .into_iter()
+        let bsses: Vec<&str> = world.nodes[self.node]
+            .radios
+            .iter()
+            .filter(|radio| !radio.disabled)
+            .map(|radio| radio.band.ap_iface())
             .filter(|ifname| !off.contains(*ifname))
             .collect();
         let kicked: Vec<Value> = bans
@@ -371,6 +388,31 @@ impl SimLink {
         }
     }
 
+    /// The `exec` op: the same command engine as [`NodeLink::exec`], answering the agent's
+    /// `{"code","signal","stdout","stderr"}` shape.
+    fn exec_op(&self, world: &mut crate::world::World, op: &str, args: &RawValue) -> Result<Value> {
+        let request: uniwrt_node::proto::ops::Exec = serde_json::from_str(args.get())
+            .map_err(|err| bad_request(op, &format!("arguments: {err}")))?;
+        let request = ExecRequest::new(request.argv)
+            .timeout(Duration::from_millis(request.timeout_ms.max(1)))
+            .max_output(usize::try_from(request.max_output).unwrap_or(usize::MAX));
+        let output = self.run_with_world(world, &request);
+        if !within_limit(output.stdout.len(), output.stderr.len(), request.max_output) {
+            return Err(remote(op, "too_large", "the command's output is too large"));
+        }
+        let (code, signal) = match &output.status {
+            ExitStatus::Code(code) => (i32::try_from(*code).ok(), None),
+            ExitStatus::Signal(name) => (None, signal_number(name)),
+            ExitStatus::Unknown => (None, None),
+        };
+        Ok(json!({
+            "code": code,
+            "signal": signal,
+            "stdout": String::from_utf8_lossy(&output.stdout),
+            "stderr": String::from_utf8_lossy(&output.stderr),
+        }))
+    }
+
     fn run(&self, request: &ExecRequest) -> Result<ExecOutput> {
         if !self.running() {
             return Err(Error::Disconnected {
@@ -378,18 +420,22 @@ impl SimLink {
             });
         }
         let mut world = self.shared.world();
+        Ok(self.run_with_world(&mut world, request))
+    }
+
+    fn run_with_world(&self, world: &mut crate::world::World, request: &ExecRequest) -> ExecOutput {
         {
             let disk = lock(&self.shared.nodes[self.node].disk);
-            let tables = render::tables::exec(&world, self.node, &disk.tool.files, &request.argv);
+            let tables = render::tables::exec(world, self.node, &disk.tool.files, &request.argv);
             if let Some(output) = tables {
-                return Ok(output);
+                return output;
             }
         }
         if request.argv == ["reboot"] {
             let mut happenings = Vec::new();
             world.restart(self.node, &mut happenings);
-            self.shared.dispatch(&world, &happenings);
-            return Ok(render::commands::ok(Vec::new()));
+            self.shared.dispatch(world, &happenings);
+            return render::commands::ok(Vec::new());
         }
         if self.node == 0 {
             // The world, then the gateway's disk, then the device's, as everywhere.
@@ -397,15 +443,23 @@ impl SimLink {
             let gateway = lock(&self.shared.nodes[0].disk);
             let device = bench.map(|n| lock(&self.shared.nodes[n].disk));
             let device = device.as_ref().map(|disk| &disk.tool.files);
-            if let Some(output) = port::exec(&mut world, &gateway.tool.files, device, request) {
-                return Ok(output);
+            if let Some(output) = port::exec(world, &gateway.tool.files, device, request) {
+                return output;
             }
         }
+        let reload = request.argv == ["wifi", "reload"];
         let mut disk = lock(&self.shared.nodes[self.node].disk);
         let output =
             render::commands::exec(&world.nodes[self.node], request, &mut disk, world.now_ms());
-        crate::fleet::follow_bounces(&mut world, self.node, &mut disk);
-        Ok(output)
+        crate::fleet::follow_bounces(world, self.node, &mut disk);
+        if reload && let Some((wireless, network)) = disk.configured() {
+            crate::world::apply_config(
+                &mut world.nodes[self.node],
+                wireless.as_deref(),
+                network.as_deref(),
+            );
+        }
+        output
     }
 
     /// An upload: only to `/tmp` (the DNS blocklist's files, D-133).
@@ -502,22 +556,102 @@ fn unsupported(op: &str) -> Error {
     }
 }
 
+/// Whether a command's output fits the agent's per-stream limit (`node-agent/exec.uc` checks
+/// stdout and stderr each against `max_output`, not their sum).
+fn within_limit(stdout_len: usize, stderr_len: usize, max_output: usize) -> bool {
+    stdout_len <= max_output && stderr_len <= max_output
+}
+
+/// The signal number the agent's exec op reports for a signal's name.
+fn signal_number(name: &str) -> Option<i32> {
+    Some(match name {
+        "HUP" => 1,
+        "INT" => 2,
+        "QUIT" => 3,
+        "ABRT" => 6,
+        "KILL" => 9,
+        "SEGV" => 11,
+        "PIPE" => 13,
+        "ALRM" => 14,
+        "TERM" => 15,
+        _ => return None,
+    })
+}
+
 impl NodeLink for SimLink {
     fn call(
         &self,
         op: &str,
         args: &RawValue,
-        _timeout: Duration,
+        timeout: Duration,
     ) -> impl Future<Output = Result<Box<RawValue>>> + Send {
-        let answer = self.answer(op, args).and_then(|answer| {
-            serde_json::value::to_raw_value(&answer)
-                .map_err(|err| Error::Protocol(format!("cannot encode the answer: {err}")))
-        });
-        std::future::ready(answer)
+        let delay = {
+            let faults = lock(&self.shared.nodes[self.node].faults);
+            let op_delay = faults.op_delays.get(op).copied();
+            // The `exec` op runs a command too: apply the same command-delay fault as `exec()`.
+            let command = (op == "exec")
+                .then(|| serde_json::from_str::<uniwrt_node::proto::ops::Exec>(args.get()).ok())
+                .flatten()
+                .and_then(|request| {
+                    let delay = faults
+                        .command_delays
+                        .iter()
+                        .find(|(prefix, _)| request.argv.starts_with(prefix))
+                        .map(|(_, delay)| *delay)?;
+                    Some((delay, request.argv.first().cloned().unwrap_or_default()))
+                });
+            match (op_delay, command) {
+                (op_delay, Some((command_delay, argv0))) => Some((
+                    op_delay.unwrap_or_default() + command_delay,
+                    format!("`{argv0}`"),
+                )),
+                (Some(delay), None) => Some((delay, format!("agent op {op}"))),
+                (None, None) => None,
+            }
+        };
+        let op = op.to_owned();
+        async move {
+            if let Some((delay, what)) = delay
+                && self.running()
+            {
+                if delay >= timeout {
+                    tokio::time::sleep(timeout).await;
+                    return Err(Error::Timeout {
+                        what,
+                        after: timeout,
+                    });
+                }
+                tokio::time::sleep(delay).await;
+            }
+            let answer = self.answer(&op, args).and_then(|answer| {
+                serde_json::value::to_raw_value(&answer)
+                    .map_err(|err| Error::Protocol(format!("cannot encode the answer: {err}")))
+            });
+            std::future::ready(answer).await
+        }
     }
 
     fn exec(&self, request: ExecRequest) -> impl Future<Output = Result<ExecOutput>> + Send {
-        std::future::ready(self.run(&request))
+        let delay = lock(&self.shared.nodes[self.node].faults)
+            .command_delays
+            .iter()
+            .find(|(prefix, _)| request.argv.starts_with(prefix))
+            .map(|(_, delay)| *delay);
+        async move {
+            if let Some(delay) = delay
+                && self.running()
+            {
+                if delay >= request.timeout {
+                    tokio::time::sleep(request.timeout).await;
+                    return Err(Error::Timeout {
+                        what: format!("`{}`", request.argv.first().map_or("", String::as_str)),
+                        after: request.timeout,
+                    });
+                }
+                tokio::time::sleep(delay).await;
+            }
+            std::future::ready(self.run(&request)).await
+        }
     }
 
     fn stream(&self, argv: Vec<String>) -> impl Future<Output = Result<ExecStream>> + Send {
@@ -568,5 +702,21 @@ impl NodeLink for SimLink {
 
     fn state(&self) -> watch::Receiver<LinkState> {
         self.shared.nodes[self.node].state.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::within_limit;
+
+    #[test]
+    fn exec_output_limits_are_per_stream() {
+        assert!(
+            within_limit(60, 60, 100),
+            "sum is over the limit, each stream is not"
+        );
+        assert!(within_limit(100, 100, 100));
+        assert!(!within_limit(101, 0, 100));
+        assert!(!within_limit(0, 101, 100));
     }
 }

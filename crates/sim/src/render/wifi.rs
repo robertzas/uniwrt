@@ -15,6 +15,8 @@ use crate::world::{
     radio::{Band, Rate},
 };
 
+use super::config::AccessPoints;
+
 /// The SSID every access point broadcasts.
 pub const SSID: &str = "uniwrt-demo";
 /// The 802.11s mesh the nodes join on 5 GHz.
@@ -31,14 +33,14 @@ pub(super) fn phys() -> Value {
 }
 
 /// The access points of radio `index` as `(section, ifname, ssid)`: those `aps` (the node's
-/// `wireless`) puts on it, or the demo's one while `wireless` has none. The first is
-/// `phy<index>-ap0`, where the clients are.
+/// `wireless`) puts on it, or the demo's one while `wireless` has no `wifi-iface` section at
+/// all. The first is `phy<index>-ap0`, where the clients are.
 pub(crate) fn ap_ifaces(
-    aps: &[(String, String, String)],
+    aps: &AccessPoints,
     index: usize,
     band: Band,
 ) -> Vec<(String, String, String)> {
-    if aps.is_empty() {
+    if !aps.any_iface {
         return vec![(
             format!("default_radio{index}"),
             band.ap_iface().to_owned(),
@@ -46,7 +48,8 @@ pub(crate) fn ap_ifaces(
         )];
     }
     let device = format!("radio{index}");
-    aps.iter()
+    aps.list
+        .iter()
         .filter(|(_, on, _)| *on == device)
         .enumerate()
         .map(|(k, (section, _, ssid))| {
@@ -75,12 +78,15 @@ pub(crate) fn bss_mac(node: &crate::world::Node, band: Band, k: usize) -> uniwrt
 pub(crate) fn bsses(
     world: &World,
     n: usize,
-    aps: &[(String, String, String)],
+    aps: &AccessPoints,
     off: &BTreeSet<String>,
 ) -> Vec<(String, String, uniwrt_core::MacAddr, Band, u8)> {
     let node = &world.nodes[n];
     let mut out = Vec::new();
     for radio in &node.radios {
+        if radio.disabled {
+            continue;
+        }
         let mine = ap_ifaces(aps, radio.band.index(), radio.band);
         for (k, (_, ifname, ssid)) in mine.into_iter().enumerate() {
             if !off.contains(&ifname) {
@@ -94,10 +100,14 @@ pub(crate) fn bsses(
 
 /// The radios and their interfaces: `aps` are the access points the node's `wireless` sets up
 /// ([`ap_ifaces`]); those in `off` are down (netifd lists them, nl80211 doesn't).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one radios answer building every radio, interface and survey"
+)]
 pub(super) fn radios(
     world: &World,
     n: usize,
-    aps: &[(String, String, String)],
+    aps: &AccessPoints,
     off: &BTreeSet<String>,
     netifd: &BTreeMap<usize, u8>,
 ) -> Value {
@@ -109,7 +119,7 @@ pub(super) fn radios(
         let band = radio.band;
         let index = band.index();
         let freq = band.freq(radio.channel);
-        let htmode = format!("HE{}", band.width_mhz());
+        let htmode = format!("HE{}", radio.width_mhz);
         let path = if index == 0 {
             WIFI_PATH.to_owned()
         } else {
@@ -126,7 +136,14 @@ pub(super) fn radios(
                 })
             })
             .collect();
-        let width = if band.width_mhz() == 80 { 3 } else { 1 };
+        let width = match radio.width_mhz {
+            40 => 2,
+            80 => 3,
+            160 => 4,
+            320 => 13,
+            _ => 1,
+        };
+        let center_freq = band.center_freq_for(radio.channel, radio.width_mhz);
         let nl_iface = |ifname: &str, iftype: u32, mac: String, ssid: Option<&str>| {
             let mut iface = json!({
                 "ifname": ifname,
@@ -135,7 +152,7 @@ pub(super) fn radios(
                 "mac": mac,
                 "wiphy_freq": freq,
                 "channel_width": width,
-                "center_freq1": band.center_freq(radio.channel),
+                "center_freq1": center_freq,
                 "wiphy_tx_power_level": u32::from(radio.txpower) * 100,
             });
             if let Some(ssid) = ssid {
@@ -143,43 +160,55 @@ pub(super) fn radios(
             }
             iface
         };
-        for (k, (_, ifname, ssid)) in mine.iter().enumerate() {
-            if off.contains(ifname) {
-                continue;
+        if !radio.disabled {
+            for (k, (_, ifname, ssid)) in mine.iter().enumerate() {
+                if off.contains(ifname) {
+                    continue;
+                }
+                let mac = bss_mac(node, band, k).to_string();
+                nl.push(nl_iface(ifname, 3, mac, Some(ssid)));
             }
-            let mac = bss_mac(node, band, k).to_string();
-            nl.push(nl_iface(ifname, 3, mac, Some(ssid)));
-        }
-        if band == Band::G5 {
-            ifaces.push(json!({
-                "section": "mesh_radio1",
-                "ifname": "phy1-mesh0",
-                "config": {"mode": "mesh", "mesh_id": MESH_ID, "encryption": "sae", "network": ["batmesh"]},
-            }));
-            nl.push(nl_iface("phy1-mesh0", 7, node.mesh_mac().to_string(), None));
+            if node.mesh_radio == Some(index) {
+                let ifname = format!("phy{index}-mesh0");
+                let section = node
+                    .mesh_section
+                    .clone()
+                    .unwrap_or_else(|| format!("mesh_radio{index}"));
+                let mesh_id = node.mesh_id.clone().unwrap_or_else(|| MESH_ID.to_owned());
+                let network = node
+                    .mesh_network
+                    .clone()
+                    .unwrap_or_else(|| "batmesh".to_owned());
+                ifaces.push(json!({
+                    "section": section,
+                    "ifname": ifname,
+                    "config": {"mode": "mesh", "mesh_id": mesh_id, "encryption": "sae", "network": [network]},
+                }));
+                nl.push(nl_iface(&ifname, 7, node.mesh_mac().to_string(), None));
+            }
+            // The survey's counters run since the radio came up; only the ratio matters.
+            let time = ((world.now_ms() - node.booted_ms) / 1000).max(1) as u64 * 1000;
+            let busy = (time as f64 * radio.busy / 100.0) as u64;
+            surveys.insert(
+                format!("phy{index}"),
+                json!({
+                    "frequency": freq,
+                    "noise": radio.noise.round() as i64,
+                    "time": time,
+                    "busy": busy,
+                    "busy_percent": (radio.busy * 10.0).round() / 10.0,
+                }),
+            );
         }
         wireless.insert(
             format!("radio{index}"),
             json!({
-                "up": true,
+                "up": !radio.disabled,
                 "pending": false,
-                "disabled": false,
+                "disabled": radio.disabled,
                 "config": {"band": band.uci(), "channel": netifd.get(&index).unwrap_or(&radio.channel).to_string(), "htmode": htmode, "country": "US", "path": path},
                 "saved": {"channel": radio.channel.to_string(), "htmode": htmode},
                 "interfaces": ifaces,
-            }),
-        );
-        // The survey's counters run since the radio came up; only the ratio matters.
-        let time = ((world.now_ms() - node.booted_ms) / 1000).max(1) as u64 * 1000;
-        let busy = (time as f64 * radio.busy / 100.0) as u64;
-        surveys.insert(
-            format!("phy{index}"),
-            json!({
-                "frequency": freq,
-                "noise": radio.noise.round() as i64,
-                "time": time,
-                "busy": busy,
-                "busy_percent": (radio.busy * 10.0).round() / 10.0,
             }),
         );
     }
@@ -194,17 +223,23 @@ pub(super) fn radios(
     })
 }
 
-/// The stations of node `n`'s interfaces; those of a BSS in `off` are gone with it.
+/// The stations of node `n`'s interfaces; those of a disabled radio or a BSS in `off` are gone
+/// with it.
 pub(super) fn stations(world: &World, n: usize, off: &BTreeSet<String>) -> Value {
     let now_ms = world.now_ms();
-    let mut stations: Map<String, Value> = ["phy0-ap0", "phy1-ap0", "phy1-mesh0"]
-        .into_iter()
-        .map(|iface| (iface.to_owned(), json!([])))
-        .collect();
-    let mut clients: Map<String, Value> = ["phy0-ap0", "phy1-ap0"]
-        .into_iter()
-        .map(|iface| (iface.to_owned(), json!({})))
-        .collect();
+    let node = &world.nodes[n];
+    let mesh_ifname = node.mesh_ifname();
+    let enabled = node.radios.iter().filter(|radio| !radio.disabled);
+    let mut stations: Map<String, Value> = Map::new();
+    let mut clients: Map<String, Value> = Map::new();
+    for radio in enabled {
+        let iface = radio.band.ap_iface().to_owned();
+        stations.insert(iface.clone(), json!([]));
+        clients.insert(iface, json!({}));
+    }
+    if let Some(ifname) = &mesh_ifname {
+        stations.insert(ifname.clone(), json!([]));
+    }
     for (client, assoc) in world.stations(n) {
         let iface = assoc.band.ap_iface();
         if off.contains(iface) {
@@ -217,7 +252,9 @@ pub(super) fn stations(world: &World, n: usize, off: &BTreeSet<String>) -> Value
             map.insert(client.mac.to_string(), hostapd_client(client));
         }
     }
-    if let Some(Value::Array(list)) = stations.get_mut("phy1-mesh0") {
+    if let Some(ifname) = mesh_ifname
+        && let Some(Value::Array(list)) = stations.get_mut(&ifname)
+    {
         list.extend(mesh_peers(world, n));
     }
     json!({"stations": stations, "clients": clients})
@@ -291,18 +328,38 @@ fn hostapd_client(client: &Client) -> Value {
 
 /// The 802.11s peers the mesh interface has a link with.
 fn mesh_peers(world: &World, n: usize) -> Vec<Value> {
-    let uptime_s = (world.now_ms() - world.nodes[n].booted_ms) / 1000;
+    let node = &world.nodes[n];
+    let Some(radio_index) = node.mesh_radio else {
+        return Vec::new();
+    };
+    let radio = &node.radios[radio_index];
+    if radio.disabled {
+        return Vec::new();
+    }
+    let channel = radio.channel;
+    let width = radio.width_mhz;
+    let mesh_id = node.mesh_id.as_deref();
+    let uptime_s = (world.now_ms() - node.booted_ms) / 1000;
     (0..world.nodes.len())
-        .filter(|&peer| peer != n && world.nodes[n].on_air() && world.nodes[peer].on_air())
+        .filter(|&peer| {
+            let other = &world.nodes[peer];
+            peer != n
+                && mesh_id.is_some()
+                && other.mesh_id.as_deref() == mesh_id
+                && other.on_air()
+                && other.mesh_radio == Some(radio_index)
+                && !other.radios[radio_index].disabled
+                && other.radios[radio_index].channel == channel
+        })
         .filter_map(|peer| {
             let signal = world.mesh_signal(n, peer);
             if signal < -88.0 {
                 return None;
             }
-            let noise = world.nodes[n].radios[1].noise;
-            let rate = Rate::for_snr(signal - noise, Standard::He, 2, 80);
+            let noise = radio.noise;
+            let rate = Rate::for_snr(signal - noise, Standard::He, 2, width);
             let peer_up_s = (world.now_ms() - world.nodes[peer].booted_ms) / 1000;
-            let mesh = world.nodes[n].radios[1].mesh;
+            let mesh = radio.mesh;
             let share = world.nodes.len().max(2) as u64 - 1;
             Some(json!({
                 "mac": world.nodes[peer].mesh_mac().to_string(),
