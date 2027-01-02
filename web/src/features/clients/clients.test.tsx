@@ -275,6 +275,75 @@ describe("a client's page", () => {
     expect(screen.getByRole("img", { name: "Rates" })).toBeVisible();
   });
 
+  it("shows an error and retries a failed week fetch, and ignores aborted results", async () => {
+    const base = globalThis.fetch;
+    let fail = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.startsWith(`/api/v1/clients/${encodeURIComponent(MAC)}/sessions`) && fail) {
+          fail = false;
+          return Response.json(
+            { title: "Error", detail: "sessions unavailable" },
+            { status: 500, headers: { "content-type": "application/problem+json" } },
+          );
+        }
+        return base(url, init);
+      }),
+    );
+    const user = userEvent.setup();
+    await renderAt(`/clients/${MAC}`, `client:${MAC}`, {
+      type: "client_snapshot",
+      client: detail(),
+    });
+    await user.click(await screen.findByRole("tab", { name: "Timeline" }));
+    await user.click(screen.getByRole("button", { name: "7 days" }));
+    expect(await screen.findByText("Cannot load the sessions")).toBeInTheDocument();
+    expect(screen.queryByText("No sessions in this range.")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Left")).toBeVisible();
+  });
+
+  it("ignores a stale week response after switching range and back", async () => {
+    const base = globalThis.fetch;
+    let resolveFirst: ((response: Response) => void) | undefined;
+    let older = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.startsWith(`/api/v1/clients/${encodeURIComponent(MAC)}/sessions`)) {
+          if (older) {
+            older = false;
+            return new Promise<Response>((resolve) => {
+              resolveFirst = resolve;
+            });
+          }
+          return Response.json([
+            session(NOW - 86_400_000 * 2, { ssid: "NewNet", end: NOW - 86_400_000 }),
+          ]);
+        }
+        return base(url, init);
+      }),
+    );
+    const user = userEvent.setup();
+    await renderAt(`/clients/${MAC}`, `client:${MAC}`, {
+      type: "client_snapshot",
+      client: detail(),
+    });
+    await user.click(await screen.findByRole("tab", { name: "Timeline" }));
+    await user.click(screen.getByRole("button", { name: "7 days" }));
+    await waitFor(() => expect(resolveFirst).toBeDefined());
+    await user.click(screen.getByRole("button", { name: "24 hours" }));
+    await user.click(screen.getByRole("button", { name: "7 days" }));
+    expect((await screen.findAllByText(/NewNet/)).length).toBeGreaterThan(0);
+    resolveFirst?.(
+      Response.json([session(NOW - 86_400_000 * 3, { ssid: "OldNet", end: NOW - 86_400_000 * 2 })]),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getAllByText(/NewNet/).length).toBeGreaterThan(0);
+    expect(screen.queryAllByText(/OldNet/)).toHaveLength(0);
+  });
+
   it("charts signal and traffic, live for the last hour and stored beyond", async () => {
     const user = userEvent.setup();
     await renderAt(`/clients/${MAC}`, `client:${MAC}`, {

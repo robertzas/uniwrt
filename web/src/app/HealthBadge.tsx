@@ -30,9 +30,9 @@ const HEALTHY_POLL_MS = 60_000;
  * Whether the controller answers, and which build it runs. Polls while the live socket is
  * reconnecting or its first status is unknown; once the socket and health are good it keeps a
  * slower poll, because readiness checks and storage change server-side with no live topic to say
- * so. Branches on the status flags: solid-query 6.0.0-rc.5 resolves the data of a failed first
- * fetch to undefined instead of throwing to an <Errored> boundary (D-045). Data is read only once
- * the query succeeded, and <Loading> keeps the badge visible while a poll revalidates it. The
+ * so. Branches on the status flags: solid-query 6's `data` getter throws for an errored query
+ * (D-045), so data is read only once the query succeeded, and <Loading> keeps the badge visible
+ * while a poll revalidates it. The
  * badge is a button that opens a popover with the failed checks, commit and build date, and
  * storage/database usage (health API).
  */

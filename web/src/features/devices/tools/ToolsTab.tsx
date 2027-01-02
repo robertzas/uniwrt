@@ -5,6 +5,7 @@ import type { Node } from "../../../api/gen/Node";
 import type { NodeFacts } from "../../../api/gen/NodeFacts";
 import { api } from "../../../lib/api";
 import { LiveContext } from "../../../lib/live";
+import { safeData } from "../../../lib/query";
 import { SessionContext } from "../../../lib/session";
 import { CaptureCard } from "./CaptureCard";
 import { OptionalToolsCard } from "./OptionalTools";
@@ -40,7 +41,7 @@ export function ToolsTab(props: { node: Node; facts: NodeFacts | null }) {
     queryFn: ({ queryKey, signal }) => api.diag.tools(queryKey[1], signal),
     retry: false,
   }));
-  const mine = createMemo(() => (runs.data ?? []).filter((run) => run.node === props.node.id));
+  const mine = createMemo(() => (safeData(runs) ?? []).filter((run) => run.node === props.node.id));
   const [picked, setPicked] = createSignal<number>();
   const shown = () => picked() ?? mine()[0]?.id;
   const view = createRunView(live, shown);
@@ -76,7 +77,7 @@ export function ToolsTab(props: { node: Node; facts: NodeFacts | null }) {
           facts={props.facts}
           admin={admin()}
           online={online()}
-          tools={tools.data}
+          tools={safeData(tools)}
           onStarted={started}
         />
         <CaptureCard
@@ -84,7 +85,7 @@ export function ToolsTab(props: { node: Node; facts: NodeFacts | null }) {
           facts={props.facts}
           admin={admin()}
           online={online()}
-          tools={tools.data}
+          tools={safeData(tools)}
         />
         <OptionalToolsCard node={props.node} admin={admin()} tools={tools} />
       </div>

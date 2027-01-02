@@ -6,6 +6,7 @@ import type { NodeId } from "../../../api/gen/NodeId";
 import { api } from "../../../lib/api";
 import { createJobsView } from "../../../lib/jobs";
 import { LiveContext } from "../../../lib/live";
+import { safeData } from "../../../lib/query";
 import { Card } from "../../../ui/Card";
 import { JobErrorNote, JobSuccessNote } from "../../../ui/JobOutcome";
 import { JobSteps } from "../../../ui/JobSteps";
@@ -41,7 +42,7 @@ export function Removed(props: { node: NodeId; fallback: JSX.Element }) {
     enabled: jobs.ready && job() === undefined,
     retry: false,
   }));
-  const found = createMemo(() => job() ?? removalOf(history.data ?? [], props.node));
+  const found = createMemo(() => job() ?? removalOf(safeData(history) ?? [], props.node));
   return (
     <Show when={found()} fallback={<Show when={jobs.ready}>{props.fallback}</Show>}>
       {(job) => {

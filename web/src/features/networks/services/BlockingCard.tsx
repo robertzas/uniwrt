@@ -6,6 +6,7 @@ import type { ClientSummary } from "../../../api/gen/ClientSummary";
 import type { SiteView } from "../../../api/gen/SiteView";
 import { api, errorText } from "../../../lib/api";
 import { formatCount, formatDateTime, NONE } from "../../../lib/format";
+import { safeData } from "../../../lib/query";
 import * as strings from "../../../lib/strings";
 import { StatusDot } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
@@ -42,8 +43,9 @@ export function BlockingCard(props: {
   const [refreshing, setRefreshing] = createSignal(false);
   const [failure, setFailure] = createSignal<string>();
   const saved = () => props.view.config.services.blocking;
+  const lists = () => safeData(state);
   /** On in the latest revision, or still on the gateway. */
-  const on = () => saved().enabled || state.data?.enabled === true;
+  const on = () => saved().enabled || lists()?.enabled === true;
 
   const refresh = async () => {
     setRefreshing(true);
@@ -63,21 +65,21 @@ export function BlockingCard(props: {
         title={t.title}
         description={t.description}
         actions={
-          <Show when={props.admin && state.data}>
-            {(lists) => (
+          <Show when={props.admin && lists()}>
+            {(data) => (
               <div class="flex gap-2">
                 <Show when={on()}>
                   <Button
                     size="sm"
                     variant="secondary"
                     icon={RefreshCw}
-                    disabled={refreshing() || lists().refreshing}
+                    disabled={refreshing() || data().refreshing}
                     onClick={() => void refresh()}
                   >
                     {t.refresh}
                   </Button>
                 </Show>
-                <Button size="sm" onClick={() => setEditing({ site: props.view, lists: lists() })}>
+                <Button size="sm" onClick={() => setEditing({ site: props.view, lists: data() })}>
                   {t.edit}
                 </Button>
               </div>
@@ -87,16 +89,16 @@ export function BlockingCard(props: {
       />
       <div class="flex flex-col gap-3 px-4 pb-4">
         <Show
-          when={state.data}
+          when={lists()}
           fallback={
             <p role="status" class="text-fg-muted text-sm">
               {state.isError ? "" : t.loading}
             </p>
           }
         >
-          {(lists) => (
+          {(data) => (
             <Show when={on()} fallback={<Off />}>
-              <Summary lists={lists()} view={props.view} />
+              <Summary lists={data()} view={props.view} />
             </Show>
           )}
         </Show>

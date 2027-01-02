@@ -94,7 +94,9 @@ async function renderCard(options: { role?: "admin" | "viewer"; managed?: boolea
   const { socket, ws } = openTestSocket();
   const Router = createAppRouter(memoryHistory("/devices/1?tab=config"));
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket} role={role}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -321,6 +323,43 @@ describe("Device › Config › Installed packages", () => {
     await user.click(await within(browse).findByRole("button", { name: "Try again" }));
     await within(browse).findByRole("region", { name: "Upgrades on offer" });
     expect(calls.filter((call) => call.url.endsWith("/catalog"))).toHaveLength(2);
+  });
+
+  it("shows the package listing error without crashing the device page", async () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        url === "/api/v1/nodes/1/packages" && (init?.method ?? "GET") === "GET"
+          ? Response.json(
+              { title: "Bad Gateway", detail: "packages unavailable" },
+              { status: 502, headers: { "content-type": "application/problem+json" } },
+            )
+          : base(url, init),
+      ),
+    );
+    const { socket, ws } = openTestSocket();
+    const Router = createAppRouter(memoryHistory("/devices/1?tab=config"));
+    render(() => (
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <SignedInProviders socket={socket}>
+          <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
+        </SignedInProviders>
+      </QueryClientProvider>
+    ));
+    await waitFor(() => {
+      const sent = ws.sent.at(-1) as { sub?: string[] } | undefined;
+      expect(sent?.sub).toContain("node:1");
+    });
+    ws.receive({ type: "node_snapshot", topic: "node:1", node: detail(facts(1)) });
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(2), applied: [] });
+    const card = await screen.findByRole("region", { name: "Installed packages" });
+    expect(await within(card).findByText("packages unavailable")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "This page hit a problem" }),
+    ).not.toBeInTheDocument();
   });
 
   it("shows viewers the packages without their actions", async () => {

@@ -37,6 +37,7 @@ import {
 import { type CanvasControls, TopologyCanvas } from "../../viz/topology/TopologyCanvas";
 import { DetailsPanel } from "./DetailsPanel";
 import { Legend } from "./Legend";
+import { type Pins, revertPin, revertUnpin, revertUnpinAll } from "./pins";
 import { ReplayBar } from "./ReplayBar";
 import { createReplay } from "./replay";
 import { ViewSwitch } from "./ViewSwitch";
@@ -73,7 +74,7 @@ export function TopologyPage() {
     rf: new Set(),
     clients: new Set(),
   });
-  const [pins, setPins] = createSignal<Record<string, Point>>({});
+  const [pins, setPins] = createSignal<Pins>({});
   const [legend, setLegend] = createSignal(false);
   const [listOpen, setListOpen] = createSignal(false);
   /** Whether the single points of failure are stressed. */
@@ -168,23 +169,27 @@ export function TopologyPage() {
   };
 
   const pin = (id: string, at: Point) => {
-    const before = pins();
-    setPins({ ...before, [id]: at });
+    setPins({ ...pins(), [id]: at });
     api.topology.pin(id, at).catch(() => {
-      setPins(before);
+      setPins((now) => revertPin(now, id, at));
       showToast({ title: t.pinFailed, tone: "crit" });
     });
   };
   const unpin = (id: string) => {
-    const before = pins();
-    const { [id]: _, ...rest } = before;
+    const { [id]: previous, ...rest } = pins();
     setPins(rest);
-    api.topology.unpin(id).catch(() => setPins(before));
+    api.topology.unpin(id).catch(() => {
+      if (previous) setPins((now) => revertUnpin(now, id, previous));
+      showToast({ title: t.unpinFailed, tone: "crit" });
+    });
   };
   const unpinAll = () => {
     const before = pins();
     setPins({});
-    api.topology.unpinAll().catch(() => setPins(before));
+    api.topology.unpinAll().catch(() => {
+      setPins((now) => revertUnpinAll(now, before));
+      showToast({ title: t.unpinAllFailed, tone: "crit" });
+    });
   };
 
   return (

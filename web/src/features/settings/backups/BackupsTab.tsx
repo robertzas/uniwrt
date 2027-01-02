@@ -3,6 +3,7 @@ import { Archive, ArchiveRestore, CircleAlert, CircleCheck, Download, TriangleAl
 import { createSignal, For, Show } from "solid-js";
 import { api, errorText } from "../../../lib/api";
 import { clockText, formatBytes, formatDateTime } from "../../../lib/format";
+import { safeData } from "../../../lib/query";
 import * as strings from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
@@ -50,7 +51,7 @@ export function BackupsTab(props: { admin: boolean }) {
   return (
     <div class="flex flex-col gap-4">
       <RequestError text={status.isError ? errorText(status.error) : undefined} />
-      <Show when={status.data} fallback={<p class="text-fg-subtle text-sm">{t.loading}</p>}>
+      <Show when={safeData(status)} fallback={<p class="text-fg-subtle text-sm">{t.loading}</p>}>
         {(found) => (
           <>
             <Card aria-label={t.title}>

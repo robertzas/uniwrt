@@ -65,6 +65,8 @@ export function UpgradeDialog(props: {
   const [build, setBuild] = createSignal<ImageBuild>();
   const [buildError, setBuildError] = createSignal<string>();
   const [starting, setStarting] = createSignal(false);
+  /** Cancels an in-flight build start when the node or plan changes under it. */
+  let buildSeq = 0;
   const choices = (): ImageChoice[] => [
     ...props.releases.map((release) => ({ kind: "github" as const, tag: release.tag })),
     ...props.offers.map((offer) => ({ kind: "release" as const, release: offer.release })),
@@ -103,28 +105,30 @@ export function UpgradeDialog(props: {
     managed: () => props.managed,
   });
 
-  // The plan of the chosen image, worked out again each time the dialog opens or the choice changes.
+  // The plan of the chosen image for this node, worked out again when the dialog opens, the
+  // choice changes or the node changes.
   createEffect(
     () => {
       const choice = props.open ? chosen() : undefined;
       // As text, so an equal request (the catalog read again) doesn't plan again.
-      return choice && JSON.stringify(planBody(choice, source() === "official"));
+      return choice
+        ? JSON.stringify({ node: props.node, body: planBody(choice, source() === "official") })
+        : undefined;
     },
     (wanted) => {
+      buildSeq += 1;
       setPlan(undefined);
       setPlanError(undefined);
       setBuild(undefined);
       setBuildError(undefined);
+      setStarting(false);
       if (!wanted) return;
+      const { node, body } = JSON.parse(wanted) as { node: number; body: PlanBody };
       const controller = new AbortController();
       api.firmware
-        .plan(
-          untrack(() => props.node),
-          JSON.parse(wanted) as PlanBody,
-          controller.signal,
-        )
+        .plan(node, body, controller.signal)
         .then((found) => {
-          setPlan(found);
+          if (!controller.signal.aborted) setPlan(found);
         })
         .catch((err) => {
           if (!controller.signal.aborted) setPlanError(errorText(err));
@@ -143,15 +147,18 @@ export function UpgradeDialog(props: {
   const start = async () => {
     const wanted = release();
     if (!wanted) return;
+    const node = props.node;
+    const seq = ++buildSeq;
     setStarting(true);
     setBuildError(undefined);
     try {
-      const started = await api.firmware.builds.create(props.node, { release: wanted });
+      const started = await api.firmware.builds.create(node, { release: wanted });
+      if (seq !== buildSeq || node !== props.node) return;
       setBuild(started.build);
     } catch (err) {
-      setBuildError(errorText(err));
+      if (seq === buildSeq && node === props.node) setBuildError(errorText(err));
     } finally {
-      setStarting(false);
+      if (seq === buildSeq) setStarting(false);
     }
   };
   const sysupgrade = () => {

@@ -7,6 +7,7 @@ import type { TrackedConnection } from "../../../api/gen/TrackedConnection";
 import { api } from "../../../lib/api";
 import { clientName } from "../../../lib/clients";
 import { formatBytes, formatCount, formatDuration, NONE } from "../../../lib/format";
+import { safeData } from "../../../lib/query";
 import { Badge } from "../../../ui/Badge";
 import { type Column, Table } from "../../../ui/Table";
 import * as strings from "../strings";
@@ -169,8 +170,9 @@ export function ConntrackPanel(props: { node: NodeId; clients: ClientIndex }) {
   const [search, setSearch] = createSignal("");
   const [family, setFamily] = createSignal<FamilyFilter>("all");
   const client = (address: string) => props.clients.byIp.get(address.toLowerCase());
+  const data = () => safeData(query);
   const all = createMemo<Row[]>(() =>
-    (query.data?.connections ?? []).map((connection, index) => ({
+    (data()?.connections ?? []).map((connection, index) => ({
       key: String(index),
       connection,
       source: client(connection.original.src),
@@ -211,10 +213,10 @@ export function ConntrackPanel(props: { node: NodeId; clients: ClientIndex }) {
       onSearch={setSearch}
       family={family()}
       onFamily={setFamily}
-      counts={query.data ? { shown: rows().length, all: all().length } : undefined}
+      counts={data() ? { shown: rows().length, all: all().length } : undefined}
       notice={
-        <Show when={query.data}>
-          <Notice table={query.data as ConntrackTable} />
+        <Show when={data()}>
+          <Notice table={data() as ConntrackTable} />
         </Show>
       }
     >

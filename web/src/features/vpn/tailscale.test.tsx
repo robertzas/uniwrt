@@ -154,7 +154,9 @@ async function renderVpn(role: "admin" | "viewer" = "admin") {
   const { socket, ws } = openTestSocket();
   const Router = createAppRouter(memoryHistory("/vpn"));
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket} role={role}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -298,6 +300,29 @@ describe("Tailscale", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     confirm.mockRestore();
+  });
+
+  it("shows the Tailscale status error without crashing the page", async () => {
+    config = siteConfig();
+    config.vpn.tailscale = { ...tailscale, auth_key: SAVED_KEY };
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        url === "/api/v1/vpn/tailscale"
+          ? Response.json(
+              { title: "Bad Gateway", detail: "tailscale unavailable" },
+              { status: 502, headers: { "content-type": "application/problem+json" } },
+            )
+          : base(url, init),
+      ),
+    );
+    await renderVpn();
+    expect(await screen.findByText("tailscale unavailable")).toBeInTheDocument();
+    expect(await card()).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "This page hit a problem" }),
+    ).not.toBeInTheDocument();
   });
 
   it("clears the auth key for the URL and removes Tailscale with its zone's policies", async () => {

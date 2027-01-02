@@ -136,4 +136,6 @@ export const topology = {
     lost: "Cut off if the crossed device goes down",
   },
   pinFailed: "Cannot save the position",
+  unpinFailed: "Cannot remove the pin",
+  unpinAllFailed: "Cannot remove the pins",
 } as const;

@@ -12,6 +12,7 @@ import type { SiteView } from "../../../api/gen/SiteView";
 import { api, type DnsQueryFilter } from "../../../lib/api";
 import { clientName } from "../../../lib/clients";
 import { formatCount, NONE } from "../../../lib/format";
+import { safeData } from "../../../lib/query";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
@@ -54,7 +55,7 @@ export function DnsQueriesCard(props: {
   const blocking = () => props.view.config.services.blocking;
   const byMac = createMemo(() => new Map(props.clients.map((c) => [c.mac, c])));
   const byKey = createMemo(
-    () => new Map((stats.data?.clients ?? []).map((c) => [c.client, c.name] as const)),
+    () => new Map((safeData(stats)?.clients ?? []).map((c) => [c.client, c.name] as const)),
   );
   /** As `/clients` names it: the statistics' name, the live client's, else its MAC or address. */
   const nameOf = (key: string, mac: string | null) => {
@@ -85,7 +86,7 @@ export function DnsQueriesCard(props: {
       />
       <div class="flex flex-col gap-4 px-4 pb-4">
         <Show
-          when={stats.data}
+          when={safeData(stats)}
           fallback={
             <p role="status" class="text-fg-muted text-sm">
               {stats.isError ? "" : t.loading}
@@ -110,7 +111,7 @@ export function DnsQueriesCard(props: {
         {(filter) => (
           <QueryLog
             initial={filter()}
-            clients={stats.data?.clients ?? []}
+            clients={safeData(stats)?.clients ?? []}
             nameOf={nameOf}
             blocking={blocking()}
             admin={props.admin}

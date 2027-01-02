@@ -127,6 +127,10 @@ describe("the first Wi-Fi network", () => {
     // A passphrase in the vault already is kept by an empty field.
     expect(checkWifi({ ...WIFI, passphrase: "" }, true)).toEqual({});
     expect(checkWifi({ ...WIFI, passphrase: "short" }, true).passphrase).toBeDefined();
+    // The server's rule: printable ASCII, counted in characters, or a 64-digit hex key.
+    expect(checkWifi({ ...WIFI, passphrase: "\n".repeat(8) }).passphrase).toBeDefined();
+    expect(checkWifi({ ...WIFI, passphrase: "😀😀😀😀abcd" }).passphrase).toBeDefined();
+    expect(checkWifi({ ...WIFI, passphrase: "a1".repeat(32) })).toEqual({});
   });
 
   it("resumes from the WLAN the wizard saved", () => {

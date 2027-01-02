@@ -58,8 +58,8 @@ export function FloorEditor(props: {
   const [scaleError, setScaleError] = createSignal<string>();
   let scaleForm: HTMLFormElement | undefined;
   const timers = new Map<number, ReturnType<typeof setTimeout>>();
-  /** Nudged positions not saved yet, flushed if the editor goes away. */
-  const pending = new Map<number, PlanPoint>();
+  /** Nudged positions not saved yet with the floor they belong to, flushed if the editor goes away. */
+  const pending = new Map<number, { floorId: number; at: PlanPoint }>();
   /** Each node's saves run in order; only the newest answer reaches the floor. */
   const queues = new Map<number, Promise<void>>();
   const seqs = new Map<number, number>();
@@ -94,9 +94,10 @@ export function FloorEditor(props: {
       else next.delete(node);
       return next;
     });
-  const save = (node: number, at: PlanPoint) => {
-    const floorId = untrack(() => props.floor.id);
-    const target = clamp(at);
+  const save = (node: number, at: PlanPoint, floorId = untrack(() => props.floor.id)) => {
+    // A pending nudge belongs to the floor it started on; it was clamped there and must not be
+    // clamped to another floor's plan or saved to the newly selected one.
+    const target = floorId === untrack(() => props.floor.id) ? clamp(at) : at;
     const seq = (seqs.get(node) ?? 0) + 1;
     seqs.set(node, seq);
     const previous = queues.get(node) ?? Promise.resolve();
@@ -145,11 +146,12 @@ export function FloorEditor(props: {
     if (at) void save(node, at);
   };
   const nudge = (node: number, dx: number, dy: number) => {
+    const floorId = untrack(() => props.floor.id);
     const from = moving().get(node) ?? props.floor.nodes.find((p) => p.node === node)?.at;
     if (!from) return;
     const at = clamp({ x: from.x + dx, y: from.y + dy });
     setMoved(node, at);
-    pending.set(node, at);
+    pending.set(node, { floorId, at });
     clearTimeout(timers.get(node));
     timers.set(
       node,
@@ -157,7 +159,7 @@ export function FloorEditor(props: {
         timers.delete(node);
         const latest = pending.get(node);
         pending.delete(node);
-        if (latest) void save(node, latest);
+        if (latest) void save(node, latest.at, latest.floorId);
       }, NUDGE_SAVE_MS),
     );
   };
@@ -241,8 +243,8 @@ export function FloorEditor(props: {
     return () => {
       document.removeEventListener("keydown", onKey);
       for (const timer of timers.values()) clearTimeout(timer);
-      // Leaving before the debounce fires still saves what was nudged.
-      for (const [node, at] of [...pending]) void save(node, at);
+      // Leaving before the debounce fires still saves what was nudged, on the floor it was nudged on.
+      for (const [node, nudge] of [...pending]) void save(node, nudge.at, nudge.floorId);
       timers.clear();
       pending.clear();
     };

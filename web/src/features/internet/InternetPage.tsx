@@ -6,6 +6,7 @@ import { api, errorText } from "../../lib/api";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
 import { createNow } from "../../lib/now";
+import { safeData } from "../../lib/query";
 import { SessionContext } from "../../lib/session";
 import { useSite } from "../../lib/site";
 import * as strings from "../../lib/strings";
@@ -53,7 +54,7 @@ export function InternetPage() {
   const wan = () => siteView()?.config.wan;
   const wizardData = () => {
     const view = siteView();
-    const list = presets.data;
+    const list = safeData(presets);
     return wizard() && view && list ? { site: view, presets: list } : undefined;
   };
   const nodeName = (id: number) =>
@@ -155,7 +156,10 @@ export function InternetPage() {
           >
             <dl class="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-sm">
               <For
-                each={rowsOf(siteView()?.config.wan ?? (undefined as never), presets.data ?? [])}
+                each={rowsOf(
+                  siteView()?.config.wan ?? (undefined as never),
+                  safeData(presets) ?? [],
+                )}
               >
                 {([label, value]) => (
                   <>
@@ -175,7 +179,7 @@ export function InternetPage() {
         {(current) => (
           <>
             <SpeedCard
-              tests={speed.data}
+              tests={safeData(speed)}
               admin={admin()}
               managed={gateway()?.mode === "managed"}
               sqmOn={current().sqm !== null}

@@ -3,6 +3,7 @@ import { Activity, CircleAlert } from "lucide";
 import { createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { api } from "../../../lib/api";
 import { formatDuration, formatTime } from "../../../lib/format";
+import { safeData } from "../../../lib/query";
 import * as strings from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
@@ -41,14 +42,18 @@ export function MonitorCard(props: { admin: boolean; now: number }) {
   const [picked, setPicked] = createSignal<string>();
   let refetch: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(refetch));
-  const rows = createMemo(() => (monitor.data ? rowsOf(monitor.data) : []));
+  const data = () => safeData(monitor);
+  const rows = createMemo(() => {
+    const view = data();
+    return view ? rowsOf(view) : [];
+  });
   /** The charted series: the one picked while the round still has it, else the first. */
   const chosen = () => {
     const key = picked();
     return rows().find((row) => row.key === key) ?? rows()[0];
   };
   const since = () => {
-    const at = monitor.data?.since;
+    const at = data()?.since;
     return at === null || at === undefined
       ? undefined
       : formatDuration(Math.max(0, (props.now - at) / 1000));
@@ -122,7 +127,7 @@ export function MonitorCard(props: { admin: boolean; now: number }) {
         title={t.title}
         description={t.description}
         actions={
-          <Show when={props.admin && monitor.data}>
+          <Show when={props.admin && data()}>
             <Button size="sm" onClick={() => setEditing(true)}>
               {t.edit}
             </Button>
@@ -130,7 +135,7 @@ export function MonitorCard(props: { admin: boolean; now: number }) {
         }
       />
       <div class="flex flex-col gap-4 px-4 pb-4">
-        <Show when={monitor.data} fallback={<p class="text-fg-muted text-sm">{t.loading}</p>}>
+        <Show when={data()} fallback={<p class="text-fg-muted text-sm">{t.loading}</p>}>
           {(view) => (
             <>
               <Show
@@ -200,7 +205,7 @@ export function MonitorCard(props: { admin: boolean; now: number }) {
         </Show>
         <RequestError text={monitor.error?.message} />
       </div>
-      <Show when={editing() && monitor.data}>
+      <Show when={editing() && data()}>
         {(view) => (
           <TargetsDialog
             view={view()}

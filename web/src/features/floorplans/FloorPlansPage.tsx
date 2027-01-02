@@ -204,47 +204,51 @@ export function FloorPlansPage() {
                     }
                   />
                   <div class="px-4 pb-4">
-                    <Show
-                      when={floor().image}
-                      fallback={
-                        <EmptyState
-                          icon={Upload}
-                          title={t.noPlan.title}
-                          description={admin() ? t.noPlan.admin : t.noPlan.viewer}
-                        >
-                          <Show when={admin()}>
-                            <Button
-                              class="mt-5"
-                              variant="primary"
-                              onClick={() => setDialog({ open: true, floor: floor() })}
+                    <Show when={floor().id} keyed>
+                      {(_id) => (
+                        <Show
+                          when={floor().image}
+                          fallback={
+                            <EmptyState
+                              icon={Upload}
+                              title={t.noPlan.title}
+                              description={admin() ? t.noPlan.admin : t.noPlan.viewer}
                             >
-                              <Icon icon={Upload} class="size-4" />
-                              {t.noPlan.upload}
-                            </Button>
-                          </Show>
-                        </EmptyState>
-                      }
-                    >
-                      <FloorEditor
-                        floor={floor()}
-                        nodes={live.fleet.nodes}
-                        admin={admin()}
-                        mode={mode()}
-                        onMode={setMode}
-                        onSaved={saved}
-                        walls={walls}
-                        underlay={(moving) => (
-                          <Show when={coverage.heat(moving)}>
-                            {(grid) => <CoverageLayer grid={grid()} />}
-                          </Show>
-                        )}
-                        marks={(frame) => (
-                          <SuggestedMark
-                            frame={frame}
-                            suggestion={coverage.summary()?.suggestion}
+                              <Show when={admin()}>
+                                <Button
+                                  class="mt-5"
+                                  variant="primary"
+                                  onClick={() => setDialog({ open: true, floor: floor() })}
+                                >
+                                  <Icon icon={Upload} class="size-4" />
+                                  {t.noPlan.upload}
+                                </Button>
+                              </Show>
+                            </EmptyState>
+                          }
+                        >
+                          <FloorEditor
+                            floor={floor()}
+                            nodes={live.fleet.nodes}
+                            admin={admin()}
+                            mode={mode()}
+                            onMode={setMode}
+                            onSaved={saved}
+                            walls={walls}
+                            underlay={(moving) => (
+                              <Show when={coverage.heat(moving)}>
+                                {(grid) => <CoverageLayer grid={grid()} />}
+                              </Show>
+                            )}
+                            marks={(frame) => (
+                              <SuggestedMark
+                                frame={frame}
+                                suggestion={coverage.summary()?.suggestion}
+                              />
+                            )}
                           />
-                        )}
-                      />
+                        </Show>
+                      )}
                     </Show>
                   </div>
                 </Card>

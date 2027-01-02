@@ -274,21 +274,25 @@ export function UpdatesPage() {
         </Show>
         <Show when={upgrading()}>
           {(row) => (
-            <UpgradeDialog
-              open
-              onOpenChange={(open) => {
-                if (!open) setUpgrading(undefined);
-              }}
-              node={row().firmware.node}
-              name={row().node?.name ?? `#${row().firmware.node}`}
-              offers={row().buildable}
-              uploads={row().uploads}
-              releases={row().releases}
-              repo={row().firmware.repo}
-              source={row().firmware.source}
-              managed={row().node?.mode === "managed"}
-              local={row().node?.local ?? false}
-            />
+            <Show when={row().firmware.node} keyed>
+              {(node) => (
+                <UpgradeDialog
+                  open
+                  onOpenChange={(open) => {
+                    if (!open) setUpgrading(undefined);
+                  }}
+                  node={node}
+                  name={row().node?.name ?? `#${row().firmware.node}`}
+                  offers={row().buildable}
+                  uploads={row().uploads}
+                  releases={row().releases}
+                  repo={row().firmware.repo}
+                  source={row().firmware.source}
+                  managed={row().node?.mode === "managed"}
+                  local={row().node?.local ?? false}
+                />
+              )}
+            </Show>
           )}
         </Show>
       </Card>

@@ -240,7 +240,7 @@ export const setup = {
     mainSize: "Use a prefix between /16 and /30, such as 10.0.0.1/24.",
     mainOutside: (space: string) => `The network must sit inside the address space ${space}.`,
     ssid: "Enter a name of up to 32 bytes.",
-    passphrase: "Use 8 to 63 characters.",
+    passphrase: "A passphrase is 8 to 63 printable ASCII characters.",
     country: "Choose the country the router is in.",
   },
   rootPassword: {

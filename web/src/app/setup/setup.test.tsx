@@ -896,6 +896,29 @@ describe("the first-run wizard", () => {
     expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
   });
 
+  it("shows the retry card when the site fails its first load", async () => {
+    let fail = true;
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (fail && url === "/api/v1/site" && (init?.method ?? "GET") === "GET") {
+        return Response.json(
+          { title: "Internal Server Error", detail: "site unavailable" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        );
+      }
+      return baseFetch(url, init);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { ws } = await renderSetup("admin", "/setup", client);
+    sendFleet(ws, []);
+    expect(
+      await screen.findByText("The controller's settings could not be read."),
+    ).toBeInTheDocument();
+    fail = false;
+    await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("GL.iNet GL-MT6000")).toBeInTheDocument();
+  });
+
   it("is for admins", async () => {
     await renderSetup("viewer");
     expect(screen.getByText("Only admins set up the router.")).toBeInTheDocument();

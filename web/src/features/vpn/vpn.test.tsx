@@ -403,6 +403,28 @@ describe("VPN", () => {
   });
 });
 
+describe("VPN status load error", () => {
+  it("shows the peers status error without crashing the page", async () => {
+    config.vpn.wireguard = server([phone]);
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        url === "/api/v1/vpn/wireguard/peers"
+          ? Response.json(
+              { title: "Bad Gateway", detail: "peers unavailable" },
+              { status: 502, headers: { "content-type": "application/problem+json" } },
+            )
+          : base(url, init),
+      ),
+    );
+    await renderVpn();
+    expect(await screen.findByText("peers unavailable")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Peers" })).toBeInTheDocument();
+    expect(screen.queryByText("This page hit a problem")).not.toBeInTheDocument();
+  });
+});
+
 describe("VPN site load error", () => {
   it("shows one alert, not a duplicate footer error", async () => {
     vi.stubGlobal(

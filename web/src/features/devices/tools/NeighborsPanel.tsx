@@ -5,6 +5,7 @@ import type { NeighborEntry } from "../../../api/gen/NeighborEntry";
 import type { NodeId } from "../../../api/gen/NodeId";
 import { api } from "../../../lib/api";
 import { clientName } from "../../../lib/clients";
+import { safeData } from "../../../lib/query";
 import { Badge } from "../../../ui/Badge";
 import { type Column, Table } from "../../../ui/Table";
 import * as strings from "../strings";
@@ -87,8 +88,9 @@ export function NeighborsPanel(props: { node: NodeId; clients: ClientIndex }) {
   }));
   const [search, setSearch] = createSignal("");
   const [family, setFamily] = createSignal<FamilyFilter>("all");
+  const data = () => safeData(query);
   const all = createMemo<Row[]>(() =>
-    (query.data ?? []).map((entry) => ({
+    (data() ?? []).map((entry) => ({
       key: `${entry.device}|${entry.address}`,
       entry,
       client: neighborClient(entry, props.clients),
@@ -113,7 +115,7 @@ export function NeighborsPanel(props: { node: NodeId; clients: ClientIndex }) {
       onSearch={setSearch}
       family={family()}
       onFamily={setFamily}
-      counts={query.data ? { shown: rows().length, all: all().length } : undefined}
+      counts={data() ? { shown: rows().length, all: all().length } : undefined}
     >
       {() => (
         <Table

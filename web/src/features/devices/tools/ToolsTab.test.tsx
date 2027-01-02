@@ -192,7 +192,9 @@ async function renderTab(options: { role?: "admin" | "viewer"; managed?: boolean
   const { socket, ws } = openTestSocket();
   const Router = createAppRouter(memoryHistory("/devices/1?tab=tools"));
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket} role={role}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -427,6 +429,36 @@ describe("the Tools tab", () => {
     expect(alert).toHaveTextContent("The capture didn't start");
     expect(alert).toHaveTextContent("tcpdump: wan9: No such device exists");
     expect(saved).toEqual([]);
+  });
+
+  it("shows the errors of failed runs, tools and tables without crashing the tab", async () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (
+          url === "/api/v1/diag/runs" ||
+          url === "/api/v1/nodes/1/diag/tools" ||
+          url.startsWith("/api/v1/nodes/1/diag/neighbors") ||
+          url.startsWith("/api/v1/nodes/1/diag/routes") ||
+          url.startsWith("/api/v1/nodes/1/diag/conntrack")
+        ) {
+          return Response.json(
+            { title: "Bad Gateway", detail: "gateway offline" },
+            { status: 502, headers: { "content-type": "application/problem+json" } },
+          );
+        }
+        return base(url, init);
+      }),
+    );
+    await renderTab();
+    const tools = screen.getByRole("region", { name: "Optional tools" });
+    expect(await within(tools).findByText("gateway offline")).toBeInTheDocument();
+    const tables = screen.getByRole("region", { name: "Tables" });
+    expect(await within(tables).findByText("gateway offline")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "This page hit a problem" }),
+    ).not.toBeInTheDocument();
   });
 
   it("is read-only for viewers and in observe mode", async () => {

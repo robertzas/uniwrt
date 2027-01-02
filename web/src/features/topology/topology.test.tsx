@@ -177,6 +177,39 @@ describe("the topology page", () => {
     expect(within(details).queryByText("Pinned")).not.toBeInTheDocument();
   });
 
+  it("shows a toast and restores only the failed unpin or unpin-all", async () => {
+    const deletes: string[] = [];
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "DELETE" && url.startsWith("/api/v1/topology/layout")) {
+          deletes.push(`${init.method} ${url}`);
+          return Response.json(
+            { title: "Error", detail: "cannot unpin" },
+            { status: 500, headers: { "content-type": "application/problem+json" } },
+          );
+        }
+        return base(url, init);
+      }),
+    );
+    const user = userEvent.setup();
+    await renderAt("/topology?view=rf");
+    const list = await openList(user);
+    await user.click(within(list).getByRole("button", { name: "Living room, Access point" }));
+    const details = screen.getByRole("region", { name: "Details" });
+    await waitFor(() => expect(within(details).getByText("Pinned")).toBeInTheDocument());
+    await user.click(within(details).getByRole("button", { name: "Unpin" }));
+    expect(await screen.findByText("Cannot remove the pin")).toBeVisible();
+    expect(within(details).getByText("Pinned")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Unpin all" }));
+    expect(await screen.findByText("Cannot remove the pins")).toBeVisible();
+    expect(within(details).getByText("Pinned")).toBeInTheDocument();
+    expect(deletes).toContain("DELETE /api/v1/topology/layout/node%3A2");
+    expect(deletes).toContain("DELETE /api/v1/topology/layout");
+  });
+
   it("replays the topology at a time, then goes live again", async () => {
     const user = userEvent.setup();
     await renderAt("/topology");

@@ -131,6 +131,23 @@ describe("BackupsTab", () => {
     expect(card).toHaveTextContent("Kept in /data/backups and copied to /mnt/nas.");
   });
 
+  it("shows its inline error and retry when the backups status fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          { title: "Internal Server Error", detail: "backups unavailable" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        ),
+      ),
+    );
+    withQueries(() => <BackupsTab admin />);
+    expect(await screen.findByText("backups unavailable")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "This page hit a problem" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("warns while no passphrase is set and keeps viewers to reading", async () => {
     status = statusOf({ passphrase_set: false, backups: [], last: null, extra_dir: null });
     withQueries(() => <BackupsTab admin={false} />);
@@ -143,6 +160,18 @@ describe("BackupsTab", () => {
     expect(screen.queryByRole("button", { name: "Back up now" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Passphrase" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Restore" })).not.toBeInTheDocument();
+  });
+
+  it("counts backup passphrase characters as the server does", async () => {
+    status = statusOf({ passphrase_set: false });
+    const user = userEvent.setup();
+    withQueries(() => <BackupsTab admin />);
+    const card = await screen.findByRole("region", { name: "Passphrase" });
+    await user.type(within(card).getByLabelText("New passphrase"), "😀😀😀😀abcd");
+    await user.type(within(card).getByLabelText("Confirm passphrase"), "😀😀😀😀abcd");
+    await user.click(within(card).getByRole("button", { name: "Set passphrase" }));
+    expect(within(card).getByText("At least 12 characters.")).toBeInTheDocument();
+    expect(calls.some((call) => call.url.endsWith("/passphrase"))).toBe(false);
   });
 
   it("sets the passphrase once it is long enough and confirmed", async () => {

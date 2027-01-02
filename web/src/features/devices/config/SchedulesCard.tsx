@@ -7,6 +7,7 @@ import type { NodeReboot } from "../../../api/gen/NodeReboot";
 import type { SiteView } from "../../../api/gen/SiteView";
 import { api, errorText } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/format";
+import { safeData } from "../../../lib/query";
 import { nextTime, spanText, timeOf, timeText, zonedText } from "../../../lib/schedule";
 import { saveSite, useSite } from "../../../lib/site";
 import { Button } from "../../../ui/Button";
@@ -119,7 +120,7 @@ function SchedulesForm(props: {
   });
   /** The newest event of `kinds` among the recent ones (newest first). */
   const latest = (...kinds: string[]): EventRecord | undefined =>
-    (events.data?.events ?? []).find((event) => kinds.includes(event.what.kind));
+    (safeData(events)?.events ?? []).find((event) => kinds.includes(event.what.kind));
 
   const zone = () => props.view.config.site.timezone;
   const schedules = () => props.view.config.schedules;

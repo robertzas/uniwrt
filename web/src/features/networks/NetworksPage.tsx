@@ -8,6 +8,7 @@ import { api } from "../../lib/api";
 import { createClientSummariesView } from "../../lib/clientSummaries";
 import { LiveContext } from "../../lib/live";
 import { useNextSteps } from "../../lib/nextStep";
+import { safeData } from "../../lib/query";
 import { SessionContext } from "../../lib/session";
 import { sortNetworks, useSite } from "../../lib/site";
 import * as strings from "../../lib/strings";
@@ -63,9 +64,9 @@ export function NetworksPage() {
       refetchInterval: 60_000,
     };
   });
-  const leases = () => gatewayFacts.data?.leases ?? [];
+  const leases = () => safeData(gatewayFacts)?.leases ?? [];
   /** What the gateway's DDNS updaters and DoH proxies report. */
-  const services = () => gatewayFacts.data?.services;
+  const services = () => safeData(gatewayFacts)?.services;
   const networks = createMemo(() => sortNetworks(view()?.config.networks ?? []));
   const [choosing, setChoosing] = createSignal(false);
   const [editing, setEditing] = createSignal<Editing>();

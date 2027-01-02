@@ -3,6 +3,7 @@ import { createSignal, Show, useContext } from "solid-js";
 import type { SiteView } from "../../api/gen/SiteView";
 import { api } from "../../lib/api";
 import { LiveContext } from "../../lib/live";
+import { safeData } from "../../lib/query";
 import { RequestError } from "../../ui/JobOutcome";
 import { TailscaleCard } from "./TailscaleCard";
 import { TailscaleLoginDialog } from "./TailscaleLoginDialog";
@@ -45,8 +46,9 @@ function Live(props: { view: SiteView; admin: boolean; onEdit: () => void }) {
     // Faster while a login waits, to show it done.
     refetchInterval: login() ? 5_000 : 30_000,
   }));
+  const statusView = () => safeData(status);
   const running = () => {
-    const daemon = status.data?.daemon;
+    const daemon = statusView()?.daemon;
     return daemon?.state === "running" ? daemon : undefined;
   };
   return (
@@ -54,7 +56,7 @@ function Live(props: { view: SiteView; admin: boolean; onEdit: () => void }) {
       <TailscaleCard
         view={props.view}
         admin={props.admin}
-        status={status.data}
+        status={statusView()}
         onEdit={() => props.onEdit()}
         onLogin={() => setLogin(true)}
         onChanged={() => void status.refetch()}
@@ -63,7 +65,7 @@ function Live(props: { view: SiteView; admin: boolean; onEdit: () => void }) {
       <RequestError text={status.isError ? status.error?.message : undefined} />
       <Show when={login()}>
         <TailscaleLoginDialog
-          daemon={status.data?.daemon ?? null}
+          daemon={statusView()?.daemon ?? null}
           onClose={() => {
             setLogin(false);
             void status.refetch();

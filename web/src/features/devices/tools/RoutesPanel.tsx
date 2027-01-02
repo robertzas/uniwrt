@@ -4,6 +4,7 @@ import type { NodeId } from "../../../api/gen/NodeId";
 import type { Route } from "../../../api/gen/Route";
 import { api } from "../../../lib/api";
 import { NONE } from "../../../lib/format";
+import { safeData } from "../../../lib/query";
 import { Badge } from "../../../ui/Badge";
 import { SELECT } from "../../../ui/FormField";
 import { type Column, Table } from "../../../ui/Table";
@@ -123,8 +124,9 @@ export function RoutesPanel(props: { node: NodeId }) {
   const [search, setSearch] = createSignal("");
   const [family, setFamily] = createSignal<FamilyFilter>("all");
   const [table, setTable] = createSignal("main");
+  const data = () => safeData(query);
   const all = createMemo<Row[]>(() =>
-    (query.data ?? []).map((route, index) => ({ key: String(index), route })),
+    (data() ?? []).map((route, index) => ({ key: String(index), route })),
   );
   const tables = createMemo(() => {
     const names = [...new Set(all().map((row) => row.route.table))];
@@ -159,7 +161,7 @@ export function RoutesPanel(props: { node: NodeId }) {
       onSearch={setSearch}
       family={family()}
       onFamily={setFamily}
-      counts={query.data ? { shown: rows().length, all: all().length } : undefined}
+      counts={data() ? { shown: rows().length, all: all().length } : undefined}
       filters={
         <label class="flex items-center gap-2 text-fg-subtle text-xs">
           {r.table}

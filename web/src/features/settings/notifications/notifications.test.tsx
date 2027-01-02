@@ -286,6 +286,37 @@ describe("Settings › Notifications", () => {
     });
   });
 
+  it("ignores a test outcome for a draft edited while the test is in flight", async () => {
+    let release: (() => void) | undefined;
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "/api/v1/notifiers/test") {
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          return new Response(null, { status: 204 });
+        }
+        return base(url, init);
+      }),
+    );
+    const user = userEvent.setup();
+    const list = await renderAt("/settings?tab=notifications");
+    await user.click(await within(list).findByRole("button", { name: "Edit: Phone" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Phone" });
+    await user.click(within(dialog).getByRole("button", { name: "Send a test" }));
+    await waitFor(() => expect(release).toBeDefined());
+    const name = within(dialog).getByLabelText("Name");
+    await user.clear(name);
+    await user.type(name, "Phone 2");
+    release?.();
+    await waitFor(() =>
+      expect(within(dialog).getByRole("button", { name: "Send a test" })).toBeEnabled(),
+    );
+    expect(within(dialog).queryByText(/Test sent/)).toBeNull();
+  });
+
   it("shows a template problem once, in full sentences, and clears it on edit", async () => {
     const user = userEvent.setup();
     const list = await renderAt("/settings?tab=notifications");

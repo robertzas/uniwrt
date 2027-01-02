@@ -19,7 +19,8 @@ export function PassphraseCard(props: { set: boolean; onSaved: () => void }) {
   const [touched, setTouched] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string>();
-  const short = () => passphrase().length < MIN_PASSPHRASE;
+  // Counted as the server counts: characters, not UTF-16 units.
+  const short = () => [...passphrase()].length < MIN_PASSPHRASE;
   const mismatch = () => touched() && confirm() !== passphrase();
 
   const submit = async (event: SubmitEvent) => {
@@ -57,7 +58,6 @@ export function PassphraseCard(props: { set: boolean; onSaved: () => void }) {
             onInput={setPassphrase}
             hint={t.minChars(MIN_PASSPHRASE)}
             error={touched() && short() ? t.minChars(MIN_PASSPHRASE) : undefined}
-            minlength={MIN_PASSPHRASE}
             required
           />
           <TextField

@@ -7,6 +7,7 @@ import type { DnsOutcome } from "../../../api/gen/DnsOutcome";
 import type { DnsQuery } from "../../../api/gen/DnsQuery";
 import { api, type DnsQueryFilter } from "../../../lib/api";
 import { formatCount, formatTime } from "../../../lib/format";
+import { safeData } from "../../../lib/query";
 import * as strings from "../../../lib/strings";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
@@ -83,6 +84,7 @@ export function QueryLog(props: {
       placeholderData: keepPreviousData,
     };
   });
+  const firstView = () => safeData(first);
   const [older, setOlder] = createSignal<Older>();
   const current = () => {
     const now = older();
@@ -90,12 +92,15 @@ export function QueryLog(props: {
   };
   // Numbered: two queries can match in every field (a client asking again within the millisecond).
   const rows = createMemo<Row[]>(() =>
-    [...(first.data?.queries ?? []), ...(current()?.queries ?? [])].map((q, n) => ({ ...q, n })),
+    [...(firstView()?.queries ?? []), ...(current()?.queries ?? [])].map((q, n) => ({
+      ...q,
+      n,
+    })),
   );
   const next = () => {
     if (first.isPlaceholderData) return null;
     const now = current();
-    return now ? now.next : (first.data?.next ?? null);
+    return now ? now.next : (firstView()?.next ?? null);
   };
 
   const more = async () => {
@@ -213,7 +218,7 @@ export function QueryLog(props: {
           </Button>
         </div>
         <Show
-          when={first.data}
+          when={firstView()}
           fallback={
             <p role="status" class="py-8 text-center text-fg-subtle text-sm">
               {first.isError ? "" : v.loading}

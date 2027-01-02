@@ -54,9 +54,13 @@ export function NotifierEditor(props: {
   const [testing, setTesting] = createSignal(false);
   const [tested, setTested] = createSignal<Outcome | undefined>();
   let form: HTMLFormElement | undefined;
+  /** Which test request is current, and which draft it was started from. */
+  let testRun = 0;
+  let draftRevision = 0;
   const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
   const canClose = () => confirmDiscard({ busy: saving(), dirty: dirty(), message: t.discard });
   const change = (next: Partial<Draft>) => {
+    draftRevision += 1;
     setDraft((now) => ({ ...now, ...next }));
     setErrors((now) => {
       const keys = Object.keys(next) as (keyof Draft)[];
@@ -120,13 +124,25 @@ export function NotifierEditor(props: {
   const test = () => {
     const input = checked();
     if (input === undefined) return;
+    const run = ++testRun;
+    const revision = draftRevision;
     setTested(undefined);
     setTesting(true);
     api.notifiers
       .test({ ...input, id: props.notifier?.id ?? null })
-      .then(() => setTested({ ok: true, why: t.testSent }))
-      .catch((error: unknown) => setTested({ ok: false, why: errorText(error) ?? t.testFailed }))
-      .finally(() => setTesting(false));
+      .then(() => {
+        if (run === testRun && revision === draftRevision) {
+          setTested({ ok: true, why: t.testSent });
+        }
+      })
+      .catch((error: unknown) => {
+        if (run === testRun && revision === draftRevision) {
+          setTested({ ok: false, why: errorText(error) ?? t.testFailed });
+        }
+      })
+      .finally(() => {
+        if (run === testRun) setTesting(false);
+      });
   };
 
   return (
