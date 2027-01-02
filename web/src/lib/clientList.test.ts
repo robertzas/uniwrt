@@ -30,13 +30,56 @@ describe("the clients list", () => {
     });
     expect(state.clients[0]).toBe(kept);
     expect(kept?.alias).toBe("Anna");
+    expect(state.clients.map((c) => c.hostname)).toEqual(["Annas-iPhone", "Living-Room-TV"]);
+    // A newly seen client lands in its sorted place.
+    apply({
+      type: "clients_delta",
+      topic: "clients",
+      clients: [client("f0:18:98:00:00:03", { hostname: "Bedroom-Speaker", online: false })],
+      removed: [],
+    });
+    expect(state.clients.map((c) => c.hostname)).toEqual([
+      "Annas-iPhone",
+      "Living-Room-TV",
+      "Bedroom-Speaker",
+    ]);
     apply({
       type: "clients_delta",
       topic: "clients",
       clients: [],
       removed: [anna.mac],
     });
-    expect(state.clients.map((c) => c.mac)).toEqual([tv.mac]);
+    expect(state.clients.map((c) => c.mac)).toEqual([tv.mac, "f0:18:98:00:00:03"]);
+  });
+
+  it("removes, updates and inserts in one delta without losing order or identity", () => {
+    const [state, setState] = createRoot(() =>
+      createStore<ClientsState>({ clients: [], ready: false }),
+    );
+    const apply = (message: ServerMessage) => {
+      setState((draft) => applyClients(draft, message));
+      flush();
+    };
+    const a = client("f0:18:98:00:00:01");
+    const b = client("f0:18:98:00:00:02", { hostname: "Living-Room-TV", online: false });
+    const c = client("f0:18:98:00:00:03", { hostname: "Bedroom-Speaker", online: false });
+    apply({ type: "clients_snapshot", topic: "clients", clients: [a, b, c] });
+    const kept = state.clients.find((entry) => entry.mac === a.mac);
+    apply({
+      type: "clients_delta",
+      topic: "clients",
+      clients: [
+        { ...b, online: true, hostname: "Attic-TV" },
+        client("f0:18:98:00:00:04", { hostname: "Kitchen-Speaker", online: true }),
+      ],
+      removed: [c.mac],
+    });
+    expect(state.clients.map((entry) => entry.hostname)).toEqual([
+      "Annas-iPhone",
+      "Attic-TV",
+      "Kitchen-Speaker",
+    ]);
+    expect(state.clients.find((entry) => entry.mac === a.mac)).toBe(kept);
   });
 
   it("averages the experience of online Wi-Fi clients, by access point", () => {

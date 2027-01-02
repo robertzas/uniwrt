@@ -2,13 +2,14 @@ import type { JSX } from "@solidjs/web";
 import type { UseQueryResult } from "@tanstack/solid-query";
 import { RefreshCw, Search } from "lucide";
 import { Show } from "solid-js";
-import type { Client } from "../../../api/gen/Client";
+import type { ClientSummary } from "../../../api/gen/ClientSummary";
 import { errorText } from "../../../lib/api";
 import { clientName } from "../../../lib/clients";
 import { formatTime, NONE } from "../../../lib/format";
 import { Button } from "../../../ui/Button";
 import { Icon } from "../../../ui/Icon";
 import { Segmented } from "../../../ui/Segmented";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import * as strings from "../strings";
 import type { FamilyFilter } from "./tables";
 
@@ -53,7 +54,10 @@ export function TableView<D>(props: {
             value={props.search}
             onInput={(event) => props.onSearch(event.currentTarget.value)}
             placeholder={t.searchPlaceholder}
-            class="h-8 w-56 rounded-control border border-edge bg-canvas pr-3 pl-8 text-sm outline-none placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30"
+            class={[
+              "h-8 w-56 rounded-control border bg-canvas pr-3 pl-8 text-sm placeholder:text-fg-subtle focus-visible:outline-2 focus-visible:outline-accent",
+              CONTROL_BORDER,
+            ]}
           />
         </label>
         <Segmented
@@ -81,7 +85,7 @@ export function TableView<D>(props: {
         </Button>
       </div>
       <Show when={props.query.isError && props.query.error}>
-        <p role="alert" class="px-4 text-crit text-sm">
+        <p role="alert" class="px-4 text-crit-text text-sm">
           {errorText(props.query.error)}
         </p>
       </Show>
@@ -104,7 +108,7 @@ export function TableView<D>(props: {
 }
 
 /** A client's name linking to its page, or a dash. */
-export function ClientLink(props: { client: Client | undefined }) {
+export function ClientLink(props: { client: ClientSummary | undefined }) {
   return (
     <Show when={props.client} fallback={<span class="text-fg-subtle">{NONE}</span>}>
       {(client) => (

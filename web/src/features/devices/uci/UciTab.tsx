@@ -10,13 +10,15 @@ import { api, errorText } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/format";
 import { LiveContext } from "../../../lib/live";
 import { SessionContext } from "../../../lib/session";
-import { saveSite } from "../../../lib/site";
+import { saveSite, useSite } from "../../../lib/site";
 import { Badge, type Tone } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
+import { QueryError } from "../../../ui/QueryError";
 import { SavedRevision } from "../../../ui/SavedRevision";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import { entryOf } from "../config/schedules";
 import * as strings from "../strings";
 import { addSection, dropRaw, type RawEdit, secretPaths, withRaw } from "./edits";
@@ -44,10 +46,8 @@ export function UciTab(props: { node: Node }) {
     retry: false,
     staleTime: Number.POSITIVE_INFINITY,
   }));
-  const site = useQuery(() => ({
-    queryKey: ["site", head()],
-    queryFn: ({ signal }) => api.site.get(signal),
-  }));
+  const site = useSite();
+  const siteView = () => (site.isSuccess ? site.data : undefined);
   return (
     <Card aria-label={t.label(props.node.name)}>
       <CardHeader
@@ -81,12 +81,19 @@ export function UciTab(props: { node: Node }) {
               </Button>
             </div>
           </Match>
-          <Match when={uci.data}>
+          <Match when={site.isError}>
+            <QueryError
+              compact
+              description={errorText(site.error)}
+              onRetry={() => void site.refetch()}
+            />
+          </Match>
+          <Match when={site.isSuccess && uci.data}>
             {(read) => (
               <Browser
                 node={props.node}
                 read={read()}
-                site={site.data}
+                site={siteView()}
                 admin={session.user.role === "admin"}
               />
             )}
@@ -157,7 +164,7 @@ function Browser(props: { node: Node; read: NodeUci; site: SiteView | undefined;
         <p class="text-fg-muted text-sm">{t.viewer}</p>
       </Show>
       <Show when={managed() && props.site && !fresh()}>
-        <p class="text-sm text-warn" role="status">
+        <p class="text-sm text-warn-text" role="status">
           {t.stale}
         </p>
       </Show>
@@ -213,7 +220,10 @@ function Browser(props: { node: Node; read: NodeUci; site: SiteView | undefined;
               value={query()}
               onInput={(event) => setQuery(event.currentTarget.value)}
               placeholder={t.searchPlaceholder}
-              class="h-8 w-full rounded-control border border-edge bg-canvas pr-2 pl-8 text-sm outline-none focus:border-accent focus:ring-2 focus:ring-accent/30"
+              class={[
+                "h-8 w-full rounded-control border bg-canvas pr-2 pl-8 text-sm focus-visible:outline-2 focus-visible:outline-accent",
+                CONTROL_BORDER,
+              ]}
             />
           </label>
           <Show

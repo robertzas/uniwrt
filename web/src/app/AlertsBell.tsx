@@ -19,23 +19,16 @@ import { SessionContext } from "../lib/session";
 import * as strings from "../lib/strings";
 import { Icon } from "../ui/Icon";
 import { showToast } from "../ui/Toast";
+import { STATUS_BADGE } from "../ui/tokens";
 
 const t = strings.alerts;
 /** The alerts the popover lists; the rest are on the alerts page. */
 export const SHOWN = 8;
 
-/** The count's badge, by the worst level among the alerts wanting attention. */
-const BADGES = {
-  crit: "bg-crit text-canvas",
-  warn: "bg-warn text-canvas",
-  info: "bg-info text-canvas",
-  neutral: "bg-fg-subtle text-canvas",
-} as const;
-
 const TILES = {
-  crit: "bg-crit/10 text-crit",
-  warn: "bg-warn/10 text-warn",
-  info: "bg-info/10 text-info",
+  crit: "bg-crit/10 text-crit-text",
+  warn: "bg-warn/10 text-warn-text",
+  info: "bg-info/10 text-info-text",
   neutral: "bg-raised text-fg-subtle",
 } as const;
 
@@ -93,7 +86,7 @@ export function AlertsBell() {
             aria-hidden="true"
             class={[
               "absolute -top-0.5 -right-0.5 h-4 min-w-4 rounded-full px-1 text-center font-semibold text-[10px] leading-4 tabular-nums ring-2 ring-canvas",
-              BADGES[tone()],
+              STATUS_BADGE[tone()],
             ]}
           >
             {pending().length > 99 ? "99+" : pending().length}
@@ -112,7 +105,7 @@ export function AlertsBell() {
             when={shown().length > 0}
             fallback={
               <div class="flex flex-col items-center gap-2 px-6 py-8 text-center">
-                <span class="grid size-10 place-items-center rounded-xl bg-ok/10 text-ok">
+                <span class="grid size-10 place-items-center rounded-xl bg-ok/10 text-ok-text">
                   <Icon icon={CircleCheck} class="size-5" />
                 </span>
                 <p class="font-medium text-sm">{t.bell.quiet}</p>
@@ -161,7 +154,6 @@ function BellRow(props: {
 }) {
   const [busy, setBusy] = createSignal(false);
   const a = () => props.alert;
-  const dim = () => a().acknowledged !== null || a().silenced;
   const acknowledge = () => {
     setBusy(true);
     api.alerts
@@ -176,12 +168,7 @@ function BellRow(props: {
       .finally(() => setBusy(false));
   };
   return (
-    <li
-      class={[
-        "group flex items-start gap-1 rounded-control hover:bg-raised",
-        { "opacity-60": dim() },
-      ]}
-    >
+    <li class="group flex items-start gap-1 rounded-control hover:bg-raised">
       <a
         href={`/insights/alerts?alert=${a().id}`}
         onClick={() => props.onOpen()}

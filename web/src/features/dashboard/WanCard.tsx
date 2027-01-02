@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import type { NodeDetail } from "../../api/gen/NodeDetail";
+import type { NodeFactsSlice } from "../../api/gen/NodeFactsSlice";
 import type { NodeId } from "../../api/gen/NodeId";
 import type { SpeedTest } from "../../api/gen/SpeedTest";
 import { api } from "../../lib/api";
@@ -16,23 +16,23 @@ import { type InternetHealth, wanInterfaces } from "./health";
 
 const t = strings.dashboard.wan;
 const RANGES: readonly Preset[] = ["1h", "24h", "7d"];
-/** The WAN's addresses change rarely: the gateway's record is read this often, not followed. */
+/** The WAN's addresses change rarely: the gateway's interfaces are read with a light slice this often. */
 const DETAIL_EVERY_MS = 30_000;
 
 /**
- * The gateway's record, read every 30 s while the page is visible. Following `node:<id>` would
- * make the engine collect the gateway more often for as long as the dashboard is open (D-041).
- * Polled into a plain signal, so a read never holds a navigation (D-048).
+ * The gateway's interfaces, read every 30 s while the page is visible with a light facts slice.
+ * Following `node:<id>` would make the engine collect the gateway more often for as long as the
+ * dashboard is open (D-041). Polled into a plain signal, so a read never holds a navigation (D-048).
  */
 function createGatewayDetail(id: () => NodeId | undefined) {
-  const [detail, setDetail] = createSignal<NodeDetail>();
+  const [detail, setDetail] = createSignal<NodeFactsSlice>();
   createEffect(id, (nodeId) => {
     setDetail(undefined);
     if (nodeId === undefined) return;
     const controller = new AbortController();
     const read = () => {
       if (document.hidden) return;
-      api.nodes.get(nodeId, controller.signal).then(setDetail, () => {});
+      api.nodes.facts(nodeId, ["interfaces"], controller.signal).then(setDetail, () => {});
     };
     read();
     const timer = setInterval(read, DETAIL_EVERY_MS);
@@ -91,7 +91,7 @@ export function WanCard(props: {
     };
     return [stored("down_bps", t.download, "ok"), stored("up_bps", t.upload, "info")];
   });
-  const wan = createMemo(() => wanInterfaces(detail()?.facts?.interfaces ?? []));
+  const wan = createMemo(() => wanInterfaces(detail()?.interfaces ?? []));
   const rows = createMemo((): [string, string][] => {
     const list = wan();
     const first = list[0];
@@ -149,8 +149,8 @@ export function WanCard(props: {
         }
       >
         <div class="grid grid-cols-2 gap-3 px-4 pb-1">
-          <Rate label={t.download} value={props.internet.down} class="text-ok" />
-          <Rate label={t.upload} value={props.internet.up} class="text-info" />
+          <Rate label={t.download} value={props.internet.down} class="text-ok-text" />
+          <Rate label={t.upload} value={props.internet.up} class="text-info-text" />
         </div>
         <div class="px-4 pt-2 pb-3">
           <TimeChart

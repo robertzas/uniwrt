@@ -8,7 +8,8 @@ import { ApiError, api } from "../../../lib/api";
 import { type JobsState, sshTarget } from "../../../lib/jobs";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../../ui/Dialog";
+import { createStepFocus } from "../../../ui/focus";
 import { Icon } from "../../../ui/Icon";
 import { JobErrorNote, RequestError } from "../../../ui/JobOutcome";
 import { currentStep, jobProgress } from "../../../ui/JobSteps";
@@ -28,10 +29,12 @@ export interface BatchDialogProps {
 
 /** Adopts the selected discovered devices with one password: fingerprints, then a job each. */
 export function BatchDialog(props: BatchDialogProps) {
+  let canClose = () => true;
   return (
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
+      confirmClose={() => canClose()}
       title={s.batch.title(props.nodes.length)}
       description={s.batch.description}
       initialFocus={() =>
@@ -39,7 +42,12 @@ export function BatchDialog(props: BatchDialogProps) {
       }
       class="max-w-xl"
     >
-      <Batch {...props} />
+      <Batch
+        {...props}
+        registerClose={(close) => {
+          canClose = close;
+        }}
+      />
     </Dialog>
   );
 }
@@ -49,7 +57,7 @@ export function discoveredName(node: Discovered): string {
   return node.hostname ?? node.ip ?? node.mac;
 }
 
-function Batch(props: BatchDialogProps) {
+function Batch(props: BatchDialogProps & { registerClose?: (close: () => boolean) => void }) {
   // The devices as they were when the dialog opened: discovery drops them once adopted.
   const nodes = untrack(() => [...props.nodes]);
   const [password, setPassword] = createSignal("");
@@ -57,6 +65,17 @@ function Batch(props: BatchDialogProps) {
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal<string>();
   const [started, setStarted] = createSignal<{ jobs: Job["id"][]; refused: Refused[] }>();
+  const focus = createStepFocus(
+    () => (started() ? "progress" : "input"),
+    () => (started() ? s.batch.progressTitle : s.batch.title(nodes.length)),
+  );
+  const dirty = () => started() === undefined && (password() !== "" || remember());
+  const canClose = () =>
+    confirmDiscard({ busy: pending(), dirty: dirty(), message: strings.common.discard });
+  props.registerClose?.(canClose);
+  const close = () => {
+    if (canClose()) props.onOpenChange(false);
+  };
 
   /**
    * Starts adopting `chosen`; `anyway` overrides the release check (D-145), and its jobs take
@@ -119,7 +138,10 @@ function Batch(props: BatchDialogProps) {
     });
 
   return (
-    <div class="px-5 pt-1 pb-5">
+    <div ref={focus.ref} tabindex="-1" class="px-5 pt-1 pb-5 outline-none">
+      <p role="status" aria-live="polite" class="sr-only">
+        {focus.announcement()}
+      </p>
       <Show
         when={started()}
         fallback={
@@ -163,7 +185,7 @@ function Batch(props: BatchDialogProps) {
               disabled={!password()}
             />
             <DialogFooter class="mt-2">
-              <Button onClick={() => props.onOpenChange(false)}>{s.cancel}</Button>
+              <Button onClick={() => close()}>{s.cancel}</Button>
               <Button type="submit" variant="primary" disabled={pending()}>
                 {pending() ? s.confirm.starting : s.batch.submit(nodes.length)}
               </Button>
@@ -201,7 +223,7 @@ function Batch(props: BatchDialogProps) {
               <p role="status" class="mr-auto text-fg-muted text-sm">
                 {s.batch.done(succeeded(), result().jobs.length)}
               </p>
-              <Button onClick={() => props.onOpenChange(false)}>{s.progress.close}</Button>
+              <Button onClick={() => close()}>{s.progress.close}</Button>
               <Show when={blocked().length > 0}>
                 <Button
                   variant="primary"
@@ -229,7 +251,7 @@ function JobRow(props: { job: Job; label: string }) {
         <Switch>
           <Match when={props.job.state === "succeeded"}>
             <span class="flex shrink-0 items-center gap-1 text-fg text-xs">
-              <Icon icon={CircleCheck} class="size-3.5 text-ok" />
+              <Icon icon={CircleCheck} class="size-3.5 text-ok-text" />
               {strings.job.stepState.done}
             </span>
           </Match>

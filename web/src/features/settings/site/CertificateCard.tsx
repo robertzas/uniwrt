@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/solid-query";
 import { Copy, Download } from "lucide";
 import { For, Show } from "solid-js";
 import { api, CA_URL } from "../../../lib/api";
+import { copyText } from "../../../lib/clipboard";
 import { formatDateTime } from "../../../lib/format";
 import { helpHref } from "../../../lib/help";
 import * as strings from "../../../lib/strings";
@@ -10,6 +11,7 @@ import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
 import { showToast } from "../../../ui/Toast";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 
 const t = strings.settings.certificate;
 
@@ -30,11 +32,9 @@ export function CertificateCard() {
     queryFn: ({ signal }) => api.tls(signal),
     staleTime: 60_000,
   }));
-  const copy = (text: string) => {
-    navigator.clipboard?.writeText(text).then(
-      () => showToast({ title: t.copied, tone: "ok" }),
-      () => {},
-    );
+  const copy = async (text: string) => {
+    if (await copyText(text)) showToast({ title: t.copied, tone: "ok" });
+    else showToast({ title: strings.common.copyFailed, tone: "crit" });
   };
   return (
     <Card aria-label={t.title}>
@@ -45,7 +45,10 @@ export function CertificateCard() {
           <a
             href={CA_URL}
             download="uniwrt-ca.crt"
-            class="inline-flex h-8 items-center gap-1.5 rounded-control border border-edge bg-surface px-3 font-medium text-fg text-sm hover:bg-raised"
+            class={[
+              "inline-flex h-8 items-center gap-1.5 rounded-control border bg-surface px-3 font-medium text-fg text-sm hover:bg-raised",
+              CONTROL_BORDER,
+            ]}
           >
             <Icon icon={Download} class="size-4" />
             {t.download}
@@ -81,7 +84,7 @@ export function CertificateCard() {
                   icon={Copy}
                   aria-label={t.copy}
                   title={t.copy}
-                  onClick={() => copy(info().ca_sha256)}
+                  onClick={() => void copy(info().ca_sha256)}
                 />
               </div>
               <p class="mt-1 break-words text-fg-subtle text-xs">{t.fingerprintHint}</p>

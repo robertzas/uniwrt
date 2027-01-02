@@ -8,6 +8,7 @@ import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 import { Segmented } from "../../ui/Segmented";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import {
   EMPTY_FILTER,
   type EventPreset,
@@ -57,7 +58,7 @@ export function Toolbar(props: ToolbarProps) {
                 "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-accent",
                 props.filter.categories.includes(category)
                   ? "border-accent/50 bg-accent/10 text-fg"
-                  : "border-edge text-fg-muted hover:bg-raised hover:text-fg",
+                  : `${CONTROL_BORDER} text-fg-muted hover:bg-raised hover:text-fg`,
               ]}
             >
               <Icon icon={categoryIcons[category]} class="size-3.5" />
@@ -77,7 +78,7 @@ export function Toolbar(props: ToolbarProps) {
             }}
             class={[
               SELECT,
-              props.filter.min ? "border-accent/50 text-fg" : "border-edge text-fg-muted",
+              props.filter.min ? "border-accent/50 text-fg" : `${CONTROL_BORDER} text-fg-muted`,
             ]}
           >
             <option value="">{t.anyLevel}</option>
@@ -103,7 +104,7 @@ export function Toolbar(props: ToolbarProps) {
               "max-w-[14rem]",
               props.filter.nodes.length > 0
                 ? "border-accent/50 text-fg"
-                : "border-edge text-fg-muted",
+                : `${CONTROL_BORDER} text-fg-muted`,
             ]}
           >
             <option value="">{t.anyDevice}</option>

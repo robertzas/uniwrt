@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Info, RefreshCw, TriangleAlert } from "lucide";
 import { createSignal, For, Show } from "solid-js";
 import type { BlocklistsView } from "../../../api/gen/BlocklistsView";
-import type { Client } from "../../../api/gen/Client";
+import type { ClientSummary } from "../../../api/gen/ClientSummary";
 import type { SiteView } from "../../../api/gen/SiteView";
 import { api, errorText } from "../../../lib/api";
 import { formatCount, formatDateTime, NONE } from "../../../lib/format";
@@ -29,7 +29,7 @@ export function BlockingCard(props: {
   view: SiteView;
   admin: boolean;
   /** The known clients, to name and pick the bypassing ones. */
-  clients: readonly Client[];
+  clients: readonly ClientSummary[];
 }) {
   const queryClient = useQueryClient();
   const state = useQuery(() => ({
@@ -170,7 +170,7 @@ function Summary(props: { lists: BlocklistsView; view: SiteView }) {
       <Show when={pending()}>
         {(text) => (
           <p class="flex items-center gap-2 rounded-control border border-info/40 bg-info/10 px-3 py-2 text-sm">
-            <Icon icon={Info} class="size-4 shrink-0 text-info" />
+            <Icon icon={Info} class="size-4 shrink-0 text-info-text" />
             {text()}
           </p>
         )}
@@ -178,7 +178,7 @@ function Summary(props: { lists: BlocklistsView; view: SiteView }) {
       <Show when={cut()}>
         {(text) => (
           <p class="flex items-center gap-2 rounded-control border border-warn/40 bg-warn/10 px-3 py-2 text-sm">
-            <Icon icon={TriangleAlert} class="size-4 shrink-0 text-warn" />
+            <Icon icon={TriangleAlert} class="size-4 shrink-0 text-warn-text" />
             {text()}
           </p>
         )}

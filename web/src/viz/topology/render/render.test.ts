@@ -87,6 +87,21 @@ describe("hit testing", () => {
     });
     expect(hitTest(scene, positions, camera, { x: 100, y: 160 })).toBeUndefined();
   });
+
+  it("finds the same hits with a zoomed, panned camera", () => {
+    const camera = { x: 50, y: -20, k: 2 };
+    const node = toScreen(camera, { x: 0, y: 100 });
+    expect(hitTest(scene, positions, camera, { x: node.x + 3, y: node.y + 3 })).toEqual({
+      kind: "vertex",
+      id: "node:1",
+    });
+    const middle = toScreen(camera, { x: 100, y: 100 });
+    expect(hitTest(scene, positions, camera, { x: middle.x, y: middle.y + 3 })).toEqual({
+      kind: "link",
+      id: "node:1~node:2",
+    });
+    expect(hitTest(scene, positions, camera, { x: middle.x, y: middle.y + 100 })).toBeUndefined();
+  });
 });
 
 describe("links", () => {

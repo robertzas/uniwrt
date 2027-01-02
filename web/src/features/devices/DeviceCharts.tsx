@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Metric } from "../../api/gen/Metric";
 import type { NodeFacts } from "../../api/gen/NodeFacts";
 import { Card, CardHeader } from "../../ui/Card";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { ChartToolbar, exploreHref } from "../../viz/timeseries/ChartToolbar";
 import { type ColorToken, SERIES_COLORS } from "../../viz/timeseries/data";
 import { createMetricsFeed, createSeriesListing, type FeedQuery } from "../../viz/timeseries/feed";
@@ -119,7 +120,10 @@ export function DeviceCharts(props: { id: number; facts: NodeFacts }) {
                   <label>
                     <span class="sr-only">{c.interface}</span>
                     <select
-                      class="h-6 rounded-control border border-edge bg-surface px-1.5 font-mono text-fg text-xs"
+                      class={[
+                        "h-6 rounded-control border bg-surface px-1.5 font-mono text-fg text-xs",
+                        CONTROL_BORDER,
+                      ]}
                       value={device() ?? ""}
                       onChange={(event) => setPicked(event.currentTarget.value)}
                     >

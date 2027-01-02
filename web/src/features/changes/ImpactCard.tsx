@@ -51,7 +51,9 @@ export function ImpactCard(props: { plan: ApplyPlan }) {
                   icon={ICONS[impact.kind]}
                   class={[
                     "mt-0.5 size-4 shrink-0",
-                    impact.disruptive || impact.kind === "warnings" ? "text-warn" : "text-info",
+                    impact.disruptive || impact.kind === "warnings"
+                      ? "text-warn-text"
+                      : "text-info-text",
                   ]}
                 />
                 <span class="text-fg">{impact.text}</span>
@@ -61,7 +63,7 @@ export function ImpactCard(props: { plan: ApplyPlan }) {
           <Show when={longestTimer(props.plan)}>
             {(seconds) => (
               <li class="mt-1 flex items-start gap-2.5 border-edge/60 border-t pt-3">
-                <Icon icon={ShieldCheck} class="mt-0.5 size-4 shrink-0 text-ok" />
+                <Icon icon={ShieldCheck} class="mt-0.5 size-4 shrink-0 text-ok-text" />
                 <span class="text-fg-muted">{t.rollback(formatDuration(seconds()))}</span>
               </li>
             )}

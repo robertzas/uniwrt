@@ -1,6 +1,7 @@
 export const account = {
   label: "Account",
   signOut: "Sign out",
+  signOutFailed: "Couldn't sign out",
   role: { admin: "Administrator", viewer: "Viewer" },
   sessionEnded: "Your session ended. Sign in again to continue.",
   /** Changing your own password (security.md, Users; D-153). */
@@ -15,6 +16,7 @@ export const account = {
     tooShort: (count: number) => `Use at least ${count} characters.`,
     mismatch: "The passwords don't match.",
     cancel: "Cancel",
+    discard: "Discard your changes to the password?",
     submit: "Change password",
     pending: "Changing…",
     done: "Password changed",

@@ -35,10 +35,20 @@ export function RevisionsTab(props: {
   const [now, setNow] = createSignal(Date.now());
   const [exporting, setExporting] = createSignal(false);
 
-  const load = (signal?: AbortSignal) =>
+  let controller: AbortController | undefined;
+  let olderController: AbortController | undefined;
+  let latestHead: number | undefined;
+  /** A head this tab already reloaded for after the first page came back behind it. */
+  let reloadedHead: number | undefined;
+  const load = () => {
+    controller?.abort();
+    const own = new AbortController();
+    controller = own;
+    const wanted = latestHead ?? untrack(() => live.config.head?.id);
     api.revisions
-      .page(null, PAGE, signal)
+      .page(null, PAGE, own.signal)
       .then((page) => {
+        if (own.signal.aborted) return;
         if (!Array.isArray(page?.revisions)) throw new Error("not a revision page");
         const known = revisions();
         // The older tail never changes (revisions are immutable), so `more` holds once known.
@@ -46,26 +56,35 @@ export function RevisionsTab(props: {
         setRevisions(merge(known ?? [], page.revisions));
         setFailed(false);
         setNow(Date.now());
+        const head = latestHead ?? untrack(() => live.config.head?.id) ?? wanted;
+        if (head !== undefined && page.revisions[0]?.id !== head && reloadedHead !== head) {
+          reloadedHead = head;
+          void load();
+        }
       })
       .catch(() => {
-        if (!signal?.aborted && revisions() === undefined) setFailed(true);
+        if (!own.signal.aborted && revisions() === undefined) setFailed(true);
       });
-  const controller = new AbortController();
+  };
   onSettled(() => {
-    load(controller.signal);
+    load();
     // Keeps "5m ago" current.
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => {
       clearInterval(timer);
-      controller.abort();
+      controller?.abort();
+      olderController?.abort();
     };
   });
   createEffect(
     () => live.config.head?.id,
     (head) => {
+      if (head === undefined) return;
+      latestHead = head;
       const known = untrack(revisions);
-      if (head !== undefined && known !== undefined && known[0]?.id !== head) {
-        load(controller.signal);
+      if (known !== undefined && known[0]?.id !== head) {
+        reloadedHead = head;
+        load();
       }
     },
   );
@@ -73,16 +92,20 @@ export function RevisionsTab(props: {
   const loadOlder = () => {
     const last = revisions()?.at(-1);
     if (last === undefined || older() === "loading") return;
+    olderController?.abort();
+    const own = new AbortController();
+    olderController = own;
     setOlder("loading");
     api.revisions
-      .page(last.id, PAGE, controller.signal)
+      .page(last.id, PAGE, own.signal)
       .then((page) => {
+        if (own.signal.aborted) return;
         setRevisions((known) => merge(known ?? [], page.revisions));
         setMore(page.more);
         setOlder("idle");
       })
       .catch(() => {
-        if (!controller.signal.aborted) setOlder("failed");
+        if (!own.signal.aborted) setOlder("failed");
       });
   };
 
@@ -166,7 +189,7 @@ export function RevisionsTab(props: {
           <Show when={more()}>
             <div class="flex flex-col items-center gap-2 border-edge/60 border-t px-4 py-3">
               <Show when={older() === "failed"}>
-                <p role="alert" class="text-crit text-xs">
+                <p role="alert" class="text-crit-text text-xs">
                   {t.moreFailed}
                 </p>
               </Show>

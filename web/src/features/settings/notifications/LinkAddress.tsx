@@ -8,6 +8,7 @@ import { Button } from "../../../ui/Button";
 import { Card } from "../../../ui/Card";
 import { FormField, INPUT } from "../../../ui/FormField";
 import { showToast } from "../../../ui/Toast";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import { urlProblem } from "./draft";
 
 const t = strings.settings.notifications.link;
@@ -83,7 +84,7 @@ export function LinkAddress(props: {
               class={[
                 INPUT,
                 "min-w-0 flex-1 basis-64 font-mono",
-                error() ? "border-crit" : "border-edge",
+                error() ? "border-crit" : CONTROL_BORDER,
                 { "bg-raised": !props.admin },
               ]}
             />

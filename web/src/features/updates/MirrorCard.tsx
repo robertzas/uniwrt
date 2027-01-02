@@ -63,7 +63,8 @@ const imageColumns: Column<ImageStatus>[] = [
 
 /**
  * Offline packages (D-147): the controller's feed mirror. Admins turn it on or off and choose
- * *Keep whole feeds* (confirmed: ~3 GB a set) and start a refresh; everyone sees when it last
+ * *Keep whole feeds* (confirmed: ~3 GB a set; all kept packages, whole-feed ones included, share
+ * the default 3 GiB budget) and start a refresh; everyone sees when it last
  * refreshed and why it failed, everything it keeps, each feed set (`MirrorSet`) and the
  * official images kept for upgrades on offer. While a sync runs the card reads the mirror
  * again every [`MIRROR_POLL_MS`].
@@ -76,34 +77,51 @@ export function MirrorCard(props: { admin: boolean }) {
   const [confirming, setConfirming] = createSignal(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let controller: AbortController | undefined;
+  // Bumped whenever a save or refresh starts or lands: a read from before its answer is dropped.
+  let generation = 0;
 
   const show = (found: FeedsView) => {
     setView(found);
     setError(undefined);
     clearTimeout(timer);
-    if (found.syncing) timer = setTimeout(read, MIRROR_POLL_MS);
+    if (found.syncing && !document.hidden) timer = setTimeout(read, MIRROR_POLL_MS);
   };
   const read = () => {
     controller?.abort();
-    controller = new AbortController();
+    const own = new AbortController();
+    controller = own;
+    const gen = generation;
     api.feeds
-      .view(controller.signal)
-      .then(show)
+      .view(own.signal)
+      .then((found) => {
+        if (!own.signal.aborted && gen === generation) show(found);
+      })
       .catch((err: unknown) => {
-        if (!controller?.signal.aborted) setError(errorText(err));
+        if (!own.signal.aborted && gen === generation) setError(errorText(err));
       });
   };
   onSettled(() => {
     read();
-    return () => controller?.abort();
+    const onVisible = () => {
+      if (!document.hidden && view()?.syncing) read();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      controller?.abort();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   });
   onCleanup(() => clearTimeout(timer));
 
   const save = (settings: MirrorSettings) => {
+    generation += 1;
+    controller?.abort();
     setSaving(true);
     api.feeds
       .settings(settings)
       .then((found) => {
+        generation += 1;
+        controller?.abort();
         show(found);
         showToast({ title: t.saved, tone: "ok" });
       })
@@ -113,10 +131,14 @@ export function MirrorCard(props: { admin: boolean }) {
       .finally(() => setSaving(false));
   };
   const refresh = () => {
+    generation += 1;
+    controller?.abort();
     setStarting(true);
     api.feeds
       .refresh()
       .then((found) => {
+        generation += 1;
+        controller?.abort();
         // The sync starts as the answer leaves: read until it ends.
         show({ ...found, syncing: true });
         showToast({ title: t.refreshStarted, tone: "ok" });

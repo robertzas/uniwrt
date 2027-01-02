@@ -34,9 +34,12 @@ export function CommandPalette(props: CommandPaletteProps) {
       }
     },
   );
-  createEffect(active, (index) => {
-    list?.querySelector(`#${CSS.escape(optionId(index))}`)?.scrollIntoView({ block: "nearest" });
-  });
+  createEffect(
+    () => [results().length, active()] as const,
+    ([, index]) => {
+      list?.querySelector(`#${CSS.escape(optionId(index))}`)?.scrollIntoView({ block: "nearest" });
+    },
+  );
 
   const run = (command: Command | undefined) => {
     if (!command) return;
@@ -91,8 +94,11 @@ export function CommandPalette(props: CommandPaletteProps) {
             setActive(0);
           }}
           onKeyDown={onKeyDown}
-          class="h-12 min-w-0 flex-1 bg-transparent pr-8 text-base outline-none placeholder:text-fg-subtle"
+          class="h-12 min-w-0 flex-1 bg-transparent pr-8 text-base placeholder:text-fg-subtle focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2"
         />
+        <p role="status" aria-live="polite" class="sr-only">
+          {strings.palette.results(results().length)}
+        </p>
       </div>
       <div
         ref={list}

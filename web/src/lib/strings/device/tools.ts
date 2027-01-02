@@ -89,6 +89,8 @@ export const tools = {
     none: "No output.",
     gone: "The controller no longer keeps this run.",
     dropped: (n: number) => `${n} earlier ${n === 1 ? "line" : "lines"} dropped`,
+    showing: (shown: number, total: number) =>
+      `Showing the newest ${shown.toLocaleString()} of ${total.toLocaleString()} lines`,
     stop: "Stop",
     stopFailed: "The run didn't stop",
     meta: (when: string, by: string | null) => `Started ${when} by ${by ?? "a removed user"}`,
@@ -245,6 +247,9 @@ export const terminal = {
   reconnect: "Reconnect",
   disconnect: "Disconnect",
   label: (node: string) => `Terminal on ${node}`,
+  region: (node: string) => `Terminal session on ${node}`,
+  instructions:
+    "The terminal is an interactive shell: type directly to send keys to the device. With a screen reader, new output is announced as it arrives.",
   state: {
     idle: "Not connected",
     loading: "Loading…",

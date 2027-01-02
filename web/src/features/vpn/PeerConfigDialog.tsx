@@ -3,11 +3,13 @@ import { createSignal, onSettled, Show } from "solid-js";
 import type { VpnPeer } from "../../api/gen/VpnPeer";
 import type { VpnPeerConfig } from "../../api/gen/VpnPeerConfig";
 import { api, errorText } from "../../lib/api";
+import { copyText } from "../../lib/clipboard";
 import { saveFile } from "../../lib/download";
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { RequestError } from "../../ui/JobOutcome";
 import { QrCode } from "../../ui/QrCode";
+import { showToast } from "../../ui/Toast";
 import * as strings from "./strings";
 
 const t = strings.vpn.wireguard.config;
@@ -30,9 +32,12 @@ export function PeerConfigDialog(props: { peer: VpnPeer; onClose: () => void }) 
   });
 
   const copy = async (text: string) => {
-    await navigator.clipboard?.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (await copyText(text)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } else {
+      showToast({ title: strings.common.copyFailed, tone: "crit" });
+    }
   };
 
   return (
@@ -60,7 +65,7 @@ export function PeerConfigDialog(props: { peer: VpnPeer; onClose: () => void }) 
                 <div class="flex flex-col gap-2 text-sm">
                   <p>{t.qrHint}</p>
                   <Show when={file().own_key}>
-                    <p class="text-warn">{t.ownKey}</p>
+                    <p class="text-warn-text">{t.ownKey}</p>
                   </Show>
                   <p class="text-fg-muted text-xs">{t.apply}</p>
                   <p class="text-fg-subtle text-xs">{t.audited}</p>

@@ -1,15 +1,14 @@
-import { useQuery } from "@tanstack/solid-query";
-import { createMemo, createSignal, For, Show, useContext } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { SiteView } from "../../../api/gen/SiteView";
-import { ApiError, api, errorText } from "../../../lib/api";
+import { ApiError, errorText } from "../../../lib/api";
 import { countries } from "../../../lib/countries";
-import { LiveContext } from "../../../lib/live";
-import { saveSite } from "../../../lib/site";
+import { saveSite, useSite } from "../../../lib/site";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
-import { FormField, SELECT } from "../../../ui/FormField";
+import { FormField, focusFirstInvalid, SELECT } from "../../../ui/FormField";
 import { RequestError } from "../../../ui/JobOutcome";
+import { QueryError } from "../../../ui/QueryError";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { useHeldEdit } from "../../../ui/staging";
 import { TextField } from "../../../ui/TextField";
@@ -38,32 +37,38 @@ export function zones(current: string): string[] {
  * HTTPS certificate and local CA (M9.5d). A save is the site's next revision.
  */
 export function SiteTab(props: { admin: boolean }) {
-  const live = useContext(LiveContext);
-  const site = useQuery(() => ({
-    queryKey: ["site", live.config.head?.id],
-    queryFn: ({ signal }) => api.site.get(signal),
-  }));
+  const site = useSite();
+  /** The site document once it loaded; reading `site.data` after a failure would throw. */
+  const siteView = () => (site.isSuccess ? site.data : undefined);
   return (
     <div class="flex flex-col gap-4">
       <Card aria-label={t.title}>
         <CardHeader title={t.title} description={t.description} />
         <Show
-          when={site.data}
+          when={siteView()}
           fallback={
             <div class="px-4 pb-4">
-              <Show when={!site.isError}>
+              <Show
+                when={!site.isError}
+                fallback={
+                  <QueryError
+                    compact
+                    description={site.error?.message}
+                    onRetry={() => void site.refetch()}
+                  />
+                }
+              >
                 <p role="status" class="text-fg-muted text-sm">
                   {t.loading}…
                 </p>
               </Show>
-              <RequestError text={site.error?.message} />
             </div>
           }
         >
           {(view) => <SiteForm view={view()} admin={props.admin} />}
         </Show>
       </Card>
-      <Show when={site.data}>{(view) => <SchedulesCard view={view()} admin={props.admin} />}</Show>
+      <Show when={siteView()}>{(view) => <SchedulesCard view={view()} admin={props.admin} />}</Show>
       <CertificateCard />
     </div>
   );
@@ -138,7 +143,9 @@ export function SiteForm(props: { view: SiteView; admin: boolean }) {
       class="flex flex-col gap-4 px-4 pt-1 pb-4"
       onSubmit={(event) => {
         event.preventDefault();
+        const form = event.currentTarget;
         void save();
+        focusFirstInvalid(form);
       }}
     >
       <div class="grid gap-4 sm:grid-cols-2">

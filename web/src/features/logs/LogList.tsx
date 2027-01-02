@@ -6,7 +6,7 @@ import {
   type VirtualItem,
   Virtualizer,
 } from "@tanstack/virtual-core";
-import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { LogRecord } from "../../api/gen/LogRecord";
 import * as strings from "./strings";
 
@@ -90,15 +90,19 @@ function PlainRows(props: LogListProps) {
 function VirtualRows(props: LogListProps & { scroller: () => HTMLDivElement | undefined }) {
   const [items, setItems] = createSignal<VirtualItem[]>([]);
   const [total, setTotal] = createSignal(0);
+  /** The record each keyed virtual item shows, looked up by id rather than its shifting index. */
+  const byId = createMemo(() => new Map(props.records.map((record) => [record.id, record])));
+  let scrollElement: HTMLDivElement | undefined;
+  let keys: readonly number[] = untrack(() => props.records.map((record) => record.id));
   const sync = (instance: Virtualizer<HTMLDivElement, HTMLLIElement>) => {
     setItems(instance.getVirtualItems());
     setTotal(instance.getTotalSize());
   };
   const virtualizer = new Virtualizer<HTMLDivElement, HTMLLIElement>({
-    count: untrack(() => props.records.length),
-    getScrollElement: () => props.scroller() ?? null,
+    count: keys.length,
+    getScrollElement: () => scrollElement ?? null,
     estimateSize: () => 31,
-    getItemKey: (index) => props.records[index]?.id ?? index,
+    getItemKey: (index) => keys[index] ?? index,
     overscan: 15,
     observeElementRect,
     observeElementOffset,
@@ -107,16 +111,22 @@ function VirtualRows(props: LogListProps & { scroller: () => HTMLDivElement | un
   });
   // Mount once the scroll box is in the DOM: onSettled can run before refs are set (D-045).
   createEffect(props.scroller, (element) => {
+    scrollElement = element;
     if (!element) return;
     const cleanup = virtualizer._didMount();
     virtualizer._willUpdate();
     sync(virtualizer);
-    return cleanup;
+    return () => {
+      scrollElement = undefined;
+      cleanup?.();
+    };
   });
   createEffect(
-    () => props.records.length,
-    (count) => {
-      virtualizer.setOptions({ ...virtualizer.options, count });
+    () => props.records.map((record) => record.id),
+    (next) => {
+      if (next.length === keys.length && next.every((key, i) => key === keys[i])) return;
+      keys = next;
+      virtualizer.setOptions({ ...virtualizer.options, count: next.length });
       virtualizer._willUpdate();
       sync(virtualizer);
     },
@@ -130,20 +140,23 @@ function VirtualRows(props: LogListProps & { scroller: () => HTMLDivElement | un
       style={{ "padding-top": `${before()}px`, "padding-bottom": `${after()}px` }}
     >
       <For each={items()} keyed={(item) => item.key}>
-        {(item) => (
-          <Show when={props.records[item().index]}>
-            {(record) => (
-              <li
-                data-index={item().index}
-                aria-setsize={props.records.length}
-                aria-posinset={item().index + 1}
-                ref={(el) => virtualizer.measureElement(el)}
-              >
-                {props.row(record())}
-              </li>
-            )}
-          </Show>
-        )}
+        {(item) => {
+          const record = createMemo(() => byId().get(item().key as number));
+          return (
+            <Show when={record()}>
+              {(found) => (
+                <li
+                  data-index={item().index}
+                  aria-setsize={props.records.length}
+                  aria-posinset={item().index + 1}
+                  ref={(el) => virtualizer.measureElement(el)}
+                >
+                  {props.row(found())}
+                </li>
+              )}
+            </Show>
+          );
+        }}
       </For>
     </ul>
   );

@@ -17,6 +17,10 @@ export const PAGE = 200;
 export const MAX_RECORDS = 10_000;
 /** Held arrivals beyond this are counted only, and releasing them reads the newest again. */
 const MAX_HELD = 5_000;
+/** A failed reconnect read retries a few times with backoff, then waits for Retry. */
+const RETRY_BASE_MS = 1_000;
+const RETRY_MAX_MS = 30_000;
+const RETRY_LIMIT = 5;
 
 /** Newest first: by the time logged, then by arrival. */
 export function compareRecords(a: LogRecord, b: LogRecord): number {
@@ -37,14 +41,16 @@ export function mergeRecords(
   current: readonly LogRecord[],
   incoming: readonly LogRecord[],
   bound?: LogRecord,
+  known?: Set<number>,
 ): LogRecord[] {
-  const known = new Set(current.map((record) => record.id));
+  const ids = known ?? new Set(current.map((record) => record.id));
   const fresh = incoming.filter(
-    (record) => !known.has(record.id) && (bound === undefined || compareRecords(record, bound) < 0),
+    (record) => !ids.has(record.id) && (bound === undefined || compareRecords(record, bound) < 0),
   );
   if (fresh.length === 0) return current as LogRecord[];
   const unique = [...new Map(fresh.map((record) => [record.id, record])).values()];
   unique.sort(compareRecords);
+  for (const record of unique) ids.add(record.id);
   const first = current[0];
   const last = unique.at(-1);
   // Arrivals are usually all newer than what is shown: no need to sort everything again.
@@ -62,6 +68,7 @@ interface TailState {
   /** The cursor of the next older page, when there may be one. */
   next: string | null;
   status: Status;
+  stale: boolean;
   older: "idle" | "loading" | "failed";
   /** Arrivals held while paused or scrolled away. */
   held: number;
@@ -85,6 +92,8 @@ export interface LogTail {
   setFollowing(following: boolean): void;
   /** How many arrivals are held. */
   held(): number;
+  /** The last reconnect read failed: what is shown may lag behind the controller. */
+  stale(): boolean;
   /** Reads the first page again. */
   retry(): void;
 }
@@ -97,10 +106,20 @@ interface Session {
   admit: (record: LogRecord) => boolean;
   /** Arrivals before the first page came. */
   early: LogRecord[] | undefined;
+  initialReading: boolean;
   held: Map<number, LogRecord>;
+  /** The ids shown, kept in step with the records so arrivals need no Set rebuilt. */
+  ids: Set<number>;
   /** More arrived than were held: releasing reads the newest page again. */
   overflow: boolean;
   snapshots: number;
+  /** The newest entry shown before a reconnect, to tell whether the new page overlaps it. */
+  reconnectNewest: LogRecord | undefined;
+  /** Arrivals during a reconnect read, replayed after the page merges. */
+  pending: LogRecord[] | undefined;
+  refreshing: boolean;
+  retryTimer: ReturnType<typeof setTimeout> | undefined;
+  retryAttempt: number;
 }
 
 /** The entries `query` finds, live while its range is, for as long as the caller lives. */
@@ -128,49 +147,95 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
   /** Shows entries: merged (or, after a gap, in place of what was shown), within the cap. */
   const show = (s: Session, incoming: readonly LogRecord[], gap = false) =>
     patch(s, (st) => {
-      if (gap) return { records: incoming.slice(0, MAX_RECORDS), next: cursorAt(incoming) };
+      if (gap) {
+        const records = incoming.slice(0, MAX_RECORDS);
+        s.ids = new Set(records.map((record) => record.id));
+        return { records, next: cursorAt(incoming) };
+      }
       const bound = st.next === null ? undefined : st.records.at(-1);
-      const merged = mergeRecords(st.records, incoming, bound);
+      const merged = mergeRecords(st.records, incoming, bound, s.ids);
       if (merged.length <= MAX_RECORDS) return { records: merged };
       const kept = merged.slice(0, MAX_RECORDS);
       const last = kept.at(-1);
+      if (kept !== merged) s.ids = new Set(kept.map((record) => record.id));
       return { records: kept, next: last ? cursorOf(last) : st.next };
     });
 
   const hold = (s: Session, incoming: readonly LogRecord[]) => {
-    const shown = new Set((current()?.records ?? []).map((record) => record.id));
     for (const record of incoming) {
-      if (shown.has(record.id) || s.held.has(record.id)) continue;
+      if (s.ids.has(record.id) || s.held.has(record.id)) continue;
       if (s.held.size >= MAX_HELD) s.overflow = true;
       else s.held.set(record.id, record);
     }
     patch(s, () => ({ held: s.held.size + (s.overflow ? 1 : 0) }));
   };
 
+  const buffer = (list: LogRecord[], incoming: readonly LogRecord[]) => {
+    list.push(...incoming);
+    if (list.length > MAX_RECORDS) list.splice(0, list.length - MAX_RECORDS);
+  };
+  const clearRetry = (s: Session) => {
+    if (s.retryTimer !== undefined) {
+      clearTimeout(s.retryTimer);
+      s.retryTimer = undefined;
+    }
+  };
+  const scheduleRetry = (s: Session) => {
+    if (s.retryTimer !== undefined || s.retryAttempt >= RETRY_LIMIT) return;
+    s.retryAttempt += 1;
+    const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (s.retryAttempt - 1));
+    s.retryTimer = setTimeout(() => {
+      s.retryTimer = undefined;
+      if (session === s && !s.controller.signal.aborted && !s.refreshing) void read(s, true);
+    }, delay);
+  };
   const arrive = (s: Session, incoming: readonly LogRecord[]) => {
     if (s.early !== undefined) {
-      s.early.push(...incoming);
+      buffer(s.early, incoming);
       return;
     }
     if (incoming.length === 0) return;
+    if (s.pending !== undefined) {
+      buffer(s.pending, incoming);
+      return;
+    }
     if (holding()) hold(s, incoming);
     else show(s, incoming);
   };
 
   /** Reads the newest page: the first time, or again after the socket may have missed some. */
   const read = async (s: Session, again: boolean) => {
+    if (again) {
+      if (s.refreshing) return;
+      clearRetry(s);
+      s.refreshing = true;
+      s.pending = [];
+    } else {
+      if (s.initialReading) return;
+      s.initialReading = true;
+    }
     const filter = withWindow(s.query.filter, s.window);
     try {
       const page = await api.logs.page(filter, null, PAGE, s.controller.signal);
-      if (session !== s) return;
+      if (session !== s || s.controller.signal.aborted) return;
       if (!again) {
         const early = s.early ?? [];
         s.early = undefined;
-        patch(s, () => ({ records: page.records, next: page.next, status: "ready" }));
+        s.ids = new Set(page.records.map((record) => record.id));
+        patch(s, () => ({ records: page.records, next: page.next, status: "ready", stale: false }));
         arrive(s, early);
         return;
       }
-      const newest = current()?.records[0];
+      clearRetry(s);
+      s.retryAttempt = 0;
+      patch(s, () => ({ stale: false }));
+      const buffered = s.pending ?? [];
+      s.pending = undefined;
+      // The newest entry before the reconnect snapshot merged: the page's oldest still newer
+      // than it means the snapshot skipped entries, so replace what is shown (and let older
+      // pages follow) rather than silently leaving the missed ones out.
+      const newest = s.reconnectNewest ?? current()?.records[0];
+      s.reconnectNewest = undefined;
       const oldest = page.records.at(-1);
       const gap =
         page.next !== null &&
@@ -178,12 +243,33 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
         oldest !== undefined &&
         compareRecords(oldest, newest) < 0;
       if (gap && holding()) {
+        hold(s, buffered);
         s.overflow = true;
         patch(s, () => ({ held: s.held.size + 1 }));
-      } else if (gap) show(s, page.records, true);
-      else arrive(s, page.records);
+      } else {
+        if (gap) show(s, page.records, true);
+        else arrive(s, page.records);
+        arrive(s, buffered);
+      }
     } catch {
-      if (!again) patch(s, () => ({ status: "failed" }));
+      if (session !== s || s.controller.signal.aborted) return;
+      if (again) {
+        patch(s, () => ({ stale: true }));
+        scheduleRetry(s);
+      } else {
+        patch(s, () => ({ status: "failed" }));
+      }
+    } finally {
+      if (again) {
+        const pending = s.pending;
+        s.pending = undefined;
+        s.refreshing = false;
+        if (session === s && !s.controller.signal.aborted && pending && pending.length > 0) {
+          arrive(s, pending);
+        }
+      } else {
+        s.initialReading = false;
+      }
     }
   };
 
@@ -211,16 +297,29 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
         window,
         admit: admitter(parsed.filter, window),
         early: [],
+        initialReading: false,
         held: new Map(),
+        ids: new Set(),
         overflow: false,
         snapshots: 0,
+        reconnectNewest: undefined,
+        pending: undefined,
+        refreshing: false,
+        retryTimer: undefined,
+        retryAttempt: 0,
       };
       session = s;
       const onMessage = (message: ServerMessage) => {
         if (message.type === "log_snapshot") {
           s.snapshots += 1;
           // After a reconnect the snapshot holds only the newest 200: read the page again.
-          if (s.snapshots > 1 && s.early === undefined) void read(s, true);
+          if (s.snapshots > 1 && s.early === undefined) {
+            // Capture the newest entry before the snapshot merges into the list, or the page's
+            // gap test sees the snapshot's newest entries and misses the >200 it skipped.
+            s.reconnectNewest = current()?.records[0] ?? s.reconnectNewest;
+            s.retryAttempt = 0;
+            void read(s, true);
+          }
           arrive(s, message.entries.filter(s.admit));
         } else if (message.type === "log_delta") {
           arrive(s, message.entries.filter(s.admit));
@@ -232,6 +331,7 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
         : undefined;
       void read(s, false);
       return () => {
+        clearRetry(s);
         s.controller.abort();
         unsubscribe?.();
         if (session === s) session = undefined;
@@ -250,6 +350,7 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
       const st = current();
       return st !== undefined && st.next !== null && st.records.length >= MAX_RECORDS;
     },
+    stale: () => current()?.stale ?? false,
     olderStatus: () => current()?.older ?? "idle",
     loadOlder: () => {
       const s = session;
@@ -263,7 +364,11 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
         (page) =>
           patch(s, (now) =>
             now.next === before
-              ? { records: mergeRecords(now.records, page.records), next: page.next, older: "idle" }
+              ? {
+                  records: mergeRecords(now.records, page.records, undefined, s.ids),
+                  next: page.next,
+                  older: "idle",
+                }
               : { older: "idle" },
           ),
         () => patch(s, () => ({ older: "failed" })),
@@ -282,12 +387,35 @@ export function createLogTail(live: Live, query: () => LogQuery): LogTail {
       if (value && !paused()) release();
     },
     held: () => current()?.held ?? 0,
-    retry: () => setAttempt((n) => n + 1),
+    retry: () => {
+      const s = session;
+      const st = current();
+      if (s && st?.status === "failed") {
+        patch(s, () => ({ status: "loading" }));
+        void read(s, false);
+        return;
+      }
+      if (s && st?.stale) {
+        s.retryAttempt = 0;
+        clearRetry(s);
+        void read(s, true);
+        return;
+      }
+      setAttempt((n) => n + 1);
+    },
   };
 }
 
 function blank(key: string): TailState {
-  return { key, records: [], next: null, status: "loading", older: "idle", held: 0 };
+  return {
+    key,
+    records: [],
+    next: null,
+    status: "loading",
+    stale: false,
+    older: "idle",
+    held: 0,
+  };
 }
 
 /** After a gap the page in place of the list: older entries follow its last. */

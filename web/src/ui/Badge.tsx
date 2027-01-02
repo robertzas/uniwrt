@@ -14,10 +14,10 @@ const tones: Record<Tone, string> = {
 };
 
 const iconTones: Record<Tone, string> = {
-  ok: "text-ok",
-  warn: "text-warn",
-  crit: "text-crit",
-  info: "text-info",
+  ok: "text-ok-text",
+  warn: "text-warn-text",
+  crit: "text-crit-text",
+  info: "text-info-text",
   neutral: "text-fg-subtle",
 };
 

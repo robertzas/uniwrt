@@ -51,7 +51,7 @@ export function MonitorCard(props: { admin: boolean; now: number }) {
     const at = monitor.data?.since;
     return at === null || at === undefined
       ? undefined
-      : formatDuration(Math.max(0, (Date.now() - at) / 1000));
+      : formatDuration(Math.max(0, (props.now - at) / 1000));
   };
 
   const columns: Column<ProbeRow>[] = [
@@ -59,15 +59,23 @@ export function MonitorCard(props: { admin: boolean; now: number }) {
       id: "target",
       header: t.columns.target,
       cell: (row) => (
-        <div class="min-w-0">
-          <div class="flex items-center gap-2">
+        <button
+          type="button"
+          aria-pressed={chosen()?.key === row.key ? "true" : "false"}
+          onClick={(event) => {
+            event.stopPropagation();
+            setPicked(row.key);
+          }}
+          class="block w-full min-w-0 rounded-control text-left focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          <span class="flex items-center gap-2">
             <span class="truncate font-medium">{row.name}</span>
             <Show when={row.kind}>
               {(kind) => <span class="text-fg-subtle text-xs">{t.kinds[kind()]}</span>}
             </Show>
-          </div>
-          <div class="truncate text-fg-subtle text-xs">{row.detail}</div>
-        </div>
+          </span>
+          <span class="block truncate text-fg-subtle text-xs">{row.detail}</span>
+        </button>
       ),
     },
     {
@@ -163,7 +171,7 @@ export function MonitorCard(props: { admin: boolean; now: number }) {
                   <Show when={view().error}>
                     {(error) => (
                       <p class="flex items-start gap-1.5 text-fg-muted">
-                        <Icon icon={CircleAlert} class="mt-0.5 size-3.5 shrink-0 text-warn" />
+                        <Icon icon={CircleAlert} class="mt-0.5 size-3.5 shrink-0 text-warn-text" />
                         {t.error(error())}
                       </p>
                     )}
@@ -179,6 +187,7 @@ export function MonitorCard(props: { admin: boolean; now: number }) {
                     rows={rows()}
                     rowKey={(row) => row.key}
                     onRowClick={(row) => setPicked(row.key)}
+                    rowFocusable={false}
                   />
                 </Show>
               </Show>

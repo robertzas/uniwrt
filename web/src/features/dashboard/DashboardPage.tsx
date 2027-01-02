@@ -1,7 +1,5 @@
 import { LayoutDashboard } from "lucide";
 import { createEffect, createMemo, Show, useContext } from "solid-js";
-import { createClientsView } from "../../lib/clientList";
-import { clientName } from "../../lib/clients";
 import { gatewaySetupPending } from "../../lib/gatewaySetup";
 import { LiveContext } from "../../lib/live";
 import { SessionContext } from "../../lib/session";
@@ -13,6 +11,7 @@ import { ExperienceCard } from "./ExperienceCard";
 import { GetStarted } from "./GetStarted";
 import { HealthHeader } from "./HealthHeader";
 import { gatewayOf, internetHealth } from "./health";
+import { createDashboardView } from "./live";
 import { MiniMap } from "./MiniMap";
 import { RecentEvents } from "./RecentEvents";
 import { RfCard } from "./RfCard";
@@ -24,18 +23,18 @@ const t = strings.dashboard;
 /**
  * `/`: the network at a glance (features/observability.md, Dashboard): the health header, the
  * internet connection, the topology mini-map, the busiest clients, the Wi-Fi experience, the
- * recent events and the RF summary. Every part is live; only the WAN's history is read from
- * storage.
+ * recent events and the RF summary. The client cards read the server-computed `dashboard` topic
+ * rather than the full `clients` list; the WAN's addresses are read as a light facts slice.
  */
 export function DashboardPage() {
   const live = useContext(LiveContext);
   const session = useContext(SessionContext);
   const graph = createLiveGraph(live);
-  const clients = createClientsView(live);
+  const dashboard = createDashboardView(live);
   const names = createMemo(() => new Map(live.fleet.nodes.map((node) => [node.id, node.name])));
   const nodeName = (id: number) => names().get(id) ?? `#${id}`;
   const clientNames = createMemo(
-    () => new Map(clients.clients.map((client) => [client.mac, clientName(client)])),
+    () => new Map(dashboard.names.map((client) => [client.mac, client.name])),
   );
   const clientLabel = (mac: string) => clientNames().get(mac) ?? mac;
   const internet = createMemo(() => internetHealth(live.fleet.nodes, graph()));
@@ -53,6 +52,7 @@ export function DashboardPage() {
       fallback={
         <EmptyState
           icon={LayoutDashboard}
+          headingLevel={1}
           title={t.welcome.title}
           description={t.welcome.description}
           actions={
@@ -67,6 +67,7 @@ export function DashboardPage() {
       }
     >
       <div class="mx-auto flex max-w-7xl flex-col gap-4">
+        <h1 class="sr-only">{strings.dashboard.title}</h1>
         <Show
           when={
             session.user.role === "admin" &&
@@ -84,7 +85,12 @@ export function DashboardPage() {
         <Show when={session.user.role === "admin"}>
           <GetStarted nodes={live.fleet.nodes} graph={graph()} />
         </Show>
-        <HealthHeader nodes={live.fleet.nodes} graph={graph()} clients={clients.clients} />
+        <HealthHeader
+          nodes={live.fleet.nodes}
+          graph={graph()}
+          summary={dashboard.summary ?? undefined}
+          loading={!dashboard.ready}
+        />
         <div class="grid gap-4 lg:grid-cols-5">
           <div class="grid min-w-0 lg:col-span-2">
             <WanCard
@@ -98,8 +104,16 @@ export function DashboardPage() {
           </div>
         </div>
         <div class="grid gap-4 lg:grid-cols-3">
-          <TopClients clients={clients.clients} nodeName={nodeName} />
-          <ExperienceCard clients={clients.clients} nodeName={nodeName} />
+          <TopClients
+            clients={dashboard.summary?.top_clients ?? []}
+            nodeName={nodeName}
+            loading={!dashboard.ready}
+          />
+          <ExperienceCard
+            experience={dashboard.summary?.experience}
+            nodeName={nodeName}
+            loading={!dashboard.ready}
+          />
           <RecentEvents live={live} nodeName={nodeName} clientName={clientLabel} />
         </div>
         <RfCard live={live} nodeName={nodeName} />

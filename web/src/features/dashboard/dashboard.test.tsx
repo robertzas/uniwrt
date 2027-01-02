@@ -7,39 +7,44 @@ import type { NodeSummary } from "../../api/gen/NodeSummary";
 import { createAppRouter } from "../../app/routes";
 import { setDismissed } from "../../lib/checklist";
 import { client } from "../../test/clients";
-import { alertRecord, detail, facts, summary } from "../../test/fixtures";
+import { alertRecord, summary } from "../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../test/providers";
 import { rfView } from "../../test/rf";
+import { revisionMeta } from "../../test/site";
 import { edge, house } from "../../test/topology";
 
 let calls: string[] = [];
 /** What the Get started checklist reads. */
 let setup = { wlans: 0, passphrase: true, notifiers: 0 };
+/** Make the next backup-status read fail (for the checklist error state). */
+let backupsFailure = 0;
 
 function stubApi() {
   calls = [];
+  backupsFailure = 0;
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     const key = `${init?.method ?? "GET"} ${url}`;
     calls.push(key);
-    if (key === "GET /api/v1/nodes/1") {
-      const withWan = facts(10);
-      withWan.interfaces = [
-        {
-          name: "wan",
-          proto: "dhcp",
-          up: true,
-          device: "eth1",
-          uptime_s: 7_200,
-          ipv4: ["203.0.113.7/24"],
-          ipv6: [],
-          delegated_prefixes: ["2001:db8:1::/56"],
-          ipv4_gateway: "203.0.113.1",
-          ipv6_gateway: null,
-          dns_servers: ["1.1.1.1"],
-          errors: [],
-        },
-      ];
-      return Response.json(detail(withWan));
+    if (key === "GET /api/v1/nodes/1/facts?sets=interfaces") {
+      return Response.json({
+        collected_at: 10,
+        interfaces: [
+          {
+            name: "wan",
+            proto: "dhcp",
+            up: true,
+            device: "eth1",
+            uptime_s: 7_200,
+            ipv4: ["203.0.113.7/24"],
+            ipv6: [],
+            delegated_prefixes: ["2001:db8:1::/56"],
+            ipv4_gateway: "203.0.113.1",
+            ipv6_gateway: null,
+            dns_servers: ["1.1.1.1"],
+            errors: [],
+          },
+        ],
+      });
     }
     if (key === "GET /api/v1/wan/speed-tests?limit=1") {
       return Response.json({
@@ -67,6 +72,13 @@ function stubApi() {
       });
     }
     if (key === "GET /api/v1/controller/backups") {
+      if (backupsFailure > 0) {
+        backupsFailure -= 1;
+        return Response.json(
+          { title: "Internal Server Error", detail: "backups unavailable" },
+          { status: 500, headers: { "content-type": "application/problem+json" } },
+        );
+      }
       return Response.json({ passphrase_set: setup.passphrase });
     }
     if (key === "GET /api/v1/notifiers") {
@@ -93,22 +105,36 @@ function stubApi() {
 const fleet = [summary(1, "Gateway", { role: "gateway" }), summary(2, "Living room")];
 
 /** Renders `/` with the fleet, and sends the topology and clients once subscribed. */
-async function renderDashboard(nodes: NodeSummary[] = fleet, role?: "viewer") {
+async function renderDashboard(
+  nodes: NodeSummary[] = fleet,
+  role?: "viewer",
+  queryClient = new QueryClient(),
+) {
   const { socket, ws } = openTestSocket();
   const history = memoryHistory("/");
   const Router = createAppRouter(history);
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <SignedInProviders socket={socket} role={role}>
         <Router />
       </SignedInProviders>
     </QueryClientProvider>
   ));
   sendFleet(ws, nodes);
+  const gateway = nodes.find((node) => node.role === "gateway");
+  ws.receive({
+    type: "config",
+    topic: "config",
+    head: revisionMeta(1),
+    applied: gateway ? [{ node: gateway.id, revision: 1, job: 0, at: 0 }] : [],
+  });
   if (nodes.length === 0) return { ws, history };
   await waitFor(() =>
-    expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["topology", "clients"]) }),
+    expect(ws.sent).toContainEqual({
+      sub: expect.arrayContaining(["topology", "dashboard"]),
+    }),
   );
+  expect(ws.sent.some((message) => JSON.stringify(message).includes('"clients"'))).toBe(false);
   const topology = house();
   topology.edges[0] = edge("internet", "node:1", {
     medium: "wan",
@@ -120,26 +146,48 @@ async function renderDashboard(nodes: NodeSummary[] = fleet, role?: "viewer") {
     hostname: "Annas-iPhone",
     experience: { score: 92, parts: [] },
   });
-  const base = busy.connection!;
-  ws.receive({
-    type: "clients_snapshot",
-    topic: "clients",
-    clients: [
-      {
-        ...busy,
-        connection: {
-          ...base,
-          traffic: { at: 1, down_bytes: 0, up_bytes: 0, down_bps: 30_000_000, up_bps: 1_000_000 },
-        },
-      },
-      client("aa:00:00:00:00:02", {
-        hostname: "Laptop",
-        kind: "laptop",
-        experience: { score: 45, parts: [] },
-      }),
-    ],
+  const laptop = client("aa:00:00:00:00:02", {
+    hostname: "Laptop",
+    kind: "laptop",
+    experience: { score: 45, parts: [] },
   });
-  return { ws, history };
+  const rate = (down: number, up: number) => ({
+    at: 1,
+    down_bytes: 0,
+    up_bytes: 0,
+    down_bps: down,
+    up_bps: up,
+  });
+  const summary = {
+    clients: { online: 2, wifi: 2, weak: 0, wired: 0 },
+    top_clients: [
+      {
+        mac: busy.mac,
+        alias: null,
+        hostname: "Annas-iPhone",
+        kind: "phone" as const,
+        connection: { node: 2, upstream_name: "ap-living", traffic: rate(30_000_000, 1_000_000) },
+      },
+      {
+        mac: laptop.mac,
+        alias: null,
+        hostname: "Laptop",
+        kind: "laptop" as const,
+        connection: { node: 2, upstream_name: "ap-living", traffic: rate(2_400_000, 120_000) },
+      },
+    ],
+    experience: {
+      score: 69,
+      spread: { ok: 1, warn: 0, crit: 1 },
+      worst_node: { node: 2, score: 45, count: 1 },
+    },
+  };
+  const names = [
+    { mac: busy.mac, name: "Annas-iPhone" },
+    { mac: laptop.mac, name: "Laptop" },
+  ];
+  ws.receive({ type: "dashboard_snapshot", topic: "dashboard", summary, names });
+  return { ws, history, summary, names };
 }
 
 describe("the dashboard", () => {
@@ -160,17 +208,91 @@ describe("the dashboard", () => {
     expect(tile(/Clients online/)).toHaveTextContent("2");
   });
 
-  it("shows the internet connection's addresses, read from the gateway's record", async () => {
+  it("shows the internet connection's addresses, read from a light facts slice", async () => {
     await renderDashboard();
-    await waitFor(() => expect(calls).toContain("GET /api/v1/nodes/1"));
+    await waitFor(() => expect(calls).toContain("GET /api/v1/nodes/1/facts?sets=interfaces"));
     expect(await screen.findByText("203.0.113.7/24")).toBeInTheDocument();
     expect(screen.getByText("2001:db8:1::/56")).toBeInTheDocument();
     expect(await screen.findByText("A+ · 450 Mb/s ↓ 90 Mb/s ↑")).toBeInTheDocument();
     expect(screen.getByText("203.0.113.1")).toBeInTheDocument();
     expect(screen.getByText("2h")).toBeInTheDocument();
     expect(calls.some((call) => call.includes("/api/v1/metrics?entity=site"))).toBe(true);
-    // The gateway's record is read, never followed: following it would collect it more often.
-    expect(calls.filter((call) => call === "GET /api/v1/nodes/1")).toHaveLength(1);
+    // The gateway's interfaces are read, never its full record, and never followed live.
+    expect(
+      calls.filter((call) => call === "GET /api/v1/nodes/1/facts?sets=interfaces"),
+    ).toHaveLength(1);
+    expect(calls).not.toContain("GET /api/v1/nodes/1");
+  });
+
+  it("shows loading, not empty or zero states, before the dashboard summary arrives", async () => {
+    const { socket, ws } = openTestSocket();
+    const Router = createAppRouter(memoryHistory("/"));
+    render(() => (
+      <QueryClientProvider client={new QueryClient()}>
+        <SignedInProviders socket={socket}>
+          <Router />
+        </SignedInProviders>
+      </QueryClientProvider>
+    ));
+    sendFleet(ws, fleet);
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(1), applied: [] });
+    await waitFor(() =>
+      expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["dashboard"]) }),
+    );
+
+    const top = await screen.findByRole("region", { name: "Top clients" });
+    expect(within(top).getByRole("status")).toHaveTextContent("Reading the busiest clients…");
+    expect(top).not.toHaveTextContent("No client is moving traffic right now.");
+    const experience = screen.getByRole("region", { name: "Wi-Fi experience" });
+    expect(within(experience).getByRole("status")).toHaveTextContent(
+      "Reading the Wi-Fi experience…",
+    );
+    expect(experience).not.toHaveTextContent("No Wi-Fi clients are online.");
+    const health = screen.getByRole("region", { name: "Network health" });
+    const clients = within(health).getByRole("link", { name: /Clients online/ });
+    expect(clients).toHaveTextContent("Reading the clients…");
+    expect(clients).not.toHaveTextContent(/Clients online0/);
+    const wifi = within(health).getByRole("link", { name: /Wi-Fi experience/ });
+    expect(wifi).toHaveTextContent("Reading the clients…");
+    expect(wifi).not.toHaveTextContent("No Wi-Fi clients");
+  });
+
+  it("updates the client cards from dashboard deltas", async () => {
+    const { ws, summary } = await renderDashboard();
+    if (!summary) throw new Error("the dashboard has no client snapshot");
+    const health = await screen.findByRole("region", { name: "Network health" });
+    await waitFor(() =>
+      expect(within(health).getByRole("link", { name: /Clients online/ })).toHaveTextContent("2"),
+    );
+    const laptop = summary.top_clients[1];
+    if (!laptop) throw new Error("the snapshot has no laptop");
+    ws.receive({
+      type: "dashboard_delta",
+      topic: "dashboard",
+      summary: {
+        ...summary,
+        clients: { online: 1, wifi: 1, weak: 1, wired: 0 },
+        top_clients: [laptop],
+        experience: {
+          score: 45,
+          spread: { ok: 0, warn: 0, crit: 1 },
+          worst_node: { node: 2, score: 45, count: 1 },
+        },
+      },
+      names: [{ mac: "aa:00:00:00:00:02", name: "Laptop" }],
+    });
+    await waitFor(() => {
+      expect(within(health).getByRole("link", { name: /Clients online/ })).toHaveTextContent("1");
+      expect(within(health).getByRole("link", { name: /Wi-Fi experience/ })).toHaveTextContent(
+        "45",
+      );
+    });
+    expect(within(health).getByRole("link", { name: /Wi-Fi experience/ })).toHaveTextContent(
+      "1 client · 1 weak",
+    );
+    const top = screen.getByRole("region", { name: "Top clients" });
+    await waitFor(() => expect(within(top).getAllByRole("listitem")).toHaveLength(1));
+    expect(within(top).getByRole("listitem")).toHaveTextContent("Laptop");
   });
 
   it("ranks the busiest clients and scores Wi-Fi experience", async () => {
@@ -182,11 +304,10 @@ describe("the dashboard", () => {
       expect.stringContaining("Annas-iPhone"),
       expect.stringContaining("Laptop"),
     ]);
-    expect(rows[0]).toHaveTextContent("Download 30 Mb/s, upload 1 Mb/s");
-    expect(within(rows[0]!).getByRole("link")).toHaveAttribute(
-      "href",
-      "/clients/aa:00:00:00:00:01",
-    );
+    const first = rows[0];
+    if (!first) throw new Error("no top client row");
+    expect(first).toHaveTextContent("Download 30 Mb/s, upload 1 Mb/s");
+    expect(within(first).getByRole("link")).toHaveAttribute("href", "/clients/aa:00:00:00:00:01");
     const experience = screen.getByRole("region", { name: "Wi-Fi experience" });
     expect(within(experience).getByRole("img", { name: "Experience score 69 of 100" }));
     expect(experience).toHaveTextContent("Weakest access point");
@@ -269,6 +390,7 @@ describe("the dashboard", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveTextContent(/Device CPU busy.*CPU 93 %, above 90 %.*Firing/);
     expect(rows[1]).toHaveTextContent("Acknowledged");
+    expect(rows[1]?.querySelector(".opacity-60")).toBeNull();
     expect(within(firing).getByRole("link", { name: "2 alerts" })).toHaveAttribute(
       "href",
       "/insights/alerts",
@@ -312,7 +434,9 @@ describe("the dashboard", () => {
     expect(setup).toHaveAttribute("href", "/setup");
     const adopt = screen.getByRole("link", { name: "Adopt an existing network" });
     expect(adopt).toHaveAttribute("href", "/devices?adopt=1");
-    expect(screen.getByText("Welcome to uniwrt")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Welcome to uniwrt" }),
+    ).toBeInTheDocument();
   });
 
   it("leads admins to the setup wizard while no apply has reached the gateway", async () => {
@@ -370,6 +494,20 @@ describe("the Get started checklist", () => {
     expect(step("Manage your devices: to do")).toHaveTextContent("0 of 2 managed");
     expect(step("Get notified: to do")).toBeInTheDocument();
     expect(within(card).getByRole("progressbar")).toHaveAttribute("aria-valuemax", "6");
+  });
+
+  it("shows a compact error and retry when the checklist cannot read its data", async () => {
+    backupsFailure = 1;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await renderDashboard(fleet, undefined, client);
+    const card = await screen.findByRole("region", { name: "Get started" });
+    expect(await within(card).findByRole("alert")).toHaveTextContent(
+      "The checklist could not be read",
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByRole("listitem", { name: "Adopt your access points: done" }),
+    ).toBeInTheDocument();
   });
 
   it("hides once dismissed, and stays hidden in this browser", async () => {

@@ -117,6 +117,7 @@ export const ztp = {
         sysupgrade: "For a device already running OpenWrt.",
       } as Record<string, string>,
       download: "Download",
+      downloadUnavailable: "Download unavailable",
       sha256: "SHA-256",
       github: (repo: string, name: string) => `${repo} · ${name}`,
       githubHint: (published: string | null, prerelease: boolean) =>

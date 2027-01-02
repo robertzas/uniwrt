@@ -19,6 +19,7 @@ import { FormField, INPUT, SELECT } from "../../../ui/FormField";
 import { Icon } from "../../../ui/Icon";
 import { BuildFailed, BuildRunning, ImageRow } from "../../../ui/ImageBuild";
 import { JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import * as strings from "../strings";
 import { matchProfiles, packageChanges } from "./image";
 import { RolePicker } from "./ZtpDialogs";
@@ -177,7 +178,7 @@ export function ImageTab(props: { open: boolean }) {
               onChange={setBuildRole}
             />
             <p class="flex gap-1.5 text-fg-subtle text-xs">
-              <Icon icon={ShieldCheck} class="mt-0.5 size-3.5 shrink-0 text-ok" />
+              <Icon icon={ShieldCheck} class="mt-0.5 size-3.5 shrink-0 text-ok-text" />
               {t.noSecrets}
             </p>
             <div>
@@ -228,7 +229,7 @@ function ModelSearch(props: {
       <input
         id="ztp-model-search"
         type="search"
-        class={[INPUT, "border-edge"]}
+        class={[INPUT, CONTROL_BORDER]}
         placeholder={t.search}
         value={props.query}
         disabled={props.loading}

@@ -15,11 +15,11 @@ import {
   NONE,
 } from "../../lib/format";
 import { LiveContext } from "../../lib/live";
+import { createNow } from "../../lib/now";
 import { Badge } from "../../ui/Badge";
 import { Card, CardHeader } from "../../ui/Card";
 import { Sparkline } from "../../ui/Sparkline";
 import { Stat } from "../../ui/Stat";
-import { createNow } from "./columns";
 import * as strings from "./strings";
 
 const d = strings.client;
@@ -74,7 +74,7 @@ function Stats(props: { detail: ClientDetail; now: number }) {
             values={signal()}
             max={70}
             label={d.signal.chart(s.signal)}
-            class="text-info"
+            class="text-info-text"
           />
         </Show>
       </Stat>
@@ -88,7 +88,7 @@ function Stats(props: { detail: ClientDetail; now: number }) {
             <Sparkline
               values={down()}
               label={d.signal.chart(d.signal.series.down)}
-              class="text-ok"
+              class="text-ok-text"
             />
           </span>
         </Show>

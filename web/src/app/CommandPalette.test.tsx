@@ -1,10 +1,11 @@
 import { render, screen, waitFor } from "@solidjs/testing-library";
 import userEvent from "@testing-library/user-event";
+import { Search } from "lucide";
 import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { currentSkin, setCurrentSkin } from "../lib/appearance";
 import { CommandPalette } from "./CommandPalette";
-import { appCommands } from "./commands";
+import { appCommands, type Command } from "./commands";
 
 function renderPalette() {
   const navigate = vi.fn();
@@ -64,12 +65,75 @@ describe("CommandPalette", () => {
     expect(currentSkin()).toBe("glass");
   });
 
+  it("announces how many commands match", async () => {
+    const user = userEvent.setup();
+    renderPalette();
+    const input = await screen.findByRole("combobox", { name: "Command palette" });
+    await user.type(input, "theme");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByRole("status")).toHaveTextContent("3 results");
+    await user.clear(input);
+    await user.type(input, "zzz");
+    expect(screen.getByRole("status")).toHaveTextContent("0 results");
+  });
+
   it("says when nothing matches", async () => {
     const user = userEvent.setup();
     renderPalette();
     await user.type(await screen.findByRole("combobox"), "zzz");
     expect(screen.queryAllByRole("option")).toEqual([]);
     expect(screen.getByText("Nothing matches “zzz”.")).toBeInTheDocument();
+  });
+
+  it("keeps focus on a command's target instead of returning it to the opener", async () => {
+    const user = userEvent.setup();
+    const [open, setOpen] = createSignal(true);
+    let opener: HTMLButtonElement | undefined;
+    let target: HTMLButtonElement | undefined;
+    const commands: Command[] = [
+      {
+        id: "test:focus",
+        group: "Test",
+        label: "Focus target",
+        icon: Search,
+        run: () => target?.focus(),
+      },
+    ];
+    render(() => (
+      <>
+        <button
+          type="button"
+          ref={(el) => {
+            opener = el;
+          }}
+          onClick={() => setOpen(true)}
+        >
+          Open
+        </button>
+        <button
+          type="button"
+          ref={(el) => {
+            target = el;
+          }}
+        >
+          Target
+        </button>
+        <CommandPalette open={open()} onOpenChange={setOpen} commands={commands} />
+      </>
+    ));
+    const input = await screen.findByRole("combobox", { name: "Command palette" });
+    await waitFor(() => expect(input).toHaveFocus());
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    await user.type(input, "focus{Enter}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    while (frames.length > 0) frames.shift()?.(performance.now());
+    expect(target).toHaveFocus();
+    expect(opener).not.toHaveFocus();
+    vi.unstubAllGlobals();
   });
 
   // Escape relies on the Kobalte patch (D-045): without it the dialog stays open.

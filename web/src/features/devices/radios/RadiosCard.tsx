@@ -1,4 +1,3 @@
-import { useQuery } from "@tanstack/solid-query";
 import { Pencil, Pin } from "lucide";
 import { createSignal, For, Show, useContext } from "solid-js";
 import type { Band } from "../../../api/gen/Band";
@@ -6,14 +5,15 @@ import type { Node } from "../../../api/gen/Node";
 import type { NodeFacts } from "../../../api/gen/NodeFacts";
 import type { RadioFacts } from "../../../api/gen/RadioFacts";
 import type { WifiIfaceFacts } from "../../../api/gen/WifiIfaceFacts";
-import { api } from "../../../lib/api";
+import { errorText } from "../../../lib/api";
 import { formatDbm, formatPercent, NONE } from "../../../lib/format";
-import { LiveContext } from "../../../lib/live";
 import { SessionContext } from "../../../lib/session";
+import { useSite } from "../../../lib/site";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { Icon } from "../../../ui/Icon";
+import { QueryError } from "../../../ui/QueryError";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import * as strings from "../strings";
 import { RadioDialog } from "./RadioDialog";
@@ -61,23 +61,20 @@ function pinsText(pins: Pins): string | null {
  * what is fixed by hand, which admins edit (D-155).
  */
 export function RadiosCard(props: { node: Node; facts: NodeFacts }) {
-  const live = useContext(LiveContext);
   const session = useContext(SessionContext);
   const admin = () => session.user.role === "admin";
-  const site = useQuery(() => ({
-    queryKey: ["site", live.config.head?.id],
-    queryFn: ({ signal }) => api.site.get(signal),
-  }));
+  const site = useSite();
+  const siteView = () => (site.isSuccess ? site.data : undefined);
   const [editing, setEditing] = createSignal<RadioFacts>();
   const [saved, setSaved] = createSignal<number>();
   /** The radio being edited, with the site it edits. */
   const open = () => {
     const radio = editing();
-    const config = site.data?.config;
+    const config = siteView()?.config;
     return radio && config ? { radio, config } : undefined;
   };
   const pins = (radio: RadioFacts) => {
-    const config = site.data?.config;
+    const config = siteView()?.config;
     if (!config) return null;
     return pinsText(
       pinsOf(overrideOf(config, props.node.id, radio.name), policyOf(config, radio.band)),
@@ -85,7 +82,30 @@ export function RadiosCard(props: { node: Node; facts: NodeFacts }) {
   };
   return (
     <Card class="min-w-0" aria-label={r.title}>
-      <CardHeader title={r.title} />
+      <CardHeader
+        title={r.title}
+        actions={
+          <a href="/insights/rf" class="font-medium text-accent text-xs hover:underline">
+            {r.planner}
+          </a>
+        }
+      />
+      <Show
+        when={site.isError}
+        fallback={
+          <Show when={!site.isSuccess}>
+            <p role="status" class="px-4 pb-4 text-fg-subtle text-sm">
+              {strings.device.loading}…
+            </p>
+          </Show>
+        }
+      >
+        <QueryError
+          compact
+          description={errorText(site.error)}
+          onRetry={() => void site.refetch()}
+        />
+      </Show>
       <Show
         when={props.facts.radios.length > 0}
         fallback={<p class="px-4 pb-4 text-fg-subtle text-sm">{r.empty}</p>}
@@ -97,7 +117,7 @@ export function RadiosCard(props: { node: Node; facts: NodeFacts }) {
                 radio={radio}
                 clients={clientsOf(props.facts, radio)}
                 pins={pins(radio)}
-                onEdit={admin() && site.data ? () => setEditing(radio) : undefined}
+                onEdit={admin() && siteView() ? () => setEditing(radio) : undefined}
               />
             )}
           </For>

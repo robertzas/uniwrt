@@ -11,10 +11,12 @@ import { ApiError, api } from "../../../lib/api";
 import type { JobsState } from "../../../lib/jobs";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../../ui/Dialog";
+import { createStepFocus } from "../../../ui/focus";
 import { JobErrorNote, JobSuccessNote, RequestError } from "../../../ui/JobOutcome";
 import { JobSteps } from "../../../ui/JobSteps";
 import { TextField } from "../../../ui/TextField";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import * as strings from "../strings";
 import { formatAddress, parseAddress } from "./address";
 import { HostKey } from "./HostKey";
@@ -36,16 +38,23 @@ export interface AdoptDialogProps {
 
 /** The adoption wizard: the address and password, the fingerprint to confirm, the job live. */
 export function AdoptDialog(props: AdoptDialogProps) {
+  let canClose = () => true;
   return (
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
+      confirmClose={() => canClose()}
       title={s.title}
       initialFocus={() =>
         document.querySelector<HTMLElement>("[data-autofocus] input") ?? undefined
       }
     >
-      <Wizard {...props} />
+      <Wizard
+        {...props}
+        registerClose={(close) => {
+          canClose = close;
+        }}
+      />
     </Dialog>
   );
 }
@@ -60,9 +69,10 @@ function requestError(error: unknown): string {
 }
 
 /** The dialog's body; Kobalte mounts it on open, so every adoption starts afresh. */
-function Wizard(props: AdoptDialogProps) {
+function Wizard(props: AdoptDialogProps & { registerClose?: (close: () => boolean) => void }) {
   const [stage, setStage] = createSignal<Stage>({ kind: "address" });
-  const [address, setAddress] = createSignal(untrack(() => props.host ?? ""));
+  const initialHost = untrack(() => props.host ?? "");
+  const [address, setAddress] = createSignal(initialHost);
   const [addressError, setAddressError] = createSignal<string>();
   const [password, setPassword] = createSignal("");
   const [remember, setRemember] = createSignal(false);
@@ -70,6 +80,33 @@ function Wizard(props: AdoptDialogProps) {
   const [role, setRole] = createSignal<NodeRole>();
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal<string>();
+  const focus = createStepFocus(
+    () => stage().kind,
+    () => {
+      const current = stage();
+      if (current.kind === "confirm") return s.confirm.title;
+      if (current.kind === "progress") {
+        return s.progress.title(formatAddress(current.probe.host, current.probe.port));
+      }
+      return s.title;
+    },
+  );
+  const dirty = () => {
+    if (stage().kind === "progress") return false;
+    return (
+      address() !== initialHost ||
+      password() !== "" ||
+      remember() ||
+      name() !== "" ||
+      role() !== undefined
+    );
+  };
+  const canClose = () =>
+    confirmDiscard({ busy: pending(), dirty: dirty(), message: strings.common.discard });
+  props.registerClose?.(canClose);
+  const close = () => {
+    if (canClose()) props.onOpenChange(false);
+  };
 
   const run = async (work: () => Promise<void>) => {
     if (pending()) return;
@@ -162,93 +199,98 @@ function Wizard(props: AdoptDialogProps) {
 
   return (
     <div class="px-5 pt-1 pb-5">
-      <Switch>
-        <Match when={stage().kind === "address"}>
-          <form
-            class="flex flex-col gap-4"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void readKey();
-            }}
-          >
-            <p class="text-fg-muted text-sm">{s.description}</p>
-            <RequestError text={error()} />
-            <div data-autofocus>
+      <p role="status" aria-live="polite" class="sr-only">
+        {focus.announcement()}
+      </p>
+      <div ref={focus.ref} tabindex="-1" class="outline-none">
+        <Switch>
+          <Match when={stage().kind === "address"}>
+            <form
+              class="flex flex-col gap-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void readKey();
+              }}
+            >
+              <p class="text-fg-muted text-sm">{s.description}</p>
+              <RequestError text={error()} />
+              <div data-autofocus>
+                <TextField
+                  label={s.address}
+                  name="address"
+                  value={address()}
+                  onInput={setAddress}
+                  hint={s.addressHint}
+                  error={addressError()}
+                  autocomplete="off"
+                  required
+                />
+              </div>
               <TextField
-                label={s.address}
-                name="address"
-                value={address()}
-                onInput={setAddress}
-                hint={s.addressHint}
-                error={addressError()}
+                label={s.password}
+                name="password"
+                type="password"
                 autocomplete="off"
-                required
+                value={password()}
+                onInput={(value) => {
+                  setPassword(value);
+                  if (!value) setRemember(false);
+                }}
+                hint={s.passwordHint}
               />
-            </div>
-            <TextField
-              label={s.password}
-              name="password"
-              type="password"
-              autocomplete="off"
-              value={password()}
-              onInput={(value) => {
-                setPassword(value);
-                if (!value) setRemember(false);
-              }}
-              hint={s.passwordHint}
-            />
-            <Checkbox
-              label={s.remember}
-              hint={s.rememberHint}
-              checked={remember()}
-              onChange={setRemember}
-              disabled={!password()}
-            />
-            <Footer>
-              <Button onClick={() => props.onOpenChange(false)}>{s.cancel}</Button>
-              <Button type="submit" variant="primary" disabled={pending()}>
-                {pending() ? s.probing : s.next}
-              </Button>
-            </Footer>
-          </form>
-        </Match>
-        <Match when={confirming()}>
-          {(confirm) => (
-            <Confirm
-              probe={confirm().probe}
-              name={name()}
-              onName={setName}
-              role={role()}
-              onRole={setRole}
-              error={error()}
-              pending={pending()}
-              onBack={() => {
-                setError(undefined);
-                setStage({ kind: "address" });
-              }}
-              onAdopt={(probe) => void adopt(probe)}
-            />
-          )}
-        </Match>
-        <Match when={progressing() && props.jobs.byId[progressing()?.job ?? -1]}>
-          {(job) => (
-            <Progress
-              job={job()}
-              address={formatAddress(progressing()?.probe.host ?? "", progressing()?.probe.port)}
-              pending={pending()}
-              error={error()}
-              onRecover={(code) => {
-                const current = progressing();
-                if (current) recover(code, current.probe);
-              }}
-              onOpenDevice={props.onOpenDevice}
-              newGateway={props.newGateway}
-              onAnother={reset}
-              onClose={() => props.onOpenChange(false)}
-            />
-          )}
-        </Match>
-      </Switch>
+              <Checkbox
+                label={s.remember}
+                hint={s.rememberHint}
+                checked={remember()}
+                onChange={setRemember}
+                disabled={!password()}
+              />
+              <Footer>
+                <Button onClick={() => close()}>{s.cancel}</Button>
+                <Button type="submit" variant="primary" disabled={pending()}>
+                  {pending() ? s.probing : s.next}
+                </Button>
+              </Footer>
+            </form>
+          </Match>
+          <Match when={confirming()}>
+            {(confirm) => (
+              <Confirm
+                probe={confirm().probe}
+                name={name()}
+                onName={setName}
+                role={role()}
+                onRole={setRole}
+                error={error()}
+                pending={pending()}
+                onBack={() => {
+                  setError(undefined);
+                  setStage({ kind: "address" });
+                }}
+                onAdopt={(probe) => void adopt(probe)}
+              />
+            )}
+          </Match>
+          <Match when={progressing() && props.jobs.byId[progressing()?.job ?? -1]}>
+            {(job) => (
+              <Progress
+                job={job()}
+                address={formatAddress(progressing()?.probe.host ?? "", progressing()?.probe.port)}
+                pending={pending()}
+                error={error()}
+                onRecover={(code) => {
+                  const current = progressing();
+                  if (current) recover(code, current.probe);
+                }}
+                onOpenDevice={props.onOpenDevice}
+                newGateway={props.newGateway}
+                onAnother={reset}
+                onClose={() => close()}
+              />
+            )}
+          </Match>
+        </Switch>
+      </div>
     </div>
   );
 }
@@ -299,7 +341,7 @@ function Confirm(props: {
       />
       <fieldset>
         <legend class="font-medium text-fg text-sm">{s.confirm.role}</legend>
-        <div class="mt-1.5 inline-flex rounded-control border border-edge bg-canvas p-0.5">
+        <div class={["mt-1.5 inline-flex rounded-control border bg-canvas p-0.5", CONTROL_BORDER]}>
           <For each={roles}>
             {(option) => (
               <label

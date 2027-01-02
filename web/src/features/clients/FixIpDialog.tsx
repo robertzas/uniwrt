@@ -6,7 +6,7 @@ import { clientName } from "../../lib/clients";
 import { hostnameOf, isHostname } from "../../lib/names";
 import { saveSite } from "../../lib/site";
 import { Button } from "../../ui/Button";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { TextField } from "../../ui/TextField";
@@ -40,6 +40,12 @@ export function FixIpDialog(props: { client: Client; onClose: () => void }) {
   const [issues, setIssues] = createSignal<string[]>([]);
   const [busy, setBusy] = createSignal(ip !== undefined);
   const [saved, setSaved] = createSignal<number>();
+  const dirty = () => {
+    const at = found();
+    if (!at || saved() !== undefined || at.suggestion.existing) return false;
+    return address() !== at.suggestion.ip || name() !== host;
+  };
+  const canClose = () => confirmDiscard({ busy: busy(), dirty: dirty(), message: t.discard });
 
   if (ip) {
     Promise.all([api.ipam.reservation(ip, mac), api.site.get()])
@@ -92,7 +98,10 @@ export function FixIpDialog(props: { client: Client; onClose: () => void }) {
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && !busy() && props.onClose()}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      confirmClose={canClose}
       title={t.title}
       description={t.description}
     >
@@ -135,7 +144,13 @@ export function FixIpDialog(props: { client: Client; onClose: () => void }) {
                         />
                       </div>
                       <DialogFooter>
-                        <Button variant="ghost" onClick={() => props.onClose()} disabled={busy()}>
+                        <Button
+                          variant="ghost"
+                          onClick={() => {
+                            if (canClose()) props.onClose();
+                          }}
+                          disabled={busy()}
+                        >
                           {t.cancel}
                         </Button>
                         <Button type="submit" variant="primary" disabled={busy()}>
@@ -152,10 +167,17 @@ export function FixIpDialog(props: { client: Client; onClose: () => void }) {
           </Show>
         </Show>
         <RequestError text={failure()} />
-        <For each={issues()}>{(message) => <p class="text-crit text-xs">{message}</p>}</For>
+        <For each={issues()}>{(message) => <p class="text-crit-text text-xs">{message}</p>}</For>
         <Show when={saved() || found()?.suggestion.existing || !ip || (failure() && !found())}>
           <DialogFooter>
-            <Button onClick={() => props.onClose()}>{t.close}</Button>
+            <Button
+              onClick={() => {
+                if (canClose()) props.onClose();
+              }}
+              disabled={busy()}
+            >
+              {t.close}
+            </Button>
           </DialogFooter>
         </Show>
       </div>

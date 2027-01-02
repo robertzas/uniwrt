@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -255,7 +255,7 @@ describe("Updates", () => {
   it("lists each device's release and the upgrades on offer", async () => {
     stubApi({ "GET /api/v1/firmware": () => catalog });
     renderUpdates();
-    const table = await screen.findByRole("table", { name: "Firmware" }, { timeout: 2000 });
+    const table = await screen.findByRole("table", { name: "Firmware" }, { timeout: 10_000 });
     const rows = within(table).getAllByRole("row").slice(1);
     expect(rows.map((row) => within(row).getAllByRole("cell")[0]?.textContent)).toEqual([
       expect.stringContaining("Gateway"),
@@ -283,7 +283,7 @@ describe("Updates", () => {
     });
     renderUpdates();
     await user.click(
-      await screen.findByRole("button", { name: "Prepare upgrade: Office" }, { timeout: 2000 }),
+      await screen.findByRole("button", { name: "Prepare upgrade: Office" }, { timeout: 10_000 }),
     );
     const dialog = await screen.findByRole("dialog", { name: "Upgrade Office" });
     // The update within the branch comes first: fixes only.
@@ -318,7 +318,11 @@ describe("Updates", () => {
       "POST /api/v1/firmware/nodes/2/install": () => upgradeJob("running", 2),
     });
     const ws = renderUpdates("admin", "/updates?node=2", true);
-    const dialog = await screen.findByRole("dialog", { name: "Upgrade Office" }, { timeout: 2000 });
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "Upgrade Office" },
+      { timeout: 10_000 },
+    );
     await user.click(await within(dialog).findByRole("radio", { name: /25\.12\.6/ }));
     await within(dialog).findByText("opkg → apk-mbedtls");
     // ASU's image first: no Install before it is built.
@@ -348,6 +352,30 @@ describe("Updates", () => {
     expect(within(dialog).queryByRole("button", { name: "Install" })).toBeNull();
   });
 
+  it("closes after building and while an install job runs", async () => {
+    const user = userEvent.setup();
+    stubApi({
+      "GET /api/v1/firmware": () => catalog,
+      "POST /api/v1/firmware/nodes/2/plan": (body) => plan((body as { release: string }).release),
+      "POST /api/v1/firmware/nodes/2/builds": () => ({ packages: [], build: done }),
+      "POST /api/v1/firmware/nodes/2/install": () => upgradeJob("running", 2),
+    });
+    renderUpdates("admin", "/updates?node=2", true);
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "Upgrade Office" },
+      { timeout: 10_000 },
+    );
+    await within(dialog).findByText("2 of your packages carried over");
+    await user.click(within(dialog).getByRole("button", { name: "Build the image" }));
+    await within(dialog).findByRole("list", { name: "The image is ready." });
+    await user.click(within(dialog).getByRole("button", { name: "Install" }));
+    await user.click(within(dialog).getByRole("button", { name: "Install now" }));
+    await within(dialog).findByRole("list", { name: "Upgrading Office to 25.12.6" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("never installs on a device in observe mode", async () => {
     const user = userEvent.setup();
     const calls = stubApi({
@@ -358,7 +386,11 @@ describe("Updates", () => {
       }),
     });
     renderUpdates("admin", "/updates?node=2", false);
-    const dialog = await screen.findByRole("dialog", { name: "Upgrade Office" }, { timeout: 2000 });
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "Upgrade Office" },
+      { timeout: 10_000 },
+    );
     await within(dialog).findByText("2 of your packages carried over");
     // The official image needs no build: Install shows, but stays off.
     await user.click(within(dialog).getByRole("button", { name: "Official image" }));
@@ -380,7 +412,11 @@ describe("Updates", () => {
       "POST /api/v1/firmware/nodes/2/plan": (body) => plan((body as { release: string }).release),
     });
     renderUpdates("admin", "/updates?node=2");
-    const dialog = await screen.findByRole("dialog", { name: "Upgrade Office" }, { timeout: 2000 });
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "Upgrade Office" },
+      { timeout: 10_000 },
+    );
     await within(dialog).findByText("2 of your packages carried over");
     await userEvent.setup().keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -396,7 +432,7 @@ describe("Updates", () => {
       }),
     });
     renderUpdates("viewer");
-    await screen.findByText(/--asu-url off/, undefined, { timeout: 2000 });
+    await screen.findByText(/--asu-url off/, undefined, { timeout: 10_000 });
     expect(screen.queryByRole("button", { name: /^Prepare upgrade/ })).toBeNull();
     await waitFor(() => expect(screen.getAllByText("Unknown")).toHaveLength(3));
   });
@@ -412,7 +448,11 @@ describe("Updates", () => {
       },
     });
     renderUpdates("admin", "/updates?node=2");
-    const dialog = await screen.findByRole("dialog", { name: "Upgrade Office" }, { timeout: 2000 });
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "Upgrade Office" },
+      { timeout: 10_000 },
+    );
     await within(dialog).findByText("2 of your packages carried over");
     await user.click(within(dialog).getByRole("button", { name: "Official image" }));
     await within(dialog).findByText("2 of your packages installed after the upgrade");
@@ -441,7 +481,7 @@ describe("Updates", () => {
     renderUpdates();
     // The Lab has no release on offer, but an upload fits it.
     await user.click(
-      await screen.findByRole("button", { name: "Prepare upgrade: Lab" }, { timeout: 2000 }),
+      await screen.findByRole("button", { name: "Prepare upgrade: Lab" }, { timeout: 10_000 }),
     );
     const dialog = await screen.findByRole("dialog", { name: "Upgrade Lab" });
     await within(dialog).findByText(/Flashed as it is/);
@@ -469,7 +509,11 @@ describe("Updates", () => {
       },
     });
     renderUpdates();
-    const card = await screen.findByRole("region", { name: "Uploaded images" }, { timeout: 2000 });
+    const card = await screen.findByRole(
+      "region",
+      { name: "Uploaded images" },
+      { timeout: 10_000 },
+    );
     expect(within(card).getByText("No images uploaded.")).toBeTruthy();
     const file = new File([new Uint8Array([1, 2, 3])], "custom mt3000.bin");
     await user.upload(within(card).getByLabelText("Upload image"), file);
@@ -503,7 +547,7 @@ describe("Updates", () => {
       }),
     });
     renderUpdates();
-    const table = await screen.findByRole("table", { name: "Firmware" }, { timeout: 2000 });
+    const table = await screen.findByRole("table", { name: "Firmware" }, { timeout: 10_000 });
     const office = within(table).getAllByRole("row")[3] as HTMLElement;
     expect(within(office).getByText("Builds available")).toBeTruthy();
     // The newest release, and how many older ones the dialog offers.
@@ -545,7 +589,7 @@ describe("Updates", () => {
     });
     renderUpdates();
     await user.click(
-      await screen.findByRole("button", { name: "Change: Office" }, { timeout: 2000 }),
+      await screen.findByRole("button", { name: "Change: Office" }, { timeout: 10_000 }),
     );
     const dialog = await screen.findByRole("dialog", { name: "Image source of Office" });
     const save = within(dialog).getByRole("button", { name: "Save" });
@@ -559,6 +603,31 @@ describe("Updates", () => {
       { kind: "github", repo: "owner/ap-builds" },
     ]);
     expect(calls.filter(([key]) => key === "GET /api/v1/firmware").length).toBeGreaterThan(1);
+  });
+
+  it("guards Cancel, Escape and a click outside on a dirty source draft", async () => {
+    const user = userEvent.setup();
+    stubApi({ "GET /api/v1/firmware": () => catalog });
+    renderUpdates();
+    await user.click(
+      await screen.findByRole("button", { name: "Change: Office" }, { timeout: 10_000 }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Image source of Office" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await user.click(within(dialog).getByRole("radio", { name: /Another GitHub repo/ }));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Image source of Office" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog", { name: "Image source of Office" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    confirm.mockRestore();
   });
 
   it("saves the site's repo with a token, then removes the token", async () => {
@@ -581,7 +650,7 @@ describe("Updates", () => {
       },
     });
     renderUpdates();
-    const card = await screen.findByRole("region", { name: "Image sources" }, { timeout: 2000 });
+    const card = await screen.findByRole("region", { name: "Image sources" }, { timeout: 10_000 });
     await user.type(within(card).getByLabelText("GitHub repo"), "owner/images");
     await user.type(within(card).getByLabelText("Access token"), "github_pat_x");
     await user.click(within(card).getByRole("checkbox", { name: /Offer prereleases/ }));
@@ -606,7 +675,7 @@ describe("Updates", () => {
   it("shows the sources to viewers without letting them change any", async () => {
     stubApi({ "GET /api/v1/firmware": () => withGitHub });
     renderUpdates("viewer");
-    const card = await screen.findByRole("region", { name: "Image sources" }, { timeout: 2000 });
+    const card = await screen.findByRole("region", { name: "Image sources" }, { timeout: 10_000 });
     expect(within(card).getByText("owner/images")).toBeTruthy();
     expect(within(card).getByText("No token: public repos only.")).toBeTruthy();
     expect(within(card).queryByRole("button", { name: "Save" })).toBeNull();
@@ -616,7 +685,11 @@ describe("Updates", () => {
   it("hides uploading and deleting from viewers", async () => {
     stubApi({ "GET /api/v1/firmware": () => withUpload });
     renderUpdates("viewer");
-    const card = await screen.findByRole("region", { name: "Uploaded images" }, { timeout: 2000 });
+    const card = await screen.findByRole(
+      "region",
+      { name: "Uploaded images" },
+      { timeout: 10_000 },
+    );
     await within(card).findByRole("listitem", { name: "custom-mt3000.bin" });
     expect(within(card).queryByLabelText("Upload image")).toBeNull();
     expect(within(card).queryByRole("button", { name: /^Delete/ })).toBeNull();

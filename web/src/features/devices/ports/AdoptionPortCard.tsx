@@ -140,7 +140,7 @@ export function AdoptionPortCard(props: {
                 </Show>
               </div>
               <Show when={leaves()}>
-                {(port) => <p class="text-warn text-xs">{t.leaves(port())}</p>}
+                {(port) => <p class="text-warn-text text-xs">{t.leaves(port())}</p>}
               </Show>
               <Show when={now().port !== ""}>
                 <p class="text-fg-muted text-xs">{t.overlap}</p>
@@ -160,7 +160,7 @@ export function AdoptionPortCard(props: {
           <p class="text-fg-muted text-xs">{t.noPorts}</p>
         </Show>
         <Show when={!draft()}>
-          <For each={issues()}>{(issue) => <p class="text-warn text-xs">{issue}</p>}</For>
+          <For each={issues()}>{(issue) => <p class="text-warn-text text-xs">{issue}</p>}</For>
         </Show>
         <RequestError text={failure()} />
         <Show when={saved()}>{(revision) => <SavedRevision revision={revision()} />}</Show>

@@ -33,7 +33,7 @@ export function PlanView(props: { plan: UpgradePlan }) {
                 class="rounded-control border border-warn/40 bg-warn/10 px-3 py-2.5"
               >
                 <p class="flex items-center gap-2 font-medium text-fg text-sm">
-                  <Icon icon={TriangleAlert} class="size-4 shrink-0 text-warn" />
+                  <Icon icon={TriangleAlert} class="size-4 shrink-0 text-warn-text" />
                   {official() ? d.notInstalled(props.plan.release) : d.dropped(props.plan.release)}
                 </p>
                 <Names names={props.plan.dropped} />
@@ -98,7 +98,7 @@ export function PlanView(props: { plan: UpgradePlan }) {
         </p>
       </Show>
       <Show when={tightTmp(props.plan)}>
-        <p class="flex items-center gap-2 text-sm text-warn">
+        <p class="flex items-center gap-2 text-sm text-warn-text">
           <Icon icon={TriangleAlert} class="size-4 shrink-0" />
           {d.tight}
         </p>

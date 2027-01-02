@@ -59,7 +59,7 @@ export function WallsToolbar(props: {
                   "inline-flex h-7 items-center gap-1.5 rounded-control px-2 text-xs focus-visible:outline-2 focus-visible:outline-accent",
                   props.state.material() === m.material
                     ? "bg-accent/15 font-medium text-fg"
-                    : "text-fg-muted hover:bg-surface-raised hover:text-fg",
+                    : "text-fg-muted hover:bg-raised hover:text-fg",
                 ]}
                 onClick={() => props.state.pickMaterial(m.material)}
               >

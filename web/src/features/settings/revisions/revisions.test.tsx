@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +8,7 @@ import type { RevisionMeta } from "../../../api/gen/RevisionMeta";
 import { createAppRouter } from "../../../app/routes";
 import { summary } from "../../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../../test/providers";
-import { siteView } from "../../../test/site";
+import { revisionMeta, siteView } from "../../../test/site";
 
 const NOW = Date.now();
 /** Reading the history needs no admin. */
@@ -118,19 +118,29 @@ describe("Settings › Revisions", () => {
     const rows = await within(list).findAllByRole("listitem");
     expect(rows).toHaveLength(3);
     expect(within(list).getByText("3 revisions")).toBeVisible();
-    expect(rows[0]).toHaveTextContent("#3");
+    expect(rows[0]).toHaveTextContent("Revision 3");
     expect(rows[0]).toHaveTextContent("New Wi-Fi key");
     expect(rows[0]).toHaveTextContent("Latest");
     expect(rows[0]).toHaveTextContent("by admin · 2 changes");
     expect(rows[2]).toHaveTextContent("The defaults");
     expect(rows[2]).toHaveTextContent("by uniwrt · No changes");
     expect(rows[2]).not.toHaveTextContent("Latest");
+    // The row's button is named by its visible summary, not a hidden override.
+    const toggle = within(rows[0] as HTMLElement).getByRole("button");
+    expect(toggle).toHaveAccessibleName(/^Revision 3/);
+    expect(toggle).toHaveAccessibleName(/New Wi-Fi key/);
+    expect(toggle).toHaveAccessibleName(/2 changes/);
+    expect(toggle).toHaveAccessibleName(/Edit/);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
   });
 
   it("opens a revision's changes from its parent, never showing a secret", async () => {
     const user = userEvent.setup();
     const list = await renderRevisions();
-    await user.click(await within(list).findByRole("button", { name: "Revision 3" }));
+    const toggle = await within(list).findByRole("button", { name: /New Wi-Fi key/ });
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAccessibleName(/New Wi-Fi key/);
     const changes = await within(list).findByText("Changed (secret)");
     const item = changes.closest("li") as HTMLElement;
     expect(item).toHaveTextContent("wlans › home › passphrase");
@@ -147,7 +157,7 @@ describe("Settings › Revisions", () => {
   it("compares with another revision", async () => {
     const user = userEvent.setup();
     const list = await renderRevisions();
-    await user.click(await within(list).findByRole("button", { name: "Revision 3" }));
+    await user.click(await within(list).findByRole("button", { name: /New Wi-Fi key/ }));
     const compare = await within(list).findByLabelText("Compare with");
     expect(
       within(compare)
@@ -174,18 +184,18 @@ describe("Settings › Revisions", () => {
     await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(3));
     expect(within(list).queryByRole("button", { name: "Show older" })).toBeNull();
     expect(calls).toContain("/api/v1/revisions?limit=50&before=2");
-    await user.click(within(list).getByRole("button", { name: "Revision 1" }));
+    await user.click(within(list).getByRole("button", { name: /The defaults/ }));
     expect(await within(list).findByText(/first revision/)).toBeVisible();
   });
 
   it("lets admins restore an older revision, then review it", async () => {
     const user = userEvent.setup();
     const list = await renderRevisions("admin");
-    await user.click(await within(list).findByRole("button", { name: "Revision 3" }));
+    await user.click(await within(list).findByRole("button", { name: /New Wi-Fi key/ }));
     // The latest is what restoring would copy already.
     await within(list).findByText(/Changes from #2 to #3/);
     expect(within(list).queryByRole("button", { name: "Restore revision 3" })).toBeNull();
-    await user.click(within(list).getByRole("button", { name: "Revision 2" }));
+    await user.click(within(list).getByRole("button", { name: /IoT network/ }));
     await user.click(await within(list).findByRole("button", { name: "Restore revision 2" }));
     const dialog = await screen.findByRole("dialog", { name: "Restore revision 2?" });
     await user.click(within(dialog).getByRole("button", { name: "Restore" }));
@@ -198,7 +208,7 @@ describe("Settings › Revisions", () => {
   it("offers viewers no restore", async () => {
     const user = userEvent.setup();
     const list = await renderRevisions();
-    await user.click(await within(list).findByRole("button", { name: "Revision 2" }));
+    await user.click(await within(list).findByRole("button", { name: /IoT network/ }));
     await within(list).findByLabelText("Compare with");
     expect(within(list).queryByRole("button", { name: /Restore/ })).toBeNull();
     expect(within(list).queryByRole("button", { name: "Import from the devices" })).toBeNull();
@@ -241,6 +251,28 @@ describe("Settings › Revisions", () => {
       expect(saved).toEqual(["uniwrt-site-r3.json"]);
     });
 
+    it("guards Cancel, Escape and a click outside on a dirty export draft", async () => {
+      const user = userEvent.setup();
+      const list = await renderRevisions("admin");
+      await user.click(within(list).getByRole("button", { name: "Export" }));
+      const dialog = await screen.findByRole("dialog", { name: "Export the site" });
+      await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+      await user.click(within(dialog).getByRole("radio", { name: /With secrets/ }));
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+      expect(screen.getByRole("dialog", { name: "Export the site" })).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+      expect(confirm).toHaveBeenCalledTimes(2);
+      fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+      expect(confirm).toHaveBeenCalledTimes(3);
+      expect(screen.getByRole("dialog", { name: "Export the site" })).toBeInTheDocument();
+      confirm.mockReturnValue(true);
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      confirm.mockRestore();
+    });
+
     it("seals the secrets under a passphrase typed twice, for admins", async () => {
       const user = userEvent.setup();
       const list = await renderRevisions("admin");
@@ -266,6 +298,40 @@ describe("Settings › Revisions", () => {
       expect(calls).toContain('POST /api/v1/site/export {"passphrase":"correct horse battery"}');
       expect(saved).toEqual(["uniwrt-site-r3.json"]);
     });
+  });
+
+  it("reloads the first page when the head moves while it is loading", async () => {
+    const latest = meta(4, { message: "Saved during load" });
+    pages = { "": { revisions: [latest, wifi, iot, defaults], more: false } };
+    let first = true;
+    let release: (() => void) | undefined;
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/v1/revisions?") && first) {
+        first = false;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return Response.json({ revisions: [iot, defaults], more: false });
+      }
+      return baseFetch(url, init);
+    });
+    const { socket, ws } = openTestSocket();
+    const Router = createAppRouter(memoryHistory("/settings?tab=revisions"));
+    render(() => (
+      <QueryClientProvider client={new QueryClient()}>
+        <SignedInProviders socket={socket}>
+          <Router />
+        </SignedInProviders>
+      </QueryClientProvider>
+    ));
+    sendFleet(ws, [summary(1, "Gateway", { role: "gateway" })]);
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(3), applied: [] });
+    await waitFor(() => expect(release).toBeDefined());
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(4), applied: [] });
+    release?.();
+    expect(await screen.findByText("Saved during load")).toBeVisible();
+    expect(screen.getByText("4 revisions")).toBeVisible();
   });
 
   it("offers to try again when the list fails", async () => {

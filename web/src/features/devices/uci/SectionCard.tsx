@@ -4,6 +4,7 @@ import type { RawSection } from "../../../api/gen/RawSection";
 import type { UciTreePackage } from "../../../api/gen/UciTreePackage";
 import { Badge } from "../../../ui/Badge";
 import { Button } from "../../../ui/Button";
+import { focusOnMount } from "../../../ui/focus";
 import { Icon } from "../../../ui/Icon";
 import { RequestError } from "../../../ui/JobOutcome";
 import * as strings from "../strings";
@@ -95,6 +96,7 @@ export function SectionCard(props: { pkg: UciTreePackage; index: number; explore
                 <Button
                   size="sm"
                   variant="primary"
+                  ref={focusOnMount}
                   disabled={busy()}
                   onClick={() => {
                     setConfirming(false);

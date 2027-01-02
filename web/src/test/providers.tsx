@@ -4,6 +4,7 @@ import type { NodeSummary } from "../api/gen/NodeSummary";
 import { createLive, LiveContext } from "../lib/live";
 import { type Session, SessionContext } from "../lib/session";
 import { LiveSocket } from "../lib/ws";
+import { Toaster } from "../ui/Toast";
 import { FakeWebSocket, stubWebSocket } from "./socket";
 
 /** A live socket over the fake WebSocket, already open, delivering messages at once. */
@@ -43,6 +44,7 @@ export function SignedInProviders(props: {
     <SessionContext value={session}>
       <LiveContext value={live}>
         <Loading>{props.children}</Loading>
+        <Toaster />
       </LiveContext>
     </SessionContext>
   );

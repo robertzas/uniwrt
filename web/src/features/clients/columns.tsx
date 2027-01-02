@@ -1,5 +1,5 @@
 import { Ban, Shuffle } from "lucide";
-import { createSignal, onSettled, Show } from "solid-js";
+import { Show } from "solid-js";
 import type { Client } from "../../api/gen/Client";
 import { clientName, kindIcons, scoreTone, signalTone, upstreamName } from "../../lib/clients";
 import { formatBitrate, formatDbm, formatDuration, NONE } from "../../lib/format";
@@ -11,16 +11,6 @@ import * as strings from "./strings";
 
 const t = strings.clients;
 const bands = strings.bands;
-
-/** The time now, in ms, moving on every 15 seconds while the calling component lives. */
-export function createNow(): () => number {
-  const [now, setNow] = createSignal(Date.now());
-  onSettled(() => {
-    const timer = setInterval(() => setNow(Date.now()), 15_000);
-    return () => clearInterval(timer);
-  });
-  return now;
-}
 
 /** Where a client is (or was): the access point with its network and band, or the port. */
 export function placeOf(client: Client, nodeName: (id: number) => string): string {
@@ -138,6 +128,9 @@ function ClientCell(props: { row: ClientRow }) {
           class="-right-0.5 -bottom-0.5 absolute ring-2 ring-surface"
         />
       </span>
+      <span class="sr-only">
+        {client().online ? strings.client.online : strings.client.offline}
+      </span>
       <span class="flex min-w-0 flex-col">
         <span class="flex min-w-0 items-center gap-1.5">
           <span
@@ -155,7 +148,7 @@ function ClientCell(props: { row: ClientRow }) {
             </span>
           </Show>
           <Show when={client().blocked !== null}>
-            <span title={t.blocked} class="shrink-0 text-crit">
+            <span title={t.blocked} class="shrink-0 text-crit-text">
               <Icon icon={Ban} class="size-3.5" />
               <span class="sr-only">{t.blocked}</span>
             </span>

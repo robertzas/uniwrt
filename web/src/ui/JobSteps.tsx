@@ -18,9 +18,9 @@ export interface StepsJob {
 const stepIcons: Record<StepState, { icon: IconNode; class: string }> = {
   pending: { icon: Circle, class: "text-fg-subtle" },
   running: { icon: LoaderCircle, class: "animate-spin text-accent" },
-  done: { icon: CircleCheck, class: "text-ok" },
+  done: { icon: CircleCheck, class: "text-ok-text" },
   skipped: { icon: CircleMinus, class: "text-fg-subtle" },
-  failed: { icon: CircleX, class: "text-crit" },
+  failed: { icon: CircleX, class: "text-crit-text" },
 };
 
 /** A job's steps as a checklist: what each did, the running one spinning. */

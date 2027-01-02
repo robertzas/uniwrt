@@ -62,14 +62,13 @@ export function AlertRow(props: AlertRowProps) {
           <span
             class={[
               "mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg border",
-              active() ? TILES[levelTones[a().level]] : TILES.neutral,
-              { "opacity-60": dim() },
+              dim() ? TILES.neutral : active() ? TILES[levelTones[a().level]] : TILES.neutral,
             ]}
           >
             <Icon icon={subjectIcon(a())} class="size-4" />
             <span class="sr-only">{strings.events.levelName[a().level]}</span>
           </span>
-          <span class={["flex min-w-0 flex-1 flex-col gap-0.5", { "opacity-70": dim() }]}>
+          <span class="flex min-w-0 flex-1 flex-col gap-0.5">
             <span class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <span class="min-w-0 font-medium text-fg text-sm">{a().name}</span>
               <Show when={a().count > 1}>

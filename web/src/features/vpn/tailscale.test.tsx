@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +22,8 @@ let calls: { method: string; url: string; body: unknown }[] = [];
 let head = 2;
 let config: SiteConfig;
 let status: TailscaleStatus;
+/** A refusal the next save answers with, once. */
+let refusal: { path: string; message: string } | undefined;
 
 const tailscale: Tailscale = {
   enabled: true,
@@ -102,6 +104,7 @@ const loggedOut = () =>
 beforeEach(() => {
   calls = [];
   head = 2;
+  refusal = undefined;
   config = siteConfig();
   status = {
     online: true,
@@ -118,6 +121,14 @@ beforeEach(() => {
       calls.push({ method, url, body });
       if (url === "/api/v1/site" && method === "GET") return Response.json(siteView(head, config));
       if (url === "/api/v1/site" && method === "PUT") {
+        if (refusal) {
+          const issues = [{ ...refusal, severity: "error" }];
+          refusal = undefined;
+          return Response.json(
+            { title: "Unprocessable", detail: "The document has errors", issues },
+            { status: 422, headers: { "content-type": "application/problem+json" } },
+          );
+        }
         head += 1;
         const save = body as SiteSave;
         config = structuredClone(save.config);
@@ -172,7 +183,11 @@ describe("Tailscale", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "With an auth key" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(await within(dialog).findByText(/Paste an auth key/)).toBeInTheDocument();
-    await userEvent.type(within(dialog).getByLabelText("Auth key"), KEY);
+    const key = within(dialog).getByLabelText("Auth key");
+    await waitFor(() => expect(key).toHaveFocus());
+    expect(key).toHaveAttribute("aria-invalid", "true");
+    expect(key).toHaveAccessibleDescription(/Paste an auth key/);
+    await userEvent.type(key, KEY);
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await within(dialog).findByText(/Saved as revision 3/);
     expect(put().config.vpn.tailscale).toEqual({
@@ -242,6 +257,47 @@ describe("Tailscale", () => {
         calls.some((c) => c.method === "POST" && c.url === "/api/v1/vpn/tailscale/logout"),
       ).toBe(true),
     );
+  });
+
+  it("focuses and describes the routes group on a mapped error", async () => {
+    const user = userEvent.setup();
+    config.vpn.tailscale = tailscale;
+    await renderVpn();
+    const region = await card();
+    await user.click(within(region).getByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog", { name: "Tailscale" });
+    refusal = { path: "vpn/tailscale/routes/lan", message: "Not a routable subnet" };
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    const error = await within(dialog).findByText("Not a routable subnet");
+    expect(error).toHaveAttribute("role", "alert");
+    const route = within(dialog).getByRole("checkbox", { name: "Default" });
+    await waitFor(() => expect(route).toHaveFocus());
+    expect(route).toHaveAttribute("aria-invalid", "true");
+    expect(route).toHaveAttribute("aria-describedby", expect.stringContaining(error.id));
+  });
+
+  it("guards Cancel, Escape and a click outside on a dirty Tailscale draft", async () => {
+    const user = userEvent.setup();
+    config.vpn.tailscale = tailscale;
+    await renderVpn();
+    const region = await card();
+    await user.click(within(region).getByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog", { name: "Tailscale" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await user.type(within(dialog).getByLabelText("Machine name"), "home-gw");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Tailscale" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog", { name: "Tailscale" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    confirm.mockRestore();
   });
 
   it("clears the auth key for the URL and removes Tailscale with its zone's policies", async () => {

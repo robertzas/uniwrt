@@ -7,6 +7,7 @@ import * as strings from "../../lib/strings";
 import { Badge } from "../../ui/Badge";
 import { Icon } from "../../ui/Icon";
 import { type Column, Table } from "../../ui/Table";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { failingFeeds, feedName, feedPath, setLabel } from "./mirror";
 
 const t = strings.firmware.mirror;
@@ -70,8 +71,8 @@ export function MirrorSet(props: { status: SetStatus }) {
   const troubled = () =>
     failing() > 0 || props.status.missing.length > 0 || props.status.failed.length > 0;
   return (
-    <details class="group rounded-control border border-edge" open={troubled()}>
-      <summary class="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 [&::-webkit-details-marker]:hidden">
+    <details class={["group rounded-control border", CONTROL_BORDER]} open={troubled()}>
+      <summary class="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden">
         <Icon
           icon={ChevronRight}
           class="size-4 shrink-0 text-fg-subtle transition-transform group-open:rotate-90"
@@ -97,11 +98,13 @@ export function MirrorSet(props: { status: SetStatus }) {
           rowKey={(feed) => feed.url}
         />
         <Show when={props.status.missing.length > 0}>
-          <p class="px-3 text-warn text-xs">{t.set.missing(props.status.missing.join(", "))}</p>
+          <p class="px-3 text-warn-text text-xs">
+            {t.set.missing(props.status.missing.join(", "))}
+          </p>
         </Show>
         <Show when={props.status.failed.length > 0}>
           <div class="px-3 text-xs">
-            <p class="font-medium text-crit">{t.set.failed}</p>
+            <p class="font-medium text-crit-text">{t.set.failed}</p>
             <ul class="mt-1 flex flex-col gap-0.5 text-fg-muted">
               <For each={props.status.failed}>
                 {(why) => <li class="break-words font-mono">{why}</li>}

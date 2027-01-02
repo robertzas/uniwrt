@@ -8,6 +8,7 @@ import { LiveContext } from "../../lib/live";
 import { StatusDot } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Card, CardHeader } from "../../ui/Card";
+import { focusOnMount } from "../../ui/focus";
 import { Icon } from "../../ui/Icon";
 import { RequestError } from "../../ui/JobOutcome";
 import * as strings from "./strings";
@@ -150,6 +151,7 @@ export function TailscaleCard(props: {
                     <Button
                       size="sm"
                       variant="primary"
+                      ref={focusOnMount}
                       disabled={busy()}
                       onClick={() => void logout()}
                     >
@@ -206,7 +208,7 @@ export function TailscaleCard(props: {
                 <p class="text-fg-muted text-xs">{t.prefsPending}</p>
               </Show>
               <Show when={(props.status?.unapproved_routes.length ?? 0) > 0}>
-                <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-warn text-xs">
+                <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-warn-text text-xs">
                   <Icon icon={TriangleAlert} class="size-3.5 shrink-0" />
                   {t.unapproved(unapprovedText(props.status?.unapproved_routes ?? []))}
                   <a
@@ -224,7 +226,7 @@ export function TailscaleCard(props: {
                 <ul class="flex flex-col gap-1" aria-label={t.health}>
                   <For each={daemon()?.health ?? []}>
                     {(warning) => (
-                      <li class="flex items-start gap-2 text-warn text-xs">
+                      <li class="flex items-start gap-2 text-warn-text text-xs">
                         <Icon icon={TriangleAlert} class="mt-0.5 size-3.5 shrink-0" />
                         {warning}
                       </li>

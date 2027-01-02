@@ -151,7 +151,7 @@ export function UpstreamEditor(props: {
           onChange={(on) => props.change(() => ({ strict: on }))}
         />
         <Show when={props.errors.strict ?? props.errors.layers}>
-          {(text) => <p class="text-crit text-xs">{text()}</p>}
+          {(text) => <p class="text-crit-text text-xs">{text()}</p>}
         </Show>
       </div>
     </>
@@ -172,7 +172,7 @@ function Layer(props: {
         <p class="text-fg-muted text-xs">{props.hint}</p>
       </div>
       {props.children}
-      <Show when={props.error}>{(text) => <p class="text-crit text-xs">{text()}</p>}</Show>
+      <Show when={props.error}>{(text) => <p class="text-crit-text text-xs">{text()}</p>}</Show>
     </fieldset>
   );
 }

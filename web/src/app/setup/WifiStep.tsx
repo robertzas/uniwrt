@@ -33,8 +33,11 @@ type Editing = { wlan: Wlan | undefined; view: SiteView };
  * bands cards, each saved as the site's next revision.
  */
 export function WifiStep(props: {
+  /** The SSID, passphrase and country as typed. */
   draft: WifiDraft;
   errors: WifiErrors;
+  /** What is wrong shows once the step was tried (Continue or a forward step link). */
+  tried: boolean;
   /** The bands the WLAN goes on; none when the router has no such radio. */
   bands: readonly Band[];
   /** The router has a 6 GHz radio, which stays off. */
@@ -58,13 +61,8 @@ export function WifiStep(props: {
     props.view.config.networks.find((network) => network.id === id)?.name ?? id;
   const list = createMemo(countries);
   const countryId = createUniqueId();
-  // What is wrong shows once Continue was tried, not on an empty form.
-  const [tried, setTried] = createSignal(false);
-  const errors = (): WifiErrors => (tried() ? props.errors : {});
-  const next = () => {
-    if (Object.keys(props.errors).length === 0) props.onNext();
-    else setTried(true);
-  };
+  // What is wrong shows once the wizard tried this step, not on an empty form.
+  const errors = (): WifiErrors => (props.tried ? props.errors : {});
   return (
     <div class="flex flex-col gap-5">
       <div>
@@ -179,7 +177,7 @@ export function WifiStep(props: {
         <Button variant="ghost" onClick={props.onBack}>
           {strings.setup.back}
         </Button>
-        <Button variant="primary" onClick={next}>
+        <Button variant="primary" onClick={props.onNext}>
           {strings.setup.next}
         </Button>
       </div>

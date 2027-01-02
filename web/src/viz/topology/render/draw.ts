@@ -33,6 +33,27 @@ function truncate(text: string): string {
   return text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1)}…` : text;
 }
 
+const adjacency = new WeakMap<Scene, Map<string, SceneLink[]>>();
+
+/** Each vertex's incident links, and each link by its own id, built once per scene. */
+function adjacencyOf(scene: Scene): Map<string, SceneLink[]> {
+  const cached = adjacency.get(scene);
+  if (cached) return cached;
+  const map = new Map<string, SceneLink[]>();
+  const add = (id: string, link: SceneLink) => {
+    const links = map.get(id);
+    if (links) links.push(link);
+    else map.set(id, [link]);
+  };
+  for (const link of scene.links) {
+    add(link.source, link);
+    add(link.target, link);
+    add(link.id, link);
+  }
+  adjacency.set(scene, map);
+  return map;
+}
+
 /**
  * What stays bright: under a what-if, the vertex gone, what it cuts off and the links among
  * them; else, while something is selected, it, its links and their other ends.
@@ -51,10 +72,8 @@ function focusOf(
   }
   if (!selected) return undefined;
   const focus = new Set([selected]);
-  for (const link of scene.links) {
-    if (link.id === selected || link.source === selected || link.target === selected) {
-      focus.add(link.id).add(link.source).add(link.target);
-    }
+  for (const link of adjacencyOf(scene).get(selected) ?? []) {
+    focus.add(link.id).add(link.source).add(link.target);
   }
   return focus;
 }

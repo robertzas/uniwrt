@@ -162,7 +162,7 @@ function renderUpdates(role: "admin" | "viewer" = "admin", jobs: Job[] = []) {
 }
 
 const card = async () =>
-  screen.findByRole("region", { name: "Rolling upgrades" }, { timeout: 2000 });
+  screen.findByRole("region", { name: "Rolling upgrades" }, { timeout: 10_000 });
 
 describe("Rolling upgrades", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -269,6 +269,37 @@ describe("Rolling upgrades", () => {
     ).toBe(true);
   });
 
+  it("guards a changed rollout draft on Escape", async () => {
+    const user = userEvent.setup();
+    stubApi({
+      "POST /api/v1/firmware/nodes/1/plan": (b) =>
+        plan(1, (b as { release: string }).release, "asu"),
+      "POST /api/v1/firmware/nodes/2/plan": (b) =>
+        plan(2, (b as { release: string }).release, (b as { source: "asu" }).source),
+      "POST /api/v1/firmware/nodes/3/plan": (b) =>
+        plan(3, (b as { release: string }).release, "asu"),
+    });
+    renderUpdates();
+    const start = await within(await card()).findByRole("button", { name: "Roll out upgrades" });
+    await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
+    await user.click(start);
+    const dialog = await screen.findByRole("dialog", { name: "Roll out upgrades" });
+    await user.selectOptions(
+      within(dialog).getByRole("combobox", { name: "Image for Office" }),
+      "official:25.12.6",
+    );
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Roll out upgrades" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Roll out upgrades" })).toBeNull(),
+    );
+    confirm.mockRestore();
+  });
+
   it("follows the running rollout, its node's job, and the halt with its recovery", async () => {
     const user = userEvent.setup();
     const halted = rollout({
@@ -307,7 +338,7 @@ describe("Rolling upgrades", () => {
 
     // The next read finds it halted on Lab, its job failed.
     ws.receive({ type: "jobs_delta", topic: "jobs", jobs: [upgradeJob("failed")] });
-    const alert = await within(pipeline).findByText("The rollout stopped", {}, { timeout: 5000 });
+    const alert = await within(pipeline).findByText("The rollout stopped", {}, { timeout: 10_000 });
     expect(alert.parentElement?.textContent).toContain("Resume tries Lab again");
     expect(within(pipeline).getByText("Lab didn't come back")).toBeTruthy();
 

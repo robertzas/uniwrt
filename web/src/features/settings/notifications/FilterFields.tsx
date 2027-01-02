@@ -19,6 +19,7 @@ export function FilterFields(props: {
   onChange: (change: Partial<Draft>) => void;
 }) {
   const id = createUniqueId();
+  const nodesErrorId = `${id}-nodes-error`;
   const d = () => props.draft;
   const reminders = () =>
     REMIND_CHOICES.includes(d().remind) ? REMIND_CHOICES : [...REMIND_CHOICES, d().remind];
@@ -67,12 +68,18 @@ export function FilterFields(props: {
                     label={node.name}
                     checked={d().nodes.includes(node.id)}
                     onChange={(on) => toggle(node.id, on)}
+                    invalid={props.errors.nodes !== undefined}
+                    describedby={props.errors.nodes ? nodesErrorId : undefined}
                   />
                 )}
               </For>
             </div>
           </Show>
-          <p class={["text-xs", props.errors.nodes ? "text-crit" : "text-fg-subtle"]}>
+          <p
+            id={nodesErrorId}
+            role={props.errors.nodes ? "alert" : undefined}
+            class={["text-xs", props.errors.nodes ? "text-crit-text" : "text-fg-subtle"]}
+          >
             {props.errors.nodes ?? (d().someNodes ? t.someHint : t.everyHint)}
           </p>
         </div>

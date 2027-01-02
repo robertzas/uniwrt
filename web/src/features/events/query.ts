@@ -39,6 +39,7 @@ export interface EventQuery {
 
 export type EventParams = {
   categories?: string;
+  kinds?: string;
   min?: string;
   nodes?: string;
   clients?: string;
@@ -47,7 +48,13 @@ export type EventParams = {
   to?: string;
 };
 
-export const EMPTY_FILTER: Filter = { categories: [], min: null, nodes: [], clients: [] };
+export const EMPTY_FILTER: Filter = {
+  categories: [],
+  kinds: [],
+  min: null,
+  nodes: [],
+  clients: [],
+};
 
 function listOf(text: string | undefined): string[] {
   return [
@@ -64,6 +71,7 @@ const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
 
 export function parseParams(params: EventParams): EventQuery {
   const categories: EventCategory[] = listOf(params.categories).filter(isCategory);
+  const kinds = listOf(params.kinds).filter((kind) => /^[a-z][a-z0-9_]*$/.test(kind));
   const min: EventLevel | null = isLevel(params.min) ? params.min : null;
   const nodes = listOf(params.nodes)
     .map(Number)
@@ -80,7 +88,7 @@ export function parseParams(params: EventParams): EventQuery {
               ? (params.range as EventPreset)
               : DEFAULT_PRESET,
         };
-  return { filter: { categories, min, nodes, clients }, range };
+  return { filter: { categories, kinds, min, nodes, clients }, range };
 }
 
 /** The search parameters of a filter; those it leaves empty are removed. */
@@ -89,6 +97,7 @@ export function filterParams(filter: Filter): EventParams {
     values.length > 0 ? values.join(",") : undefined;
   return {
     categories: join(filter.categories),
+    kinds: join(filter.kinds ?? []),
     min: filter.min ?? undefined,
     nodes: join(filter.nodes),
     clients: join(filter.clients),
@@ -108,6 +117,7 @@ export function rangeParams(range: EventRange): EventParams {
 export function isFiltered(filter: Filter): boolean {
   return (
     filter.categories.length > 0 ||
+    (filter.kinds ?? []).length > 0 ||
     filter.min !== null ||
     filter.nodes.length > 0 ||
     filter.clients.length > 0

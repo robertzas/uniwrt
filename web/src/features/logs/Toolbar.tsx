@@ -5,6 +5,7 @@ import { formatDateTime } from "../../lib/format";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 import { Segmented } from "../../ui/Segmented";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { Picker, type PickerGroup } from "./Picker";
 import { type Filter, isFiltered, type LogPreset, type LogRange, logPresets } from "./query";
 import { SavedSearches } from "./SavedSearches";
@@ -57,7 +58,7 @@ export function Toolbar(props: ToolbarProps) {
             }}
             class={[
               "h-8 cursor-pointer rounded-control border bg-surface pr-7 pl-2.5 text-sm focus-visible:outline-2 focus-visible:outline-accent",
-              props.filter.min ? "border-accent/50 text-fg" : "border-edge text-fg-muted",
+              props.filter.min ? "border-accent/50 text-fg" : `${CONTROL_BORDER} text-fg-muted`,
             ]}
           >
             <option value="">{t.anySeverity}</option>
@@ -99,7 +100,7 @@ export function Toolbar(props: ToolbarProps) {
             "inline-flex h-8 items-center gap-1.5 rounded-control border px-2.5 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-accent",
             props.filter.annotated
               ? "border-accent/50 bg-accent/10 text-fg"
-              : "border-edge text-fg-muted hover:bg-raised hover:text-fg",
+              : `${CONTROL_BORDER} text-fg-muted hover:bg-raised hover:text-fg`,
           ]}
         >
           <Icon icon={Lightbulb} class="size-4 text-accent" />
@@ -174,6 +175,8 @@ function SearchBox(props: { text: string | null; onSearch: (text: string | null)
     () => props.text,
     (text) => {
       if (text !== sent) {
+        clearTimeout(timer);
+        timer = undefined;
         sent = text;
         setDraft(text ?? "");
       }
@@ -191,7 +194,8 @@ function SearchBox(props: { text: string | null; onSearch: (text: string | null)
       const target = event.target as HTMLElement | null;
       const typing =
         target?.isContentEditable ||
-        ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName ?? "");
+        ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName ?? "") ||
+        target?.closest('[role="dialog"]') != null;
       if (event.key === "/" && !typing && !event.metaKey && !event.ctrlKey) {
         event.preventDefault();
         input?.focus();
@@ -228,7 +232,10 @@ function SearchBox(props: { text: string | null; onSearch: (text: string | null)
             commit("");
           }
         }}
-        class="h-8 w-full rounded-control border border-edge bg-surface pr-8 pl-8 font-mono text-sm placeholder:font-sans placeholder:text-fg-subtle focus-visible:outline-2 focus-visible:outline-accent"
+        class={[
+          "h-8 w-full rounded-control border bg-surface pr-8 pl-8 font-mono text-sm placeholder:font-sans placeholder:text-fg-subtle focus-visible:outline-2 focus-visible:outline-accent",
+          CONTROL_BORDER,
+        ]}
       />
       <span
         aria-hidden="true"

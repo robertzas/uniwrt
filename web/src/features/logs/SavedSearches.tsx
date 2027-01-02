@@ -1,13 +1,14 @@
 import * as Popover from "@kobalte/core/popover";
 import { Bookmark, BookmarkPlus, Check, Trash2 } from "lucide";
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { SavedSearch } from "../../api/gen/SavedSearch";
 import { ApiError, api } from "../../lib/api";
 import { Button } from "../../ui/Button";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";
 import { TextField } from "../../ui/TextField";
 import { showToast } from "../../ui/Toast";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { type Filter, isFiltered, sameFilter, savedFilter } from "./query";
 import * as strings from "./strings";
 
@@ -51,7 +52,10 @@ export function SavedSearches(props: { filter: Filter; onApply: (filter: Filter)
         gutter={6}
       >
         <Popover.Trigger
-          class="inline-flex h-8 items-center gap-2 rounded-control border border-edge px-2.5 text-fg-muted text-sm transition-colors hover:bg-raised hover:text-fg data-expanded:bg-raised focus-visible:outline-2 focus-visible:outline-accent"
+          class={[
+            "inline-flex h-8 items-center gap-2 rounded-control border px-2.5 text-fg-muted text-sm transition-colors hover:bg-raised hover:text-fg data-expanded:bg-raised focus-visible:outline-2 focus-visible:outline-accent",
+            CONTROL_BORDER,
+          ]}
           aria-label={active() ? `${t.label}: ${active()?.name}` : t.label}
         >
           <Icon icon={Bookmark} class="size-4 shrink-0 text-fg-subtle" />
@@ -142,6 +146,18 @@ function SaveDialog(props: {
   const [name, setName] = createSignal("");
   const [error, setError] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
+  const canClose = () =>
+    confirmDiscard({ busy: busy(), dirty: name().trim() !== "", message: strings.common.discard });
+  // Closing clears the dialog, so the next opening starts empty and a cancelled name is gone.
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (!open) {
+        setName("");
+        setError(undefined);
+      }
+    },
+  );
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
     const text = name().trim();
@@ -166,10 +182,8 @@ function SaveDialog(props: {
   return (
     <Dialog
       open={props.open}
-      onOpenChange={(open) => {
-        if (!open) setError(undefined);
-        props.onOpenChange(open);
-      }}
+      onOpenChange={props.onOpenChange}
+      confirmClose={canClose}
       title={t.title}
       description={t.description}
     >
@@ -186,7 +200,12 @@ function SaveDialog(props: {
           required
         />
         <DialogFooter>
-          <Button variant="ghost" onClick={() => props.onOpenChange(false)}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              if (canClose()) props.onOpenChange(false);
+            }}
+          >
             {t.cancel}
           </Button>
           <Button type="submit" variant="primary" disabled={busy()}>

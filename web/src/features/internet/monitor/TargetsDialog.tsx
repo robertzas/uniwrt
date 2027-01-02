@@ -5,8 +5,8 @@ import { api, errorText } from "../../../lib/api";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../../ui/Dialog";
-import { FormField, SELECT } from "../../../ui/FormField";
+import { confirmDiscard, Dialog, DialogFooter } from "../../../ui/Dialog";
+import { FormField, focusFirstInvalid, SELECT } from "../../../ui/FormField";
 import { RequestError } from "../../../ui/JobOutcome";
 import { TextField } from "../../../ui/TextField";
 import {
@@ -35,10 +35,15 @@ export function TargetsDialog(props: {
   onSaved: (view: WanMonitorView) => void;
 }) {
   // Mounted per open: the drafts start from the settings it opened on.
-  const [enabled, setEnabled] = createSignal(untrack(() => props.view.settings.enabled));
-  const [drafts, setDrafts] = createSignal<TargetDraft[]>(
-    untrack(() => props.view.settings.targets.map(draftOf)),
-  );
+  const initial = untrack(() => ({
+    enabled: props.view.settings.enabled,
+    drafts: props.view.settings.targets.map(draftOf),
+  }));
+  const [enabled, setEnabled] = createSignal(initial.enabled);
+  const [drafts, setDrafts] = createSignal<TargetDraft[]>(initial.drafts);
+  const dirty = () =>
+    enabled() !== initial.enabled || JSON.stringify(drafts()) !== JSON.stringify(initial.drafts);
+  let form: HTMLFormElement | undefined;
   const [errors, setErrors] = createSignal<TargetErrors[]>([]);
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
@@ -55,6 +60,7 @@ export function TargetsDialog(props: {
     const checked = checkTargets(enabled(), drafts());
     if ("errors" in checked) {
       setErrors(checked.errors);
+      focusFirstInvalid(form);
       return;
     }
     setBusy(true);
@@ -68,15 +74,24 @@ export function TargetsDialog(props: {
     }
   };
 
+  const canClose = () =>
+    confirmDiscard({ busy: busy(), dirty: dirty(), message: strings.common.discard });
+
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && props.onClose()}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      confirmClose={canClose}
       title={ed.title}
       description={ed.description}
       size="lg"
     >
       <form
+        ref={(el) => {
+          form = el;
+        }}
         class="flex flex-col gap-4 px-5 pb-5"
         onSubmit={(event) => {
           event.preventDefault();
@@ -111,7 +126,13 @@ export function TargetsDialog(props: {
         </div>
         <RequestError text={failure()} />
         <DialogFooter>
-          <Button variant="ghost" onClick={props.onClose} disabled={busy()}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              if (canClose()) props.onClose();
+            }}
+            disabled={busy()}
+          >
             {ed.cancel}
           </Button>
           <Button type="submit" variant="primary" disabled={busy()}>

@@ -7,6 +7,7 @@ import { LiveContext } from "../lib/live";
 import { SessionContext } from "../lib/session";
 import * as strings from "../lib/strings";
 import { Icon } from "../ui/Icon";
+import { STATUS_BADGE } from "../ui/tokens";
 
 const t = strings.changes.drift;
 
@@ -47,11 +48,14 @@ function Chip() {
           aria-label={t.label(count())}
           class="relative flex h-8 items-center gap-2 rounded-control border border-warn/40 bg-warn/10 px-2.5 font-medium text-fg text-sm transition-colors hover:bg-warn/20 data-expanded:bg-warn/20 max-sm:w-8 max-sm:justify-center max-sm:px-0"
         >
-          <Icon icon={FilePen} class="size-4 shrink-0 text-warn" />
+          <Icon icon={FilePen} class="size-4 shrink-0 text-warn-text" />
           <span class="hidden sm:inline">{t.text}</span>
           <span
             aria-hidden="true"
-            class="h-4 min-w-4 rounded-full bg-warn px-1 text-center font-semibold text-[10px] text-canvas leading-4 tabular-nums max-sm:absolute max-sm:-top-1 max-sm:-right-1 max-sm:ring-2 max-sm:ring-canvas"
+            class={[
+              "h-4 min-w-4 rounded-full px-1 text-center font-semibold text-[10px] leading-4 tabular-nums max-sm:absolute max-sm:-top-1 max-sm:-right-1 max-sm:ring-2 max-sm:ring-canvas",
+              STATUS_BADGE.warn,
+            ]}
           >
             {count() > 99 ? "99+" : count()}
           </span>
@@ -73,7 +77,7 @@ function Chip() {
                       onClick={() => setOpen(false)}
                       class="flex items-center gap-3 rounded-control px-2 py-2 hover:bg-raised"
                     >
-                      <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-warn/10 text-warn">
+                      <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-warn/10 text-warn-text">
                         <Icon icon={drift.removed ? FileX : FilePen} class="size-4" />
                       </span>
                       <span class="flex min-w-0 flex-1 flex-col gap-0.5">

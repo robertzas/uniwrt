@@ -28,21 +28,32 @@ export function createHistogramFeed(query: () => LogQuery, buckets: () => number
     const { query: q, buckets: n } = JSON.parse(current) as { query: LogQuery; buckets: number };
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let busy = false;
+    let generation = 0;
     const every = histogramEvery(q.range);
     const read = async () => {
+      if (busy || controller.signal.aborted) return;
+      busy = true;
+      const attempt = ++generation;
       clearTimeout(timer);
-      if (!document.hidden) {
-        const window = windowOf(q.range, Date.now());
-        // A live range ends now, which the histogram needs to name for its last bar.
-        const filter = withWindow(q.filter, { from: window.from, to: window.to ?? Date.now() });
-        try {
-          setAnswer(await api.logs.histogram(filter, n, controller.signal));
+      try {
+        if (!document.hidden) {
+          const window = windowOf(q.range, Date.now());
+          // A live range ends now, which the histogram needs to name for its last bar.
+          const filter = withWindow(q.filter, { from: window.from, to: window.to ?? Date.now() });
+          const next = await api.logs.histogram(filter, n, controller.signal);
+          if (controller.signal.aborted || attempt !== generation) return;
+          setAnswer(next);
           setFailedKey(undefined);
-        } catch {
-          if (!controller.signal.aborted) setFailedKey(current);
         }
+      } catch {
+        if (!controller.signal.aborted && attempt === generation) setFailedKey(current);
+      } finally {
+        busy = false;
       }
-      if (every !== null && !controller.signal.aborted) timer = setTimeout(read, every);
+      if (every !== null && !controller.signal.aborted && attempt === generation) {
+        timer = setTimeout(read, every);
+      }
     };
     const onVisible = () => {
       if (!document.hidden && every !== null) void read();

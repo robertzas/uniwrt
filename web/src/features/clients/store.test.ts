@@ -26,7 +26,9 @@ describe("one client", () => {
   it("takes the snapshot, then views, samples and sessions as they change", () => {
     const [state, setState] = createRoot(() => createStore<ClientViewState>(emptyClientView()));
     const apply = (message: ServerMessage) => {
-      setState((draft) => applyClient(draft, message));
+      setState((draft) => {
+        applyClient(draft, message);
+      });
       flush();
     };
     apply({ type: "client_snapshot", topic: "client:x", client: detail() });
@@ -56,11 +58,79 @@ describe("one client", () => {
       removed: true,
     });
     expect(state.missing).toBe(true);
+    expect(state.detail).toBeNull();
+    expect(state.ready).toBe(true);
   });
 
-  it("is missing when the hub refuses the topic", () => {
+  it("is missing when the hub refuses the topic, and clears any stale detail", () => {
+    const state = emptyClientView();
+    applyClient(state, { type: "client_snapshot", topic: "client:x", client: detail() });
+    expect(state.detail).not.toBeNull();
+    applyClient(state, { type: "error", topic: "client:x", message: "There is no client" });
+    expect(state).toMatchObject({ ready: true, missing: true, detail: null });
+  });
+
+  it("recovers when a client reappears after missing, applying a combined delta", () => {
+    const state = emptyClientView();
+    applyClient(state, { type: "client_snapshot", topic: "client:x", client: detail() });
+    applyClient(state, {
+      type: "client_delta",
+      topic: "client:x",
+      samples: [],
+      sessions: [],
+      removed: true,
+    });
+    expect(state).toMatchObject({ ready: true, missing: true, detail: null });
+
+    const updated = client("f0:18:98:00:00:01", { alias: "Back again" });
+    const applied = applyClient(state, {
+      type: "client_delta",
+      topic: "client:x",
+      client: updated,
+      samples: [sample(NOW, -60)],
+      sessions: [],
+      removed: false,
+    });
+    expect(applied).toBe(true);
+    expect(state.missing).toBe(false);
+    expect(state.detail?.client.alias).toBe("Back again");
+    expect(state.detail?.samples).toHaveLength(1);
+
+    // A removal wins even if a delta somehow carries both a client and `removed`: a forgotten
+    // client must never remain visible.
+    applyClient(state, {
+      type: "client_delta",
+      topic: "client:x",
+      samples: [],
+      sessions: [],
+      removed: true,
+    });
+    expect(state.missing).toBe(true);
+    const combined = applyClient(state, {
+      type: "client_delta",
+      topic: "client:x",
+      client: updated,
+      samples: [sample(NOW, -55)],
+      sessions: [],
+      removed: true,
+    });
+    expect(combined).toBe(true);
+    expect(state.missing).toBe(true);
+    expect(state.detail).toBeNull();
+    expect(state.ready).toBe(true);
+  });
+
+  it("asks for a fresh snapshot when telemetry arrives without a detail", () => {
     const state = emptyClientView();
     applyClient(state, { type: "error", topic: "client:x", message: "There is no client" });
-    expect(state).toMatchObject({ ready: true, missing: true });
+    const applied = applyClient(state, {
+      type: "client_delta",
+      topic: "client:x",
+      samples: [sample(NOW, -60)],
+      sessions: [],
+      removed: false,
+    });
+    expect(applied).toBe(false);
+    expect(state.missing).toBe(true);
   });
 });

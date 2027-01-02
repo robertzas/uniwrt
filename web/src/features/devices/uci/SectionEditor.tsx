@@ -4,6 +4,7 @@ import type { UciTreeSection } from "../../../api/gen/UciTreeSection";
 import { Button } from "../../../ui/Button";
 import { RequestError } from "../../../ui/JobOutcome";
 import { TextField } from "../../../ui/TextField";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import * as strings from "../strings";
 import { deltaOf, draftOf, isEmpty, newOption, type OptionDraft } from "./draft";
 import type { SectionDelta } from "./edits";
@@ -13,7 +14,7 @@ const t = strings.device.uci;
 const e = t.errors;
 
 const INPUT =
-  "w-full rounded-control border bg-canvas px-2.5 py-1.5 font-mono text-fg text-xs outline-none transition-[border-color,box-shadow] placeholder:font-sans placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30 disabled:opacity-60";
+  "w-full rounded-control border bg-canvas px-2.5 py-1.5 font-mono text-fg text-xs transition-colors placeholder:font-sans placeholder:text-fg-subtle focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60";
 
 /** A new section's type and name as typed. */
 export interface NewSection {
@@ -137,7 +138,7 @@ export function SectionEditor(props: {
                 }
               >
                 <input
-                  class={[INPUT, errors()[i] ? "border-crit" : "border-edge"]}
+                  class={[INPUT, errors()[i] ? "border-crit" : CONTROL_BORDER]}
                   aria-label={t.editor.option}
                   placeholder={t.editor.option}
                   value={draft().name}
@@ -151,7 +152,7 @@ export function SectionEditor(props: {
                   when={draft().list && !secret(draft())}
                   fallback={
                     <input
-                      class={[INPUT, errors()[i] ? "border-crit" : "border-edge"]}
+                      class={[INPUT, errors()[i] ? "border-crit" : CONTROL_BORDER]}
                       type={secret(draft()) ? "password" : "text"}
                       aria-label={t.editor.valueOf(draft().name)}
                       placeholder={
@@ -171,7 +172,7 @@ export function SectionEditor(props: {
                   }
                 >
                   <textarea
-                    class={[INPUT, "min-h-16", errors()[i] ? "border-crit" : "border-edge"]}
+                    class={[INPUT, "min-h-16", errors()[i] ? "border-crit" : CONTROL_BORDER]}
                     aria-label={t.editor.valueOf(draft().name)}
                     placeholder={t.editor.listHint}
                     value={draft().text}
@@ -183,7 +184,7 @@ export function SectionEditor(props: {
                   />
                 </Show>
                 <Show when={errors()[i]}>
-                  {(why) => <span class="text-crit text-xs">{why()}</span>}
+                  {(why) => <span class="text-crit-text text-xs">{why()}</span>}
                 </Show>
               </div>
               <label

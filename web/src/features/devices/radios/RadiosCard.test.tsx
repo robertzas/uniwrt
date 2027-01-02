@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -146,5 +146,76 @@ describe("Device › Radios", () => {
     const last = calls.filter((c) => c.method === "PUT").at(-1)?.body as SiteSave;
     expect(last.message).toBe("radio1 on gw follows the site again");
     expect(last.config.nodes[0]?.radios).toEqual([]);
+  });
+
+  it("guards Cancel, Escape and a click outside on a dirty radio draft", async () => {
+    const user = userEvent.setup();
+    const { socket, ws } = openTestSocket();
+    const Router = createAppRouter(memoryHistory("/devices/1"));
+    render(() => (
+      <QueryClientProvider client={new QueryClient()}>
+        <SignedInProviders socket={socket}>
+          <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
+        </SignedInProviders>
+      </QueryClientProvider>
+    ));
+    await waitFor(() =>
+      expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["node:1"]) }),
+    );
+    ws.receive({ type: "node_snapshot", topic: "node:1", node: detail(withRadios()) });
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(head), applied: [] });
+    const card = await screen.findByRole("region", { name: "Radios" });
+    await user.click(within(card).getByRole("button", { name: "Edit radio1" }));
+    const dialog = await screen.findByRole("dialog", { name: "5 GHz radio radio1" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await user.selectOptions(within(dialog).getByLabelText("Channel"), "40");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "5 GHz radio radio1" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog", { name: "5 GHz radio radio1" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    confirm.mockRestore();
+  });
+
+  it("shows a QueryError when the site fails to load", async () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) =>
+        url === "/api/v1/site"
+          ? Response.json(
+              { title: "Internal Server Error", detail: "site unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            )
+          : base(url, init),
+      ),
+    );
+    const { socket, ws } = openTestSocket();
+    const Router = createAppRouter(memoryHistory("/devices/1"));
+    render(() => (
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <SignedInProviders socket={socket}>
+          <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
+        </SignedInProviders>
+      </QueryClientProvider>
+    ));
+    await waitFor(() =>
+      expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["node:1"]) }),
+    );
+    ws.receive({ type: "node_snapshot", topic: "node:1", node: detail(withRadios()) });
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(head), applied: [] });
+    const card = await screen.findByRole("region", { name: "Radios" });
+    expect(await within(card).findByText("site unavailable")).toBeInTheDocument();
+    expect(within(card).getByText("This page hit a problem")).toBeInTheDocument();
+    await waitFor(() => expect(within(card).getAllByRole("alert")).toHaveLength(1));
   });
 });

@@ -8,6 +8,7 @@ export const setup = {
     "Configure its internet, networks and Wi-Fi before anything is applied to it. Nothing changes on the router until you apply them after the review.",
   open: "Set up the gateway",
   skip: "Skip for now",
+  help: "Help",
   back: "Back",
   next: "Continue",
   steps: {
@@ -110,6 +111,8 @@ export const setup = {
   },
   wifi: {
     heading: "Start your Wi-Fi",
+    loading: "Reading the router's radios…",
+    loadFailed: "The router's radios could not be read.",
     intro:
       "One network on the router's 2.4 and 5 GHz radios, in the main network, with WPA2/WPA3. More networks, the bands and the mesh follow below.",
     none: "This router has no Wi-Fi radios",
@@ -219,6 +222,8 @@ export const setup = {
     apply: "Apply",
     applying: "Applying…",
     again: "Check again",
+    staleTitle: "The site changed since this plan was checked",
+    staleHint: "Check the latest revision with the router again to review and apply it.",
     toInternet: "Change the internet settings",
     done: "Your router is set up",
     doneHint: (name: string, host: string) =>

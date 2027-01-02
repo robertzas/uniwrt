@@ -79,6 +79,16 @@ describe("api", () => {
     off();
   });
 
+  it("asks for only the named facts sets of a node", async () => {
+    const fetch = vi.fn(async () => Response.json({ collected_at: null }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(api.nodes.facts(3, ["interfaces", "leases"])).resolves.toEqual({
+      collected_at: null,
+    });
+    const [url] = fetch.mock.calls[0] as unknown as [string];
+    expect(url).toBe("/api/v1/nodes/3/facts?sets=interfaces,leases");
+  });
+
   it("reads Retry-After and accepts empty answers", async () => {
     vi.stubGlobal(
       "fetch",

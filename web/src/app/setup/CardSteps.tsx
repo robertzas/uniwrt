@@ -14,7 +14,7 @@ import { MatrixCard } from "../../features/security/MatrixCard";
 import { UpnpCard } from "../../features/security/UpnpCard";
 import { SchedulesCard } from "../../features/settings/site/SchedulesCard";
 import { SiteForm } from "../../features/settings/site/SiteTab";
-import { createClientsView } from "../../lib/clientList";
+import { createClientSummariesView } from "../../lib/clientSummaries";
 import { LiveContext } from "../../lib/live";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
@@ -58,7 +58,7 @@ function CardStep(props: { heading: string; intro: string; children: JSX.Element
 /** Security (network.md, Firewall policy): the matrix, port forwards with the DMZ host, UPnP. */
 export function SecurityStep(props: StepProps) {
   const live = useContext(LiveContext);
-  const clients = createClientsView(live);
+  const clients = createClientSummariesView(live);
   const hosts = createMemo(() => hostChoices(clients.clients));
   /** The gateway's name while it doesn't manage UPnP's package (the device page installs it). */
   const upnpUnmanaged = () => {
@@ -84,7 +84,7 @@ export function SecurityStep(props: StepProps) {
 /** Services (network.md, Services): local DNS, upstream DNS, filtering, DDNS and NTP. */
 export function ServicesStep(props: StepProps) {
   const live = useContext(LiveContext);
-  const clients = createClientsView(live);
+  const clients = createClientSummariesView(live);
   const services = () => props.gateway?.facts?.services;
   return (
     <CardStep heading={t.services.heading} intro={t.services.intro} {...props}>

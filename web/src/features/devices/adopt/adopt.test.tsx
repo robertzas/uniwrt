@@ -131,11 +131,17 @@ describe("Adoption", () => {
     await user.click(within(dialog).getByLabelText("Keep the password in the vault"));
     await user.click(within(dialog).getByRole("button", { name: "Continue" }));
 
-    expect(await within(dialog).findByTestId("fingerprint")).toHaveTextContent(probe.fingerprint);
+    await within(dialog).findByTestId("fingerprint");
+    await waitFor(() =>
+      expect(screen.getAllByRole("status").map((el) => el.textContent)).toContain(
+        "Confirm the device's identity",
+      ),
+    );
+    expect(within(dialog).getByTestId("fingerprint")).toHaveTextContent(probe.fingerprint);
     await user.type(within(dialog).getByLabelText("Name"), "attic");
     await user.click(within(dialog).getByLabelText("Access point"));
     await user.click(within(dialog).getByRole("button", { name: "It matches, adopt" }));
-    await within(dialog).findByText("Adopting 10.0.0.3");
+    await within(dialog).findByRole("heading", { name: "Adopting 10.0.0.3" });
     expect(posted).toEqual([
       { host: "10.0.0.3" },
       {
@@ -238,6 +244,23 @@ describe("Adoption", () => {
     expect(bodies[1]).toMatchObject({ host: "10.0.0.3", allow_unsupported_release: true });
   });
 
+  it("guards a typed draft on Escape and closes when discarded", async () => {
+    const user = userEvent.setup();
+    stubApi({});
+    const { history } = renderAt("/devices?adopt=1");
+    const dialog = await screen.findByRole("dialog", { name: "Adopt a device" });
+    await user.type(within(dialog).getByLabelText("Address"), "10.0.0.3");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "Adopt a device" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(history.get()).toBe("/devices");
+    confirm.mockRestore();
+  });
+
   it("shows why a probe failed", async () => {
     const user = userEvent.setup();
     stubApi({
@@ -297,6 +320,13 @@ describe("Adoption", () => {
     await user.type(within(dialog).getByLabelText("Root password"), "secret");
     await user.click(within(dialog).getByRole("button", { name: "Adopt 2 devices" }));
     await within(dialog).findByText("Not started");
+    await waitFor(() =>
+      expect(
+        within(dialog)
+          .getAllByRole("status")
+          .map((el) => el.textContent),
+      ).toContain("Adoption progress"),
+    );
     expect(batch).toEqual({
       nodes: [
         { host: "10.0.0.3", host_key: office.host_key?.host_key },

@@ -77,7 +77,7 @@ export function ReplayBar(props: { replay: Replay }) {
         aria-live="polite"
       >
         <Show when={live()}>
-          <Icon icon={Radio} class="me-1 inline size-3.5 text-ok" />
+          <Icon icon={Radio} class="me-1 inline size-3.5 text-ok-text" />
         </Show>
         {shown()}
       </span>
@@ -87,7 +87,7 @@ export function ReplayBar(props: { replay: Replay }) {
         </Button>
       </Show>
       <Show when={props.replay.failed()}>
-        <p role="alert" class="flex shrink-0 items-center gap-1.5 text-crit text-xs">
+        <p role="alert" class="flex shrink-0 items-center gap-1.5 text-crit-text text-xs">
           <Icon icon={TriangleAlert} class="size-3.5 shrink-0" />
           <span class="max-sm:sr-only">{r.failed}</span>
         </p>

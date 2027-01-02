@@ -11,6 +11,7 @@ import type { PlanBody } from "../api/gen/PlanBody";
 import type { UpgradeInstallBody } from "../api/gen/UpgradeInstallBody";
 import type { UpgradePlan } from "../api/gen/UpgradePlan";
 import { api, errorText } from "./api";
+import { visibleInterval } from "./poll";
 
 /**
  * Where a node's firmware stands; `listed` when a GitHub repo's releases are on offer (whether it
@@ -193,19 +194,22 @@ export function createCatalog() {
   const [error, setError] = createSignal<string>();
   const [loading, setLoading] = createSignal(false);
   let controller: AbortController | undefined;
+  let generation = 0;
   const reload = () => {
     controller?.abort();
     const current = new AbortController();
     controller = current;
+    const attempt = ++generation;
     setLoading(true);
     setError(undefined);
     api.firmware
       .catalog(current.signal)
       .then((found) => {
+        if (current.signal.aborted || attempt !== generation) return;
         setCatalog(found);
       })
       .catch((err) => {
-        if (!current.signal.aborted) setError(errorText(err));
+        if (!current.signal.aborted && attempt === generation) setError(errorText(err));
       })
       .finally(() => {
         if (controller === current) setLoading(false);
@@ -241,17 +245,30 @@ export function followBuild(options: {
     (hash) => {
       if (!hash) return;
       const controller = new AbortController();
-      const timer = setInterval(async () => {
-        try {
-          options.onBuild(await options.fetch(hash, controller.signal));
-          options.onError(undefined);
-        } catch (err) {
-          if (!controller.signal.aborted) options.onError(errorText(err));
-        }
+      let busy = false;
+      let generation = 0;
+      const stop = visibleInterval(() => {
+        if (busy || controller.signal.aborted) return;
+        busy = true;
+        const attempt = ++generation;
+        void (async () => {
+          try {
+            const fresh = await options.fetch(hash, controller.signal);
+            if (controller.signal.aborted || attempt !== generation) return;
+            options.onBuild(fresh);
+            options.onError(undefined);
+          } catch (err) {
+            if (!controller.signal.aborted && attempt === generation) {
+              options.onError(errorText(err));
+            }
+          } finally {
+            busy = false;
+          }
+        })();
       }, FOLLOW_MS);
       return () => {
         controller.abort();
-        clearInterval(timer);
+        stop();
       };
     },
   );

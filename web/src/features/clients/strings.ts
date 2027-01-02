@@ -139,6 +139,7 @@ export const client = {
     hostname: "Host name (optional)",
     hostnameHint: "Handed out with the address.",
     cancel: "Cancel",
+    discard: "Discard this reservation?",
     save: "Reserve",
     close: "Close",
     message: (name: string, ip: string) => `Fix IP: ${name} at ${ip}`,

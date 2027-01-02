@@ -19,6 +19,16 @@ export const SERIES_COLORS: readonly ColorToken[] = [
   "fg-muted",
 ];
 
+/** Line dash patterns: series stay distinguishable without color. */
+export const SERIES_DASHES: readonly (readonly number[])[] = [
+  [],
+  [7, 4],
+  [2, 3],
+  [9, 3, 2, 3],
+  [4, 4],
+  [12, 4],
+];
+
 /** One line: its own times and values, `null` where the data stops. */
 export interface Line {
   label: string;

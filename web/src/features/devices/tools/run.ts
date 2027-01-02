@@ -42,12 +42,21 @@ export function applyDiag(state: RunViewState, message: ServerMessage): boolean 
     case "diag_delta": {
       const run = state.run;
       if (!run) return false;
+      // `dropped` counts only lines the client already holds before this delta: trim those
+      // pre-delta lines, never the lines just received. A gap is filled by a fresh snapshot.
+      const before = run.lines.length;
+      const trim = Math.min(Math.max(0, message.dropped), before);
+      if (trim > 0) {
+        run.lines.splice(0, trim);
+        run.dropped += trim;
+      }
       run.lines.push(...message.lines);
-      // The controller dropped lines from the start to stay within its budget: so does the view.
-      const dropped = Math.max(0, message.dropped - run.dropped);
-      const excess = Math.max(dropped, run.lines.length - MAX_LINES);
-      if (excess > 0) run.lines.splice(0, excess);
-      run.dropped = Math.max(message.dropped, run.dropped + excess);
+      // The view's own DOM cap also drops from the start, starting with the older lines.
+      const excess = Math.max(0, run.lines.length - MAX_LINES);
+      if (excess > 0) {
+        run.lines.splice(0, excess);
+        run.dropped += excess;
+      }
       if (message.end) {
         run.state = message.end.state;
         run.ended_at = message.end.ended_at;

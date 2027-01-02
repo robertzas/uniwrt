@@ -54,29 +54,34 @@ export function createMetricsFeed(input: () => FeedInput | undefined): MetricsFe
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let busy = false;
+    let generation = 0;
     let empty = false;
     const read = async () => {
       if (busy || controller.signal.aborted) return;
       busy = true;
+      const attempt = ++generation;
       clearTimeout(timer);
-      if (!document.hidden) {
-        const { from, to } = resolveRange(range, Date.now());
-        try {
+      try {
+        if (!document.hidden) {
+          const { from, to } = resolveRange(range, Date.now());
           const responses = await Promise.all(
             queries.map((q) => api.metrics.get({ ...q, from, to, width }, controller.signal)),
           );
+          if (controller.signal.aborted || attempt !== generation) return;
           setAnswer({ key: current, responses });
           setFailedKey(undefined);
           empty = responses.every((response) =>
             response.series.every((series) => series.at.length === 0),
           );
-        } catch {
-          if (!controller.signal.aborted) setFailedKey(current);
         }
+      } catch {
+        if (!controller.signal.aborted && attempt === generation) setFailedKey(current);
+      } finally {
+        busy = false;
       }
-      busy = false;
+      if (controller.signal.aborted || attempt !== generation) return;
       const every = refreshEvery(range);
-      if (every !== null && !controller.signal.aborted) {
+      if (every !== null) {
         timer = setTimeout(read, empty ? Math.min(every, EMPTY_READ_MS) : every);
       }
     };
@@ -128,10 +133,21 @@ export function createSeriesListing(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let loaded = false;
     let count = -1;
+    let busy = false;
+    let generation = 0;
     const read = async () => {
+      if (busy || controller.signal.aborted) return;
+      busy = true;
+      const attempt = ++generation;
+      clearTimeout(timer);
+      if (document.hidden) {
+        busy = false;
+        return;
+      }
       let next = EMPTY_LISTING_MS;
       try {
         const fresh = await api.metrics.series(under, controller.signal);
+        if (controller.signal.aborted || attempt !== generation) return;
         if (!Array.isArray(fresh)) throw new Error("not a series listing");
         setListing(fresh);
         loaded = true;
@@ -139,14 +155,23 @@ export function createSeriesListing(
         count = fresh.length;
       } catch {
         // Without a listing the charts say there is no history yet; the next read tries again.
-        if (!controller.signal.aborted && !loaded) setListing([]);
+        if (!controller.signal.aborted && attempt === generation && !loaded) setListing([]);
+      } finally {
+        busy = false;
       }
-      if (!controller.signal.aborted) timer = setTimeout(read, next);
+      if (!controller.signal.aborted && attempt === generation) {
+        timer = setTimeout(read, next);
+      }
     };
+    const onVisible = () => {
+      if (!document.hidden && !controller.signal.aborted) void read();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     void read();
     return () => {
       controller.abort();
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   });
   return listing;

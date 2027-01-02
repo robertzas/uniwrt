@@ -1,3 +1,4 @@
+import { History } from "lucide";
 import { createSignal, For, Show } from "solid-js";
 import type { RfSettings } from "../../api/gen/RfSettings";
 import type { RfView } from "../../api/gen/RfView";
@@ -6,6 +7,8 @@ import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
 import { Segmented } from "../../ui/Segmented";
 import { showToast } from "../../ui/Toast";
+import { CONTROL_BORDER } from "../../ui/tokens";
+import { ScanHistoryDialog } from "./ScanHistoryDialog";
 import type { SaveRfSettings } from "./settings";
 
 const t = strings.rf.scanning;
@@ -27,9 +30,15 @@ export function startScans(node?: number, radio?: string): Promise<void> {
  * The page's scanning controls: how many radios have been scanned, and for admins the
  * background scans on or off, their interval and a scan of every radio now.
  */
-export function Scanning(props: { view: RfView; admin: boolean; save: SaveRfSettings }) {
+export function Scanning(props: {
+  view: RfView;
+  admin: boolean;
+  save: SaveRfSettings;
+  nodeName: (id: number) => string;
+}) {
   const [saving, setSaving] = createSignal(false);
   const [scanning, setScanning] = createSignal(false);
+  const [history, setHistory] = createSignal(false);
   const scanned = () => props.view.radios.filter((r) => r.last !== null).length;
   // The usual intervals, and the one set when it is another (the API takes 1 to 24 h).
   const intervals = () =>
@@ -53,6 +62,9 @@ export function Scanning(props: { view: RfView; admin: boolean; save: SaveRfSett
       <span class="text-fg-muted text-xs tabular-nums">
         {t.summary(scanned(), props.view.radios.length)}
       </span>
+      <Button size="sm" variant="ghost" icon={History} onClick={() => setHistory(true)}>
+        {t.history}
+      </Button>
       <Show
         when={props.admin}
         fallback={
@@ -76,7 +88,10 @@ export function Scanning(props: { view: RfView; admin: boolean; save: SaveRfSett
             <label class="flex items-center gap-1.5">
               <span class="sr-only">{t.interval}</span>
               <select
-                class="h-7 rounded-control border border-edge bg-surface px-1.5 text-fg text-xs"
+                class={[
+                  "h-7 rounded-control border bg-surface px-1.5 text-fg text-xs",
+                  CONTROL_BORDER,
+                ]}
                 value={String(props.view.settings.interval_h)}
                 disabled={saving()}
                 onChange={(event) => save({ interval_h: Number(event.currentTarget.value) })}
@@ -97,6 +112,9 @@ export function Scanning(props: { view: RfView; admin: boolean; save: SaveRfSett
         >
           {t.now}
         </Button>
+      </Show>
+      <Show when={history()}>
+        <ScanHistoryDialog open={history()} onOpenChange={setHistory} nodeName={props.nodeName} />
       </Show>
     </div>
   );

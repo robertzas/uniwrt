@@ -117,6 +117,10 @@ describe("TerminalTab", () => {
     await renderTab();
     const card = await screen.findByRole("region", { name: "Terminal on gw" });
     expect(within(card).getByRole("note")).toHaveTextContent("drift");
+    const session = within(card).getByRole("region", { name: "Terminal session on gw" });
+    const instructions = within(card).getByText(/interactive shell/);
+    expect(instructions).toHaveClass("sr-only");
+    expect(session).toHaveAttribute("aria-describedby", instructions.id);
     const { ws, term } = await openTerminal();
     expect(ws.url).toMatch(/\/api\/v1\/nodes\/1\/terminal\?cols=100&rows=30$/);
     expect(within(card).getByRole("status")).toHaveTextContent("Connecting…");

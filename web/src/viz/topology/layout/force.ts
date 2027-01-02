@@ -91,6 +91,7 @@ export class ForceRunner {
   readonly #post: (message: LayoutPositions) => void;
   readonly #simulation: Simulation<Body, Spring>;
   #bodies: Body[] = [];
+  #byId = new Map<string, Body>();
   #seq = 0;
   #pins: Record<string, Point> = {};
   #dragging: string | undefined;
@@ -181,31 +182,44 @@ export class ForceRunner {
     const old = new Map(this.#bodies.map((body) => [body.id, body]));
     const fresh: Body[] = [];
     this.#bodies = request.vertices.map((vertex) => {
-      const body = old.get(vertex.id) ?? {
+      const prior = old.get(vertex.id);
+      const body = prior ?? {
         id: vertex.id,
         kind: vertex.kind,
         radius: vertex.radius,
       };
       body.kind = vertex.kind;
       body.radius = vertex.radius;
-      if (!old.has(vertex.id)) fresh.push(body);
+      if (!prior) fresh.push(body);
       this.#applyPin(body);
       return body;
     });
     const byId = new Map(this.#bodies.map((body) => [body.id, body]));
+    this.#byId = byId;
     // New vertices start beside a neighbour that has a place, so the layout doesn't jump.
-    for (const body of fresh) {
-      if (body.x != null) continue;
+    if (fresh.length > 0) {
+      const neighbours = new Map<string, { other: string; medium: Medium }[]>();
+      const connect = (from: string, to: string, medium: Medium) => {
+        const list = neighbours.get(from);
+        if (list) list.push({ other: to, medium });
+        else neighbours.set(from, [{ other: to, medium }]);
+      };
       for (const link of request.links) {
-        const other =
-          link.source === body.id ? link.target : link.target === body.id ? link.source : undefined;
-        const near = other === undefined ? undefined : byId.get(other);
-        if (near?.x == null || near.y == null || fresh.includes(near)) continue;
-        const angle = angleOf(body.id);
-        const distance = lengths[link.medium];
-        body.x = near.x + Math.cos(angle) * distance;
-        body.y = near.y + Math.sin(angle) * distance;
-        break;
+        connect(link.source, link.target, link.medium);
+        connect(link.target, link.source, link.medium);
+      }
+      const freshIds = new Set(fresh.map((body) => body.id));
+      for (const body of fresh) {
+        if (body.x != null) continue;
+        for (const { other, medium } of neighbours.get(body.id) ?? []) {
+          const near = byId.get(other);
+          if (near?.x == null || near.y == null || freshIds.has(other)) continue;
+          const angle = angleOf(body.id);
+          const distance = lengths[medium];
+          body.x = near.x + Math.cos(angle) * distance;
+          body.y = near.y + Math.sin(angle) * distance;
+          break;
+        }
       }
     }
     this.#simulation.nodes(this.#bodies);
@@ -232,7 +246,7 @@ export class ForceRunner {
   }
 
   #body(id: string): Body | undefined {
-    return this.#bodies.find((body) => body.id === id);
+    return this.#byId.get(id);
   }
 
   #run() {

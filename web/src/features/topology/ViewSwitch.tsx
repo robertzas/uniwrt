@@ -1,6 +1,7 @@
 import { SegmentedControl } from "@kobalte/core/segmented-control";
 import { For } from "solid-js";
 import * as strings from "../../lib/strings";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { type ViewKind, viewKinds } from "../../viz/topology/scene";
 
 /** Tree, RF / mesh or clients: a radio group, so it works with arrow keys and screen readers. */
@@ -16,7 +17,7 @@ export function ViewSwitch(props: { value: ViewKind; onChange: (view: ViewKind) 
     >
       <div
         role="presentation"
-        class="relative flex rounded-control border border-edge bg-canvas p-0.5"
+        class={["relative flex rounded-control border bg-canvas p-0.5", CONTROL_BORDER]}
       >
         <SegmentedControl.Indicator class="absolute rounded-[calc(var(--radius-control)-2px)] bg-raised shadow-sm transition-transform duration-200" />
         <For each={viewKinds}>

@@ -19,6 +19,7 @@ import { Button } from "../../../ui/Button";
 import { Card, CardHeader } from "../../../ui/Card";
 import { FormField, INPUT, SELECT } from "../../../ui/FormField";
 import { Segmented } from "../../../ui/Segmented";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import * as strings from "../strings";
 import {
   cablePorts,
@@ -100,7 +101,7 @@ export function RunForm(props: {
     <FormField label={label} for={`${id}-${field}`} hint={hint} error={error(field)}>
       <input
         id={`${id}-${field}`}
-        class={[INPUT, error(field) ? "border-crit" : "border-edge"]}
+        class={[INPUT, error(field) ? "border-crit" : CONTROL_BORDER]}
         value={current()[field]}
         autocapitalize="none"
         spellcheck={false}
@@ -117,7 +118,7 @@ export function RunForm(props: {
         type="number"
         min="1"
         max={max}
-        class={[INPUT, error(field) ? "border-crit" : "border-edge"]}
+        class={[INPUT, error(field) ? "border-crit" : CONTROL_BORDER]}
         value={current()[field]}
         aria-invalid={error(field) ? "true" : undefined}
         onInput={(event) => update({ [field]: event.currentTarget.value })}
@@ -253,11 +254,11 @@ export function RunForm(props: {
           </Switch>
         </fieldset>
         <Show when={missing()}>
-          {(pkg) => <p class="text-sm text-warn">{t.form.missing(pkg())}</p>}
+          {(pkg) => <p class="text-sm text-warn-text">{t.form.missing(pkg())}</p>}
         </Show>
         <Show when={failure()}>
           {(message) => (
-            <p role="alert" class="text-crit text-sm">
+            <p role="alert" class="text-crit-text text-sm">
               {message()}
             </p>
           )}

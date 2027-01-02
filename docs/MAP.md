@@ -1284,7 +1284,7 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `features/changes/`: ApplyProgress.tsx, ChangesPage.tsx, ImpactCard.tsx, NodePlanCard.tsx, RawOverrides.tsx, ViewerChanges.tsx, plan.ts
 - `features/clients/`: ClientActions.tsx, ClientOverview.tsx, ClientPage.tsx, ClientTimeline.tsx, ClientsPage.tsx, FixIpDialog.tsx, RenameDialog.tsx, SignalTab.tsx, TrafficTab.tsx, columns.tsx, history.ts, store.ts, strings.ts
 - `features/clients/doctor/`: DoctorChip.tsx, DoctorTab.tsx, describe.ts, query.ts
-- `features/dashboard/`: DashboardPage.tsx, ExperienceCard.tsx, GetStarted.tsx, HealthHeader.tsx, MiniMap.tsx, RecentEvents.tsx, RfCard.tsx, TopClients.tsx, WanCard.tsx, getStarted.ts, health.ts
+- `features/dashboard/`: DashboardPage.tsx, ExperienceCard.tsx, GetStarted.tsx, HealthHeader.tsx, MiniMap.tsx, RecentEvents.tsx, RfCard.tsx, TopClients.tsx, WanCard.tsx, getStarted.ts, health.ts, live.ts
 - `features/devices/`: ClientsCard.tsx, DeviceCharts.tsx, DevicePage.tsx, DevicesPage.tsx, SteeringCard.tsx, status.tsx, strings.ts
 - `features/devices/adopt/`: AdoptDialog.tsx, BatchDialog.tsx, DiscoveredCard.tsx, HostKey.tsx, LocalCard.tsx, address.ts
 - `features/devices/config/`: BackupsCard.tsx, ConfigTab.tsx, DriftCard.tsx, FirmwareCard.tsx, ManagementCard.tsx, PackagesCard.tsx, RoleCard.tsx, RootPasswordCard.tsx, SchedulesCard.tsx, SshCard.tsx, WpadCard.tsx, backups.ts, packages.ts, schedules.ts, ssh.ts
@@ -1298,7 +1298,7 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `features/devices/tools/`: CaptureCard.tsx, ConntrackPanel.tsx, NeighborsPanel.tsx, OptionalTools.tsx, RoutesPanel.tsx, RunForm.tsx, RunOutput.tsx, RunsCard.tsx, TableView.tsx, TablesCard.tsx, ToolsTab.tsx, capture.ts, captureSession.ts, draft.ts, iperf3.ts, run.ts, tables.ts
 - `features/devices/uci/`: RawLine.tsx, SectionCard.tsx, SectionEditor.tsx, UciTab.tsx, draft.ts, edits.ts, uci.ts
 - `features/devices/ztp/`: BenchJobs.tsx, ImageTab.tsx, PortNote.tsx, SetupDialog.tsx, ZtpCard.tsx, ZtpDialogs.tsx, image.ts
-- `features/events/`: EventRow.tsx, EventsPage.tsx, Toolbar.tsx, feed.ts, query.ts
+- `features/events/`: EventList.tsx, EventRow.tsx, EventsPage.tsx, Toolbar.tsx, feed.ts, query.ts
 - `features/floorplans/`: DevicesPanel.tsx, FloorDialog.tsx, FloorEditor.tsx, FloorPlansPage.tsx, Markers.tsx, floors.ts, units.ts, upload.ts
 - `features/floorplans/coverage/`: CoverageCard.tsx, createCoverage.ts, footprint.ts, layers.tsx, model.ts, walls.ts
 - `features/floorplans/walls/`: WallsLayer.tsx, WallsToolbar.tsx, createWalls.ts, materials.ts, snap.ts
@@ -1311,7 +1311,7 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `features/networks/`: ApplyNote.tsx, DnsCard.tsx, Ipv4Fields.tsx, NetworkEditor.tsx, NetworkForm.tsx, NetworkRow.tsx, NetworksPage.tsx, NewNetworkDialog.tsx, ReservationsField.tsx, dns.ts, draft.ts, summary.ts
 - `features/networks/services/`: BlockingCard.tsx, BlockingEditor.tsx, DdnsCard.tsx, DdnsEditor.tsx, DnsQueriesCard.tsx, DomainAction.tsx, NtpCard.tsx, QueryBars.tsx, QueryLog.tsx, blocking.ts, ddns.ts, dnsStats.ts
 - `features/networks/services/upstream/`: Editor.tsx, ResolverRow.tsx, Summary.tsx, UpstreamCard.tsx, check.ts, draft.ts, presets.ts
-- `features/rf/`: Channels.tsx, Matrix.tsx, Networks.tsx, Nightly.tsx, Plan.tsx, RadioCards.tsx, RfPage.tsx, Scanning.tsx, Spectrum.tsx, Utilization.tsx, planned.ts, settings.ts, spectrum.ts
+- `features/rf/`: Channels.tsx, Matrix.tsx, Networks.tsx, Nightly.tsx, Plan.tsx, RadioCards.tsx, RfPage.tsx, ScanHistoryDialog.tsx, Scanning.tsx, Spectrum.tsx, Utilization.tsx, planned.ts, settings.ts, spectrum.ts
 - `features/security/`: ForwardDialog.tsx, ForwardsCard.tsx, MatrixCard.tsx, SecurityPage.tsx, UpnpCard.tsx, forwards.ts, matrix.ts, strings.ts
 - `features/settings/`: SettingsPage.tsx
 - `features/settings/backups/`: BackupsTab.tsx, ControllerRestore.tsx, PassphraseCard.tsx
@@ -1325,12 +1325,12 @@ Files per directory. Tests sit next to the code as `*.test.ts[x]`; `test/` holds
 - `features/updates/`: ControllerCard.tsx, MirrorCard.tsx, MirrorSet.tsx, PlanView.tsx, RolloutDevice.tsx, RolloutDialog.tsx, RolloutView.tsx, RolloutsCard.tsx, SourceDialog.tsx, SourcesCard.tsx, UpdatesPage.tsx, UpgradeDialog.tsx, UploadsCard.tsx, install.tsx, mirror.ts
 - `features/vpn/`: PeerConfigDialog.tsx, PeerEditor.tsx, PeersCard.tsx, ServerCard.tsx, ServerEditor.tsx, TailscaleCard.tsx, TailscaleEditor.tsx, TailscaleLoginDialog.tsx, TailscalePeers.tsx, TailscaleSection.tsx, VpnPage.tsx, strings.ts, tailscale.ts, wireguard.ts
 - `features/wifi/`: BandSecurity.tsx, BandsCard.tsx, JoinDialog.tsx, MeshCard.tsx, SteeringCard.tsx, WifiPage.tsx, WlanEditor.tsx, WlanRow.tsx, WpadNote.tsx, bands.ts, draft.ts, mesh.ts, strings.ts, summary.ts
-- `lib/`: alerts.ts, api.ts, appearance.ts, checklist.ts, clientList.ts, clients.ts, config.ts, controller.ts, countries.ts, download.ts, entities.ts, events.ts, firmware.ts, format.ts, gatewaySetup.ts, help.ts, ipv4.ts, jobs.ts, live.ts, metrics.ts, names.ts, nextStep.ts, platform.ts, radio.ts, rf.ts, rollouts.ts, schedule.ts, session.ts, site.ts, steering.ts, ws.ts
-- `lib/strings/`: account.ts, alerts.ts, appName.ts, appearance.ts, auth.ts, bands.ts, changes.ts, chart.ts, clients.ts, common.ts, dashboard.ts, devices.ts, discovered.ts, events.ts, firmware.ts, floors.ts, health.ts, help.ts, helpers.ts, index.ts, internet.ts, job.ts, live.ts, metrics.ts, nav.ts, page.ts, palette.ts, revision.ts, rf.ts, schedule.ts, setup.ts, skin.ts, theme.ts, topology.ts, ztp.ts
+- `lib/`: alerts.ts, api.ts, appearance.ts, checklist.ts, clientList.ts, clientSummaries.ts, clients.ts, clipboard.ts, config.ts, controller.ts, countries.ts, download.ts, entities.ts, events.ts, firmware.ts, format.ts, gatewaySetup.ts, help.ts, ipv4.ts, jobs.ts, live.ts, metrics.ts, names.ts, nextStep.ts, now.ts, platform.ts, poll.ts, query.ts, radio.ts, rf.ts, rollouts.ts, schedule.ts, session.ts, site.ts, steering.ts, ws.ts
+- `lib/strings/`: account.ts, alerts.ts, appName.ts, appearance.ts, auth.ts, bands.ts, changes.ts, chart.ts, clients.ts, common.ts, dashboard.ts, devices.ts, discovered.ts, events.ts, firmware.ts, floors.ts, health.ts, help.ts, helpers.ts, index.ts, internet.ts, job.ts, live.ts, metrics.ts, nav.ts, page.ts, palette.ts, revision.ts, rf.ts, schedule.ts, setup.ts, skin.ts, table.ts, theme.ts, topology.ts, ztp.ts
 - `lib/strings/device/`: index.ts, page.ts, software.ts, tools.ts
 - `lib/strings/networks/`: dns.ts, index.ts, lan.ts
 - `lib/strings/settings/`: index.ts, notifications.ts, revisions.ts, site.ts
-- `ui/`: ActionNote.tsx, Badge.tsx, Button.tsx, Card.tsx, Checkbox.tsx, Dialog.tsx, EmptyState.tsx, FormField.tsx, Icon.tsx, ImageBuild.tsx, JobNodes.tsx, JobOutcome.tsx, JobSteps.tsx, Kbd.tsx, PackageDiff.tsx, QrCode.tsx, RadioCards.tsx, SavedRevision.tsx, ScheduleField.tsx, Segmented.tsx, SheetHandle.tsx, Sparkline.tsx, Stat.tsx, Table.tsx, Tabs.tsx, TextField.tsx, Toast.tsx, Tooltip.tsx, Weekdays.tsx, WeeklyTimeField.tsx, Wordmark.tsx, staging.ts, tokens.css, uciDiff.ts
+- `ui/`: ActionNote.tsx, Badge.tsx, Button.tsx, Card.tsx, Checkbox.tsx, Dialog.tsx, EmptyState.tsx, FormField.tsx, Icon.tsx, ImageBuild.tsx, JobNodes.tsx, JobOutcome.tsx, JobSteps.tsx, Kbd.tsx, PackageDiff.tsx, QrCode.tsx, QueryError.tsx, RadioCards.tsx, SavedRevision.tsx, ScheduleField.tsx, Segmented.tsx, SheetHandle.tsx, Sparkline.tsx, Stat.tsx, Table.tsx, Tabs.tsx, TextField.tsx, Toast.tsx, Tooltip.tsx, Weekdays.tsx, WeeklyTimeField.tsx, Wordmark.tsx, focus.ts, staging.ts, tokens.css, tokens.ts, uciDiff.ts
 - `viz/`: theme.ts
 - `viz/floorplan/`: Heatmap.tsx, PlanCanvas.tsx
 - `viz/timeseries/`: ChartToolbar.tsx, MetricChart.tsx, RangePicker.tsx, TimeChart.tsx, data.ts, feed.ts, ranges.ts, units.ts

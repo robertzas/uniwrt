@@ -1,5 +1,5 @@
 import { memoryHistory } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,8 +8,7 @@ import type { SiteConfig } from "../../api/gen/SiteConfig";
 import type { SiteSave } from "../../api/gen/SiteSave";
 import { createAppRouter } from "../../app/routes";
 import { Shell } from "../../app/Shell";
-import { client } from "../../test/clients";
-import { detail, facts, summary } from "../../test/fixtures";
+import { summary } from "../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../test/providers";
 import { revisionMeta, siteConfig, siteView } from "../../test/site";
 
@@ -72,10 +71,10 @@ beforeEach(() => {
         config = (body as SiteSave).config;
         return Response.json(siteView(head, config));
       }
-      if (url === "/api/v1/nodes/1") {
-        const gateway = detail(facts(1));
-        if (gateway.facts) {
-          gateway.facts.port_mappings = [
+      if (url === "/api/v1/nodes/1/facts?sets=port_mappings") {
+        return Response.json({
+          collected_at: 1,
+          port_mappings: [
             {
               proto: "udp",
               external_port: 3074,
@@ -84,9 +83,8 @@ beforeEach(() => {
               description: "Xbox",
               expires_in_s: 3600,
             },
-          ];
-        }
-        return Response.json(gateway);
+          ],
+        });
       }
       return Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" });
     }),
@@ -97,7 +95,9 @@ async function renderSecurity(role: "admin" | "viewer" = "admin") {
   const { socket, ws } = openTestSocket();
   const Router = createAppRouter(memoryHistory("/security"));
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket} role={role}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -105,11 +105,22 @@ async function renderSecurity(role: "admin" | "viewer" = "admin") {
   ));
   sendFleet(ws, [summary(1, "gw", { role: "gateway" })]);
   ws.receive({ type: "config", topic: "config", head: revisionMeta(head), applied: [] });
-  await waitFor(() => expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["clients"]) }));
+  await waitFor(() =>
+    expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["client-summaries"]) }),
+  );
   ws.receive({
-    type: "clients_snapshot",
-    topic: "clients",
-    clients: [client("02:00:00:00:00:01", { ips: ["192.168.1.100"], hostname: "nas" })],
+    type: "client_summaries_snapshot",
+    topic: "client-summaries",
+    clients: [
+      {
+        mac: "02:00:00:00:00:01",
+        alias: null,
+        hostname: "nas",
+        ips: ["192.168.1.100"],
+        online: true,
+        connection: null,
+      },
+    ],
   });
   await screen.findByRole("heading", { name: "Security", level: 1 });
   return ws;
@@ -192,6 +203,28 @@ describe("Security", () => {
     });
   });
 
+  it("guards Cancel, Escape and a click outside on a dirty forward draft", async () => {
+    const user = userEvent.setup();
+    await renderSecurity();
+    await user.click(await screen.findByRole("button", { name: "New forward" }));
+    const dialog = await screen.findByRole("dialog", { name: "New port forward" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await user.type(within(dialog).getByLabelText("Name"), "Game");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "New port forward" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: "mouse" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("dialog", { name: "New port forward" })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    confirm.mockRestore();
+  });
+
   it("deletes a forward, sets the DMZ host and removes it", async () => {
     const user = userEvent.setup();
     const ws = await renderSecurity();
@@ -260,10 +293,36 @@ describe("Security", () => {
     await user.click(within(card).getByLabelText("Default"));
     await user.click(within(card).getByRole("button", { name: "Save" }));
     expect(within(card).getByText("Choose at least one network")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("Choose at least one network");
+    await waitFor(() => {
+      const fieldset = card.querySelector("fieldset");
+      expect(fieldset).toHaveAttribute("aria-invalid", "true");
+      expect(within(card).getByLabelText("Default")).toHaveFocus();
+    });
     await user.click(within(card).getByLabelText("IoT"));
     await user.click(within(card).getByRole("button", { name: "Save" }));
     expect(await within(card).findByText(/Saved as revision 3/)).toBeVisible();
     expect(put().message).toBe("UPnP networks");
     expect(put().config.firewall.upnp).toEqual({ enabled: true, networks: ["iot"] });
+  });
+});
+
+describe("Security site load error", () => {
+  it("shows one alert, not a duplicate footer error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url === "/api/v1/site"
+          ? Response.json(
+              { title: "Internal Server Error", detail: "site unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            )
+          : Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" }),
+      ),
+    );
+    await renderSecurity();
+    expect(await screen.findByText("site unavailable")).toBeInTheDocument();
+    expect(screen.getByText("This page hit a problem")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
   });
 });

@@ -6,6 +6,7 @@ import { clientName, upstreamName } from "../../lib/clients";
 import { describeEvent, type Names } from "../../lib/events";
 import { formatDateTime, formatDuration, formatTime } from "../../lib/format";
 import { LiveContext } from "../../lib/live";
+import { createNow } from "../../lib/now";
 import {
   createSteering,
   outcomeCounts,
@@ -16,7 +17,6 @@ import {
 import { Card, CardHeader } from "../../ui/Card";
 import { Segmented } from "../../ui/Segmented";
 import { type Column, Table } from "../../ui/Table";
-import { createNow } from "./columns";
 import { mergeSessions } from "./store";
 import * as strings from "./strings";
 

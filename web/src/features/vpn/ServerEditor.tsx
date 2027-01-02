@@ -5,8 +5,8 @@ import { ApiError, errorText } from "../../lib/api";
 import { saveSite } from "../../lib/site";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
-import { FormField, SELECT } from "../../ui/FormField";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
+import { FormField, focusFirstInvalid, SELECT } from "../../ui/FormField";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
 import { Segmented } from "../../ui/Segmented";
@@ -33,7 +33,10 @@ export function ServerEditor(props: { view: SiteView; onClose: () => void }) {
   const current = untrack(() => snapshot(props.view.config.vpn.wireguard));
   const isNew = current === null;
   const ddns = () => props.view.config.services.ddns;
-  const [draft, setDraft] = createSignal<ServerDraft>(untrack(() => serverDraft(current, ddns())));
+  const initial = untrack(() => serverDraft(current, ddns()));
+  const [draft, setDraft] = createSignal<ServerDraft>(initial);
+  const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
+  let form: HTMLFormElement | undefined;
   const [errors, setErrors] = createSignal<ServerErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();
@@ -71,6 +74,7 @@ export function ServerEditor(props: { view: SiteView; onClose: () => void }) {
         setErrors(mapped.errors);
         setOther(mapped.other);
         setFailure(err.message);
+        focusFirstInvalid(form);
       } else {
         setFailure(errorText(err));
       }
@@ -83,15 +87,26 @@ export function ServerEditor(props: { view: SiteView; onClose: () => void }) {
     const { server, errors: found } = serverOf(draft(), current, props.view.config);
     if (!server) {
       setErrors(found);
+      focusFirstInvalid(form);
       return;
     }
     void store(server, isNew ? t.messageNew : t.message);
   };
 
+  const canClose = () =>
+    confirmDiscard({
+      busy: busy(),
+      dirty: saved() === undefined && dirty(),
+      message: t.discard,
+    });
+
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && !busy() && props.onClose()}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      confirmClose={canClose}
       title={isNew ? t.titleNew : t.title}
       size="lg"
     >
@@ -101,12 +116,21 @@ export function ServerEditor(props: { view: SiteView; onClose: () => void }) {
           <div class="flex flex-col gap-4 px-5 pb-5">
             <SavedRevision revision={saved() ?? 0} />
             <DialogFooter>
-              <Button onClick={() => props.onClose()}>{t.close}</Button>
+              <Button
+                onClick={() => {
+                  if (canClose()) props.onClose();
+                }}
+              >
+                {t.close}
+              </Button>
             </DialogFooter>
           </div>
         }
       >
         <form
+          ref={(el) => {
+            form = el;
+          }}
           class="flex flex-col gap-5 px-5 pt-1 pb-5"
           onSubmit={(event) => {
             event.preventDefault();
@@ -158,7 +182,11 @@ export function ServerEditor(props: { view: SiteView; onClose: () => void }) {
             >
               <Show
                 when={ddns().length > 0}
-                fallback={<p class="text-crit text-xs">{errors().endpoint ?? t.noDdns}</p>}
+                fallback={
+                  <p role={errors().endpoint ? "alert" : undefined} class="text-crit-text text-xs">
+                    {errors().endpoint ?? t.noDdns}
+                  </p>
+                }
               >
                 <FormField label={t.ddns} for="wg-ddns" error={errors().endpoint}>
                   <select
@@ -193,7 +221,9 @@ export function ServerEditor(props: { view: SiteView; onClose: () => void }) {
           <Show when={failure()}>
             <div class="flex flex-col gap-1">
               <RequestError text={failure()} />
-              <For each={other()}>{(message) => <p class="text-crit text-xs">{message}</p>}</For>
+              <For each={other()}>
+                {(message) => <p class="text-crit-text text-xs">{message}</p>}
+              </For>
             </div>
           </Show>
           <Show when={removing()}>
@@ -224,7 +254,13 @@ export function ServerEditor(props: { view: SiteView; onClose: () => void }) {
               </Button>
             </Show>
             <span class="flex-1" />
-            <Button variant="ghost" onClick={() => props.onClose()} disabled={busy()}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (canClose()) props.onClose();
+              }}
+              disabled={busy()}
+            >
               {t.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={busy()}>

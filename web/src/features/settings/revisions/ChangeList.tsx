@@ -9,9 +9,9 @@ import { entry, type Shown } from "./changes";
 const t = strings.settings.revisions;
 
 const OPS: Record<ChangeOp, { icon: IconNode; tone: string }> = {
-  added: { icon: Plus, tone: "text-ok" },
-  removed: { icon: Minus, tone: "text-crit" },
-  changed: { icon: PenLine, tone: "text-info" },
+  added: { icon: Plus, tone: "text-ok-text" },
+  removed: { icon: Minus, tone: "text-crit-text" },
+  changed: { icon: PenLine, tone: "text-info-text" },
 };
 
 /** A path as `networks › iot › vlan`. */

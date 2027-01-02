@@ -6,10 +6,12 @@ import { ApiError, errorText } from "../../lib/api";
 import { saveSite } from "../../lib/site";
 import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
-import { FormField, INPUT, SELECT } from "../../ui/FormField";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
+import { FormField, focusFirstInvalid, INPUT, SELECT } from "../../ui/FormField";
+import { focusOnMount } from "../../ui/focus";
 import { RequestError } from "../../ui/JobOutcome";
 import { SavedRevision } from "../../ui/SavedRevision";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import {
   type ForwardDraft,
   type ForwardErrors,
@@ -40,7 +42,10 @@ export function ForwardDialog(props: {
   hosts: readonly HostChoice[];
   onClose: () => void;
 }) {
-  const [draft, setDraft] = createSignal<ForwardDraft>(untrack(() => forwardDraft(props.forward)));
+  const initial = untrack(() => forwardDraft(props.forward));
+  const [draft, setDraft] = createSignal<ForwardDraft>(initial);
+  const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
+  let form: HTMLFormElement | undefined;
   const [errors, setErrors] = createSignal<ForwardErrors>({});
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();
@@ -76,6 +81,7 @@ export function ForwardDialog(props: {
         setErrors(mapped.errors);
         setOther(mapped.other);
         setFailure(err.message);
+        focusFirstInvalid(form);
       } else {
         setFailure(errorText(err));
       }
@@ -93,10 +99,20 @@ export function ForwardDialog(props: {
     void store(forward, props.forward ? t.message(forward.name) : t.messageNew(forward.name));
   };
 
+  const canClose = () =>
+    confirmDiscard({
+      busy: busy(),
+      dirty: saved() === undefined && dirty(),
+      message: t.discard,
+    });
+
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && !busy() && props.onClose()}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      confirmClose={canClose}
       title={props.forward ? t.title(props.forward.name) : t.titleNew}
       size="lg"
     >
@@ -106,16 +122,27 @@ export function ForwardDialog(props: {
           <div class="flex flex-col gap-4 px-5 pb-5">
             <SavedRevision revision={saved() ?? 0} />
             <DialogFooter>
-              <Button onClick={() => props.onClose()}>{strings.security.close}</Button>
+              <Button
+                onClick={() => {
+                  if (canClose()) props.onClose();
+                }}
+              >
+                {strings.security.close}
+              </Button>
             </DialogFooter>
           </div>
         }
       >
         <form
+          ref={(el) => {
+            form = el;
+          }}
           class="flex flex-col gap-5 px-5 pt-1 pb-5"
           onSubmit={(event) => {
             event.preventDefault();
+            const element = event.currentTarget;
             save();
+            focusFirstInvalid(element);
           }}
         >
           <div class="grid gap-4 sm:grid-cols-2">
@@ -196,7 +223,9 @@ export function ForwardDialog(props: {
           <Show when={failure()}>
             <div role="alert">
               <RequestError text={failure()} />
-              <For each={other()}>{(message) => <p class="text-crit text-xs">{message}</p>}</For>
+              <For each={other()}>
+                {(message) => <p class="text-crit-text text-xs">{message}</p>}
+              </For>
             </div>
           </Show>
           <Show when={deleting() && props.forward}>
@@ -210,6 +239,7 @@ export function ForwardDialog(props: {
                   <Button
                     size="sm"
                     variant="primary"
+                    ref={focusOnMount}
                     disabled={busy()}
                     onClick={() => void store(null, t.messageDelete(forward().name))}
                   >
@@ -229,7 +259,13 @@ export function ForwardDialog(props: {
               </Button>
             </Show>
             <span class="flex-1" />
-            <Button variant="ghost" onClick={() => props.onClose()} disabled={busy()}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (canClose()) props.onClose();
+              }}
+              disabled={busy()}
+            >
               {strings.security.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={busy()}>
@@ -262,7 +298,7 @@ function Field(props: {
         class={[
           INPUT,
           props.mono !== false && "font-mono",
-          props.error ? "border-crit" : "border-edge",
+          props.error ? "border-crit" : CONTROL_BORDER,
         ]}
         value={props.value}
         onInput={(event) => props.onInput(event.currentTarget.value)}

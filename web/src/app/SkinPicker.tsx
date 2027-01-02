@@ -4,6 +4,7 @@ import { For } from "solid-js";
 import { currentSkin, isSkin, setCurrentSkin } from "../lib/appearance";
 import * as strings from "../lib/strings";
 import { Icon } from "../ui/Icon";
+import { CONTROL_BORDER } from "../ui/tokens";
 
 const options = [
   { value: "graphite", icon: Square, ...strings.skin.graphite },
@@ -28,7 +29,12 @@ export function SkinPicker() {
         {(option) => (
           <RadioGroup.Item value={option.value} class="relative">
             <RadioGroup.ItemInput class="peer" />
-            <RadioGroup.ItemLabel class="flex cursor-pointer items-center gap-3 rounded-control border border-edge px-3 py-2 transition-colors hover:bg-raised peer-focus-visible:outline-2 peer-focus-visible:outline-accent data-checked:border-accent data-checked:bg-raised">
+            <RadioGroup.ItemLabel
+              class={[
+                "flex cursor-pointer items-center gap-3 rounded-control border px-3 py-2 transition-colors hover:bg-raised peer-focus-visible:outline-2 peer-focus-visible:outline-accent data-checked:border-accent data-checked:bg-raised",
+                CONTROL_BORDER,
+              ]}
+            >
               <Icon icon={option.icon} class="size-4 shrink-0 text-fg-muted" />
               <span class="min-w-0 flex-1">
                 <span class="block font-medium text-sm">{option.label}</span>

@@ -38,7 +38,7 @@ export function TestPanel(props: {
             <Match when={ipv6Result(job()) === "failed"}>
               <div class="flex flex-col gap-3 rounded-control border border-warn/40 bg-warn/10 px-3 py-2.5 text-sm">
                 <p class="flex items-start gap-2.5">
-                  <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-warn" />
+                  <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-warn-text" />
                   {w.noIpv6}
                 </p>
                 <Checkbox checked={props.ipv6Off} onChange={props.onIpv6Off} label={w.ipv6Off} />
@@ -46,7 +46,7 @@ export function TestPanel(props: {
             </Match>
             <Match when={true}>
               <p class="flex items-start gap-2.5 rounded-control border border-ok/40 bg-ok/10 px-3 py-2.5 text-sm">
-                <Icon icon={CircleCheck} class="mt-0.5 size-4 shrink-0 text-ok" />
+                <Icon icon={CircleCheck} class="mt-0.5 size-4 shrink-0 text-ok-text" />
                 {ipv6Result(job()) === "sixrd" ? w.worksSixrd : w.works}
               </p>
             </Match>

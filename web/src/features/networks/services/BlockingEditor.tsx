@@ -1,7 +1,7 @@
 import { Plus, Trash2, X } from "lucide";
 import { createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { BlocklistsView } from "../../../api/gen/BlocklistsView";
-import type { Client } from "../../../api/gen/Client";
+import type { ClientSummary } from "../../../api/gen/ClientSummary";
 import type { ListCategory } from "../../../api/gen/ListCategory";
 import type { SiteView } from "../../../api/gen/SiteView";
 import { ApiError, errorText } from "../../../lib/api";
@@ -12,11 +12,12 @@ import { saveSite } from "../../../lib/site";
 import * as strings from "../../../lib/strings";
 import { Button } from "../../../ui/Button";
 import { Checkbox } from "../../../ui/Checkbox";
-import { Dialog, DialogFooter } from "../../../ui/Dialog";
-import { FormField, INPUT } from "../../../ui/FormField";
+import { confirmDiscard, Dialog, DialogFooter } from "../../../ui/Dialog";
+import { FormField, focusFirstInvalid, INPUT } from "../../../ui/FormField";
 import { RequestError } from "../../../ui/JobOutcome";
 import { SavedRevision } from "../../../ui/SavedRevision";
 import { TextField } from "../../../ui/TextField";
+import { CONTROL_BORDER } from "../../../ui/tokens";
 import {
   type BlockingDraft,
   type BlockingErrors,
@@ -43,14 +44,15 @@ const CATEGORIES: readonly ListCategory[] = ["ads", "malware"];
 export function BlockingEditor(props: {
   view: SiteView;
   lists: BlocklistsView;
-  clients: readonly Client[];
+  clients: readonly ClientSummary[];
   onClose: () => void;
   onSaved: () => void;
 }) {
   // The settings as the dialog opened: later revisions don't reset what is being typed.
-  const [draft, setDraft] = createSignal<BlockingDraft>(
-    untrack(() => blockingDraft(props.view.config.services.blocking)),
-  );
+  const initial = untrack(() => blockingDraft(props.view.config.services.blocking));
+  const [draft, setDraft] = createSignal<BlockingDraft>(initial);
+  const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial);
+  let form: HTMLFormElement | undefined;
   const [errors, setErrors] = createSignal<BlockingErrors>(NO_ERRORS);
   const [other, setOther] = createSignal<string[]>([]);
   const [failure, setFailure] = createSignal<string>();
@@ -70,6 +72,7 @@ export function BlockingEditor(props: {
     const { blocking, errors: found } = blockingOf(draft());
     if (!blocking) {
       setErrors(found);
+      focusFirstInvalid(form);
       return;
     }
     setBusy(true);
@@ -86,6 +89,7 @@ export function BlockingEditor(props: {
         const mapped = blockingErrorsOfIssues(err.issues.filter((i) => i.severity === "error"));
         setErrors(mapped.errors);
         setOther(mapped.other);
+        focusFirstInvalid(form);
       }
       setFailure(errorText(err));
     } finally {
@@ -93,10 +97,20 @@ export function BlockingEditor(props: {
     }
   };
 
+  const canClose = () =>
+    confirmDiscard({
+      busy: busy(),
+      dirty: saved() === undefined && dirty(),
+      message: strings.networks.editor.discard,
+    });
+
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && !busy() && props.onClose()}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      confirmClose={canClose}
       title={t.title}
       size="lg"
     >
@@ -106,12 +120,21 @@ export function BlockingEditor(props: {
           <div class="flex flex-col gap-4 px-5 pb-5">
             <SavedRevision revision={saved() ?? 0} />
             <DialogFooter>
-              <Button onClick={() => props.onClose()}>{t.close}</Button>
+              <Button
+                onClick={() => {
+                  if (canClose()) props.onClose();
+                }}
+              >
+                {t.close}
+              </Button>
             </DialogFooter>
           </div>
         }
       >
         <form
+          ref={(el) => {
+            form = el;
+          }}
           class="flex flex-col gap-5 px-5 pt-1 pb-5"
           onSubmit={(event) => {
             event.preventDefault();
@@ -159,7 +182,7 @@ export function BlockingEditor(props: {
               )}
             </For>
             <Show when={errors().customCount}>
-              {(text) => <p class="text-crit text-xs">{text()}</p>}
+              {(text) => <p class="text-crit-text text-xs">{text()}</p>}
             </Show>
             <Show when={draft().custom.length < MAX_CUSTOM}>
               <Button
@@ -205,12 +228,20 @@ export function BlockingEditor(props: {
           />
           <Show when={other().length > 0}>
             <div role="alert" class="flex flex-col gap-1">
-              <For each={other()}>{(message) => <p class="text-crit text-xs">{message}</p>}</For>
+              <For each={other()}>
+                {(message) => <p class="text-crit-text text-xs">{message}</p>}
+              </For>
             </div>
           </Show>
           <RequestError text={failure()} />
           <DialogFooter>
-            <Button variant="ghost" onClick={() => props.onClose()} disabled={busy()}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (canClose()) props.onClose();
+              }}
+              disabled={busy()}
+            >
               {t.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={busy()}>
@@ -264,7 +295,9 @@ function Lists(props: {
       <p
         class={[
           "text-xs",
-          capacity() !== undefined && chosen() > (capacity() ?? 0) ? "text-warn" : "text-fg-subtle",
+          capacity() !== undefined && chosen() > (capacity() ?? 0)
+            ? "text-warn-text"
+            : "text-fg-subtle",
         ]}
       >
         {note()}
@@ -288,7 +321,7 @@ function Domains(props: {
         rows={5}
         spellcheck={false}
         autocapitalize="off"
-        class={[INPUT, "h-auto py-2 font-mono", props.error ? "border-crit" : "border-edge"]}
+        class={[INPUT, "h-auto py-2 font-mono", props.error ? "border-crit" : CONTROL_BORDER]}
         value={props.value}
         onInput={(event) => props.onInput(event.currentTarget.value)}
       />
@@ -299,7 +332,7 @@ function Domains(props: {
 /** The bypassing clients, and a field that adds one by name or MAC. */
 function Bypass(props: {
   macs: string[];
-  clients: readonly Client[];
+  clients: readonly ClientSummary[];
   error: string | undefined;
   onChange: (macs: string[]) => void;
 }) {
@@ -370,7 +403,7 @@ function Bypass(props: {
               list={`${id}-clients`}
               autocomplete="off"
               placeholder={t.bypassPlaceholder}
-              class={[INPUT, invalid() ? "border-crit" : "border-edge"]}
+              class={[INPUT, invalid() ? "border-crit" : CONTROL_BORDER]}
               value={text()}
               onInput={(event) => {
                 setText(event.currentTarget.value);

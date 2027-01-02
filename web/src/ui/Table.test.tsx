@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import userEvent from "@testing-library/user-event";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +27,12 @@ describe("Table", () => {
         .map((h) => h.textContent),
     ).toEqual(["Name", "Clients"]);
     expect(within(table).getAllByRole("row")).toHaveLength(4);
+    expect(table).toHaveAttribute("aria-rowcount", "4");
+    expect(
+      within(table)
+        .getAllByRole("row")
+        .map((row) => row.getAttribute("aria-rowindex")),
+    ).toEqual(["1", "2", "3", "4"]);
     expect(within(table).getAllByRole("columnheader")[1]).toHaveClass("text-right");
   });
 
@@ -35,6 +41,8 @@ describe("Table", () => {
       <Table label="Devices" columns={columns} rows={[]} rowKey={(n) => n.id} empty="No devices" />
     ));
     expect(screen.getByText("No devices")).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Devices" })).toHaveAttribute("aria-rowcount", "2");
+    expect(screen.getByText("No devices").closest("tr")).toHaveAttribute("aria-rowindex", "2");
   });
 
   it("activates rows by click and by keyboard", async () => {
@@ -55,6 +63,49 @@ describe("Table", () => {
     (second as HTMLElement).focus();
     await user.keyboard("{Enter}");
     expect(onRowClick).toHaveBeenLastCalledWith(expect.objectContaining({ id: "n1" }));
+  });
+
+  it("keeps rows clickable without making them tab stops when a cell holds the control", async () => {
+    const user = userEvent.setup();
+    const onRowClick = vi.fn();
+    render(() => (
+      <Table
+        label="Devices"
+        columns={[
+          { id: "name", header: "Name", cell: (n) => <button type="button">{n.name}</button> },
+          columns[1] as Column<Node>,
+        ]}
+        rows={nodes(2)}
+        rowKey={(n) => n.id}
+        onRowClick={onRowClick}
+        rowFocusable={false}
+      />
+    ));
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows[0]).not.toHaveAttribute("tabindex");
+    expect(
+      within(rows[0] as HTMLElement).getByRole("button", { name: "ap-0" }),
+    ).toBeInTheDocument();
+    await user.click(rows[1] as HTMLElement);
+    expect(onRowClick).toHaveBeenLastCalledWith(expect.objectContaining({ id: "n1" }));
+  });
+
+  it("gives rows a real link in the primary cell when they navigate", () => {
+    render(() => (
+      <Table
+        label="Devices"
+        columns={columns}
+        rows={nodes(2)}
+        rowKey={(n) => n.id}
+        rowHref={(n) => `/devices/${n.id}`}
+      />
+    ));
+    const links = screen.getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/devices/n0", "/devices/n1"]);
+    expect(links[0]).toHaveClass("after:absolute");
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows[0]).not.toHaveAttribute("tabindex");
+    expect(rows[0]).toHaveClass("focus-within:outline-2");
   });
 
   it("keeps rows in place when the data updates", () => {
@@ -150,6 +201,8 @@ describe("Table", () => {
     beforeEach(() => {
       vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(400);
       vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
+      // The virtualizer measures rendered rows: jsdom reports no layout, so give them their height.
+      vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(36);
     });
     afterEach(() => vi.restoreAllMocks());
 
@@ -168,6 +221,52 @@ describe("Table", () => {
       expect(rendered).toBeLessThan(100);
       expect(screen.getByText("ap-0")).toBeInTheDocument();
       expect(screen.queryByText("ap-999")).not.toBeInTheDocument();
+    });
+
+    it("exposes the row count and indexes, and scrolls by keyboard to the rows off screen", async () => {
+      render(() => (
+        <Table label="Clients" columns={columns} rows={nodes(1000)} rowKey={(n) => n.id} />
+      ));
+      await waitFor(() => expect(screen.getAllByRole("row").length).toBeGreaterThan(1));
+      const table = screen.getByRole("table", { name: "Clients" });
+      expect(table).toHaveAttribute("aria-rowcount", "1001");
+      const first = screen.getByText("ap-0").closest("tr") as HTMLElement;
+      expect(first).toHaveAttribute("aria-rowindex", "2");
+
+      const scroller = screen.getByRole("region", { name: "Clients" });
+      expect(scroller).toHaveAttribute("tabindex", "0");
+      const hint = document.getElementById(scroller.getAttribute("aria-describedby") ?? "");
+      expect(hint).toHaveTextContent(/Page Up/);
+      scroller.focus();
+
+      fireEvent.keyDown(scroller, { key: "PageDown" });
+      expect(scroller.scrollTop).toBeGreaterThan(0);
+      fireEvent.keyDown(scroller, { key: "PageUp" });
+      expect(scroller.scrollTop).toBe(0);
+      fireEvent.keyDown(scroller, { key: "ArrowDown" });
+      expect(scroller.scrollTop).toBeGreaterThan(0);
+      fireEvent.keyDown(scroller, { key: "ArrowUp" });
+      expect(scroller.scrollTop).toBe(0);
+      fireEvent.keyDown(scroller, { key: "End" });
+      await waitFor(() => expect(screen.getByText("ap-999")).toBeInTheDocument());
+      expect(screen.getByText("ap-999").closest("tr")).toHaveAttribute("aria-rowindex", "1001");
+      fireEvent.keyDown(scroller, { key: "Home" });
+      await waitFor(() => expect(screen.getByText("ap-0")).toBeInTheDocument());
+    });
+
+    it("offers a plain fallback for browsing every row", async () => {
+      const user = userEvent.setup();
+      render(() => (
+        <Table label="Clients" columns={columns} rows={nodes(250)} rowKey={(n) => n.id} />
+      ));
+      await waitFor(() => expect(screen.getAllByRole("row").length).toBeGreaterThan(1));
+      expect(screen.getAllByRole("row").length).toBeLessThan(100);
+      await user.click(screen.getByRole("button", { name: "Show all 250 rows" }));
+      expect(screen.getAllByRole("row")).toHaveLength(251);
+      expect(screen.getByText("ap-249")).toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Clients" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Show fewer rows" }));
+      expect(screen.getAllByRole("row").length).toBeLessThan(100);
     });
   });
 });

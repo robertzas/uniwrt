@@ -17,6 +17,7 @@ import { Icon } from "../../ui/Icon";
 import { JobErrorNote, RequestError } from "../../ui/JobOutcome";
 import { JobSteps } from "../../ui/JobSteps";
 import { TextField } from "../../ui/TextField";
+import { CONTROL_BORDER } from "../../ui/tokens";
 
 const t = strings.setup.router;
 
@@ -83,6 +84,8 @@ export function RouterStep(props: {
   const [busy, setBusy] = createSignal(false);
   const [adoptId, setAdoptId] = createSignal<JobId>();
   const [manageId, setManageId] = createSignal<JobId>();
+  /** The adopted node, kept apart from the job so management can be retried without adopting again. */
+  const [adoptedNode, setAdoptedNode] = createSignal<number>();
 
   const job = (id: JobId | undefined) => (id === undefined ? undefined : props.jobs.byId[id]);
   const adoption = () => job(adoptId());
@@ -149,6 +152,7 @@ export function RouterStep(props: {
   const manage = async (node: number) => {
     setBusy(true);
     setError(undefined);
+    setManageId(undefined);
     try {
       const started = await api.nodes.manage(node, true);
       props.addJobs([started]);
@@ -163,7 +167,9 @@ export function RouterStep(props: {
   const adopt = async (found: Candidate, override = anyway()) => {
     setBusy(true);
     setError(undefined);
+    setAdoptId(undefined);
     setManageId(undefined);
+    setAdoptedNode(undefined);
     try {
       if (found.local) {
         const started = await api.adopt.startLocal(
@@ -195,16 +201,23 @@ export function RouterStep(props: {
       untrack(() => {
         const node = adoption()?.node;
         if (state !== "succeeded" || node === null || node === undefined) return;
+        setAdoptedNode(node);
         if (configured() && fate() === "keep") props.onImport();
         else if (manageId() === undefined) void manage(node);
       }),
   );
 
+  const fails = (id: JobId | undefined) => job(id)?.state === "failed";
   const progress = () => managing() ?? adoption();
   const failed = () => {
     const shown = progress();
     return shown?.state === "failed" ? shown.error : undefined;
   };
+  const nodeToManage = () => adoptedNode() ?? adoption()?.node ?? undefined;
+  /** The adoption succeeded but turning management on failed, whether starting or in the job. */
+  const manageFailed = () =>
+    adoptedNode() !== undefined &&
+    (fails(manageId()) || (manageId() === undefined && error() !== undefined));
 
   return (
     <div class="flex flex-col gap-5">
@@ -222,7 +235,9 @@ export function RouterStep(props: {
         <Match when={progress()}>
           {(shown) => (
             <div class="flex flex-col gap-3">
-              <p class="text-fg-muted text-sm">{managing() ? t.managing : t.adopting}</p>
+              <p class="text-fg-muted text-sm">
+                {managing() || adoptedNode() !== undefined ? t.managing : t.adopting}
+              </p>
               <div class="rounded-control border border-edge p-3" role="status" aria-live="polite">
                 <JobSteps job={shown()} />
               </div>
@@ -351,7 +366,7 @@ export function RouterStep(props: {
       </Switch>
 
       <Show when={!props.gateway && !progress() && !searching()}>
-        <details open={!candidate()} class="rounded-control border border-edge">
+        <details open={!candidate()} class={["rounded-control border", CONTROL_BORDER]}>
           <summary class="cursor-pointer select-none px-3 py-2 font-medium text-sm">
             {t.elsewhere}
           </summary>
@@ -391,7 +406,14 @@ export function RouterStep(props: {
               {strings.setup.next}
             </Button>
           </Match>
-          <Match when={failed() && candidate()}>
+          <Match when={manageFailed() ? nodeToManage() : undefined}>
+            {(node) => (
+              <Button variant="primary" disabled={working()} onClick={() => void manage(node())}>
+                {strings.setup.retry}
+              </Button>
+            )}
+          </Match>
+          <Match when={failed() && adoptedNode() === undefined ? candidate() : undefined}>
             {(found) => (
               <Button
                 variant="primary"
@@ -448,9 +470,9 @@ export function RouterStep(props: {
 }
 
 const TONES = {
-  ok: { box: "border-ok/40 bg-ok/10", icon: "text-ok" },
+  ok: { box: "border-ok/40 bg-ok/10", icon: "text-ok-text" },
   info: { box: "border-edge", icon: "text-fg-muted" },
-  warn: { box: "border-warn/40 bg-warn/10", icon: "text-warn" },
+  warn: { box: "border-warn/40 bg-warn/10", icon: "text-warn-text" },
 } as const;
 
 /** A titled note with its tone's icon. */
@@ -458,10 +480,13 @@ export function Note(props: {
   tone: keyof typeof TONES;
   title: string;
   text?: string;
+  /** Announces the note when it appears, for warnings the user must act on. */
+  role?: "alert" | "status";
   children?: import("@solidjs/web").JSX.Element;
 }) {
   return (
     <div
+      role={props.role}
       class={[
         "flex items-start gap-2.5 rounded-control border px-3 py-2.5 text-sm",
         TONES[props.tone].box,
@@ -491,7 +516,12 @@ function Choice(props: {
   hint: string;
 }) {
   return (
-    <label class="flex cursor-pointer items-start gap-2.5 rounded-control border border-edge px-3 py-2.5 has-[:checked]:border-accent">
+    <label
+      class={[
+        "flex cursor-pointer items-start gap-2.5 rounded-control border px-3 py-2.5 has-[:checked]:border-accent",
+        CONTROL_BORDER,
+      ]}
+    >
       <input
         type="radio"
         name={props.name}

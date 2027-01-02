@@ -1,6 +1,7 @@
 import { type Accessor, createSignal, onSettled } from "solid-js";
 import type { TopologyTimeline } from "../../api/gen/TopologyTimeline";
 import { api } from "../../lib/api";
+import { visibleInterval } from "../../lib/poll";
 import { type Graph, graphOf } from "../../viz/topology/graph";
 
 /** The replay of the last 24 h: the live map until the user picks a time. */
@@ -37,9 +38,9 @@ export function createReplay(): Replay {
   };
   onSettled(() => {
     refresh();
-    const poll = setInterval(refresh, TIMELINE_EVERY_MS);
+    const stop = visibleInterval(refresh, TIMELINE_EVERY_MS);
     return () => {
-      clearInterval(poll);
+      stop();
       clearTimeout(timer);
       pending?.abort();
     };

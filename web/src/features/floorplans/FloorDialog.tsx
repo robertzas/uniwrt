@@ -4,8 +4,9 @@ import type { LengthUnit } from "../../api/gen/LengthUnit";
 import { api, errorText } from "../../lib/api";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
-import { FormField, INPUT, SELECT } from "../../ui/FormField";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
+import { FormField, focusFirstInvalid, INPUT, SELECT } from "../../ui/FormField";
+import { focusOnMount } from "../../ui/focus";
 import { RequestError } from "../../ui/JobOutcome";
 import { TextField } from "../../ui/TextField";
 import { showToast } from "../../ui/Toast";
@@ -38,6 +39,21 @@ export function FloorDialog(props: {
   const [failure, setFailure] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const [confirming, setConfirming] = createSignal(false);
+  let initial = {
+    name: "",
+    level: "0",
+    height: "3",
+    unit: "m" as LengthUnit,
+    plan: undefined as File | undefined,
+  };
+  const dirty = () =>
+    name() !== initial.name ||
+    level() !== initial.level ||
+    height() !== initial.height ||
+    unit() !== initial.unit ||
+    plan() !== initial.plan;
+  const canClose = () =>
+    confirmDiscard({ busy: busy(), dirty: dirty(), message: strings.common.discard });
 
   // Each opening starts from the floor edited, or a new floor above the highest.
   createEffect(
@@ -45,10 +61,20 @@ export function FloorDialog(props: {
     (floor) => {
       if (floor === undefined) return;
       const shown = floor?.scale?.unit ?? "m";
-      setName(floor?.name ?? "");
-      setLevel(String(floor?.level ?? untrack(() => nextLevel(props.floors))));
+      const nextName = floor?.name ?? "";
+      const levelText = String(floor?.level ?? untrack(() => nextLevel(props.floors)));
+      const nextHeight = String(Math.round(fromMeters(floor?.height_m ?? 3, shown) * 10) / 10);
+      initial = {
+        name: nextName,
+        level: levelText,
+        height: nextHeight,
+        unit: shown,
+        plan: undefined,
+      };
+      setName(nextName);
+      setLevel(levelText);
       setUnit(shown);
-      setHeight(String(Math.round(fromMeters(floor?.height_m ?? 3, shown) * 10) / 10));
+      setHeight(nextHeight);
       setPlan(undefined);
       setErrors({});
       setFailure(undefined);
@@ -71,8 +97,12 @@ export function FloorDialog(props: {
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
     const valid = check();
-    if (!valid) return;
+    if (!valid) {
+      focusFirstInvalid(form);
+      return;
+    }
     setBusy(true);
     setFailure(undefined);
     try {
@@ -126,6 +156,7 @@ export function FloorDialog(props: {
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
+      confirmClose={canClose}
       title={props.floor ? t.editTitle : t.addTitle}
       description={props.floor ? t.editDescription : t.addDescription}
     >
@@ -191,7 +222,7 @@ export function FloorDialog(props: {
             id="floor-plan"
             type="file"
             accept="image/*"
-            class="text-sm file:mr-3 file:h-9 file:cursor-pointer file:rounded-control file:border file:border-edge file:bg-surface file:px-3 file:font-medium file:text-fg file:text-sm hover:file:bg-raised"
+            class="text-sm file:mr-3 file:h-9 file:cursor-pointer file:rounded-control file:border file:border-edge-strong file:bg-surface file:px-3 file:font-medium file:text-fg file:text-sm hover:file:bg-raised"
             onChange={(event) => setPlan(event.currentTarget.files?.[0])}
           />
         </FormField>
@@ -204,18 +235,19 @@ export function FloorDialog(props: {
                 <Button
                   type="button"
                   variant="ghost"
-                  class="mr-auto text-crit"
+                  class="mr-auto text-crit-text"
                   onClick={() => setConfirming(true)}
                 >
                   {t.delete}
                 </Button>
               }
             >
-              <p class="w-full text-crit text-sm">{t.confirmDelete}</p>
+              <p class="w-full text-crit-text text-sm">{t.confirmDelete}</p>
               <Button
                 type="button"
                 variant="secondary"
-                class="mr-auto text-crit"
+                class="mr-auto text-crit-text"
+                ref={focusOnMount}
                 disabled={busy()}
                 onClick={() => void remove()}
               >
@@ -223,7 +255,14 @@ export function FloorDialog(props: {
               </Button>
             </Show>
           </Show>
-          <Button type="button" variant="ghost" onClick={() => props.onOpenChange(false)}>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={busy()}
+            onClick={() => {
+              if (canClose()) props.onOpenChange(false);
+            }}
+          >
             {t.cancel}
           </Button>
           <Button type="submit" variant="primary" disabled={busy()}>

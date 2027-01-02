@@ -75,6 +75,7 @@ export async function createXterm(host: HTMLElement): Promise<XtermHandle> {
     lineHeight: 1.15,
     cursorBlink: true,
     scrollback: 5_000,
+    screenReaderMode: true,
     theme: THEME,
   });
   const fit = new FitAddon();

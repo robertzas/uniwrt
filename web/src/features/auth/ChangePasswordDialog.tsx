@@ -3,7 +3,8 @@ import { api, errorText } from "../../lib/api";
 import { MIN_PASSWORD_CHARS, newPasswordError } from "../../lib/session";
 import * as strings from "../../lib/strings";
 import { Button } from "../../ui/Button";
-import { Dialog, DialogFooter } from "../../ui/Dialog";
+import { confirmDiscard, Dialog, DialogFooter } from "../../ui/Dialog";
+import { focusFirstInvalid } from "../../ui/FormField";
 import { RequestError } from "../../ui/JobOutcome";
 import { TextField } from "../../ui/TextField";
 import { showToast } from "../../ui/Toast";
@@ -22,16 +23,22 @@ export function ChangePasswordDialog(props: { onClose: () => void }) {
   const [error, setError] = createSignal<string>();
   const [nextError, setNextError] = createSignal<string>();
   const [againError, setAgainError] = createSignal<string>();
+  const dirty = () => current() !== "" || next() !== "" || again() !== "";
+  const canClose = () => confirmDiscard({ busy: pending(), dirty: dirty(), message: t.discard });
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
     if (pending()) return;
+    const form = event.currentTarget as HTMLFormElement;
     setError(undefined);
     const short = newPasswordError(next(), t.tooShort);
     const mismatch = !short && again() !== next() ? t.mismatch : undefined;
     setNextError(short);
     setAgainError(mismatch);
-    if (short || mismatch) return;
+    if (short || mismatch) {
+      focusFirstInvalid(form);
+      return;
+    }
     setPending(true);
     try {
       await api.auth.password({ current: current(), new: next() });
@@ -50,6 +57,7 @@ export function ChangePasswordDialog(props: { onClose: () => void }) {
       onOpenChange={(open) => {
         if (!open) props.onClose();
       }}
+      confirmClose={canClose}
       title={t.title}
       description={t.description}
     >
@@ -92,7 +100,14 @@ export function ChangePasswordDialog(props: { onClose: () => void }) {
           required
         />
         <DialogFooter class="pt-2">
-          <Button variant="ghost" type="button" onClick={() => props.onClose()}>
+          <Button
+            variant="ghost"
+            type="button"
+            onClick={() => {
+              if (canClose()) props.onClose();
+            }}
+            disabled={pending()}
+          >
             {t.cancel}
           </Button>
           <Button variant="primary" type="submit" disabled={pending()}>

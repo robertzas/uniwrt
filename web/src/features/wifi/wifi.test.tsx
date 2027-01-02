@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/te
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ClientSummary } from "../../api/gen/ClientSummary";
 import type { Issue } from "../../api/gen/Issue";
 import type { NodeSummary } from "../../api/gen/NodeSummary";
 import type { SiteConfig } from "../../api/gen/SiteConfig";
@@ -10,7 +11,6 @@ import type { SiteSave } from "../../api/gen/SiteSave";
 import type { Wlan } from "../../api/gen/Wlan";
 import { createAppRouter } from "../../app/routes";
 import { Shell } from "../../app/Shell";
-import { client } from "../../test/clients";
 import { summary } from "../../test/fixtures";
 import { openTestSocket, SignedInProviders, sendFleet } from "../../test/providers";
 import { revisionMeta, siteConfig, siteView } from "../../test/site";
@@ -74,7 +74,9 @@ async function renderWifi(role: "admin" | "viewer" = "admin", path = "/wifi") {
   const history = memoryHistory(path);
   const Router = createAppRouter(history);
   render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <SignedInProviders socket={socket} role={role}>
         <Router>{(props) => <Shell>{props.children}</Shell>}</Router>
       </SignedInProviders>
@@ -84,14 +86,14 @@ async function renderWifi(role: "admin" | "viewer" = "admin", path = "/wifi") {
   ws.receive({ type: "config", topic: "config", head: revisionMeta(head), applied: [] });
   if (path === "/wifi") {
     await waitFor(() =>
-      expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["clients"]) }),
+      expect(ws.sent).toContainEqual({ sub: expect.arrayContaining(["client-summaries"]) }),
     );
     ws.receive({
-      type: "clients_snapshot",
-      topic: "clients",
+      type: "client_summaries_snapshot",
+      topic: "client-summaries",
       clients: [
-        client("02:00:00:00:00:01", { connection: connection("uniwrt-demo") }),
-        client("02:00:00:00:00:02", { connection: connection("Elsewhere") }),
+        summaryClient("02:00:00:00:00:01", "uniwrt-demo"),
+        summaryClient("02:00:00:00:00:02", "Elsewhere"),
       ],
     });
     await screen.findByRole("heading", { name: "Wi-Fi", level: 1 });
@@ -99,10 +101,15 @@ async function renderWifi(role: "admin" | "viewer" = "admin", path = "/wifi") {
   return { history, ws };
 }
 
-function connection(ssid: string) {
-  const base = client("02:00:00:00:00:09").connection;
-  if (!base) throw new Error("the fixture client has a connection");
-  return { ...base, ssid };
+function summaryClient(mac: string, ssid: string): ClientSummary {
+  return {
+    mac,
+    alias: null,
+    hostname: "Annas-iPhone",
+    ips: ["192.168.1.40"],
+    online: true,
+    connection: { node: 2, medium: "wifi", upstream_name: "ap-living", ssid },
+  };
 }
 
 const put = () =>
@@ -234,7 +241,12 @@ describe("Wi-Fi", () => {
     // 6 GHz needs WPA3: the form says so before the server does.
     await user.click(within(editor).getByRole("button", { name: "6 GHz" }));
     await user.click(within(editor).getByRole("button", { name: "Save" }));
-    expect(await within(editor).findByText(/6 GHz requires WPA3 or OWE/)).toBeInTheDocument();
+    const sixGhz = await within(editor).findByText(/6 GHz requires WPA3 or OWE/);
+    expect(sixGhz).toHaveAttribute("role", "alert");
+    const band24 = within(editor).getByRole("button", { name: "2.4 GHz" });
+    await waitFor(() => expect(band24).toHaveFocus());
+    expect(band24).toHaveAttribute("aria-invalid", "true");
+    expect(band24).toHaveAttribute("aria-describedby", sixGhz.id);
     await user.selectOptions(within(editor).getByLabelText("Security mode"), "wpa3");
     await user.click(within(editor).getByRole("button", { name: "All but these" }));
     await user.click(within(editor).getByLabelText("attic"));
@@ -261,6 +273,24 @@ describe("Wi-Fi", () => {
       schedule: null,
       roaming: { fast: true, hints: false, steer: false },
     });
+  });
+
+  it("guards Cancel and Escape on a dirty WLAN draft", async () => {
+    const user = userEvent.setup();
+    await renderWifi();
+    const row = await screen.findByRole("listitem", { name: "uniwrt-demo" });
+    await user.click(within(row).getByRole("button", { name: "Edit uniwrt-demo" }));
+    const editor = await screen.findByRole("dialog", { name: "WLAN uniwrt-demo" });
+    await user.type(within(editor).getByLabelText("Name (SSID)"), " edited");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(within(editor).getByRole("button", { name: "Cancel" }));
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?");
+    expect(screen.getByRole("dialog", { name: "WLAN uniwrt-demo" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    confirm.mockReturnValue(true);
+    await user.click(within(editor).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("sets the site's steering profile, with what each does and where it falls short", async () => {
@@ -305,6 +335,39 @@ describe("Wi-Fi", () => {
     expect(screen.queryByText(/This device runs the basic wpad, so its/)).toBeNull();
   });
 
+  it("keeps the mesh card's saved note and draft through site revision changes", async () => {
+    const user = userEvent.setup();
+    const { ws } = await renderWifi();
+    const card = await screen.findByRole("region", { name: "Mesh backhaul" });
+    const meshId = within(card).getByLabelText("Mesh ID");
+    expect(meshId).toHaveValue("uniwrt-demo-mesh");
+    await user.clear(meshId);
+    await user.type(meshId, "attic-mesh");
+    await user.click(within(card).getByRole("button", { name: "Save" }));
+    expect(await within(card).findByText(/Saved as revision 3/)).toBeVisible();
+
+    // The config head catches up with the save: the mounted card keeps its saved note.
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(head), applied: [] });
+    expect(await within(card).findByText(/Saved as revision 3/)).toBeVisible();
+    await waitFor(() => expect(meshId).toHaveValue("attic-mesh"));
+    expect(screen.getByRole("region", { name: "Mesh backhaul" })).toBe(card);
+
+    // Another revision becomes head while a draft is open: the card and its draft stay mounted.
+    await user.clear(meshId);
+    await user.type(meshId, "draft-mesh");
+    head += 1;
+    ws.receive({ type: "config", topic: "config", head: revisionMeta(head), applied: [] });
+    await waitFor(() =>
+      expect(
+        calls.filter((call) => call.method === "GET" && call.url === "/api/v1/site"),
+      ).toHaveLength(3),
+    );
+    expect(screen.getByRole("region", { name: "Mesh backhaul" })).toBe(card);
+    expect(within(card).getByLabelText("Mesh ID")).toBe(meshId);
+    expect(meshId).toHaveValue("draft-mesh");
+    expect(within(card).getByRole("button", { name: "Save" })).toBeVisible();
+  });
+
   it("shows the steering profile read-only to viewers", async () => {
     config.steering = { profile: "conservative" };
     await renderWifi("viewer");
@@ -342,6 +405,35 @@ describe("Wi-Fi", () => {
     });
   });
 
+  it("focuses and associates WLAN band and device group errors", async () => {
+    const user = userEvent.setup();
+    await renderWifi();
+    await user.click(await screen.findByRole("button", { name: "New WLAN" }));
+    const editor = await screen.findByRole("dialog", { name: "New WLAN" });
+    await user.click(within(editor).getByRole("button", { name: "Guest" }));
+    await user.type(within(editor).getByLabelText("Name (SSID)"), "Visitors");
+    await user.click(within(editor).getByRole("button", { name: "2.4 GHz" }));
+    await user.click(within(editor).getByRole("button", { name: "5 GHz" }));
+    await user.click(within(editor).getByRole("button", { name: "Save" }));
+    const bandsError = await within(editor).findByText("Pick one band at least.");
+    expect(bandsError).toHaveAttribute("role", "alert");
+    const band = within(editor).getByRole("button", { name: "2.4 GHz" });
+    await waitFor(() => expect(band).toHaveFocus());
+    expect(band).toHaveAttribute("aria-invalid", "true");
+    expect(band).toHaveAttribute("aria-describedby", bandsError.id);
+
+    await user.click(band);
+    await user.click(within(editor).getByRole("button", { name: "5 GHz" }));
+    await user.click(within(editor).getByRole("button", { name: "Only these" }));
+    await user.click(within(editor).getByRole("button", { name: "Save" }));
+    const nodesError = await within(editor).findByText("Pick one device at least.");
+    expect(nodesError).toHaveAttribute("role", "alert");
+    const node = within(editor).getByRole("checkbox", { name: "gw" });
+    await waitFor(() => expect(node).toHaveFocus());
+    expect(node).toHaveAttribute("aria-invalid", "true");
+    expect(node).toHaveAttribute("aria-describedby", expect.stringContaining(nodesError.id));
+  });
+
   it("shows the server's refusal on its field, and deletes a WLAN", async () => {
     const user = userEvent.setup();
     await renderWifi();
@@ -351,6 +443,10 @@ describe("Wi-Fi", () => {
     refusal = { path: "wlans/home/network", message: "There is no network lan" };
     await user.click(within(editor).getByRole("button", { name: "Save" }));
     expect(await within(editor).findByText("There is no network lan")).toBeInTheDocument();
+    const network = within(editor).getByLabelText("Network");
+    await waitFor(() => expect(network).toHaveFocus());
+    expect(network).toHaveAttribute("aria-invalid", "true");
+    expect(network).toHaveAccessibleDescription("There is no network lan");
     await user.click(within(editor).getByRole("button", { name: "Delete" }));
     const confirm = within(editor)
       .getByText(/Delete uniwrt-demo\?/)
@@ -410,5 +506,43 @@ describe("Settings › Site", () => {
     expect(await screen.findByLabelText("Country")).toBeDisabled();
     expect(screen.getByText("Only admins can change the site.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+  });
+
+  it("shows a QueryError when the site fails to load", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url === "/api/v1/site"
+          ? Response.json(
+              { title: "Internal Server Error", detail: "site unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            )
+          : Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" }),
+      ),
+    );
+    await renderWifi("admin", "/settings");
+    expect(await screen.findByText("site unavailable")).toBeInTheDocument();
+    expect(screen.getByText("This page hit a problem")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
+  });
+});
+
+describe("Wi-Fi site load error", () => {
+  it("shows one alert, not a duplicate footer error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url === "/api/v1/site"
+          ? Response.json(
+              { title: "Internal Server Error", detail: "site unavailable" },
+              { status: 500, headers: { "content-type": "application/problem+json" } },
+            )
+          : Response.json({ status: "ok", version: "1", commit: "x", built_at: "y" }),
+      ),
+    );
+    await renderWifi();
+    expect(await screen.findByText("site unavailable")).toBeInTheDocument();
+    expect(screen.getByText("This page hit a problem")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
   });
 });

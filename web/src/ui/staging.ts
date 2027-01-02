@@ -18,6 +18,17 @@ export interface Staging {
 
 export const StagingContext = createContext<Staging | null>(null);
 
+/**
+ * Whether the section around this is shown. The setup wizard keeps its steps mounted, hidden, so
+ * their drafts survive Back; a dialog portalled to the body from a hidden step must close.
+ */
+export const ShownContext = createContext<() => boolean>(() => true);
+
+/** Whether the content around this is currently shown (true outside the wizard's hidden steps). */
+export function useShown(): () => boolean {
+  return useContext(ShownContext);
+}
+
 /** Whether this is inside the setup wizard. */
 export function useStaged(): boolean {
   return useContext(StagingContext) !== null;
@@ -34,7 +45,12 @@ export function useHeldEdit(edit: HeldEdit): void {
  * and resolves `false` at the first one still held after its save (refused, or invalid: the card
  * shows why).
  */
-export function createStaging(): { staging: Staging; saveHeld: () => Promise<boolean> } {
+export function createStaging(): {
+  staging: Staging;
+  saveHeld: () => Promise<boolean>;
+  /** A mounted card still holds unsaved edits. */
+  hasHeld: () => boolean;
+} {
   const edits = new Set<HeldEdit>();
   return {
     staging: {
@@ -51,5 +67,6 @@ export function createStaging(): { staging: Staging; saveHeld: () => Promise<boo
       }
       return true;
     },
+    hasHeld: () => [...edits].some((edit) => edit.held()),
   };
 }

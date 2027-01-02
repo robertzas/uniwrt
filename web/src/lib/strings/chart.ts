@@ -12,7 +12,13 @@ export const chart = {
   empty: "No data in this range.",
   failed: "The data could not be loaded; trying again shortly.",
   zoomHint: "Drag across a chart to zoom in.",
+  zoomKeys: "Press + or - to zoom the time window.",
   resetZoom: "Reset zoom",
+  summary: (title: string) => `${title}: latest, minimum and maximum`,
+  series: "Series",
+  latestValue: "Latest",
+  minimum: "Minimum",
+  maximum: "Maximum",
   window: (from: string, to: string) => `${from} – ${to}`,
   resolution: {
     raw: "15-second averages",

@@ -47,7 +47,7 @@ function Issues(props: { title: string; issues: readonly PlanIssue[]; tone: "cri
         <p class="flex items-center gap-2 font-medium text-fg">
           <Icon
             icon={props.tone === "crit" ? CircleAlert : TriangleAlert}
-            class={["size-4 shrink-0", props.tone === "crit" ? "text-crit" : "text-warn"]}
+            class={["size-4 shrink-0", props.tone === "crit" ? "text-crit-text" : "text-warn-text"]}
           />
           {props.title}
         </p>
@@ -111,14 +111,14 @@ export function NodePlanCard(props: { plan: NodePlan }) {
           <Issues title={t.warnings} issues={p().warnings} tone="warn" />
           <Show when={p().action === "change" && overwrites(p()).length > 0}>
             <p class="flex items-start gap-2 text-fg-muted text-sm">
-              <Icon icon={FilePen} class="mt-0.5 size-4 shrink-0 text-warn" />
+              <Icon icon={FilePen} class="mt-0.5 size-4 shrink-0 text-warn-text" />
               {t.drift(overwrites(p()))}
             </p>
           </Show>
           <Show when={p().address}>
             {(address) => (
               <p class="flex items-center gap-2 text-fg-muted text-sm">
-                <Icon icon={ArrowRight} class="size-4 shrink-0 text-info" />
+                <Icon icon={ArrowRight} class="size-4 shrink-0 text-info-text" />
                 {t.address(address().from, address().to)}
               </p>
             )}
@@ -126,20 +126,20 @@ export function NodePlanCard(props: { plan: NodePlan }) {
           <Show when={p().renumbering}>
             {(moving) => (
               <p class="flex items-start gap-2 text-fg-muted text-sm" title={t.renumberingHint}>
-                <Icon icon={Cable} class="mt-0.5 size-4 shrink-0 text-info" />
+                <Icon icon={Cable} class="mt-0.5 size-4 shrink-0 text-info-text" />
                 {t.renumbering(moving().from, moving().to)}
               </p>
             )}
           </Show>
           <Show when={p().wan_last}>
             <p class="flex items-center gap-2 text-fg-muted text-sm">
-              <Icon icon={Globe} class="size-4 shrink-0 text-info" />
+              <Icon icon={Globe} class="size-4 shrink-0 text-info-text" />
               {t.wanLast}
             </p>
           </Show>
           <Show when={p().air}>
             <p class="flex items-start gap-2 text-fg-muted text-sm" title={t.airHint}>
-              <Icon icon={RadioTower} class="mt-0.5 size-4 shrink-0 text-info" />
+              <Icon icon={RadioTower} class="mt-0.5 size-4 shrink-0 text-info-text" />
               {t.air}
             </p>
           </Show>

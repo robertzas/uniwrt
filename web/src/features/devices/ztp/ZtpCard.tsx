@@ -290,7 +290,7 @@ function Approval(props: { approval: ZtpApproval; now: number; onWithdraw: () =>
   const a = () => props.approval;
   return (
     <li class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-      <Icon icon={BadgeCheck} class="size-4 shrink-0 text-ok" />
+      <Icon icon={BadgeCheck} class="size-4 shrink-0 text-ok-text" />
       <span class="font-mono text-xs">{a().mac}</span>
       <Show when={a().name}>{(name) => <span class="font-medium">{name()}</span>}</Show>
       <Show when={a().role}>

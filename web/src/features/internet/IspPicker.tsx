@@ -5,6 +5,7 @@ import * as strings from "../../lib/strings";
 import { Badge, type Tone } from "../../ui/Badge";
 import { FormField, INPUT } from "../../ui/FormField";
 import { Icon } from "../../ui/Icon";
+import { CONTROL_BORDER } from "../../ui/tokens";
 import { countriesOf, offered } from "./summary";
 
 const w = strings.internet.wizard;
@@ -42,7 +43,7 @@ export function IspPicker(props: {
             id={countryId}
             value={country() ?? ""}
             onChange={(event) => setCountry(event.currentTarget.value || null)}
-            class={[INPUT, "border-edge"]}
+            class={[INPUT, CONTROL_BORDER]}
           >
             <option value="">{w.anyCountry}</option>
             <For each={countries()}>{(c) => <option value={c.code}>{c.name}</option>}</For>
@@ -60,7 +61,7 @@ export function IspPicker(props: {
               value={search()}
               onInput={(event) => setSearch(event.currentTarget.value)}
               autocomplete="off"
-              class={[INPUT, "border-edge pl-8"]}
+              class={[INPUT, `${CONTROL_BORDER} pl-8`]}
             />
           </div>
         </FormField>
@@ -110,7 +111,7 @@ function Group(props: {
               <button
                 type="button"
                 class={[
-                  "flex w-full items-start gap-3 px-3 py-2.5 text-left transition-colors hover:bg-raised focus-visible:bg-raised focus-visible:outline-none",
+                  "flex w-full items-start gap-3 px-3 py-2.5 text-left transition-colors hover:bg-raised focus-visible:bg-raised focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2",
                   { "bg-accent/10": preset.id === props.chosen },
                 ]}
                 aria-current={preset.id === props.chosen ? "true" : undefined}

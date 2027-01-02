@@ -1,4 +1,4 @@
-import { type Accessor, createSignal, onSettled } from "solid-js";
+import { type Accessor, createSignal, onCleanup } from "solid-js";
 import type { ServerMessage } from "../../api/gen/ServerMessage";
 import type { TopoEdge } from "../../api/gen/TopoEdge";
 import type { Topology } from "../../api/gen/Topology";
@@ -39,14 +39,36 @@ export function applyTopology(graph: Graph, message: ServerMessage): boolean {
   return true;
 }
 
-/** The live topology: `graph()` is undefined until the first snapshot, then a new view of it per change. */
+interface SharedGraph {
+  view: Accessor<Graph | undefined>;
+  consumers: number;
+  unsubscribe: () => void;
+}
+
+const graphs = new WeakMap<Live, SharedGraph>();
+
+/**
+ * The live topology, shared while any calling component lives: `graph()` is undefined until the
+ * first snapshot, then a new view per change. The topic is released on the last unmount.
+ */
 export function createLiveGraph(live: Live): Accessor<Graph | undefined> {
-  const graph: Graph = { at: 0, nodes: new Map(), edges: new Map() };
-  const [current, setCurrent] = createSignal<Graph | undefined>(undefined, { equals: false });
-  onSettled(() =>
-    live.socket.subscribe("topology", (message) => {
-      if (applyTopology(graph, message)) setCurrent({ ...graph });
-    }),
-  );
-  return current;
+  let current = graphs.get(live);
+  if (!current) {
+    const graph: Graph = { at: 0, nodes: new Map(), edges: new Map() };
+    const [view, setView] = createSignal<Graph | undefined>(undefined, { equals: false });
+    const unsubscribe = live.socket.subscribe("topology", (message) => {
+      if (applyTopology(graph, message)) setView({ ...graph });
+    });
+    current = { view, consumers: 0, unsubscribe };
+    graphs.set(live, current);
+  }
+  const owned = current;
+  owned.consumers += 1;
+  onCleanup(() => {
+    owned.consumers -= 1;
+    if (owned.consumers > 0) return;
+    owned.unsubscribe();
+    if (graphs.get(live) === owned) graphs.delete(live);
+  });
+  return owned.view;
 }

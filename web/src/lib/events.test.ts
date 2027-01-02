@@ -28,6 +28,27 @@ function event(what: EventRecord["what"], extra: Partial<EventRecord> = {}): Eve
 
 describe("events in words", () => {
   it("names nodes, peers, clients and durations", () => {
+    expect(
+      describeEvent(
+        event(
+          { kind: "storage_low", free_percent: 7, low: true },
+          { node: null, level: "warning" },
+        ),
+        names,
+      ),
+    ).toEqual({
+      title: "The controller is running out of disk space",
+      detail: "7% free",
+    });
+    expect(
+      describeEvent(
+        event(
+          { kind: "storage_ok", free_percent: 42, low: false },
+          { node: null, level: "notice" },
+        ),
+        names,
+      ),
+    ).toEqual({ title: "The controller has disk space again", detail: "42% free" });
     expect(describeEvent(event({ kind: "node_online", down_ms: 125_000 }), names)).toEqual({
       title: "Attic AP is back online",
       detail: "Down for 2m 5s",
@@ -141,7 +162,7 @@ describe("events in words", () => {
     );
     expect(describeEvent(unplaced, names)).toEqual({ title: "New device Pixel", detail: "Roku" });
     expect(describeEvent(event({ kind: "node_rebooted", up_s: null }), names)).toEqual({
-      title: "Attic AP rebooted",
+      title: "Attic AP restarted",
     });
   });
 
@@ -240,6 +261,28 @@ describe("events in words", () => {
     expect(describeEvent(event({ kind: "led_schedule_ok" }), names).title).toBe(
       "Attic AP: follows the LED schedule again",
     );
+  });
+
+  it("tells when the nightly backup missed devices", () => {
+    expect(
+      describeEvent(
+        event(
+          { kind: "scheduled_backup_missed", offline: 2, failed: true },
+          { node: null, level: "warning" },
+        ),
+        names,
+      ),
+    ).toEqual({
+      title: "The nightly backup missed some devices",
+      detail:
+        "2 devices were offline until the window closed · The backup couldn't be started before the window closed",
+    });
+    expect(
+      describeEvent(
+        event({ kind: "scheduled_backup_missed", offline: 1, failed: false }, { node: null }),
+        names,
+      ).detail,
+    ).toBe("1 device was offline until the window closed");
   });
 
   it("tells Tailscale not set up as configured, with the gateway's words (D-140)", () => {

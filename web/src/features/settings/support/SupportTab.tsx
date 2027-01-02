@@ -41,7 +41,7 @@ export function SupportTab(props: { admin: boolean }) {
           <For each={t.contents}>{(line) => <li>{line}</li>}</For>
         </ul>
         <p class="flex items-start gap-2 rounded-control border border-warn/40 bg-warn/10 px-3 py-2.5">
-          <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-warn" />
+          <Icon icon={TriangleAlert} class="mt-0.5 size-4 shrink-0 text-warn-text" />
           {t.masked}
         </p>
         <Show when={props.admin} fallback={<p class="text-fg-subtle">{t.adminOnly}</p>}>

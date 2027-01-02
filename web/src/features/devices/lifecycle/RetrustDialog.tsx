@@ -190,7 +190,7 @@ function Wizard(props: { node: Node; change: KeyChange; onClose: () => void }) {
                   </p>
                 </Match>
                 <Match when={probe().fingerprint !== props.change.presented}>
-                  <p class="text-sm text-warn" role="alert">
+                  <p class="text-sm text-warn-text" role="alert">
                     {r.changedAgain}
                   </p>
                 </Match>

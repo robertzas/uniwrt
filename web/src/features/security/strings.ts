@@ -90,6 +90,7 @@ export const security = {
     reflectionHint:
       "Hosts on your networks reach it through the internet address too (NAT reflection).",
     delete: "Delete forward",
+    discard: "Discard your unsaved changes?",
     confirmDelete: (name: string) => `Delete ${name}? Its ports close once applied.`,
     message: (name: string) => `Port forward ${name}`,
     messageNew: (name: string) => `New port forward ${name}`,

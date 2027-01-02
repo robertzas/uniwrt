@@ -119,6 +119,7 @@ export const notifications = {
     testSent: "Test sent: check that it arrived.",
     testFailed: "The test failed",
     cancel: "Cancel",
+    discard: "Discard this notifier's changes?",
     save: "Save",
     saving: "Saving",
     saveFailed: "Cannot save the notifier",
