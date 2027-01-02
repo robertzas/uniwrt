@@ -12,7 +12,7 @@ use std::net::Ipv4Addr;
 
 use uniwrt_core::NodeId;
 use uniwrt_model::{
-    facts::{NodeFacts, RadioFacts},
+    facts::{NodeFacts, RadioFacts, WifiFeature},
     node::NodeRole,
     site::{
         SiteConfig,
@@ -135,14 +135,28 @@ pub(crate) fn plan<'a>(
         radio: None,
     };
     match &line.uplink {
-        Uplink::Wifi { .. } => match line.client_radio(&facts.radios, mesh, None) {
-            Some(radio) => planned.radio = Some(radio),
-            None => fail(
-                "The node has no radio of the line's band that the mesh doesn't use: the \
-                     line's radio follows the upstream's channel"
-                    .to_owned(),
-            ),
-        },
+        Uplink::Wifi { band, .. } => {
+            if let Some(radio) = line.client_radio(&facts.radios, mesh, Some(config)) {
+                planned.radio = Some(radio);
+            } else {
+                let candidate = facts
+                    .radios
+                    .iter()
+                    .find(|radio| radio.band == *band && Some(radio.name.as_str()) != mesh);
+                if let Some(radio) = candidate {
+                    fail(format!(
+                        "The node's radio {} is turned off: the line's Wi-Fi client needs it on",
+                        radio.name
+                    ));
+                } else {
+                    fail(
+                        "The node has no radio of the line's band that the mesh doesn't use: the \
+                             line's radio follows the upstream's channel"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
         Uplink::Port { port, vlan } => {
             if !crate::ports::port_names(role, facts).contains(port) || port.contains(':') {
                 fail(format!("The node has no Ethernet port {port} of its own"));
@@ -233,6 +247,7 @@ fn metric(line: &ApLine) -> u32 {
 pub(crate) fn wifi_iface(plan: &mut Plan<'_>) -> Option<Section> {
     let line = plan.line.as_ref()?;
     let radio = line.radio?.name.clone();
+    let line_id = line.spec.id;
     let Uplink::Wifi {
         ssid,
         bssid,
@@ -243,12 +258,27 @@ pub(crate) fn wifi_iface(plan: &mut Plan<'_>) -> Option<Section> {
     else {
         return None;
     };
-    let path = format!("wan/lines/{}/passphrase", line.spec.id);
-    let encryption = match security {
-        UplinkSecurity::Open => "none",
-        UplinkSecurity::Wpa2 => "psk2",
-        UplinkSecurity::Wpa2Wpa3 => "sae-mixed",
-        UplinkSecurity::Wpa3 => "sae",
+    let (ssid, bssid, security, passphrase) = (ssid.clone(), *bssid, *security, passphrase.clone());
+    let sae = plan.facts.capabilities.wifi.contains(&WifiFeature::Sae);
+    let (encryption, pmf) = match security {
+        UplinkSecurity::Open => ("none", None),
+        UplinkSecurity::Wpa2 => ("psk2", None),
+        UplinkSecurity::Wpa2Wpa3 if sae => ("sae-mixed", Some("1")),
+        UplinkSecurity::Wpa2Wpa3 => {
+            plan.warnings.push(Issue::new(
+                format!("wan/lines/{line_id}"),
+                "The node's hostapd has no WPA3 (SAE): the line joins as WPA2 only",
+            ));
+            ("psk2", None)
+        }
+        UplinkSecurity::Wpa3 if sae => ("sae", Some("2")),
+        UplinkSecurity::Wpa3 => {
+            plan.errors.push(Issue::new(
+                format!("wan/lines/{line_id}"),
+                "The node's hostapd lacks WPA3 (SAE): install the full wpad",
+            ));
+            return None;
+        }
     };
     let section = Section::named("wifi-iface", UPLINK)
         .with("device", radio)
@@ -256,10 +286,12 @@ pub(crate) fn wifi_iface(plan: &mut Plan<'_>) -> Option<Section> {
         .with("network", [UPLINK])
         .with("ssid", ssid.as_str())
         .maybe("bssid", bssid.map(|b| b.to_string()))
-        .with("encryption", encryption);
+        .with("encryption", encryption)
+        .maybe("ieee80211w", pmf);
     if !security.needs_passphrase() {
         return Some(section);
     }
+    let path = format!("wan/lines/{line_id}/passphrase");
     let key = plan.secret(&path, passphrase.as_ref())?;
     Some(section.with("key", key))
 }

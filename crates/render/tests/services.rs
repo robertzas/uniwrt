@@ -338,3 +338,21 @@ fn a_ddns_secret_missing_from_the_vault_keeps_the_gateway_from_rendering() {
     assert_eq!(issues.len(), 1);
     assert_eq!(issues[0].path, "services/ddns/home");
 }
+
+#[test]
+fn a_disabled_ddns_entry_renders_without_its_secret() {
+    for secret in [secret(5), secret(9)] {
+        let mut site = served();
+        site.services.ddns[1].secret = Some(secret);
+        let rendered = ok(run(&site, GATEWAY, NodeRole::Gateway, &gateway_facts()));
+        let spare = rendered.packages[&ManagedPackage::Ddns]
+            .section("spare")
+            .unwrap();
+        assert_eq!(spare.option("enabled"), Some("0"));
+        assert_eq!(
+            spare.option("password"),
+            None,
+            "a disabled entry never renders a password"
+        );
+    }
+}

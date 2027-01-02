@@ -8,7 +8,7 @@ use uniwrt_model::site::{
 };
 use uniwrt_uci::{Package, Section};
 
-use super::{Merge, merge};
+use super::{Merge, key, merge};
 use crate::Issue;
 
 /// Merges `raw` into `package` with the vault holding `secrets`; the warnings and errors.
@@ -196,6 +196,56 @@ fn removals_unsets_and_matches_find_their_section() {
     assert_eq!(lan.option("mtu"), Some("1400"));
     assert_eq!(lan.option("ip6assign"), None);
     assert_eq!(lan.option("proto"), Some("static"));
+}
+
+#[test]
+fn singleton_and_dropbear_anonymous_sections_find_their_place() {
+    for (package, kind) in [
+        ("usteer", "usteer"),
+        ("system", "timeserver"),
+        ("mdns_repeater", "mdns_repeater"),
+    ] {
+        assert_eq!(key(package, kind), Some(&[][..]), "{package}.{kind}");
+    }
+    assert_eq!(key("dropbear", "dropbear"), Some(&["Port"][..]));
+
+    let mut dropbear = Package::new("dropbear");
+    dropbear.sections = vec![
+        Section::anonymous("dropbear")
+            .with("Port", "22")
+            .with("enable", "1"),
+        Section::anonymous("dropbear")
+            .with("Port", "2222")
+            .with("enable", "1"),
+    ];
+    let mut merge_second = raw(
+        None,
+        "dropbear",
+        &[("Port", one("2222")), ("Banner", one("/b"))],
+    );
+    merge_second.package = "dropbear".to_owned();
+    merge_second.merge = true;
+    let mut merge_first = raw(None, "dropbear", &[("Banner", one("/a"))]);
+    merge_first.package = "dropbear".to_owned();
+    merge_first.merge = true;
+    let (warnings, errors) = merge_with(
+        &mut dropbear,
+        &[merge_second, merge_first],
+        &BTreeMap::new(),
+    );
+    assert_eq!((warnings, errors), (Vec::new(), Vec::new()));
+    assert_eq!(dropbear.sections[0].option("Banner"), Some("/a"));
+    assert_eq!(dropbear.sections[1].option("Banner"), Some("/b"));
+
+    let mut usteer = Package::new("usteer");
+    usteer.sections = vec![Section::anonymous("usteer").with("network", "lan")];
+    let mut merged = raw(None, "usteer", &[("note", one("kept"))]);
+    merged.package = "usteer".to_owned();
+    merged.merge = true;
+    let (warnings, _) = merge_with(&mut usteer, &[merged], &BTreeMap::new());
+    assert_eq!(warnings, Vec::new());
+    assert_eq!(usteer.sections.len(), 1);
+    assert_eq!(usteer.sections[0].option("note"), Some("kept"));
 }
 
 #[test]

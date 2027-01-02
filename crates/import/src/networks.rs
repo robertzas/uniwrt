@@ -10,21 +10,11 @@ use uniwrt_core::{Ipv4Net, Ipv6Net};
 use uniwrt_model::site::{
     SiteConfig,
     network::{Ipv4Config, Ipv6Clients, Ipv6Mode, Network, Purpose},
+    validate::is_reserved_id,
 };
 use uniwrt_uci::{Package, Section};
 
 use crate::{Source, dhcp, read};
-
-/// Ids render keeps for its own interfaces.
-const RESERVED: [&str; 7] = [
-    "loopback",
-    "wan",
-    "wan6",
-    "wan_6",
-    "wanb",
-    "bat0",
-    uniwrt_render::ADOPT_INTERFACE,
-];
 
 pub(crate) fn import(site: &mut SiteConfig, gateway: &Source<'_>, renames: &mut read::Renames) {
     let Some(network) = gateway.packages.get("network") else {
@@ -52,14 +42,12 @@ pub(crate) fn import(site: &mut SiteConfig, gateway: &Source<'_>, renames: &mut 
             continue;
         };
         let taken = |id: &str| found.iter().any(|(_, n)| n.id == id);
-        let id = if uniwrt_model::site::validate::is_id(name)
-            && !name.starts_with("uw_")
-            && !taken(name)
-        {
-            name.to_owned()
-        } else {
-            read::id(name, "n", |id| taken(id) || RESERVED.contains(&id))
-        };
+        let id =
+            if uniwrt_model::site::validate::is_id(name) && !is_reserved_id(name) && !taken(name) {
+                name.to_owned()
+            } else {
+                read::id(name, "n", |id| taken(id) || is_reserved_id(id))
+            };
         let ipv4 = (section.option("proto") == Some("static"))
             .then(|| read::ipv4(section))
             .flatten()
@@ -263,9 +251,9 @@ fn one_untagged(mut vlans: BTreeMap<u16, bool>) -> BTreeMap<u16, bool> {
 
 /// A network's purpose from its interface's name; the default one is chosen apart.
 /// Whether an interface may be a network: static or unaddressed, and none of render's own
-/// (the WAN's, the adoption port's, a line's `wanl<id>`).
+/// (the WAN's, the adoption port's, a line's `wanl<id>`, the `uw_` prefix).
 fn lan(section: &Section, name: &str, gateway: &Source<'_>) -> bool {
-    !RESERVED.contains(&name)
+    !is_reserved_id(name)
         && matches!(section.option("proto"), Some("static" | "none"))
         && !crate::lines::is_line(section, gateway)
 }
