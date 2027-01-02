@@ -486,6 +486,7 @@ where
             report,
             radios: self.radio_views(),
             settings: self.settings,
+            version: 0,
         };
         if **self.view.borrow() == view {
             return;

@@ -309,6 +309,25 @@ fn a_weak_mesh_link_raises_after_two_minutes_and_recovers_from_fifty() {
     );
 }
 
+#[test]
+fn a_pending_weak_link_clears_when_its_quality_rises_or_disappears() {
+    for quiet in [Some(45), None] {
+        let mut d = deriver();
+        set(&mut d, N1, NodeState::Online, 0);
+        set(&mut d, N2, NodeState::Online, 0);
+        let quality = |q: Option<u8>| topology(&[edge("node:1", "node:2", "mesh", true, q)]);
+        d.topology(&quality(Some(30)), at(0));
+        d.topology(&quality(Some(35)), at(60));
+        d.topology(&quality(quiet), at(90));
+        assert_eq!(d.topology(&quality(quiet), at(130)), Vec::new());
+        assert_eq!(
+            d.tick(at(200)),
+            Vec::new(),
+            "one weak reading followed by {quiet:?} is not sustained weakness"
+        );
+    }
+}
+
 fn client(mac: &str, online: bool, node: i64, since: i64) -> Arc<Client> {
     Arc::new(
         serde_json::from_value(json!({
@@ -336,16 +355,10 @@ fn clients_join_leave_and_are_new_once_their_node_has_settled() {
     set(&mut d, N1, NodeState::Online, 0);
     // The node's first station lists show clients that were there all along.
     assert_eq!(d.clients(&[client(PHONE, true, 1, 5)], at(10)), Vec::new());
-    let left = d.clients(&[client(PHONE, false, 1, 5)], at(100));
+    // It was never announced, so its leaving says nothing either.
     assert_eq!(
-        left[0].what,
-        EventKind::ClientLeft {
-            connected_ms: Some(95_000)
-        }
-    );
-    assert_eq!(
-        (left[0].node, left[0].client),
-        (Some(N1), Some(PHONE.parse().unwrap()))
+        d.clients(&[client(PHONE, false, 1, 5)], at(100)),
+        Vec::new()
     );
     let joined = d.clients(&[client(PHONE, true, 1, 200)], at(200));
     assert!(matches!(
@@ -353,6 +366,17 @@ fn clients_join_leave_and_are_new_once_their_node_has_settled() {
         EventKind::ClientJoined { place: Some(place), ssid: Some(ssid), .. }
             if place == "phy1-ap0" && ssid == "home"
     ));
+    let left = d.clients(&[client(PHONE, false, 1, 200)], at(260));
+    assert_eq!(
+        left[0].what,
+        EventKind::ClientLeft {
+            connected_ms: Some(60_000)
+        }
+    );
+    assert_eq!(
+        (left[0].node, left[0].client),
+        (Some(N1), Some(PHONE.parse().unwrap()))
+    );
     let laptop = "f0:18:98:00:00:02";
     let new = d.clients(&[client(laptop, true, 1, 300)], at(300));
     assert_eq!(names(&new), ["new_client"]);
@@ -363,6 +387,23 @@ fn clients_join_leave_and_are_new_once_their_node_has_settled() {
         d.clients(&[client(laptop, false, 1, 300)], at(401)),
         Vec::new()
     );
+}
+
+#[test]
+fn a_client_first_seen_during_settle_never_announced_never_leaves() {
+    let mut d = deriver();
+    set(&mut d, N1, NodeState::Online, 0);
+    assert_eq!(d.clients(&[client(PHONE, true, 1, 5)], at(10)), Vec::new());
+    // Even after the node settles, a client that was never announced raises no ClientLeft.
+    assert_eq!(
+        d.clients(&[client(PHONE, false, 1, 5)], at(130)),
+        Vec::new()
+    );
+    // Once it joins, it is announced, and its next leave is reported.
+    let joined = d.clients(&[client(PHONE, true, 1, 200)], at(200));
+    assert_eq!(names(&joined), ["client_joined"]);
+    let left = d.clients(&[client(PHONE, false, 1, 200)], at(230));
+    assert_eq!(names(&left), ["client_left"]);
 }
 
 #[test]

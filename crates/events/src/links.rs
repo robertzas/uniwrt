@@ -218,7 +218,9 @@ impl Deriver {
                     .node(node)
                 }));
             }
-            _ => {}
+            // Between the thresholds or unmeasured: a pending weakness is no longer sustained,
+            // while an already-raised weak link stays raised until it is fine again.
+            _ => self.conditions.unknown(&weak),
         }
         events
     }

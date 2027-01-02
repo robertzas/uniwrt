@@ -75,7 +75,7 @@ pub(crate) fn experience(inputs: &Inputs) -> Option<Experience> {
     };
     match (inputs.signal_dbm, inputs.noise_dbm) {
         (Some(signal), Some(noise)) if noise < signal => {
-            let snr = f32::from(signal - noise);
+            let snr = f32::from(signal) - f32::from(noise);
             part(Factor::Snr, 35, snr, linear(snr, 10.0, 40.0));
         }
         (Some(signal), _) => {
@@ -238,5 +238,22 @@ mod tests {
             max_rate_kbps(WifiStandard::Legacy, ChannelWidth::Mhz80, 0),
             54_000
         );
+    }
+
+    #[test]
+    fn extreme_signal_and_noise_do_not_overflow() {
+        let inputs = Inputs {
+            signal_dbm: Some(i16::MAX),
+            noise_dbm: Some(i16::MIN),
+            ..good()
+        };
+        let experience = experience(&inputs).unwrap();
+        assert_eq!(experience.score, 100);
+        let snr = experience
+            .parts
+            .iter()
+            .find(|part| part.factor == Factor::Snr)
+            .unwrap();
+        assert!(snr.value > 65_000.0, "{}", snr.value);
     }
 }

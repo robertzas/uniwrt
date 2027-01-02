@@ -31,7 +31,9 @@ impl Downsampled {
     }
 }
 
-/// `points`, oldest first and read at `resolution`, reduced to about `width` points.
+/// `points`, oldest first and read at `resolution`, reduced to about `width` points. The width
+/// bounds the whole drawing, gap markers included; with many short runs some are sampled so
+/// their points and the gap markers between them still fit.
 pub fn downsample(points: &[Point], resolution: Resolution, width: usize) -> Downsampled {
     let max_gap = 3 * resolution.step().as_millis();
     let mut runs = Vec::new();
@@ -47,18 +49,65 @@ pub fn downsample(points: &[Point], resolution: Resolution, width: usize) -> Dow
         runs.push(&points[start..]);
     }
     let width = width.max(2);
+    if runs.is_empty() {
+        return Downsampled::default();
+    }
+    // Each shown run needs a point and each break between shown runs a gap marker.
+    let selected: Vec<&[Point]> = if 2 * runs.len() - 1 <= width {
+        runs
+    } else {
+        let count = width.div_ceil(2).max(1);
+        if count == 1 {
+            vec![runs[0]]
+        } else {
+            (0..count)
+                .map(|i| runs[i * (runs.len() - 1) / (count - 1)])
+                .collect()
+        }
+    };
+    let budget = width.saturating_sub(selected.len() - 1).max(selected.len());
+    let shares = allocate(&selected, budget);
     let mut out = Downsampled::default();
-    for (index, run) in runs.iter().enumerate() {
+    for (index, (run, share)) in selected.iter().zip(shares).enumerate() {
         if index > 0 {
-            let before = runs[index - 1][runs[index - 1].len() - 1].at.as_unix_ms();
+            let before = selected[index - 1][selected[index - 1].len() - 1]
+                .at
+                .as_unix_ms();
             let after = run[0].at.as_unix_ms();
             out.gap(Timestamp::from_unix_ms(before.midpoint(after)));
         }
-        // Each run's share of the width, at least its ends.
-        let share = (width * run.len()).div_ceil(points.len()).max(2);
         lttb(run, share, &mut out);
     }
     out
+}
+
+/// Splits `budget` points across `runs`: one each at least, the rest proportional to each run's
+/// extra points up to its length.
+fn allocate(runs: &[&[Point]], budget: usize) -> Vec<usize> {
+    let mut shares = vec![1usize; runs.len()];
+    let capacities: Vec<usize> = runs.iter().map(|run| run.len().saturating_sub(1)).collect();
+    let total: usize = capacities.iter().sum();
+    let remaining = budget.saturating_sub(shares.len()).min(total);
+    if remaining == 0 || total == 0 {
+        return shares;
+    }
+    let mut fractional: Vec<(usize, u128)> = capacities
+        .iter()
+        .enumerate()
+        .map(|(i, &capacity)| {
+            let part = remaining as u128 * capacity as u128;
+            let whole = usize::try_from(part / total as u128).unwrap_or(capacity);
+            shares[i] += whole;
+            (i, part % total as u128)
+        })
+        .collect();
+    let assigned: usize = shares.iter().sum::<usize>() - runs.len();
+    let leftover = remaining - assigned;
+    fractional.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    for &(i, _) in fractional.iter().take(leftover) {
+        shares[i] += 1;
+    }
+    shares
 }
 
 #[expect(
@@ -67,10 +116,57 @@ pub fn downsample(points: &[Point], resolution: Resolution, width: usize) -> Dow
     reason = "bucket bounds: non-negative and within the slice"
 )]
 fn lttb(points: &[Point], threshold: usize, out: &mut Downsampled) {
+    if points.is_empty() || threshold == 0 {
+        return;
+    }
     if points.len() <= threshold {
         for &point in points {
             out.push(point);
         }
+        return;
+    }
+    if threshold == 1 {
+        // One column stands for the whole run: keep its newest point with the whole envelope.
+        let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
+        for point in points {
+            min = min.min(point.min);
+            max = max.max(point.max);
+        }
+        let last = points[points.len() - 1];
+        out.push(Point {
+            min: min.min(last.avg),
+            max: max.max(last.avg),
+            at: last.at,
+            avg: last.avg,
+        });
+        return;
+    }
+    if threshold == 2 {
+        // Two columns stand for the run's two halves, each keeping its whole envelope.
+        let mid = points.len() / 2;
+        let envelope = |slice: &[Point]| {
+            let mut min = f64::INFINITY;
+            let mut max = f64::NEG_INFINITY;
+            for point in slice {
+                min = min.min(point.min);
+                max = max.max(point.max);
+            }
+            (min, max)
+        };
+        let first = points[0];
+        let (min, max) = envelope(&points[..mid]);
+        out.push(Point {
+            min: min.min(first.avg),
+            max: max.max(first.avg),
+            ..first
+        });
+        let last = points[points.len() - 1];
+        let (min, max) = envelope(&points[mid..]);
+        out.push(Point {
+            min: min.min(last.avg),
+            max: max.max(last.avg),
+            ..last
+        });
         return;
     }
     let x = |point: &Point| point.at.as_unix_ms() as f64;
@@ -207,6 +303,60 @@ mod tests {
     }
 
     #[test]
+    fn many_short_runs_share_the_width_with_their_gap_markers() {
+        // 100 single-point runs 150 s apart: without budgeting, every run got two points and
+        // the chords ignored the gaps.
+        let points: Vec<Point> = (0..100_i32)
+            .map(|i| {
+                Point::raw(
+                    Timestamp::from_unix_ms(i64::from(i) * 150_000),
+                    f64::from(i),
+                )
+            })
+            .collect();
+        let out = downsample(&points, Resolution::Raw, 20);
+        assert!(out.at.len() <= 20, "{}", out.at.len());
+        assert!(out.avg.contains(&None), "gap markers stay");
+        assert_eq!(out.at.len(), out.avg.len());
+    }
+
+    #[test]
+    fn two_columns_keep_the_envelope_of_both_halves() {
+        let points = [
+            Point {
+                at: Timestamp::from_unix_ms(0),
+                min: 8.0,
+                avg: 10.0,
+                max: 12.0,
+            },
+            Point {
+                at: Timestamp::from_unix_ms(15_000),
+                min: 85.0,
+                avg: 90.0,
+                max: 95.0,
+            },
+            Point {
+                at: Timestamp::from_unix_ms(30_000),
+                min: 9.0,
+                avg: 10.0,
+                max: 11.0,
+            },
+            Point {
+                at: Timestamp::from_unix_ms(45_000),
+                min: 2.0,
+                avg: 3.0,
+                max: 4.0,
+            },
+        ];
+        let out = downsample(&points, Resolution::Raw, 2);
+        assert_eq!(out.at.len(), 2);
+        assert_eq!(out.max[0], Some(95.0), "the interior peak is kept");
+        assert_eq!(out.min[0], Some(8.0));
+        assert_eq!(out.min[1], Some(2.0));
+        assert_eq!(out.max[1], Some(11.0));
+    }
+
+    #[test]
     fn values_keep_four_significant_digits() {
         assert_eq!(round(23.333_333), 23.33);
         assert_eq!(round(-92.0), -92.0);
@@ -223,13 +373,50 @@ mod tests {
         ) {
             let points = series(&values, 15_000);
             let out = downsample(&points, Resolution::Raw, width);
-            prop_assert!(out.at.len() <= width.max(2) + 1);
+            prop_assert!(out.at.len() <= width.max(2));
             prop_assert!(out.at.windows(2).all(|pair| pair[0] < pair[1]));
             prop_assert_eq!(out.at.len(), out.avg.len());
             for ((min, avg), max) in out.min.iter().zip(&out.avg).zip(&out.max) {
                 if let (Some(min), Some(avg), Some(max)) = (min, avg, max) {
                     prop_assert!(min <= avg && avg <= max);
                 }
+            }
+        }
+
+        #[test]
+        fn many_runs_and_gap_markers_stay_within_the_width(
+            runs in prop::collection::vec(prop::collection::vec(-1e6f64..1e6, 1..30), 1..40),
+            width in 2usize..200,
+        ) {
+            let mut points = Vec::new();
+            let mut t = 0i64;
+            for (index, values) in runs.iter().enumerate() {
+                if index > 0 {
+                    t += 10 * 15_000;
+                }
+                for &value in values {
+                    points.push(Point::raw(Timestamp::from_unix_ms(t), value));
+                    t += 15_000;
+                }
+            }
+            let out = downsample(&points, Resolution::Raw, width);
+            prop_assert!(out.at.len() <= width, "{} > {width}", out.at.len());
+            prop_assert!(out.at.windows(2).all(|pair| pair[0] < pair[1]));
+            prop_assert_eq!(out.at.len(), out.avg.len());
+            prop_assert_eq!(out.avg.len(), out.min.len());
+            prop_assert_eq!(out.min.len(), out.max.len());
+            for ((min, avg), max) in out.min.iter().zip(&out.avg).zip(&out.max) {
+                match (min, avg, max) {
+                    (Some(min), Some(avg), Some(max)) => {
+                        prop_assert!(min <= avg && avg <= max);
+                    }
+                    (None, None, None) => {}
+                    _ => prop_assert!(false, "a gap marker has no value"),
+                }
+            }
+            // When more than one run can be shown, a gap marker separates runs.
+            if width >= 3 && runs.len() >= 2 {
+                prop_assert!(out.avg.iter().any(Option::is_none));
             }
         }
     }
