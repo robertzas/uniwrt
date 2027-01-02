@@ -13,9 +13,8 @@ pub fn band(site: &SiteConfig) -> Band {
 }
 
 /// The radios of `facts` on the mesh's band that a node override doesn't turn off. A radio the
-/// node currently reports as disabled is still a candidate: render enables it when the mesh
-/// starts on it (fresh OpenWrt, staging and first boot leave radios off). The RF planner filters
-/// reportedly disabled radios itself where it needs to.
+/// node currently reports disabled or down is still a candidate: render enables it when the
+/// mesh starts on it (fresh OpenWrt, staging and first boot leave radios off).
 pub fn radios<'a>(
     site: &SiteConfig,
     config: Option<&NodeConfig>,
@@ -37,9 +36,11 @@ pub fn radios<'a>(
         .collect()
 }
 
-/// The radio render puts the mesh on: with the mesh enabled, the candidate whose phy reaches
-/// the highest channel, ties by the lexicographically smallest radio name. `None` when the mesh
-/// is off or no candidate is enabled.
+/// The radio render puts the mesh on: with the mesh enabled, the candidate that is up and
+/// enabled whose phy reaches the highest channel, ties by the lexicographically smallest radio
+/// name. When no candidate is up and enabled (fresh OpenWrt leaves them off), the same pick over
+/// all candidates: render turns the chosen radio on. `None` when the mesh is off or there is no
+/// candidate.
 pub fn radio<'a>(
     site: &SiteConfig,
     config: Option<&NodeConfig>,
@@ -49,26 +50,6 @@ pub fn radio<'a>(
         return None;
     }
     pick(site, radios(site, config, facts), facts)
-}
-
-/// Like [`radio`], for the RF planner: radios the node currently reports disabled are left out,
-/// since the planner does not plan channels for a radio that is off (render still turns it on).
-pub fn enabled_radio<'a>(
-    site: &SiteConfig,
-    config: Option<&NodeConfig>,
-    facts: &'a NodeFacts,
-) -> Option<&'a RadioFacts> {
-    if !site.mesh.enabled {
-        return None;
-    }
-    pick(
-        site,
-        radios(site, config, facts)
-            .into_iter()
-            .filter(|radio| !radio.disabled)
-            .collect(),
-        facts,
-    )
 }
 
 fn pick<'a>(
@@ -86,7 +67,11 @@ fn pick<'a>(
             .and_then(|b| b.channels.iter().map(|channel| channel.number).max())
             .unwrap_or(0)
     };
-    candidates
-        .into_iter()
-        .max_by_key(|radio| (top(radio), std::cmp::Reverse(&radio.name)))
+    candidates.into_iter().max_by_key(|radio| {
+        (
+            radio.up && !radio.disabled,
+            top(radio),
+            std::cmp::Reverse(&radio.name),
+        )
+    })
 }

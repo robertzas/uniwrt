@@ -10,6 +10,7 @@ use uniwrt_model::{
         SiteConfig,
         gateway::BackupProto,
         lines::{ApLine, Uplink, UplinkSecurity},
+        mesh,
         node::{ManagedPackage, NodeConfig, RadioOverride},
         wireless::{Channel, TxPower},
     },
@@ -351,6 +352,8 @@ fn the_mesh_radio_follows_the_site_policy_not_stale_mesh_facts() {
     let mut site = site(&[ONE]);
     site.mesh.enabled = true;
     let tri = dual_5ghz(1, 149);
+    let render_choice =
+        mesh::radio(&site, Some(&site.nodes[0]), &tri).map(|radio| radio.name.clone());
     let gathered = run(&site, &[(tri, NodeMode::Managed)]);
     let mesh: Vec<_> = gathered
         .radios
@@ -358,18 +361,46 @@ fn the_mesh_radio_follows_the_site_policy_not_stale_mesh_facts() {
         .filter(|r| r.mesh)
         .map(|r| r.radio.as_str())
         .collect();
+    assert_eq!(render_choice.as_deref(), Some("radio2"));
     assert_eq!(mesh, ["radio2"], "{:?}", gathered.radios);
 
-    // A disabled first 5 GHz radio (facts or override) with a stale mesh interface is skipped.
-    let mut disabled = dual_5ghz(1, 56);
-    disabled.radios[0].disabled = true;
-    let gathered = run(&site, &[(disabled, NodeMode::Managed)]);
-    let radios: Vec<_> = gathered
-        .radios
-        .iter()
-        .map(|r| (r.radio.as_str(), r.mesh))
-        .collect();
-    assert_eq!(radios, [("radio2", true)]);
+    // A disabled or down first 5 GHz radio with a stale mesh interface gives way to the enabled
+    // one in both render and the planner.
+    for disable in [true, false] {
+        let mut facts = dual_5ghz(1, 56);
+        if disable {
+            facts.radios[0].disabled = true;
+        } else {
+            facts.radios[0].up = false;
+        }
+        let render_choice =
+            mesh::radio(&site, Some(&site.nodes[0]), &facts).map(|radio| radio.name.clone());
+        let gathered = run(&site, &[(facts, NodeMode::Managed)]);
+        let radios: Vec<_> = gathered
+            .radios
+            .iter()
+            .map(|r| (r.radio.as_str(), r.mesh))
+            .collect();
+        assert_eq!(
+            render_choice.as_deref(),
+            Some("radio2"),
+            "disable={disable}"
+        );
+        assert_eq!(radios, [("radio2", true)], "disable={disable}");
+    }
+
+    // No up, enabled radio at all (fresh OpenWrt): render still picks one to turn on for the
+    // mesh, while the planner plans neither.
+    let mut off = dual_5ghz(1, 56);
+    for radio in &mut off.radios {
+        radio.disabled = true;
+        radio.up = false;
+    }
+    let render_choice =
+        mesh::radio(&site, Some(&site.nodes[0]), &off).map(|radio| radio.name.clone());
+    let gathered = run(&site, &[(off, NodeMode::Managed)]);
+    assert_eq!(render_choice.as_deref(), Some("radio1"));
+    assert!(gathered.radios.is_empty(), "{:?}", gathered.radios);
 
     let tri = dual_5ghz(1, 56);
     site.nodes[0].radios.push(RadioOverride {

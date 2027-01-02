@@ -496,6 +496,33 @@ fn adoption_s_commands_answer_as_on_openwrt() {
 }
 
 #[test]
+fn configured_reports_the_files_once_until_either_changes() {
+    let mut files = std::collections::BTreeMap::new();
+    files.insert("wireless".to_owned(), "wireless-a".to_owned());
+    files.insert("network".to_owned(), "network-a".to_owned());
+    let mut disk = Disk::holding(files);
+    let expected = |wireless: Option<&str>, network: Option<&str>| {
+        Some((wireless.map(str::to_owned), network.map(str::to_owned)))
+    };
+    assert_eq!(
+        disk.configured(),
+        expected(Some("wireless-a"), Some("network-a"))
+    );
+    assert_eq!(disk.configured(), None);
+    disk.tool
+        .files
+        .insert("wireless".to_owned(), "wireless-b".to_owned());
+    assert_eq!(
+        disk.configured(),
+        expected(Some("wireless-b"), Some("network-a"))
+    );
+    assert_eq!(disk.configured(), None);
+    disk.tool.files.remove("network");
+    assert_eq!(disk.configured(), expected(Some("wireless-b"), None));
+    assert_eq!(disk.configured(), None);
+}
+
+#[test]
 fn management_installs_and_removes_the_transaction_tool() {
     let world = world();
     let mut disk = Disk::default();

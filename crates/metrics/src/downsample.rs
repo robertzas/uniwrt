@@ -33,7 +33,8 @@ impl Downsampled {
 
 /// `points`, oldest first and read at `resolution`, reduced to about `width` points. The width
 /// bounds the whole drawing, gap markers included; with many short runs some are sampled so
-/// their points and the gap markers between them still fit.
+/// their points and the gap markers between them still fit. A width of 2 can't show a gap, so
+/// it keeps the newest run.
 pub fn downsample(points: &[Point], resolution: Resolution, width: usize) -> Downsampled {
     let max_gap = 3 * resolution.step().as_millis();
     let mut runs = Vec::new();
@@ -58,7 +59,7 @@ pub fn downsample(points: &[Point], resolution: Resolution, width: usize) -> Dow
     } else {
         let count = width.div_ceil(2).max(1);
         if count == 1 {
-            vec![runs[0]]
+            vec![runs[runs.len() - 1]]
         } else {
             (0..count)
                 .map(|i| runs[i * (runs.len() - 1) / (count - 1)])
@@ -354,6 +355,18 @@ mod tests {
         assert_eq!(out.min[0], Some(8.0));
         assert_eq!(out.min[1], Some(2.0));
         assert_eq!(out.max[1], Some(11.0));
+    }
+
+    #[test]
+    fn width_two_with_separate_runs_keeps_the_newest_run() {
+        let mut points = series(&[1.0, 2.0], 15_000);
+        let later = |ms: i64, value| Point::raw(Timestamp::from_unix_ms(630_000 + ms), value);
+        points.extend([later(0, 4.0), later(15_000, 5.0)]);
+        let out = downsample(&points, Resolution::Raw, 2);
+        assert_eq!(out.at.len(), 2);
+        assert_eq!(out.avg, [Some(4.0), Some(5.0)]);
+        assert_eq!(out.at[0], Timestamp::from_unix_ms(630_000));
+        assert_eq!(out.at[1], Timestamp::from_unix_ms(645_000));
     }
 
     #[test]

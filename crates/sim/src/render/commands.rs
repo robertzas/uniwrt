@@ -182,15 +182,18 @@ impl Disk {
     /// The node's `wireless` and `network` files, once either changed since the last call
     /// (always the first time): what its radios, mesh and batman-adv settings follow.
     pub(crate) fn configured(&mut self) -> Option<(Option<String>, Option<String>)> {
-        let wireless = self.tool.files.get("wireless").cloned();
-        let network = self.tool.files.get("network").cloned();
-        if self.configs_read && self.wireless_from == wireless && self.network_from == network {
+        let wireless = self.tool.files.get("wireless");
+        let network = self.tool.files.get("network");
+        if self.configs_read
+            && self.wireless_from.as_ref() == wireless
+            && self.network_from.as_ref() == network
+        {
             return None;
         }
         self.configs_read = true;
-        self.wireless_from.clone_from(&wireless);
-        self.network_from.clone_from(&network);
-        Some((wireless, network))
+        self.wireless_from = wireless.cloned();
+        self.network_from = network.cloned();
+        Some((self.wireless_from.clone(), self.network_from.clone()))
     }
 
     /// Node `n`'s, configured by hand to run the simulated network ([`super::config`]); a
