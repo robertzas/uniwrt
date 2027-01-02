@@ -160,6 +160,9 @@ impl World {
                 if band == Band::G5 && !self.clients[c].spec.five_ghz {
                     continue;
                 }
+                if self.nodes[node].radios[band.index()].disabled {
+                    continue;
+                }
                 let signal = self.client_signal(c, node, band);
                 if signal >= JOIN_FLOOR
                     && best.is_none_or(|(_, b, s)| score(band, signal) > score(b, s))
@@ -261,6 +264,13 @@ impl World {
             // The access point vanished: the client notices after a few missed beacons.
             self.clients[c].assoc = None;
             self.clients[c].hold_until = now + 3 + self.rng.below(8);
+            return;
+        }
+        if self.nodes[node].radios[band.index()].disabled {
+            // Its radio was disabled: the client drops off and can join an enabled band at once.
+            self.clients[c].assoc = None;
+            self.clients[c].farewell = None;
+            self.clients[c].hold_until = now;
             return;
         }
         let signal = self.client_signal(c, node, band);

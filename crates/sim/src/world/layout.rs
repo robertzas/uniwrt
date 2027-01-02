@@ -161,6 +161,8 @@ fn node(rng: &mut Rng, index: usize, config: &SimConfig, epoch_ms: i64, wide: bo
     let radio = |band: Band, channel: u8, txpower: u8, noise: f64| Radio {
         band,
         channel,
+        width_mhz: band.width_mhz(),
+        disabled: false,
         txpower,
         noise,
         busy: 5.0,
@@ -198,6 +200,13 @@ fn node(rng: &mut Rng, index: usize, config: &SimConfig, epoch_ms: i64, wide: bo
         banned: BTreeMap::new(),
         steers: false,
         wiring: Wiring::default(),
+        mesh_radio: Some(1),
+        mesh_section: Some("mesh_radio1".to_owned()),
+        mesh_id: Some(crate::render::wifi::MESH_ID.to_owned()),
+        mesh_network: Some("batmesh".to_owned()),
+        routing_algo: "BATMAN_IV".to_owned(),
+        gw_mode: if gateway { "server" } else { "client" }.to_owned(),
+        bat0: true,
         bench: false,
     }
 }

@@ -11,6 +11,7 @@ use std::{
     fmt::Write as _,
 };
 
+use uniwrt_model::site::blocking::{CONF_DIR_OPTION, LEGACY_CONF_DIRS};
 use uniwrt_node::{ExecOutput, ExecRequest, ExitStatus, proto::ops::NeighborReport};
 
 use crate::{
@@ -56,6 +57,11 @@ pub(crate) struct Disk {
     pub(crate) rrm: Option<(String, BTreeMap<String, Vec<NeighborReport>>)>,
     /// `/etc/config/network` as [`Disk::rewired`] last read it.
     pub(crate) wired_from: Option<String>,
+    /// `/etc/config/wireless` and `/etc/config/network` as [`Disk::configured`] last read
+    /// them, and whether they were read once.
+    pub(crate) wireless_from: Option<String>,
+    pub(crate) network_from: Option<String>,
+    pub(crate) configs_read: bool,
     /// The channels netifd still holds for the radios `switch_chan` moved, by band index,
     /// with `wireless` as it was then: until a reload restarts them (D-113,
     /// [`Disk::netifd_channels`]).
@@ -83,6 +89,9 @@ impl Default for Disk {
             bss_off: None,
             rrm: None,
             wired_from: None,
+            wireless_from: None,
+            network_from: None,
+            configs_read: false,
             switched: None,
             tmp: super::tmp::Tmp::default(),
             queries_from: None,
@@ -168,6 +177,20 @@ impl Disk {
         }
         self.wired_from = Some(network.cloned().unwrap_or_default());
         Some(Wiring::of(network.map(String::as_str)))
+    }
+
+    /// The node's `wireless` and `network` files, once either changed since the last call
+    /// (always the first time): what its radios, mesh and batman-adv settings follow.
+    pub(crate) fn configured(&mut self) -> Option<(Option<String>, Option<String>)> {
+        let wireless = self.tool.files.get("wireless").cloned();
+        let network = self.tool.files.get("network").cloned();
+        if self.configs_read && self.wireless_from == wireless && self.network_from == network {
+            return None;
+        }
+        self.configs_read = true;
+        self.wireless_from.clone_from(&wireless);
+        self.network_from.clone_from(&network);
+        Some((wireless, network))
     }
 
     /// Node `n`'s, configured by hand to run the simulated network ([`super::config`]); a
@@ -318,6 +341,8 @@ fn answer(node: &Node, request: &ExecRequest, disk: &mut Disk, now_ms: i64) -> E
         // after a switch that didn't take, the sim's radios run what it announced already.
         ["wifi", "reload"] => {
             disk.switched = None;
+            disk.bss_off = None;
+            disk.rrm = None;
             ok(Vec::new())
         }
         ["ubus", "call", "system", "board"] => {
@@ -382,6 +407,89 @@ fn software(node: &Node, argv: &[&str], disk: &mut Disk) -> Option<ExecOutput> {
             let services = &mut disk.tool.services;
             super::tmp::exec(argv, &mut disk.tmp, node.booted_ms, services)
         })
+        .or_else(|| blocklist_script(argv, node.booted_ms, &mut disk.tmp, &mut disk.tool))
+}
+
+/// The DNS blocklist push's shell scripts: the migration that points dnsmasq at the new
+/// confdir and the safe cleanup of the legacy directories' controller files.
+fn blocklist_script(
+    argv: &[&str],
+    booted_ms: i64,
+    tmp: &mut super::tmp::Tmp,
+    tool: &mut Tool,
+) -> Option<ExecOutput> {
+    let ["sh", "-c", script] = argv else {
+        return None;
+    };
+    if script.contains("uci -q get dhcp.@dnsmasq[0].confdir") {
+        return Some(migrate_blocklist(tmp, tool, booted_ms));
+    }
+    if script.contains("cleanup_legacy") {
+        for dir in LEGACY_CONF_DIRS {
+            for name in ["blocklist.conf", "blocklist.servers"] {
+                tmp.remove(booted_ms, &format!("{dir}/{name}"));
+            }
+        }
+        return Some(ok(Vec::new()));
+    }
+    None
+}
+
+/// Answers the engine's migration script against the node's `dhcp` package: a legacy confdir is
+/// committed to [`CONF_DIR_OPTION`] with the pending-restart marker; anything else is refused
+/// as the script does.
+fn migrate_blocklist(tmp: &mut super::tmp::Tmp, tool: &mut Tool, booted_ms: i64) -> ExecOutput {
+    let mut package = tool
+        .files
+        .get("dhcp")
+        .and_then(|text| uniwrt_uci::parse("dhcp", text).ok());
+    let conf = package
+        .as_ref()
+        .and_then(|package| package.sections_of("dnsmasq").next())
+        .and_then(|section| section.option("confdir"))
+        .unwrap_or_default()
+        .to_owned();
+    if conf == CONF_DIR_OPTION {
+        return ok(b"current\n".to_vec());
+    }
+    let legacy = LEGACY_CONF_DIRS
+        .iter()
+        .any(|dir| format!("{dir},*.conf") == conf);
+    if !legacy {
+        let conf = if conf.is_empty() { "none" } else { &conf };
+        return failed(
+            1,
+            format!(
+                "the gateway uses dnsmasq confdir {conf}; apply the configuration to migrate it\n"
+            ),
+        );
+    }
+    if tool.open().is_some() {
+        return failed(
+            1,
+            "a node transaction is open; the blocklist directory will be migrated after it ends\n"
+                .to_owned(),
+        );
+    }
+    let Some(section) = package
+        .as_mut()
+        .and_then(|package| package.sections.iter_mut().find(|s| s.kind == "dnsmasq"))
+    else {
+        return failed(1, "cannot migrate the blocklist directory\n".to_owned());
+    };
+    section.set("confdir", CONF_DIR_OPTION);
+    // The real script creates the root-owned directory and writes the pending marker inside
+    // it before committing the option.
+    tmp.mkdir_p(booted_ms, uniwrt_model::site::blocking::CONF_DIR);
+    if let Err(err) = tmp.write(booted_ms, super::tmp::RESTART_MARKER, Vec::new()) {
+        return failed(
+            1,
+            format!("cannot migrate the blocklist directory: {err}\n"),
+        );
+    }
+    let text = package.expect("a parsed package").to_file();
+    tool.files.insert("dhcp".to_owned(), text);
+    ok(b"migrated\n".to_vec())
 }
 
 /// The feed configuration's read (D-147): the release's official feeds.

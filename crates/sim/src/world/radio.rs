@@ -20,6 +20,14 @@ impl Band {
         }
     }
 
+    pub(crate) const fn from_index(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::G2),
+            1 => Some(Self::G5),
+            _ => None,
+        }
+    }
+
     pub(crate) const fn ap_iface(self) -> &'static str {
         match self {
             Self::G2 => "phy0-ap0",
@@ -61,6 +69,37 @@ impl Band {
                 };
                 self.freq(first + 6)
             }
+        }
+    }
+
+    /// The centre of a `width_mhz` channel whose primary is `channel`.
+    pub(crate) fn center_freq_for(self, channel: u8, width_mhz: u32) -> u32 {
+        match width_mhz {
+            160 if self == Self::G5 => {
+                // A 160 MHz bond has eight 20 MHz channels: 36–64, 100–128 and 149–177,
+                // centred at 5250, 5570 and 5815 MHz (channels 50, 114 and 163).
+                let first = if channel >= 149 {
+                    149 + (channel - 149) / 32 * 32
+                } else if channel >= 100 {
+                    100 + (channel - 100) / 32 * 32
+                } else {
+                    36 + channel.saturating_sub(36) / 32 * 32
+                };
+                self.freq(first + 14)
+            }
+            80 if self == Self::G5 => self.center_freq(channel),
+            40 => {
+                let above = match self {
+                    Self::G2 => channel <= 7,
+                    Self::G5 => (channel / 4) % 2 == 1,
+                };
+                if above {
+                    self.freq(channel) + 10
+                } else {
+                    self.freq(channel) - 10
+                }
+            }
+            _ => self.freq(channel),
         }
     }
 
@@ -156,6 +195,20 @@ mod tests {
         assert_eq!(Band::G5.center_freq(36), 5210);
         assert_eq!(Band::G5.center_freq(48), 5210);
         assert_eq!(Band::G5.center_freq(149), 5775);
+    }
+
+    #[test]
+    fn channel_centers_follow_the_width_and_block() {
+        assert_eq!(Band::G5.center_freq_for(36, 80), 5210);
+        assert_eq!(Band::G5.center_freq_for(36, 160), 5250);
+        assert_eq!(Band::G5.center_freq_for(64, 160), 5250);
+        assert_eq!(Band::G5.center_freq_for(100, 160), 5570);
+        assert_eq!(Band::G5.center_freq_for(128, 160), 5570);
+        assert_eq!(Band::G5.center_freq_for(149, 160), 5815);
+        assert_eq!(Band::G5.center_freq_for(165, 160), 5815);
+        assert_eq!(Band::G5.center_freq_for(100, 80), 5530);
+        assert_eq!(Band::G5.center_freq_for(149, 80), 5775);
+        assert_eq!(Band::G2.center_freq_for(6, 40), 2447);
     }
 
     #[test]

@@ -224,8 +224,9 @@ fn dns_filtering_blocks_what_its_list_names_but_not_for_a_bypassed_client() {
 
     // The controller's push: the list, then the conf file that loads it, then a restart.
     gw.sh(
-        r#"mkdir -p "$1" && printf '# uniwrt test\nserver=/blocked.example/\n' > "$2" &&
-           printf 'servers-file=%s\n' "$2" > "$3" && /etc/init.d/dnsmasq restart"#,
+        r#"(umask 022; mkdir -p "$1" && chmod 0755 "$1" &&
+           printf '# uniwrt test\nserver=/blocked.example/\n' > "$2" && chmod 0644 "$2" &&
+           printf 'servers-file=%s\n' "$2" > "$3" && chmod 0644 "$3" && /etc/init.d/dnsmasq restart)"#,
         &[CONF_DIR, BLOCKLIST_FILE, BLOCKLIST_CONF],
     );
     eventually(UP, "the list blocks", || {

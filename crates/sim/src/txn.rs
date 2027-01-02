@@ -4,11 +4,15 @@
 //!
 //! [`Tool::exec`] answers the tool's commands with its replies and error codes, the
 //! footprint's status, install and removal, and the reads of the current packages and services
-//! ([`uniwrt_node::txn::current`], every package too). Time is the caller's ([`Now`]): the dead-man timer expires
-//! when a command runs after its deadline, and a node that booted since its apply rolls back
-//! (reason `boot`). The reload is instant, so an apply is `applied` at once, a scheduled one too
-//! (its countdown is kept in [`Tool::waits`] and lengthens its timer). `check` takes any
-//! staged file: the sim has no `uci` to parse them with.
+//! ([`uniwrt_node::txn::current`], every package too). Time is the caller's ([`Now`]): the
+//! dead-man timer expires when a command runs after its deadline, and a node that booted since
+//! its apply rolls back (reason `boot`). By default the reload is instant, so an apply is
+//! `applied` at once, a scheduled one too (its countdown is kept in [`Tool::waits`] and
+//! lengthens its timer), `check` takes any staged file (the sim has no `uci` to parse them
+//! with), and no lock is held elsewhere. [`Faults`] opts in to the real tool's states and
+//! refusals: delayed `applying`/`reloading` states (a scheduled apply stays `reloading` until
+//! its countdown ends), a busy lock, UCI validation or a refused `check`, a failed install and
+//! a failed reload that rolls the transaction back.
 
 use std::collections::BTreeMap;
 
@@ -17,6 +21,9 @@ use uniwrt_node::{
     ExecOutput, ExitStatus,
     txn::{self, Footprint, MAX_TIMEOUT, MIN_TIMEOUT, TOOL, code, current},
 };
+
+mod faults;
+pub use faults::Faults;
 
 /// The node's clocks when a command runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +52,8 @@ pub struct Tool {
     pub restarted: Vec<Vec<String>>,
     /// The countdown of each scheduled `apply` (`+<ms>`, the mesh's cutover), in order.
     pub waits: Vec<u64>,
+    /// Injectable faults and timings; the default is the happy path.
+    pub faults: Faults,
     stage: Option<Stage>,
     open: Option<Open>,
     last: Option<serde_json::Value>,
@@ -56,6 +65,27 @@ pub struct Tool {
 pub struct Confirmed {
     pub unix_s: i64,
     pub packages: Vec<String>,
+}
+
+/// Where an open transaction is between `apply` and `confirm`: the real tool's `OpenState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Installing its packages.
+    Applying,
+    /// Installed; waiting out a countdown or reloading.
+    Reloading,
+    /// Ready to be confirmed.
+    Applied,
+}
+
+impl Phase {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Applying => "applying",
+            Self::Reloading => "reloading",
+            Self::Applied => "applied",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +108,11 @@ struct Open {
     bounced: Option<Vec<String>>,
     /// The radios a live apply named, which a rollback restarts.
     radios: Vec<String>,
+    phase: Phase,
+    /// Uptime second at which `Applying` becomes `Reloading`.
+    applying_until_s: u64,
+    /// Uptime second at which `reloading` completes: `applied`, or a failed reload's rollback.
+    reloaded_at_s: u64,
 }
 
 type Reply = Result<serde_json::Value, (&'static str, String)>;
@@ -135,8 +170,8 @@ impl Tool {
         })
     }
 
-    /// The node's own timer: rolls back an open transaction nobody confirmed in time, whether
-    /// or not anyone asks.
+    /// The node's own timer: rolls back an open transaction nobody confirmed in time (or whose
+    /// reload failed), whether or not anyone asks, and moves it on to `applied` when due.
     pub fn tick(&mut self, now: Now) {
         self.expire(now);
     }
@@ -152,6 +187,9 @@ impl Tool {
     }
 
     fn command(&mut self, command: &str, args: &[&str], stdin: Option<&[u8]>, now: Now) -> Reply {
+        if let Some(msg) = &self.faults.busy {
+            return Err((code::BUSY, msg.clone()));
+        }
         match (command, args) {
             ("stage", [id, services @ ..]) => self.stage(id, services),
             ("put", [id, package]) => self.put(id, package, stdin.unwrap_or_default()),
@@ -161,15 +199,12 @@ impl Tool {
                     code::BAD_REQUEST,
                     "the countdown is +<milliseconds>".to_owned(),
                 ))?;
-                let mut armed = self.apply(id, seconds, &[], now)?;
-                if let Some(open) = &mut self.open {
-                    open.deadline_s += wait.div_ceil(1000);
-                }
+                let mut armed = self.apply(id, seconds, Some(wait), &[], now)?;
                 self.waits.push(wait);
                 armed["wait_ms"] = json!(wait);
                 Ok(armed)
             }
-            ("apply", [id, seconds, radios @ ..]) => self.apply(id, seconds, radios, now),
+            ("apply", [id, seconds, radios @ ..]) => self.apply(id, seconds, None, radios, now),
             ("extend", [id, seconds]) => {
                 let seconds = timeout(seconds)?;
                 self.require_open(id)?.deadline_s = now.uptime_s + seconds;
@@ -179,18 +214,33 @@ impl Tool {
                 if !(1..=30).contains(&seconds.parse::<u64>().unwrap_or(0)) {
                     return Err((code::BAD_REQUEST, "the seconds are 1 to 30".to_owned()));
                 }
-                // The sim's open transaction is applied as soon as it is open.
-                let Some(open) = &mut self.open else {
-                    return Err((code::BAD_REQUEST, "no transaction is open".to_owned()));
+                let phase = match &self.open {
+                    Some(open) => open.phase,
+                    None => return Err((code::BAD_REQUEST, "no transaction is open".to_owned())),
                 };
+                if phase != Phase::Applied {
+                    let id = self.open.as_ref().map_or("", |open| open.id.as_str());
+                    return Err((
+                        code::BUSY,
+                        format!("transaction {id} is {}", phase.as_str()),
+                    ));
+                }
                 let ports: Vec<String> = ports.iter().map(|p| (*p).to_owned()).collect();
                 let count = ports.len();
-                open.bounced = Some(ports.clone());
+                if let Some(open) = &mut self.open {
+                    open.bounced = Some(ports.clone());
+                }
                 self.bounced.push(ports);
                 Ok(json!({ "ports": count }))
             }
             ("confirm", [id]) => {
-                self.require_open(id)?;
+                let phase = self.require_open(id)?.phase;
+                if phase != Phase::Applied {
+                    return Err((
+                        code::BUSY,
+                        format!("transaction {id} is {}", phase.as_str()),
+                    ));
+                }
                 self.finish("confirmed", None, now);
                 Ok(json!({}))
             }
@@ -235,12 +285,26 @@ impl Tool {
         let stage = self.staged(id)?;
         let text = String::from_utf8_lossy(content).into_owned();
         stage.packages.insert(package.to_owned(), text);
+        // A staged package changed after a check: it must be checked again.
+        stage.checked = false;
         Ok(json!({ "bytes": content.len() }))
     }
 
     fn check(&mut self, id: &str) -> Reply {
+        let check = self.faults.check.clone();
+        let validate = self.faults.validate;
         let installed = self.services.clone();
         let stage = self.staged(id)?;
+        if let Some(msg) = check {
+            return Err((code::INVALID, msg));
+        }
+        if validate {
+            for (name, text) in &stage.packages {
+                if let Err(err) = uniwrt_uci::parse(name, text) {
+                    return Err((code::INVALID, format!("package {name}: {err}")));
+                }
+            }
+        }
         if let Some((name, _)) = stage
             .services
             .iter()
@@ -255,20 +319,40 @@ impl Tool {
         Ok(json!({ "packages": stage.packages.keys().collect::<Vec<_>>() }))
     }
 
-    fn apply(&mut self, id: &str, seconds: &str, radios: &[&str], now: Now) -> Reply {
+    fn apply(
+        &mut self,
+        id: &str,
+        seconds: &str,
+        countdown_ms: Option<u64>,
+        radios: &[&str],
+        now: Now,
+    ) -> Reply {
         let seconds = timeout(seconds)?;
         if let Some(open) = &self.open {
             return Err((code::BUSY, format!("transaction {} is open", open.id)));
         }
-        let stage = match self.stage.take() {
-            Some(stage) if stage.id == id && stage.checked => stage,
-            other => {
-                self.stage = other;
-                return Err((
-                    code::BAD_REQUEST,
-                    format!("transaction {id} is not staged and checked"),
-                ));
-            }
+        let ready = self
+            .stage
+            .as_ref()
+            .is_some_and(|stage| stage.id == id && stage.checked);
+        if !ready {
+            return Err((
+                code::BAD_REQUEST,
+                format!("transaction {id} is not staged and checked"),
+            ));
+        }
+        if let Some(msg) = self.faults.install.clone() {
+            // Installing failed before anything changed; the stage remains as it was.
+            self.last = Some(json!({
+                "id": id, "outcome": "rolled_back", "reason": "invalid", "at": now.unix_s,
+            }));
+            return Err((code::FAILED, msg));
+        }
+        let Some(stage) = self.stage.take() else {
+            return Err((
+                code::BAD_REQUEST,
+                format!("transaction {id} is not staged and checked"),
+            ));
         };
         let files = stage
             .packages
@@ -286,18 +370,53 @@ impl Tool {
                 *enabled = on;
             }
         }
+        // The timer always counts the countdown; the open transaction's state does so only
+        // when the test opts in to the real reload delay (`Faults::hold_wait`).
+        let timer_extra = countdown_ms.unwrap_or(0).div_ceil(1000);
+        let hold_secs = if self.faults.hold_wait {
+            timer_extra
+        } else {
+            0
+        };
+        let applying_s = self.faults.applying_s;
+        let reloading_s = self.faults.reloading_s;
+        let applying_until_s = now.uptime_s.saturating_add(applying_s);
+        let reload_start_s = applying_until_s.max(now.uptime_s.saturating_add(hold_secs));
+        let reloaded_at_s = reload_start_s.saturating_add(reloading_s);
+        let phase = if applying_s > 0 {
+            Phase::Applying
+        } else if hold_secs > 0 || reloading_s > 0 || self.faults.reload.is_some() {
+            Phase::Reloading
+        } else {
+            Phase::Applied
+        };
         self.open = Some(Open {
             id: id.to_owned(),
-            deadline_s: now.uptime_s + seconds,
+            deadline_s: now
+                .uptime_s
+                .saturating_add(seconds)
+                .saturating_add(timer_extra),
             booted_ms: now.booted_ms,
             files,
             services,
             bounced: None,
             radios: radios.iter().map(|r| (*r).to_owned()).collect(),
+            phase,
+            applying_until_s,
+            reloaded_at_s,
         });
         if !radios.is_empty() {
             self.live
                 .push(radios.iter().map(|r| (*r).to_owned()).collect());
+        }
+        // An immediate reload runs now: it either reaches `applied` or rolls back (`invalid`).
+        if phase != Phase::Applied {
+            self.advance(now);
+        }
+        if self.open.is_none()
+            && let Some(msg) = self.faults.reload.clone()
+        {
+            return Err((code::INVALID, msg));
         }
         Ok(json!({ "timeout_s": seconds }))
     }
@@ -314,12 +433,35 @@ impl Tool {
         }
     }
 
-    /// Rolls back an open transaction whose node rebooted or whose deadline passed.
+    /// Rolls back an open transaction whose node rebooted or whose deadline passed; moves the
+    /// others on through their states (or rolls back a failed reload).
     fn expire(&mut self, now: Now) {
-        match &self.open {
-            Some(open) if open.booted_ms != now.booted_ms => self.roll_back("boot", now),
-            Some(open) if now.uptime_s >= open.deadline_s => self.roll_back("timeout", now),
-            _ => {}
+        let Some(open) = &self.open else { return };
+        let rebooted = open.booted_ms != now.booted_ms;
+        let expired = now.uptime_s >= open.deadline_s;
+        if rebooted {
+            self.roll_back("boot", now);
+        } else if expired {
+            self.roll_back("timeout", now);
+        } else {
+            self.advance(now);
+        }
+    }
+
+    /// Moves the open transaction's state forward at `now`: `applying` → `reloading` → `applied`,
+    /// or a rollback when the reload fails.
+    fn advance(&mut self, now: Now) {
+        let Some(open) = &mut self.open else { return };
+        if open.phase == Phase::Applying && now.uptime_s >= open.applying_until_s {
+            open.phase = Phase::Reloading;
+        }
+        let due = open.phase == Phase::Reloading && now.uptime_s >= open.reloaded_at_s;
+        if due {
+            if self.faults.reload.is_some() {
+                self.roll_back("invalid", now);
+            } else if let Some(open) = &mut self.open {
+                open.phase = Phase::Applied;
+            }
         }
     }
 
@@ -365,7 +507,7 @@ impl Tool {
         let open = self.open.as_ref().map(|open| {
             json!({
                 "id": open.id,
-                "state": "applied",
+                "state": open.phase.as_str(),
                 "remaining_s": open.deadline_s.saturating_sub(now.uptime_s),
             })
         });
@@ -376,6 +518,9 @@ impl Tool {
         if let Some(open) = &self.open {
             return Err((code::BUSY, format!("transaction {} is open", open.id)));
         }
+        if let Some(msg) = &self.faults.busy {
+            return Err((code::BUSY, msg.clone()));
+        }
         self.footprint = Some(Footprint::get().version().to_owned());
         Ok(json!({}))
     }
@@ -383,6 +528,9 @@ impl Tool {
     fn uninstall(&mut self) -> Reply {
         if let Some(open) = &self.open {
             return Err((code::BUSY, format!("transaction {} is open", open.id)));
+        }
+        if let Some(msg) = &self.faults.busy {
+            return Err((code::BUSY, msg.clone()));
         }
         self.footprint = None;
         self.stage = None;
