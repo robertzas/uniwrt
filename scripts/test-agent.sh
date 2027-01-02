@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 # Runs the agent tests against OpenWrt booted with procd (TESTING.md, Agent): for each OpenWrt
 # rootfs image, boots a container with a random root password and runs crates/node/tests/agent.rs,
-# crates/engine/tests/agent.rs and crates/jobs/tests/agent.rs against it, then
+# crates/engine/tests/agent.rs and crates/jobs/tests/agent.rs against it one at a time (the tests
+# share the node and some change config, the agent bundle and procd state), then
 # crates/node/tests/txn.rs one test at a time (transactions change the node), the boot test
 # last (it restarts the container), then crates/node/tests/ztp.rs (a zero-touch first boot).
 # The engine's agent test measures the agent's memory, which scripts/perf.sh checks (D-149).
 # Usage: scripts/test-agent.sh [image…]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The pinned OpenWrt images (scripts/pins.sh); a run is reproducible across the test matrix.
+# shellcheck source=scripts/pins.sh
+source scripts/pins.sh
 
-# The releases in the test matrix (TESTING.md); pinned, so a run is reproducible.
+# The releases in the test matrix (TESTING.md); pass images to override them.
 images=("$@")
 if ((${#images[@]} == 0)); then
-  images=(openwrt/rootfs:x86-64-24.10.8 openwrt/rootfs:x86-64-25.12.6)
+  for release in "${OPENWRT_RELEASES[@]}"; do images+=("$(openwrt_image "$release")"); done
 fi
 
 container=''
@@ -39,6 +43,7 @@ setup='
 ready='ubus -S call network.interface.lan status 2>/dev/null | grep -q "\"up\":true" && pidof dropbear'
 
 for image in "${images[@]}"; do
+  release=$(image_release "$image")
   echo "== $image"
   password="uniwrt-$(od -An -N8 -tx8 /dev/urandom | tr -d ' ')"
   container=$(docker run -d --rm --network bridge --cap-add NET_ADMIN -p 127.0.0.1::22 "$image" \
@@ -59,11 +64,19 @@ for image in "${images[@]}"; do
     exit 1
   fi
   # dropbear drops a client's sixth concurrent unauthenticated connection (MAX_UNAUTH_PER_IP).
-  UNIWRT_NODE="127.0.0.1:$port" UNIWRT_NODE_PASSWORD="$password" UNIWRT_NODE_RELEASE="${image##*-}" \
-    UNIWRT_PERF_AGENT_RSS="$perf/${image##*-}" \
-    cargo nextest run --locked -p uniwrt-node -p uniwrt-engine -p uniwrt-jobs --test agent --run-ignored only --test-threads 2 \
+  # The packages share one container: run them separately and one test at a time, so a test
+  # replacing the agent bundle or changing dhcp cannot race another test's node or adoption.
+  UNIWRT_NODE="127.0.0.1:$port" UNIWRT_NODE_PASSWORD="$password" UNIWRT_NODE_RELEASE="$release" \
+    cargo nextest run --locked -p uniwrt-node --test agent --run-ignored only --test-threads 1 \
     --status-level fail --hide-progress-bar
-  scripts/perf.sh agent-rss "$perf/${image##*-}"
+  UNIWRT_NODE="127.0.0.1:$port" UNIWRT_NODE_PASSWORD="$password" UNIWRT_NODE_RELEASE="$release" \
+    UNIWRT_PERF_AGENT_RSS="$perf/$release" \
+    cargo nextest run --locked -p uniwrt-engine --test agent --run-ignored only --test-threads 1 \
+    --status-level fail --hide-progress-bar
+  scripts/perf.sh agent-rss "$perf/$release"
+  UNIWRT_NODE="127.0.0.1:$port" UNIWRT_NODE_PASSWORD="$password" UNIWRT_NODE_RELEASE="$release" \
+    cargo nextest run --locked -p uniwrt-jobs --test agent --run-ignored only --test-threads 1 \
+    --status-level fail --hide-progress-bar
   UNIWRT_NODE="127.0.0.1:$port" UNIWRT_NODE_PASSWORD="$password" \
     cargo nextest run --locked -p uniwrt-node --test leds --test tailscale --run-ignored only \
     --status-level fail --hide-progress-bar
@@ -72,7 +85,7 @@ for image in "${images[@]}"; do
       cargo nextest run --locked -p uniwrt-node --test txn --run-ignored only --test-threads 1 \
       -E "$tests" --status-level fail --hide-progress-bar
   done
-  docker rm -f "$container" >/dev/null
+  docker rm -f "$container" >/dev/null 2>&1 || true
   container=''
   # The zero-touch first boot (D-102): its own containers and networks, removed after.
   UNIWRT_ZTP_IMAGE="$image" cargo nextest run --locked -p uniwrt-node --test ztp --run-ignored only \

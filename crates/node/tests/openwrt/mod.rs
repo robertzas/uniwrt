@@ -148,6 +148,15 @@ pub async fn drain(mut stream: uniwrt_node::ExecStream) -> (String, uniwrt_node:
     }
 }
 
+/// Whether CI requires the OpenWrt feeds, so an install failure is a failure, not a skip.
+pub fn require_feeds() -> bool {
+    std::env::var_os("CI").is_some()
+        || matches!(
+            std::env::var("UNIWRT_REQUIRE_FEEDS").as_deref(),
+            Ok("1" | "true")
+        )
+}
+
 /// Installs `package` from the release's feeds; false (with a note) when they can't be reached.
 pub async fn install(session: &Session, package: &str) -> bool {
     let apk = run(session, &["sh", "-c", "command -v apk || true"]).await;

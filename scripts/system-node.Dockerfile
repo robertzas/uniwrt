@@ -12,19 +12,33 @@ ARG PACKAGES="ip-bridge rp-pppoe-server ppp-mod-pppoe sqm-scripts kmod-sched-cak
 # building. procd jails dnsmasq with ujail, which can't make namespaces in a container; without
 # it, procd runs services unjailed.
 RUN mkdir -p /var/lock /var/run && \
-    if [ -x /usr/bin/apk ]; then \
-      apk update && apk add $PACKAGES; \
-    else \
-      opkg update && opkg install $PACKAGES; \
-    fi && \
-    for f in /usr/sbin/bridge /usr/sbin/pppoe-server /usr/sbin/pppd /etc/init.d/sqm /usr/sbin/mwan3 /usr/sbin/miniupnpd /usr/sbin/https-dns-proxy /usr/sbin/stubby /usr/lib/ddns/dynamic_dns_updater.sh /usr/sbin/mdns-repeater; do \
-      [ -e "$f" ] || { echo "missing $f" >&2; exit 1; }; \
+    check() { \
+      for f in /usr/sbin/bridge /usr/sbin/pppoe-server /usr/sbin/pppd /etc/init.d/sqm \
+        /usr/sbin/mwan3 /usr/sbin/miniupnpd /usr/sbin/https-dns-proxy /usr/sbin/stubby \
+        /usr/lib/ddns/dynamic_dns_updater.sh /usr/sbin/mdns-repeater; do \
+        [ -e "$f" ] || { echo "missing $f" >&2; return 1; }; \
+      done; \
+    } && \
+    for attempt in 1 2 3 4 5; do \
+      if [ -x /usr/bin/apk ]; then \
+        apk update && apk add $PACKAGES; \
+      else \
+        opkg update && opkg install $PACKAGES; \
+      fi; \
+      check && break; \
+      [ "$attempt" = 5 ] && exit 1; \
+      echo "attempt $attempt failed; trying again" >&2; sleep $((attempt * 5)); \
     done && \
     /etc/init.d/sqm disable && /etc/init.d/mwan3 disable && /etc/init.d/miniupnpd disable && \
     /etc/init.d/https-dns-proxy disable && /etc/init.d/stubby disable && /etc/init.d/ddns disable && \
     /etc/init.d/mdns-repeater disable && \
     BATMAN="kmod-batman-adv batctl-default" && \
-    if [ -x /usr/bin/apk ]; then apk add $BATMAN || true; else opkg install $BATMAN || true; fi && \
+    for attempt in 1 2 3; do \
+      if [ -x /usr/bin/apk ]; then apk add $BATMAN || true; else opkg install $BATMAN || true; fi; \
+      if [ -e /usr/sbin/batctl ] && [ -e /lib/netifd/proto/batadv.sh ]; then break; fi; \
+      [ "$attempt" = 3 ] && break; \
+      sleep $((attempt * 5)); \
+    done && \
     for f in /usr/sbin/batctl /lib/netifd/proto/batadv.sh; do \
       [ -e "$f" ] || { echo "missing $f" >&2; exit 1; }; \
     done && \

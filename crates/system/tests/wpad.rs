@@ -96,16 +96,16 @@ fn check(node: &Node, manager: PackageManager, gateway: &str) {
     let full = wifi_objects(node);
     assert!(!full.is_empty(), "{name}: the lab's Wi-Fi runs");
 
-    // The basic wpad first, as a factory image has it (the index update tried three times, as
-    // the swap's is: OpenWrt's download server cuts off downloads now and then).
+    // The basic wpad first, as a factory image has it (the index update and install are retried,
+    // as the swap's is: OpenWrt's download server cuts off downloads now and then).
     online(node, gateway, true);
     match manager {
         PackageManager::Apk => node.sh(
-            "for i in 1 2 3; do apk update >/dev/null && break; [ $i = 3 ] && exit 1; sleep 5; done && apk add wpad-basic-mbedtls '!wpad-mbedtls'",
+            "for i in 1 2 3 4 5; do apk update >/dev/null && apk add wpad-basic-mbedtls '!wpad-mbedtls' && exit 0; sleep $((i * 5)); done; exit 1",
             &[],
         ),
         PackageManager::Opkg => node.sh(
-            "for i in 1 2 3; do opkg update >/dev/null && break; [ $i = 3 ] && exit 1; sleep 5; done && opkg remove wpad-mbedtls && opkg install wpad-basic-mbedtls",
+            "for i in 1 2 3 4 5; do opkg update >/dev/null && { opkg remove wpad-mbedtls || true; } && opkg install wpad-basic-mbedtls && exit 0; sleep $((i * 5)); done; exit 1",
             &[],
         ),
     };

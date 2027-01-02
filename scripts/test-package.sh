@@ -5,25 +5,33 @@
 # (aarch64's), which doesn't start (apk installs its files all the same); the feed is refused
 # until its key is trusted, and a package that doesn't match its index is refused; an install
 # from the feed starts the service, which answers its health check; a changed setting restarts it
-# there; an upgrade from the feed keeps it running and enabled; removal stops and disables it and
-# keeps its data. With a release build (a development build serves without the launcher), the
-# launcher under procd (M10.3c3): a staged release's trial is confirmed; the launcher killed
-# outright takes its controller along and procd starts both again; a stop stops both;
-# self-upgrade off keeps the staged release running; a trial without room to copy the database
-# is rejected unstarted while the confirmed release runs on. A firmware upgrade with an image that
-# lacks the package (D-166): sysupgrade keeps the controller's files but not its caches, and the
-# package goes back in from the feed over the files restored without it. /opt/uniwrt is a small
-# tmpfs.
-# Usage: scripts/test-package.sh BIN_DIR [image…]   (BIN_DIR holds uniwrt-amd64 and uniwrt-arm64)
+# there; an upgrade from the feed runs the install check (apk's pre-upgrade hook), restarts the
+# running controller on the new binary, keeps it enabled and the setting; removal stops and
+# disables it and keeps its data. With a release build (a development build serves without the
+# launcher), the launcher under procd (M10.3c3): a staged release's trial is confirmed; the
+# launcher killed outright takes its controller along and procd starts both again; a stop stops
+# both; self-upgrade off keeps the staged release running; a trial without room to copy the
+# database is rejected unstarted while the confirmed release runs on. A firmware upgrade with an
+# image that lacks the package (D-166): sysupgrade keeps the controller's files and the
+# launcher's rollback snapshot but not its caches, and the package goes back in from the feed
+# over the files restored without it. /opt/uniwrt is a small tmpfs.
+# Usage: scripts/test-package.sh BIN_DIR [image…]
+#   (BIN_DIR holds uniwrt-amd64, uniwrt-arm64 and uniwrt-armv7)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The pinned OpenWrt images (scripts/pins.sh); a run is reproducible across the test matrix.
+# shellcheck source=scripts/pins.sh
+source scripts/pins.sh
 
-(($# >= 1)) || { echo "usage: scripts/test-package.sh BIN_DIR [image…]" >&2 && exit 2; }
+(($# >= 1)) || {
+  echo "usage: scripts/test-package.sh BIN_DIR [image…] (BIN_DIR holds uniwrt-amd64, uniwrt-arm64 and uniwrt-armv7)" >&2
+  exit 2
+}
 bin_dir=$1
 shift
 images=("$@")
 if ((${#images[@]} == 0)); then
-  images=(openwrt/rootfs:x86-64-24.10.8 openwrt/rootfs:x86-64-25.12.6)
+  for release in "${OPENWRT_RELEASES[@]}"; do images+=("$(openwrt_image "$release")"); done
 fi
 
 container=''
@@ -36,22 +44,49 @@ trap cleanup EXIT
 
 # Two versions of the same binary, for the upgrade, and the feeds: the first version, a tampered
 # copy (its packages swapped after signing for others of that name and version, from a changed
-# binary), then both versions.
-scripts/package.sh 0.0.0-dev.1 "$bin_dir" "$pkgs/1" x86_64 aarch64 >/dev/null
+# binary), an apk-only tampered copy (so the container's signed-index APK check is exercised
+# without the host IPK check tripping first), then both versions. A feed always holds all three
+# families and both formats.
+scripts/package.sh 0.0.0-dev.1 "$bin_dir" "$pkgs/1" x86_64 aarch64 armv7 >/dev/null
 scripts/package.sh 0.0.0-dev.2 "$bin_dir" "$pkgs/2" x86_64 >/dev/null
 scripts/feed.sh keys "$pkgs/keys" >/dev/null
 export FEED_KEYS=$pkgs/keys FEED_APK_KEY=$pkgs/keys/apk.pem FEED_USIGN_KEY=$pkgs/keys/usign.sec
-mkdir -p "$pkgs/in1/x86_64" "$pkgs/in2/x86_64"
-cp "$pkgs/1/x86_64/"* "$pkgs/in1/x86_64/"
-cp "$pkgs/1/x86_64/"* "$pkgs/2/x86_64/"* "$pkgs/in2/x86_64/"
+for family in aarch64 armv7 x86_64; do
+  mkdir -p "$pkgs/in1/$family" "$pkgs/in2/$family"
+  cp "$pkgs/1/$family/"* "$pkgs/in1/$family/"
+  cp "$pkgs/1/$family/"* "$pkgs/in2/$family/"
+done
+cp "$pkgs/2/x86_64/"* "$pkgs/in2/x86_64/"
 scripts/feed.sh build "$pkgs/in1" "$pkgs/feed1" >/dev/null
 scripts/feed.sh build "$pkgs/in2" "$pkgs/feed2" >/dev/null
 cp -R "$pkgs/feed1" "$pkgs/tampered"
+cp -R "$pkgs/feed1" "$pkgs/tampered-apk"
 mkdir "$pkgs/evil-bin"
 cp "$bin_dir/uniwrt-amd64" "$pkgs/evil-bin/" && printf x >>"$pkgs/evil-bin/uniwrt-amd64"
 scripts/package.sh 0.0.0-dev.1 "$pkgs/evil-bin" "$pkgs/evil" x86_64 >/dev/null
 cp "$pkgs/evil/x86_64/uniwrt-0.0.0_git1.apk" "$pkgs/tampered/apk/x86_64/"
 cp "$pkgs/evil/x86_64/uniwrt_0.0.0_git1_all.ipk" "$pkgs/tampered/ipk/x86_64/"
+cp "$pkgs/evil/x86_64/uniwrt-0.0.0_git1.apk" "$pkgs/tampered-apk/apk/x86_64/"
+
+# The feed verifier accepts the signed feeds and refuses the tampered ones: the mixed tamper
+# trips the host IPK check; the apk-only tamper passes every host check and reaches the
+# container's signed-index APK verification (package size and content hash), which refuses it.
+scripts/feed.sh verify "$pkgs/feed1" >/dev/null
+scripts/feed.sh verify "$pkgs/feed2" >/dev/null
+if scripts/feed.sh verify "$pkgs/tampered" >/dev/null 2>&1; then
+  echo "FAIL: feed.sh verify accepted the tampered feed" >&2
+  exit 1
+fi
+if err=$(scripts/feed.sh verify "$pkgs/tampered-apk" 2>&1 >/dev/null); then
+  echo "FAIL: feed.sh verify accepted the apk-only tampered feed" >&2
+  exit 1
+fi
+[[ $err == *"the apk index or its packages are invalid"* ]] || {
+  echo "FAIL: the apk-only tamper didn't reach the container's APK verification: $err" >&2
+  exit 1
+}
+echo "== verify-feed-install.sh on the signed feed"
+scripts/verify-feed-install.sh "$pkgs/feed2"
 
 fail() {
   echo "FAIL ($image): $*" >&2
@@ -142,8 +177,9 @@ launcher_checks() {
 }
 
 for image in "${images[@]}"; do
+  release=$(image_release "$image")
   echo "== $image"
-  case ${image##*-} in
+  case $release in
   24.*)
     file=uniwrt_0.0.0_git1_all.ipk install='opkg install' remove='opkg remove uniwrt'
     # The guide's steps (guide/install.md), with a local feed in place of OpenWrt's own.
@@ -201,11 +237,19 @@ for image in "${images[@]}"; do
   until_on '/usr/bin/uniwrt healthcheck --http-listen 127.0.0.1:8081' || fail "no health on the new port"
   [[ $(pid) != "$before" ]] || fail "the reload didn't restart it"
 
-  # Upgraded from the feed: still enabled and running, the changed setting kept.
+  # Upgraded from the feed: still enabled and running, the changed setting kept, and the new
+  # binary running now (a restarted process). A refusal marker left in place proves the upgrade
+  # ran the install check (preinst; apk's pre-upgrade hook clears it), since postinst would
+  # otherwise refuse and leave the old process running.
+  on 'mkdir -p /var/run/uniwrt && touch /var/run/uniwrt/refused'
+  before=$(pid)
   quiet_on "$(feed feed2)" || fail "the second feed's index was refused"
   quiet_on "$upgrade" || fail "the upgrade failed"
   grep -q 0.0.0_git2 <<<"$(on "$installed")" || fail "the upgrade didn't install the second version"
   on '/etc/init.d/uniwrt enabled' || fail "the upgrade disabled it"
+  until_restarted "$before" || fail "the upgrade didn't restart the running controller"
+  [[ $(exe "$(pid)") == /usr/bin/uniwrt ]] || fail "the restarted controller doesn't run the new binary"
+  on 'test ! -e /var/run/uniwrt/refused' || fail "the upgrade didn't run the install check"
   until_on '/usr/bin/uniwrt healthcheck --http-listen 127.0.0.1:8081' || fail "no health after the upgrade"
   [[ $(on 'uci get uniwrt.main.http_listen') == 0.0.0.0:8081 ]] || fail "the upgrade lost the setting"
 
@@ -221,10 +265,12 @@ for image in "${images[@]}"; do
   # controller, and the package goes back in over them from the feed, its data kept.
   health='/usr/bin/uniwrt healthcheck --http-listen 127.0.0.1:8081'
   key_sum=$(on 'sha256sum /opt/uniwrt/master.key')
-  on 'mkdir -p /opt/uniwrt/backups /opt/uniwrt/catalog && touch /opt/uniwrt/backups/b /opt/uniwrt/catalog/c'
+  on 'mkdir -p /opt/uniwrt/backups /opt/uniwrt/catalog /opt/uniwrt/bin/rollback &&
+    touch /opt/uniwrt/backups/b /opt/uniwrt/catalog/c &&
+    echo snapshot >/opt/uniwrt/bin/rollback/uniwrt.db'
   kept=$(on 'sysupgrade -l')
   for f in /usr/bin/uniwrt /etc/init.d/uniwrt /etc/config/uniwrt /lib/upgrade/keep.d/uniwrt \
-    /opt/uniwrt/uniwrt.db /opt/uniwrt/master.key "$feed_line"; do
+    /opt/uniwrt/uniwrt.db /opt/uniwrt/master.key /opt/uniwrt/bin/rollback/uniwrt.db "$feed_line"; do
     grep -qx "$f" <<<"$kept" || fail "sysupgrade doesn't keep $f"
   done
   if grep -qE '^/opt/uniwrt/(backups|catalog)/' <<<"$kept"; then fail "sysupgrade keeps the caches"; fi
@@ -235,6 +281,8 @@ for image in "${images[@]}"; do
     rm -f /tmp/kept/etc/hosts /tmp/kept/etc/hostname /tmp/kept/etc/resolv.conf &&
     cp -a /tmp/kept/. / && /etc/init.d/uniwrt start'
   until_on "$health" || fail "the kept files don't start the controller"
+  [[ $(on 'cat /opt/uniwrt/bin/rollback/uniwrt.db') == snapshot ]] ||
+    fail "sysupgrade's backup didn't keep the launcher's rollback snapshot"
   quiet_on "$reinstall" || fail "the package didn't go back in over the kept files"
   grep -q 0.0.0_git2 <<<"$(on "$installed")" || fail "the reinstall didn't install the package"
   on '/etc/init.d/uniwrt enabled' || fail "not enabled after the reinstall"
@@ -248,7 +296,7 @@ for image in "${images[@]}"; do
   on '! ls /etc/rc.d | grep -q uniwrt' || fail "still enabled after the removal"
   on 'test -f /opt/uniwrt/master.key' || fail "the removal took the data"
 
-  docker rm -f "$container" >/dev/null
+  docker rm -f "$container" >/dev/null 2>&1 || true
   container=''
   echo "ok"
 done

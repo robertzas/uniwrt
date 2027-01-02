@@ -1,7 +1,7 @@
 # The uniwrt image: one static binary on scratch (docs/dev/BUILD.md, Runtime contract). It packages
 # the prebuilt dist/uniwrt-<arch> binaries from `just cross` or CI, so no stage runs under emulation.
 
-FROM --platform=$BUILDPLATFORM busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4 AS prep
+FROM --platform=$BUILDPLATFORM busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5 AS prep
 ARG TARGETARCH
 ARG TARGETVARIANT
 COPY dist/ /dist/
@@ -17,6 +17,8 @@ COPY --from=prep /out/uniwrt /uniwrt
 COPY --from=prep --chown=65532:65532 /out/state/ /
 USER 65532:65532
 ENV UNIWRT_DATA_DIR=/data
+# SQLite's temp files are also pointed at the private directory under the data dir by the store.
+ENV SQLITE_TMPDIR=/data
 VOLUME ["/data"]
 EXPOSE 8080/tcp 8443/tcp 5514/tcp 5514/udp
 # Probes every second while starting, so the container turns healthy right after the server is up.

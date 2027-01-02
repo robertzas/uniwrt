@@ -7,11 +7,17 @@
 # served on loopback (D-147; needs the internet, skipped without). Usage: scripts/test-dropbear.sh [image…]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The pinned OpenWrt images (scripts/pins.sh); a run is reproducible across the test matrix.
+# shellcheck source=scripts/pins.sh
+source scripts/pins.sh
+# The feeds tests reach OpenWrt's download server; CI fails if it can't be reached instead of
+# skipping them (crates/system/tests/feeds.rs).
+if [[ -n ${CI:-} ]]; then export UNIWRT_REQUIRE_FEEDS=1; fi
 
-# The releases in the test matrix (TESTING.md); pinned, so a run is reproducible.
+# The releases in the test matrix (TESTING.md); pass images to override them.
 images=("$@")
 if ((${#images[@]} == 0)); then
-  images=(openwrt/rootfs:x86-64-24.10.8 openwrt/rootfs:x86-64-25.12.6)
+  for release in "${OPENWRT_RELEASES[@]}"; do images+=("$(openwrt_image "$release")"); done
 fi
 
 container=''
@@ -57,7 +63,7 @@ for image in "${images[@]}"; do
     UNIWRT_FACTORY_NODE="127.0.0.1:$factory_port" UNIWRT_IMAGE="$image" \
     cargo nextest run --locked -p uniwrt-node --test dropbear --test capture --test iperf3 --test pty --run-ignored only --test-threads 2 \
     --status-level fail --hide-progress-bar
-  docker rm -f "$container" "$factory" >/dev/null
+  docker rm -f "$container" "$factory" >/dev/null 2>&1 || true
   container='' factory=''
   UNIWRT_IMAGE="$image" cargo nextest run --locked -p uniwrt-system --test feeds --run-ignored only \
     --status-level fail --hide-progress-bar

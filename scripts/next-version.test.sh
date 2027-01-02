@@ -25,6 +25,28 @@ fails() {
     printf 'ok    %s\n' "$1"
   fi
 }
+repair() {
+  local want=$1 msg=$2
+  shift 2
+  local got
+  got=$("$script" "$@" 2>/dev/null)
+  if [[ $got == "$want" ]]; then
+    printf 'ok    %s\n' "$msg"
+  else
+    printf 'FAIL  %s: expected "%s", got "%s"\n' "$msg" "$want" "$got"
+    failures=$((failures + 1))
+  fi
+}
+repair_fails() {
+  local msg=$1
+  shift
+  if "$script" "$@" 2>/dev/null; then
+    printf 'FAIL  %s: expected a failure\n' "$msg"
+    failures=$((failures + 1))
+  else
+    printf 'ok    %s\n' "$msg"
+  fi
+}
 expect() {
   local got
   got=$("$script")
@@ -40,9 +62,15 @@ repo
 commit 'chore: start'
 expect 0.1.0 'the first release is 0.1.0'
 git tag v0.1.0
-expect '' 'a released HEAD prints nothing'
+expect 0.1.0 'a released HEAD prints its version, so a rerun can repair it'
+repair 0.1.0 '--repair recognizes the tag at HEAD' --repair 0.1.0
+repair 0.1.0 '--repair takes a leading v' --repair v0.1.0
+repair_fails '--repair refuses a version with no tag' --repair 0.1.1
+repair_fails '--repair refuses a malformed version' --repair 0.1
+repair_fails '--repair needs a version' --repair
 commit 'docs: a'
 expect 0.1.1 'docs bumps the patch version'
+repair_fails '--repair refuses a tag that is not at HEAD' --repair 0.1.0
 commit 'fix(web): b'
 expect 0.1.1 'fix bumps the patch version'
 commit 'feat(server): c'

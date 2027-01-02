@@ -16,15 +16,15 @@ RUN mkdir -p /var/lock /var/run && \
         [ -e "$f" ] || { echo "missing $f" >&2; return 1; }; \
       done; \
     } && \
-    for attempt in 1 2 3; do \
+    for attempt in 1 2 3 4 5; do \
       if [ -x /usr/bin/apk ]; then \
         apk update && apk add $PACKAGES; \
       else \
         opkg update && opkg install $PACKAGES; \
       fi; \
       check && break; \
-      [ "$attempt" = 3 ] && exit 1; \
-      echo "attempt $attempt failed; trying again" >&2; sleep $((attempt * 10)); \
+      [ "$attempt" = 5 ] && exit 1; \
+      echo "attempt $attempt failed; trying again" >&2; sleep $((attempt * 5)); \
     done && \
     { rm -rf /tmp/* 2>/dev/null || true; } && \
     rm /sbin/ujail

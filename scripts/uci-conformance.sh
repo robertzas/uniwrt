@@ -4,19 +4,23 @@
 # to agree, and writes what uci printed next to each fixture as <name>.out (its stdout when it
 # succeeded, else its error). The crate's tests then hold the parser and serializer to it, and
 # check that every fixture is listed in crates/uci/src/tests/conformance.rs.
-# Usage: scripts/uci-conformance.sh [--check] [image…]   (--check compares instead of writing)
+# Usage: scripts/uci-conformance.sh [--check] [image…]   (--check compares instead of writing and
+# rejects orphaned .out files)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The pinned OpenWrt images (scripts/pins.sh); a run is reproducible across the test matrix.
+# shellcheck source=scripts/pins.sh
+source scripts/pins.sh
 
 check=false
 if [[ ${1:-} == --check ]]; then
   check=true
   shift
 fi
-# The releases in the test matrix (TESTING.md); pinned, so a run is reproducible.
+# The releases in the test matrix (TESTING.md); pass images to override them.
 images=("$@")
 if ((${#images[@]} == 0)); then
-  images=(openwrt/rootfs:x86-64-24.10.8 openwrt/rootfs:x86-64-25.12.6)
+  for release in "${OPENWRT_RELEASES[@]}"; do images+=("$(openwrt_image "$release")"); done
 fi
 
 fixtures=crates/uci/fixtures
@@ -43,7 +47,7 @@ rm -f /o/.stdout /o/.stderr'
 
 first=''
 for image in "${images[@]}"; do
-  out="$work/${image##*:}"
+  out="$work/$(image_release "$image")"
   mkdir -p "$out"
   docker run --rm --network none --user "$(id -u):$(id -g)" \
     -v "$PWD/$fixtures:/f:ro" -v "$out:/o" "$image" sh -c "$probe"
@@ -65,7 +69,10 @@ while IFS= read -r expected; do
     status=1
   fi
   if $check; then
-    if ! cmp -s "$expected" "$fixtures/$rel"; then
+    if [[ ! -f $fixtures/$rel ]]; then
+      echo "✗ $fixtures/$rel is missing (run scripts/uci-conformance.sh)" >&2
+      status=1
+    elif ! cmp -s "$expected" "$fixtures/$rel"; then
       echo "✗ $fixtures/$rel differs from what uci prints:" >&2
       diff "$fixtures/$rel" "$expected" >&2 || true
       status=1
@@ -74,4 +81,14 @@ while IFS= read -r expected; do
     cp "$expected" "$fixtures/$rel"
   fi
 done < <(find "$first" -name '*.out' | sort)
+if $check; then
+  # --check also catches outputs left behind for fixtures that no longer exist: every .out in
+  # the fixture tree must correspond to an input uci just printed.
+  (cd "$first" && find . -name '*.out' -type f | sed 's|^\./||' | sort) >"$work/expected"
+  (cd "$fixtures" && find . -name '*.out' -type f | sed 's|^\./||' | sort) >"$work/actual"
+  while IFS= read -r rel; do
+    echo "✗ $fixtures/$rel is orphaned (no matching fixture input)" >&2
+    status=1
+  done < <(comm -13 "$work/expected" "$work/actual")
+fi
 exit $status

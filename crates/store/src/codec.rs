@@ -53,7 +53,7 @@ pub(crate) fn invalid(
 /// Maps a constraint violation on `what` `key` to its meaning: a UNIQUE violation is a conflict,
 /// a foreign key violation a missing referenced row. Other errors pass through.
 pub(crate) fn constraint(err: rusqlite::Error, what: &'static str, key: impl Display) -> Error {
-    match err.sqlite_error().map(|err| err.extended_code) {
+    match err.sqlite_error().map(|err| err.extended_code.get()) {
         Some(ffi::SQLITE_CONSTRAINT_UNIQUE) => Error::Conflict {
             what,
             key: key.to_string(),

@@ -221,8 +221,12 @@ fn rendered_usteer_steers_the_lab_ssid_and_hears_the_other_node() {
     for (node, manager, id) in &nodes {
         online(node, &gateway, true);
         let install = match manager {
-            PackageManager::Apk => "apk update >/dev/null && apk add usteer",
-            PackageManager::Opkg => "opkg update >/dev/null && opkg install usteer",
+            PackageManager::Apk => {
+                "for i in 1 2 3 4 5; do apk update >/dev/null && apk add usteer && exit 0; sleep $((i * 5)); done; exit 1"
+            }
+            PackageManager::Opkg => {
+                "for i in 1 2 3 4 5; do opkg update >/dev/null && opkg install usteer && exit 0; sleep $((i * 5)); done; exit 1"
+            }
         };
         node.sh(install, &[]);
         online(node, &gateway, false);

@@ -125,7 +125,7 @@ keep_verdict() {
       for (f in want) if (!(f in kept)) miss = miss " " f
       for (f in mine) {
         rest = substr(f, length(d) + 2)
-        if (rest !~ /^(uniwrt\.db(-wal|-shm)?|master\.key|bin\/state\.json|bin\/uniwrt-.*)$/) extra = extra " " f
+        if (rest !~ /^(uniwrt\.db(-wal|-shm)?|master\.key|bin\/state\.json|bin\/uniwrt-.*|bin\/rollback(\/.*)?)$/) extra = extra " " f
       }
       out = ""
       if (miss != "") out = "not kept:" miss

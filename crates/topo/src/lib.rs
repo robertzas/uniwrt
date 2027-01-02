@@ -135,5 +135,5 @@ fn addresses(facts: &NodeFacts) -> Vec<IpAddr> {
 fn memory_percent(facts: &NodeFacts) -> Option<f32> {
     let memory = &facts.system.memory;
     let used = memory.total_bytes.checked_sub(memory.available_bytes)?;
-    (memory.total_bytes > 0).then(|| (used as f64 * 100.0 / memory.total_bytes as f64) as f32)
+    (memory.total_bytes > 0).then_some((used as f64 * 100.0 / memory.total_bytes as f64) as f32)
 }

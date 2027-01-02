@@ -16,3 +16,18 @@ config uniwrt 'main'
 	option self_upgrade 'on'
 	# More names for its HTTPS certificate, such as a DNS name of the gateway.
 	#list tls_name 'gateway.home.arpa'
+	# Retention and size limits; defaults shown. Uncomment to override. The same values may be
+	# set as UNIWRT_* shell variables in /etc/default/uniwrt (root-owned, kept by sysupgrade);
+	# options here take precedence over that file.
+	#option log_retention_days '14'
+	#option log_max_bytes '1GiB'
+	#option event_retention_days '60'
+	#option event_max_events '200000'
+	#option metrics_raw_hours '48'
+	#option metrics_minute_days '14'
+	#option metrics_hour_days '400'
+	#option client_retention_days '30'
+	# Another directory each controller backup is copied to (a NAS mount, say).
+	#option backup_dir '/mnt/nas/uniwrt'
+	# The package feeds mirror's cache budget, for example '512MiB'.
+	#option feeds_budget_bytes '512MiB'

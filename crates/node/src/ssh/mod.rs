@@ -107,12 +107,11 @@ impl Default for SshConfig {
 
 impl SshConfig {
     fn russh(&self) -> Arc<russh_client::Config> {
-        Arc::new(russh_client::Config {
-            keepalive_interval: Some(self.keepalive_interval),
-            keepalive_max: self.keepalive_max,
-            nodelay: true,
-            ..russh_client::Config::default()
-        })
+        let mut config = russh_client::Config::default();
+        config.keepalive_interval = Some(self.keepalive_interval);
+        config.keepalive_max = self.keepalive_max;
+        config.nodelay = true;
+        Arc::new(config)
     }
 }
 

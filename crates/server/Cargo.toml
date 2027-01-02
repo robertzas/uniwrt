@@ -68,6 +68,7 @@ profiling = ["dep:pprof", "dep:uniwrt-bench"]
 
 [build-dependencies]
 brotli.workspace = true
+cc.workspace = true
 flate2.workspace = true
 sha2.workspace = true
 
@@ -75,7 +76,7 @@ sha2.workspace = true
 # Decoders that check the embedded variants against the originals.
 brotli.workspace = true
 flate2.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "test-util"] }
 uniwrt-firmware = { workspace = true, features = ["testing"] }
 
 [lints]
