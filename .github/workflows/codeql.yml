@@ -10,6 +10,8 @@ on:
     - cron: "17 4 * * 1" # weekly, for queries added since the last push
   workflow_dispatch:
 
+# The full analysis runs for PRs to main (unless labelled ci:light), for pushes/workflow_dispatch,
+# or on any PR labelled ci:full. Stacked feature-branch PRs otherwise use the lighter CI smoke checks.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -18,6 +20,7 @@ permissions: {}
 
 jobs:
   analyze:
+    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || (github.event.pull_request.base.ref == 'main' && !contains(github.event.pull_request.labels.*.name, 'ci:light')) }}
     name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-26.04
     timeout-minutes: 30

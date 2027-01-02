@@ -20,6 +20,10 @@ on:
         type: string
         default: ""
 
+# Stacked PRs that target a feature branch run only the fast smoke jobs (`version`, `ui`, `audit`);
+# the full build/test/release suite runs for PRs to main (unless labelled `ci:light`), for
+# pushes/workflow_dispatch, or on any PR labelled `ci:full`. Label a base-main PR `ci:light` when a
+# complete stack is being validated by its top PR.
 # One run per ref. On main, runs queue instead of cancelling, so releases stay in order.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -82,6 +86,7 @@ jobs:
           echo "Version \`$version\` (release: $release)" >>"$GITHUB_STEP_SUMMARY"
 
   web:
+    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || (github.event.pull_request.base.ref == 'main' && !contains(github.event.pull_request.labels.*.name, 'ci:light')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -144,6 +149,7 @@ jobs:
           retention-days: 7
 
   rust:
+    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || (github.event.pull_request.base.ref == 'main' && !contains(github.event.pull_request.labels.*.name, 'ci:light')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -243,6 +249,7 @@ jobs:
   # cache (saved from main; .github/workflows/fuzz.yml fuzzes longer each week). A finding fails
   # the run; its input and log are uploaded. The image waits for it.
   fuzz:
+    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || (github.event.pull_request.base.ref == 'main' && !contains(github.event.pull_request.labels.*.name, 'ci:light')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -286,6 +293,7 @@ jobs:
 
   # The transport against dropbear on real OpenWrt, in rootfs containers (TESTING.md, Transport).
   transport:
+    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || (github.event.pull_request.base.ref == 'main' && !contains(github.event.pull_request.labels.*.name, 'ci:light')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -314,6 +322,7 @@ jobs:
 
   # The node agent on OpenWrt booted with procd, in rootfs containers (TESTING.md, Agent).
   agent:
+    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || (github.event.pull_request.base.ref == 'main' && !contains(github.event.pull_request.labels.*.name, 'ci:light')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -340,6 +349,7 @@ jobs:
   # The Wi-Fi and mesh sets in the hwsim lab (TESTING.md, Wi-Fi lab): mac80211_hwsim radios and
   # batman-adv from the runner's kernel, in OpenWrt 25.12 and 24.10 containers (D-043).
   wifi:
+    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || (github.event.pull_request.base.ref == 'main' && !contains(github.event.pull_request.labels.*.name, 'ci:light')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -387,6 +397,7 @@ jobs:
   # AP in rootfs containers linked by veth pairs; uci, fw4 and netifd take what render writes.
   # One job per release, in parallel: each boots its own topology (scripts/test-system.sh).
   system:
+    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || (github.event.pull_request.base.ref == 'main' && !contains(github.event.pull_request.labels.*.name, 'ci:light')) }}
     name: system (${{ matrix.release }})
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -425,6 +436,7 @@ jobs:
           RELEASE: ${{ matrix.release }}
 
   build:
+    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || (github.event.pull_request.base.ref == 'main' && !contains(github.event.pull_request.labels.*.name, 'ci:light')) }}
     name: build (${{ matrix.target }})
     needs: [version, ui]
     runs-on: ubuntu-26.04
